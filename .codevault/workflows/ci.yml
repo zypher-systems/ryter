@@ -1,8 +1,10 @@
 name: ci
 
+# Linux only: there is no macOS runner, and releases build no Mac binaries
+# until there is one.
 on:
   push:
-    branches: [main, dev]
+    branches: [main, dev, "*-patch", "*-hotfix"]
   pull_request:
 
 env:
@@ -10,18 +12,18 @@ env:
 
 jobs:
   test:
-    # macOS too: releases ship Mac binaries, so a Mac-only break must fail here.
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          toolchain: "1.88.0"
-          components: rustfmt, clippy
+          persist-credentials: false
+      # rustup from rust-lang.org; rust-toolchain.toml picks 1.88.0 with
+      # rustfmt and clippy on the first cargo call.
+      - name: Rust
+        run: |
+          curl -fsSL --proto '=https' --tlsv1.2 https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: fmt
         run: cargo fmt --all -- --check
       - name: clippy
@@ -30,36 +32,19 @@ jobs:
         run: cargo test --workspace
       - name: version
         run: cargo run -p ryter-cli -- --version
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
       - name: Benchmark scoring fixtures
         run: python3 -m unittest discover -s bench -p 'test_*.py'
       - name: Offline CLI acceptance
         run: python3 scripts/acceptance.py
-      - uses: actions/setup-node@v4
-        if: runner.os == 'Linux'
-        with:
-          node-version: "22"
       - name: Simulated hats benchmark
-        if: runner.os == 'Linux'
         run: python3 bench/run.py --mode simulated
       - name: False-pass negative control
-        if: runner.os == 'Linux'
         run: python3 bench/run.py --mode simulated --simulate-broken-build --task pager-off-by-one
-
       - name: Installer signature fixtures
-        shell: bash
-        run: |
-          if [ "${{ runner.os }}" = macOS ]; then
-            export RYTER_INSTALL_OPENSSL="$(brew --prefix openssl@3)/bin/openssl"
-          fi
-          python3 scripts/test_install.py
+        run: python3 scripts/test_install.py
       - name: Dependency advisories, licenses and sources
-        if: runner.os == 'Linux'
         run: |
           cargo install cargo-deny --version 0.20.2 --locked
           cargo deny --locked check advisories licenses sources
       - name: Dependency notice bundle
-        if: runner.os == 'Linux'
         run: python3 scripts/license_bundle.py target/dependency-notices

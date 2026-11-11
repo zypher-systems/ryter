@@ -24,6 +24,8 @@ Dropped from the earlier candidates: "the model has the tools the job needs" (op
 
 The last release is 0.44.3. Notes for the next one collect in `docs/releases/` and an entry sits here until it ships, then moves to Done.
 
+**In dev, unreleased.** CI runs on codevault, 2026-11-11 (0.44.4). `.codevault/workflows/ci.yml` runs the Linux half of the old check, in the same order, and runs on patch and hotfix pushes too; the macOS leg is gone until there is a Mac runner. Releases still build from `.github/workflows/release.yml` on GitHub, where `ryter update` and `install.sh` look for them; moving them is open.
+
 **The path to 1.0, agreed 2026-10-29** after the second gap analysis (`docs/gap/2026-10-29.md`; its G-numbers are cited). One patch branch per step unless said; the order is the order. Each step names the gate item it serves.
 
 1. **The audit's rollback keeps your edits (G01, G08; item 7).** Done on dev `7d4abe3`, 2026-10-29; released in 0.43.0; driven in the real TUI. The audit's tree is watched between its tool calls: a path that changed while no tool ran is yours and is left alone; what the audit changed is put back from a checkpoint named for the audit, and `/redo` brings it back until the next build turn. The notice, the card and `audit.md` say which is which, and the y/n card says the rollback covers the files git tracks. A test edits an unrelated file mid-audit and keeps it.
