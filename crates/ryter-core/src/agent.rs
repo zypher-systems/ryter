@@ -129,8 +129,19 @@ pub struct Agent {
     pub role: Role,
     /// Max model rounds per user message.
     pub max_turns: u32,
-    /// USD cap; `0` means none.
+    /// The session's budget in USD; `0` means none. Headless, the session
+    /// stops at it. At the screen Ryter asks before the first call past it.
     pub budget_usd: f64,
+    /// Where the user's yes at the budget's question took this session: the
+    /// figure spend is held against from then on. `0`: not asked yet. A new
+    /// budget clears it.
+    pub budget_passed: f64,
+    /// The user's no at the budget's question, in the words the chat shows:
+    /// the turn that hears it ends stopped, not failed.
+    pub budget_declined: Option<String>,
+    /// The model-and-host pairs the user has been told cost well over the
+    /// list price: said once each a session.
+    pub told_dearer: Vec<String>,
     /// Optional live event subscriber (TUI / `--json`).
     pub sink: Option<Sender<AgentEvent>>,
     /// `~/.ryter` (or `RYTER_HOME`) for prompt overrides.
@@ -516,6 +527,9 @@ impl Agent {
         let turn = next_turn();
         self.turn = turn;
         self.session_turns += 1;
+        // A no given outside a turn (a commit message's draft) is not this
+        // turn's.
+        self.budget_declined = None;
         // What this turn makes, it may delete without asking; the turn's
         // checkpoint holds none of it.
         self.ctx.created.clear();
@@ -569,6 +583,18 @@ impl Agent {
         if let Err(e) = self.finish_turn_record() {
             crate::trace::log(&self.home, &format!("undo record: {e}"));
         }
+        // The user's no at the budget's question is their stop, not a
+        // failure: the turn closes stopped, and says where.
+        let out = match (out, self.budget_declined.take()) {
+            (Err(Error::Budget { .. }), Some(message)) => {
+                let _ = self.emit(AgentEvent::Stopped { message });
+                Ok(TurnResult {
+                    reason: StopReason::Budget,
+                    text: String::new(),
+                })
+            }
+            (out, _) => out,
+        };
         // The screen marks a turn failed only if it hears of the failure
         // before the turn closes. The caller used to report it after, so
         // every failed turn closed "✓ answered".
@@ -726,6 +752,7 @@ impl Agent {
             let mut edited: Vec<String> = Vec::new();
             let (provider, model, connection) = self.hat_stack();
             self.admit_request(&model)?;
+            let was_unpriced = self.session.meta.is_unpriced(&model);
             self.maybe_compact(&mut system, &model, &connection)?;
             let window = self.model_window(&model, &connection);
             let output = Self::output_allowance(window);
@@ -883,20 +910,34 @@ impl Agent {
                 return Err(error);
             }
 
-            if let Some(e) = self.over_budget() {
+            if let Some(e) = self.stop_on_budget() {
                 return Err(e);
             }
-            // A budget can't stop what it can't price. This round's reply is
-            // kept; the next call stops before it is sent (`unpriced_stop`).
+            // A budget can't count what it can't price. Headless, this
+            // round's reply is kept and the next call stops before it is
+            // sent (`admit_request`). At the screen the person is told
+            // once, and decides.
             if total_usd.is_none() && self.budget_usd > 0.0 && !self.session.meta.spend_incomplete {
-                self.emit(AgentEvent::Notice {
-                    message: format!(
-                        "{} has no price, so the ${:.2} budget can't see what it \
-                         costs. Ryter won't call it again until it has one \
-                         ([pricing] in config.toml) or the budget is off.",
-                        model, self.budget_usd
-                    ),
-                })?;
+                if !self.asks_on_budget() {
+                    self.emit(AgentEvent::Notice {
+                        message: format!(
+                            "{} has no price, so the {} budget can't see what it \
+                             costs. Ryter won't call it again until it has one \
+                             ([pricing] in config.toml) or the budget is off.",
+                            model,
+                            crate::spend::format_usd_fine(self.budget_usd)
+                        ),
+                    })?;
+                } else if !was_unpriced {
+                    self.emit(AgentEvent::Notice {
+                        message: format!(
+                            "{model} has no price, so the {} budget can't count what it \
+                             costs. Give it one under [pricing] in config.toml, or watch \
+                             what your provider charges.",
+                            crate::spend::format_usd_fine(self.budget_usd)
+                        ),
+                    })?;
+                }
             }
 
             last_text = text.clone();
@@ -3870,7 +3911,8 @@ impl Agent {
 
     /// One model call outside a turn: no tools, low reasoning, spend recorded.
     async fn one_shot(&mut self, system: &str, user: &str, max_tokens: u32) -> Result<String> {
-        self.admit_request(&self.model)?;
+        let model = self.model.clone();
+        self.admit_request(&model)?;
         let req = CompletionRequest {
             model: self.model.clone(),
             system: Some(system.to_string()),
@@ -3934,7 +3976,7 @@ impl Agent {
             false,
         )?;
         received?;
-        if let Some(error) = self.over_budget() {
+        if let Some(error) = self.stop_on_budget() {
             return Err(error);
         }
 
@@ -4368,7 +4410,11 @@ impl Agent {
             // next admission, after a tool result was written. The flag
             // is this call's: an older one would have refused the scout's
             // first request.
-            Err(e) if self.budget_usd > 0.0 && self.session.meta.spend_incomplete => {
+            Err(e)
+                if self.budget_usd > 0.0
+                    && self.session.meta.spend_incomplete
+                    && !self.asks_on_budget() =>
+            {
                 return Err(e);
             }
             Err(e) => Some(e.to_string()),
@@ -4502,7 +4548,7 @@ impl Agent {
                 None => run.unpriced = true,
             }
             received?;
-            if let Some(e) = self.over_budget() {
+            if let Some(e) = self.stop_on_budget() {
                 return Err(e);
             }
             let call_list = calls.finish();
@@ -4652,13 +4698,52 @@ impl Agent {
         })
     }
 
+    /// The figure spend is held against: the budget, or where the user's
+    /// yes took the session past it. `0`: no budget.
+    pub fn budget_mark(&self) -> f64 {
+        if self.budget_usd > 0.0 {
+            self.budget_usd.max(self.budget_passed)
+        } else {
+            0.0
+        }
+    }
+
     fn over_budget(&self) -> Option<Error> {
         let spent = self.session.meta.spend_usd_total?;
-        (self.budget_usd > 0.0 && spent >= self.budget_usd).then(|| self.budget_error(None))
+        let mark = self.budget_mark();
+        (mark > 0.0 && spent >= mark).then(|| self.budget_error(None))
+    }
+
+    /// Somebody is at the screen to answer: the budget asks them instead
+    /// of stopping. Headless there is nobody, and it stops.
+    fn asks_on_budget(&self) -> bool {
+        self.ctx.user_io.is_some()
+    }
+
+    /// The budget's stop after a reply has come back, where nobody can be
+    /// asked. At the screen a reply that was paid for is kept, its calls
+    /// run, and the question comes before the next request.
+    fn stop_on_budget(&self) -> Option<Error> {
+        if self.asks_on_budget() {
+            None
+        } else {
+            self.over_budget()
+        }
     }
 
     /// Every inference path uses the same admission check before sending.
-    fn admit_request(&self, model: &str) -> Result<()> {
+    /// Headless, a session at its budget sends nothing more, and neither
+    /// does one whose bill it cannot trust: a request cut off before its
+    /// usage arrived, a model with no price. At the screen none of those
+    /// refuse: past the budget the person is asked, and the rest they
+    /// were told when it happened.
+    fn admit_request(&mut self, model: &str) -> Result<()> {
+        if self.asks_on_budget() {
+            return match self.over_budget() {
+                Some(_) => self.ask_past_budget(),
+                None => Ok(()),
+            };
+        }
         if let Some(error) = self.over_budget() {
             return Err(error);
         }
@@ -4671,6 +4756,61 @@ impl Agent {
             }
         }
         Ok(())
+    }
+
+    /// Spend has reached the budget and somebody is there: ask whether to
+    /// go on. A yes moves the mark on by the budget's own size, as many
+    /// times as it takes to clear what is spent, for this session only.
+    /// A no ends the turn where it is, with nothing lost: every reply so
+    /// far was shown and its calls were run.
+    fn ask_past_budget(&mut self) -> Result<()> {
+        use crate::spend::format_usd_fine as usd;
+        let Some(io) = self.ctx.user_io.clone() else {
+            return Err(self.budget_error(None));
+        };
+        let spent = self.session.meta.spend_usd_total.unwrap_or(0.0);
+        let mark = self.budget_mark();
+        let mut next = mark;
+        while next <= spent {
+            next += self.budget_usd;
+        }
+        // A total that leaves a call out is a floor, and says so.
+        let floor = if self.session.meta.spend_unknown {
+            "at least "
+        } else {
+            ""
+        };
+        let summary = format!(
+            "This session has spent {floor}{} and its budget is {}.\n\
+             Go on, and ask again at {}?",
+            usd(spent),
+            usd(mark),
+            usd(next)
+        );
+        let answer = io.permission("budget", &summary, &self.ctx.cancel);
+        if self.ctx.cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        match answer {
+            crate::user_io::Permission::Allow | crate::user_io::Permission::Always => {
+                self.budget_passed = next;
+                self.emit(AgentEvent::BudgetPassed { mark: next })
+            }
+            no => {
+                let why = if matches!(no, crate::user_io::Permission::TimedOut) {
+                    " · no answer (5m)"
+                } else {
+                    ""
+                };
+                self.budget_declined = Some(format!(
+                    "stopped at the budget: {floor}{} spent of {}{why} · your next \
+                     message asks again, /budget sets a new one",
+                    usd(spent),
+                    usd(mark)
+                ));
+                Err(self.budget_error(None))
+            }
+        }
     }
 
     /// Finalize accounting before propagating stream errors or cancellation.
@@ -4697,6 +4837,18 @@ impl Agent {
         } else {
             reported_cost.or_else(|| saw_usage.then(|| self.book.cost(model, usage)).flatten())
         };
+        // OpenRouter lists a model at its cheapest host's price and picks
+        // the host itself: the bill can be many times the figure the model
+        // list showed. Say so the first time a host's is, with where the
+        // choice is made.
+        let dearer = match (reported_cost, host.as_deref(), saw_usage) {
+            (Some(charged), Some(host), true) => self
+                .book
+                .cost(model, usage)
+                .filter(|listed| charged > listed * 2.0 && charged - listed >= 0.001)
+                .map(|listed| (charged, listed, format!("{model} on {host}"))),
+            _ => None,
+        };
         let mut record = spend_record(connection.into(), model.into(), self.role, usage, total_usd);
         record.incomplete = !local && reported_cost.is_none() && (!complete || !saw_usage);
         record.scout = scout;
@@ -4720,8 +4872,35 @@ impl Agent {
             scout,
             host,
         })?;
+        if let Some((charged, listed, who)) = dearer {
+            if !self.told_dearer.contains(&who) {
+                let times = (charged / listed.max(1e-9)).round().min(999.0);
+                self.emit(AgentEvent::Notice {
+                    message: format!(
+                        "{who} costs about {times}× its listed price: {} for this call, {} by \
+                         the list. OpenRouter lists a model at its cheapest host and picks the \
+                         host itself; r on the OpenRouter row in /provider sets who may serve \
+                         you. The spend shown is what was charged.",
+                        crate::spend::format_usd_fine(charged),
+                        crate::spend::format_usd_fine(listed),
+                    ),
+                })?;
+                self.told_dearer.push(who);
+            }
+        }
         if incomplete && (self.budget_usd > 0.0 || !complete) {
-            self.emit(AgentEvent::Notice { message: "This request's accounting is incomplete. Reported tokens and known cost have been saved as a lower bound; a configured budget will stop further requests in this session.".into() })?;
+            let message = if self.asks_on_budget() {
+                // Somebody is watching: say what the total now is, and go on.
+                "This request ended before its usage arrived, so its cost is not in the \
+                 total: the session's spend is a floor from here (≥)."
+            } else {
+                "This request's accounting is incomplete. Reported tokens and known cost \
+                 have been saved as a lower bound; a configured budget will stop further \
+                 requests in this session."
+            };
+            self.emit(AgentEvent::Notice {
+                message: message.into(),
+            })?;
         }
         Ok(total_usd)
     }
@@ -4729,7 +4908,7 @@ impl Agent {
     fn budget_error(&self, unpriced: Option<String>) -> Error {
         Error::Budget {
             spent: self.session.meta.spend_usd_total.unwrap_or(0.0),
-            cap: self.budget_usd,
+            cap: self.budget_mark(),
             unpriced,
             incomplete: self.session.meta.spend_incomplete,
         }
@@ -4965,6 +5144,9 @@ mod tests {
             role: Role::Build,
             max_turns: 8,
             budget_usd: 0.0,
+            budget_passed: 0.0,
+            budget_declined: None,
+            told_dearer: Vec::new(),
             sink: None,
             home: home.to_path_buf(),
             project_root: Some(cwd.to_path_buf()),
@@ -11552,6 +11734,217 @@ mod tests {
         assert!(msg.starts_with("stopped:"), "{msg}");
         assert!(msg.contains("/budget +N"), "{msg}");
         assert!(msg.contains("Say \"continue\""), "{msg}");
+    }
+
+    /// A reply that costs real money: grok-4.6 at a million tokens each way.
+    fn costly(text: &str) -> Vec<StreamDelta> {
+        vec![
+            StreamDelta::Text(text.into()),
+            StreamDelta::Usage(Usage {
+                input_tokens: 1_000_000,
+                output_tokens: 1_000_000,
+                cached_tokens: 0,
+                cache_write_tokens: 0,
+            }),
+            StreamDelta::Done,
+        ]
+    }
+
+    /// With somebody at the screen the budget does not stop: the reply
+    /// that reaches it is kept and shown, and the next request is asked
+    /// about first. A yes moves the mark on for the session, by the
+    /// budget's own size, past what is spent. Reported 2026-11-11: the
+    /// stop threw away the call that crossed it and drew the turn failed.
+    #[tokio::test]
+    async fn at_the_screen_the_budget_asks_and_a_yes_goes_on() {
+        let p = ReplayProvider::scripted(vec![costly("one"), costly("two")]);
+        let (_home, _cwd, mut agent) = setup(p);
+        agent.budget_usd = 10.0;
+        let cards = answering(&mut agent, crate::user_io::Permission::Allow);
+        let (tx, events) = std::sync::mpsc::channel();
+        agent.sink = Some(tx);
+        let first = agent.turn("go").await.unwrap();
+        assert_eq!(first.reason, StopReason::Completed);
+        assert_eq!(first.text, "one");
+        let spent = agent.session.meta.spend_usd_total.unwrap();
+        assert!(spent > 10.0, "the fixture should pass the budget: {spent}");
+        assert_eq!(agent.budget_passed, 0.0, "nothing is asked until a request");
+
+        let second = agent.turn("again").await.unwrap();
+        assert_eq!(second.text, "two");
+        // $10 at a time until it clears what was spent.
+        assert_eq!(agent.budget_passed, 20.0);
+        assert_eq!(agent.budget_mark(), 20.0);
+        assert_eq!(agent.budget_usd, 10.0, "the budget itself is the user's");
+        agent.ctx.user_io = None;
+        let asked = cards.join().unwrap();
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert!(
+            asked[0].starts_with("budget: This session has spent $16"),
+            "{asked:?}"
+        );
+        assert!(asked[0].contains("ask again at $20.00"), "{asked:?}");
+        let events: Vec<AgentEvent> = events.try_iter().collect();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, AgentEvent::BudgetPassed { mark } if *mark == 20.0)),
+            "{events:?}"
+        );
+        assert!(
+            !events.iter().any(|e| matches!(e, AgentEvent::Error { .. })),
+            "{events:?}"
+        );
+    }
+
+    /// A no at the budget's question is the user's stop: the turn ends
+    /// stopped, says where, and is not an error. Nothing was sent, and the
+    /// next message asks again.
+    #[tokio::test]
+    async fn a_no_at_the_budget_stops_the_turn_and_is_not_a_failure() {
+        let p = ReplayProvider::scripted(vec![costly("one"), costly("never sent")]);
+        let (_home, _cwd, mut agent) = setup(p);
+        agent.budget_usd = 10.0;
+        let cards = answering(&mut agent, crate::user_io::Permission::Deny);
+        agent.turn("go").await.unwrap();
+        let (tx, events) = std::sync::mpsc::channel();
+        agent.sink = Some(tx);
+        for _ in 0..2 {
+            let stopped = agent.turn("again").await.unwrap();
+            assert_eq!(stopped.reason, StopReason::Budget);
+        }
+        assert_eq!(
+            agent.session.spend_log().unwrap().len(),
+            1,
+            "no request was sent"
+        );
+        assert_eq!(agent.budget_passed, 0.0);
+        agent.ctx.user_io = None;
+        assert_eq!(cards.join().unwrap().len(), 2, "each message asks again");
+        let events: Vec<AgentEvent> = events.try_iter().collect();
+        let said: Vec<&String> = events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::Stopped { message } => Some(message),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(said.len(), 2, "{events:?}");
+        assert!(
+            said[0].starts_with("stopped at the budget: $16"),
+            "{said:?}"
+        );
+        assert!(
+            !events.iter().any(|e| matches!(e, AgentEvent::Error { .. })),
+            "{events:?}"
+        );
+    }
+
+    /// Esc on a reply cut its usage off, and under a budget the session
+    /// then refused every message: "start a new session, or /budget off".
+    /// Reproduced live on 2026-11-11 at 9.6% of the budget. At the screen
+    /// the total becomes a floor, the person is told, and the session goes
+    /// on. Headless nothing changes: nobody is there to tell.
+    #[tokio::test]
+    async fn a_cut_off_reply_does_not_lock_a_budgeted_session_at_the_screen() {
+        for at_screen in [true, false] {
+            let (_home, _cwd, mut agent) = setup(ReplayProvider::new(vec![]));
+            agent.budget_usd = 1.0;
+            let cards = at_screen.then(|| answering(&mut agent, crate::user_io::Permission::Deny));
+            agent.provider = Arc::new(InterruptedUsage {
+                cancel: Some(agent.ctx.cancel.clone()),
+            });
+            let (tx, events) = std::sync::mpsc::channel();
+            agent.sink = Some(tx);
+            let cut = agent.turn("fixture").await.unwrap();
+            assert_eq!(cut.reason, StopReason::Cancelled);
+            assert!(agent.session.meta.spend_incomplete);
+            agent.ctx.cancel = crate::Cancel::new();
+            agent
+                .ctx
+                .user_io
+                .iter()
+                .for_each(|io| drop(io.take_asked()));
+            let provider = Arc::new(Asked::default());
+            agent.provider = provider.clone();
+            let next = agent.turn("and now").await;
+            let events: Vec<AgentEvent> = events.try_iter().collect();
+            let notices: Vec<&String> = events
+                .iter()
+                .filter_map(|e| match e {
+                    AgentEvent::Notice { message } => Some(message),
+                    _ => None,
+                })
+                .collect();
+            if at_screen {
+                next.unwrap();
+                assert_eq!(provider.models.lock().unwrap().len(), 1, "it was sent");
+                assert!(
+                    notices.iter().any(|m| m.contains("is a floor")),
+                    "{notices:?}"
+                );
+            } else {
+                assert!(
+                    matches!(
+                        next,
+                        Err(Error::Budget {
+                            incomplete: true,
+                            ..
+                        })
+                    ),
+                    "{next:?}"
+                );
+                assert!(provider.models.lock().unwrap().is_empty());
+            }
+            agent.ctx.user_io = None;
+            if let Some(cards) = cards {
+                assert!(
+                    cards.join().unwrap().is_empty(),
+                    "under the budget: no card"
+                );
+            }
+        }
+    }
+
+    /// OpenRouter lists a model at its cheapest host and may serve it from
+    /// one charging many times that: on 2026-11-11 a model listed at
+    /// $0.006 a million in was billed at $0.30 by the host that answered.
+    /// The first such call says so, once for that model and host, and the
+    /// spend is what was charged.
+    #[tokio::test]
+    async fn a_host_charging_well_over_the_list_price_is_said_once() {
+        let reply = |text: &str| {
+            vec![
+                StreamDelta::Text(text.into()),
+                StreamDelta::Usage(Usage {
+                    input_tokens: 10_000,
+                    output_tokens: 100,
+                    cached_tokens: 0,
+                    cache_write_tokens: 0,
+                }),
+                StreamDelta::ReportedCost(0.5),
+                StreamDelta::Host("DearHost".into()),
+                StreamDelta::Done,
+            ]
+        };
+        let p = ReplayProvider::scripted(vec![reply("one"), reply("two")]);
+        let (_home, _cwd, mut agent) = setup(p);
+        let (tx, events) = std::sync::mpsc::channel();
+        agent.sink = Some(tx);
+        agent.turn("go").await.unwrap();
+        agent.turn("again").await.unwrap();
+        assert_eq!(agent.session.meta.spend_usd_total, Some(1.0));
+        let events: Vec<AgentEvent> = events.try_iter().collect();
+        let said: Vec<&String> = events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::Notice { message } if message.contains("listed price") => Some(message),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(said.len(), 1, "{events:?}");
+        assert!(said[0].contains("on DearHost costs about"), "{said:?}");
+        assert!(said[0].contains("$0.50 for this call"), "{said:?}");
     }
 
     /// The context gauge prefers the provider's `input_tokens` over bytes/4.

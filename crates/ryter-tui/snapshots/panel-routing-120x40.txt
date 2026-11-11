@@ -22,7 +22,7 @@
            zero data retention     ‹ default ›                         default ┃        ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
            distillable text only   ‹ default ›                         default ┃        ┊
                                                                                ┃        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-          SPEED, A PREFERENCE                                                  ┃        ┊ Spend · no cap
+          SPEED, A PREFERENCE                                                  ┃        ┊ Spend · no budget
            min throughput, tok/s                                       default ┃        ┊ $0
            max latency, seconds                                        default ┃        ┊ Build  ╌╌╌╌╌╌╌╌           $0
                                                                                ┃        ┊

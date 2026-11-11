@@ -22,7 +22,7 @@
                                                                                                                     ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
                              c compact · summarizes older turns                                                     ┊
                                                                                                                     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                                                                    ┊ Spend · no cap
+                                                                                                                    ┊ Spend · no budget
                              c compact   r refresh   esc                                                            ┊ $0
                            ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘                         ┊ Build  ╌╌╌╌╌╌╌╌                       $0
                                                                                                                     ┊

@@ -22,7 +22,7 @@
        Scribe                    │                                                                                  ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
        follows all hats          │                                                                                  ┊
                                  │                                                                                  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                 │                                                                                  ┊ Spend · no cap
+                                 │                                                                                  ┊ Spend · no budget
                                  │                                                                                  ┊ $0
                                  │                                                                                  ┊ Build  ╌╌╌╌╌╌╌╌                       $0
                                  │                                                                                  ┊

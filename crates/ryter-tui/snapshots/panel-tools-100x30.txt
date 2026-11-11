@@ -18,7 +18,7 @@
         a yes to every question, outside the project too. Root          ┊ 12k of 256k           5%
         still asks; what is refused (secrets, the disk) stays           ┊
      ↑↓ move   enter apply   esc   changes apply immediately            ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-   ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘   ┊ Spend · no cap
+   ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘   ┊ Spend · no budget
                                                                         ┊ $0
                                                                         ┊ Build  ╌╌╌╌╌╌╌╌       $0
                                                                         ┊

@@ -18,7 +18,7 @@
          ┆  reply line 5 reply line 6 reply line 7                      ┊ 12k of 256k           5%
          ┆  ◲ waiting for you · allow? · 0:12 · 85 tokens               ┊
    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖   ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-     allow? · run as root  sudo dnf install -y alsa-lib-devel pkgc…     ┊ Spend · no cap
+     allow? · run as root  sudo dnf install -y alsa-lib-devel pkgc…     ┊ Spend · no budget
      what    run as root  sudo dnf install -y alsa-lib-devel pkgco…     ┊ $0
      risk    as root · /undo can't reach it · your password is asked    ┊ Build  ╌╌╌╌╌╌╌╌       $0
    ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘   ┊

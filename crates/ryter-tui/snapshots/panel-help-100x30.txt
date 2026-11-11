@@ -18,7 +18,7 @@
    CHAT SCROLL                                                        ┆ ┊ 12k of 256k           5%
     pgup       scroll one viewport up                                 ┆ ┊
     pgdn       scroll one viewport down                               ┆ ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-    ⇧↑         scroll one row up                                      ┆ ┊ Spend · no cap
+    ⇧↑         scroll one row up                                      ┆ ┊ Spend · no budget
     ⇧↓         scroll one row down                                    ┆ ┊ $0
     ^home      top of the transcript                                  ┆ ┊ Build  ╌╌╌╌╌╌╌╌       $0
     ^end       bottom (re-engages follow)                             ┆ ┊

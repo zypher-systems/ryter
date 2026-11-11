@@ -21,4 +21,4 @@
   │ Build  › type to queue the next message, / for commands                  │
   ╰──────────────────────────────────────────────────────────────────────────╯
 
- ⏎ allow  n deny  tab hat  ⇧tab mode  / commands  f2 instruments  Build · $?.??
+ ⏎ allow  n deny  tab hat  ⇧tab mode  / commands  f2 instruments     Build · $0

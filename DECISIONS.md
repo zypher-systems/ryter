@@ -2,6 +2,20 @@
 
 Why, not what. Non-obvious choices are recorded here, newest first.
 
+### 2026-11-11 — At the screen the budget asks; headless it still stops
+
+**What was found.** Outside feedback on the budget was bad, and a drive of 0.44.3 on 2026-11-11 (offline, then live on DeepSeek 4.1 Flash) showed why. With a budget set, `Esc` on a reply cut its usage off, the session was marked incomplete, and every later message was refused ("start a new session, or `/budget off`"): reproduced live at 9.6% of the budget. Reaching the budget ended the turn as `✕ failed`, threw away the reply that crossed it though it was paid for, and a "continue" before the budget was raised made another failed turn. A $0.50 budget reached $0.71 in one call with nothing said on the way. A session that had made no call read `spent $?.??` and `unpriced`. And a model listed at $0.006 a million in was billed at $0.30: `/models` shows OpenRouter's list price, which is the cheapest host's, and OpenRouter chose others.
+
+**Decision.** The user's ruling, 2026-11-11: fix the budget where a person is watching by taking the wall out, and keep the wall where nobody is. This reverses, for the TUI, "a budget admits no further request on a bill it cannot trust" (0.37.0, and G07's wording of 2026-10-30).
+
+- Whether somebody can be asked is whether the agent has a screen (`ctx.user_io`), the same test the gate's asks use. With one, the checks after a reply are skipped: the reply is kept, its calls run, and the question comes at the next admission, so no paid reply is lost and the transcript is whole when a no ends the turn.
+- The question is a card like the audit's: `Enter` goes on, `n` stops. A yes moves the mark by the budget's own size until it clears what is spent, in the agent and on the rail, for the session; the saved budget is not touched, and setting a budget clears the mark. A no ends the turn as `Stopped`, a new event, and never as an error. `/yolo` does not answer it: yolo answers the gate, and this is money.
+- An incomplete bill and a model with no price no longer refuse at the screen. The total is a floor and is shown as one, the person is told when it happens (once per unpriced model), and the budget's question comes late by what was not counted. No estimate is booked for a cut-off call: with cache reads at a tenth of the input rate a guess can be ten times out either way, and a floor that says it is a floor is true.
+- Headless runs and the bench are unchanged: stop, exit 3. Nobody is there, and the bench's per-task cap depends on it.
+- A host charging more than twice the list price for a call is said once per model and host, from the agent, where both figures are known. The list price itself is left as OpenRouter gives it.
+
+Not done here, and still open: what the budget should be counted over (a task, a project's month), a warning that speaks before the budget, and `/budget N` saving itself as the default for every later session. Those need the user's ruling on the unit.
+
 ### 2026-11-07 — A new plan file takes its name with a rename that refuses a taken one
 
 **What was found.** `plan::tests::two_savers_never_take_the_same_name` failed once on macOS CI (push run on `7d90dac`): eight threads saved 200 plans, each was given its own name, and the folder held 201 files. It did not come back in 760 rounds of the same race on GitHub's macOS runner, 400 alone and 360 inside six passes of the whole core suite, so the extra file was never seen. Reading `place` for how one could be there: a new file was given its name as a second hard link and then lost its temporary name, with a failed removal ignored, so for a moment the file had two names and a first that stayed was a file in `.ryter/plans/` that nobody saved. A link that failed for any reason but a taken name also removed the temporary name a second time, after another save could have made a new file under it.

@@ -9,7 +9,7 @@ use ryter_core::config::{self, resolve_secret};
 use ryter_core::ids::ConnectionId;
 use ryter_core::sandbox::SandboxProfile;
 use ryter_core::session::Session;
-use ryter_core::{Config, HookSet, InboundHost, Permission, Provider, format_usd, load_catalog};
+use ryter_core::{Config, HookSet, InboundHost, Permission, Provider, load_catalog};
 
 use super::worker::Work;
 use crate::action::{Action, PanelId};
@@ -1403,7 +1403,10 @@ fn set_budget(view: &mut View, cx: &mut Ctx, usd: f64) {
 
 /// Apply spend limits to the running session and save them as the default.
 fn save_budget(view: &mut View, cx: &mut Ctx, usd: f64, warn: f64) {
+    // A budget set is a new one: where an earlier yes had carried the
+    // session no longer counts.
     view.budget_usd = usd;
+    view.budget_passed = 0.0;
     if usd > 0.0 {
         view.budget_last = usd;
     }
@@ -1424,18 +1427,18 @@ fn save_budget(view: &mut View, cx: &mut Ctx, usd: f64, warn: f64) {
         let over = view.spend.is_some_and(|s| s >= usd);
         view.system(format!(
             "budget {} · spent {}{}",
-            format_usd(Some(usd)),
-            format_usd(view.spend),
+            ryter_core::format_usd_fine(usd),
+            view.spend_label(),
             if over {
-                " · already reached: raise it to keep working"
+                " · already reached: your next message asks before it goes on"
             } else {
                 ""
             }
         ));
     } else {
         view.system(format!(
-            "budget off · spent {} · nothing stops on cost now",
-            format_usd(view.spend)
+            "budget off · spent {} · nothing asks about cost now",
+            view.spend_label()
         ));
     }
 }

@@ -12,17 +12,17 @@
       What are we building?                                                                                         ┊ ● Audit  grok-4.6                     $0
                        ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                     ┊ ● Scribe follows all hats             $0
                          budget                                                           off                       ┊
-                         spent $?.?? · no cap                                                                       ┊
+                         spent $0 · no budget                                                                       ┊
                                                                                                                     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                          SESSION                                                                                    ┊ Context
-                        › cap spend    [ off ]                                         config                       ┊   ⢀⡴⠒⠒⠒⠒⢦⡀
-                          cap usd      ‹ 5.00 ›                                       default                       ┊  ⢰⠋      ⠙⡆ 12k
+                        › budget       [ off ]                                         config                       ┊   ⢀⡴⠒⠒⠒⠒⢦⡀
+                          budget usd   ‹ 5.00 ›                                       default                       ┊  ⢰⠋      ⠙⡆ 12k
                           warn at usd  ‹ 1.00 ›                                       default                       ┊  ⢸   5%   ⡧ of 256k
                                                                                                                     ┊  ⠸⣄      ⣠⠇
-                         nothing stops on cost. the spend card keeps count; watch it                                ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
-                         yourself.                                                                                  ┊
+                         no budget: nothing asks about cost. the spend card keeps count.                            ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
+                                                                                                                    ┊
                                                                                                                     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                                                                    ┊ Spend · no cap
+                                                                                                                    ┊ Spend · no budget
                                                                                                                     ┊ $0
                                                                                                                     ┊ Build  ╌╌╌╌╌╌╌╌                       $0
                                                                                                                     ┊

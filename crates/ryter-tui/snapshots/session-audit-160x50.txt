@@ -23,7 +23,7 @@
            ┆     6   })                                                                                             ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
            ┆     7 +                                                                                                ┊
            ┆     8 + test('a missing query finds nothing', async () => {                                            ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-           ┆     9 +   assert.deepEqual(await search(), [])                                                         ┊ Spend · no cap
+           ┆     9 +   assert.deepEqual(await search(), [])                                                         ┊ Spend · no budget
            ┆    10 + })                                                                                             ┊ $0.065
            ╰─ ✓ answered · 2 files (2 changed, +5 −1) · 1.2s · $0.009                                               ┊ Plan   ╸╌╌╌╌╌╌╌                   $0.004
                                                                                                                     ┊ Build  ━━━━╌╌╌╌                   $0.021

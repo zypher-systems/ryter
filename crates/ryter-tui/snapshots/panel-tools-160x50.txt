@@ -22,7 +22,7 @@
                                a yes to everything inside the project; writes outside it                            ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
                                and to the project's .env still ask.                                                 ┊
                                                                                                                     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                            ○ yolo                                                                                  ┊ Spend · no cap
+                            ○ yolo                                                                                  ┊ Spend · no budget
                                a yes to every question, outside the project too. Root                               ┊ $0
                                still asks; what is refused (secrets, the disk) stays                                ┊ Build  ╌╌╌╌╌╌╌╌                       $0
                             ↑↓ move   enter apply   esc   changes apply immediately                                 ┊

@@ -184,6 +184,8 @@ impl PermissionModal {
         match self.tool.as_str() {
             "switch hat" => Some(("switch hat?", "switch", "stay")),
             "audit" => Some(("audit?", "audit", "not now")),
+            // Spend has reached the session's budget: go on, or stop here.
+            "budget" => Some(("budget reached · go on?", "go on", "stop here")),
             _ => None,
         }
     }
@@ -1336,6 +1338,29 @@ mod tests {
 
     fn view() -> View {
         View::new("c".into(), "m".into(), "/tmp".into())
+    }
+
+    /// The budget's question is a yes or a no in its own words, with no
+    /// answer for the session: `n` is the user's stop, Enter goes on.
+    #[test]
+    fn the_budget_question_is_go_on_or_stop_here() {
+        let v = view();
+        let mut m = PermissionModal::new(
+            "budget".into(),
+            "This session has spent $0.71 and its budget is $0.50.\nGo on, and ask again at $1.00?"
+                .into(),
+        );
+        assert_eq!(m.title(&v), "budget reached · go on?");
+        assert_eq!(m.legend(&v), "⏎ go on · n stop here");
+        assert!(matches!(
+            press(&mut m, 'n'),
+            Outcome::CloseAct(Action::PermissionReply(Permission::Deny))
+        ));
+        assert!(matches!(press(&mut m, 'a'), Outcome::Stay));
+        assert!(matches!(
+            press(&mut m, 'y'),
+            Outcome::CloseAct(Action::PermissionReply(Permission::Allow))
+        ));
     }
 
     fn press(m: &mut PermissionModal, c: char) -> Outcome {

@@ -5042,8 +5042,13 @@ fn the_spend_label_is_never_a_fake_zero() {
     assert_eq!(v.spend_label(), "$0.004");
     v.spend = Some(0.0);
     assert_eq!(v.spend_label(), "$0");
+    // No call yet: nothing spent. Calls made and none priced: unknown.
     v.spend = None;
+    assert_eq!(v.spend_label(), "$0");
+    assert_eq!(v.spent(), Some(0.0));
+    v.spend_unknown = true;
     assert_eq!(v.spend_label(), "$?.??");
+    assert_eq!(v.spent(), None);
 }
 
 /// The hats have a heading of their own in the slash menu, and the

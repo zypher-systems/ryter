@@ -21,4 +21,4 @@
   │ Build  › /mo█                                                            │
   ╰──────────────────────────────────────────────────────────────────────────╯
 
- ↑↓ move  enter run  esc close                                    Build · $?.??
+ ↑↓ move  enter run  esc close                                       Build · $0

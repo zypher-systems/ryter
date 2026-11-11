@@ -67,19 +67,19 @@ pub fn session_spend(view: &View, theme: Theme) -> (String, Color) {
         _ => view.spend_label(),
     };
     let color = match view.spend {
-        Some(s) if view.budget_usd > 0.0 && s >= view.budget_usd => theme.error,
+        Some(s) if view.budget_mark() > 0.0 && s >= view.budget_mark() => theme.error,
         Some(s) if view.warn_usd > 0.0 && s >= view.warn_usd => theme.warn,
         _ => theme.fg,
     };
     (text, color)
 }
 
-/// `no cap`, or `of $N`: what the session's spend is measured against.
+/// `no budget`, or `of $N`: what the session's spend is measured against.
 pub fn cap(view: &View) -> String {
-    if view.budget_usd > 0.0 {
-        format!("of ${:.2}", view.budget_usd)
+    if view.budget_mark() > 0.0 {
+        format!("of {}", ryter_core::format_usd_fine(view.budget_mark()))
     } else {
-        "no cap".into()
+        "no budget".into()
     }
 }
 

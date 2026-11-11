@@ -22,7 +22,7 @@
      ⇧↑         scroll one row up                                                    ┆  ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
      ⇧↓         scroll one row down                                                  ┆  ┊
      ^home      top of the transcript                                                ┆  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-     ^end       bottom (re-engages follow)                                           ┆  ┊ Spend · no cap
+     ^end       bottom (re-engages follow)                                           ┆  ┊ Spend · no budget
      ^↑         previous turn / jump to the sticky message                           ┆  ┊ $0
      ^↓         next turn                                                            ┆  ┊ Build  ╌╌╌╌╌╌╌╌           $0
      ⌥pgup      reasoning pane up                                                    ┆  ┊

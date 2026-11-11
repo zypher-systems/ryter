@@ -4,21 +4,21 @@
   New session                                       ● Idle · asks first ┊ ryter  ⎇ 0.2.0-patch
  ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊
    budget                                                         off   ┊ HATS
-   spent $?.?? · no cap                                                 ┊ ● Plan   grok-4.6     $0
+   spent $0 · no budget                                                 ┊ ● Plan   grok-4.6     $0
                                                                         ┊ ┃ Build               $0
    SESSION                                                              ┊   grok-4.6
-  › cap spend    [ off ]                                       config   ┊   asks first
-    cap usd      ‹ 5.00 ›                                     default   ┊ ● Audit  grok-4.6     $0
+  › budget       [ off ]                                       config   ┊   asks first
+    budget usd   ‹ 5.00 ›                                     default   ┊ ● Audit  grok-4.6     $0
     warn at usd  ‹ 1.00 ›                                     default   ┊ ● Scribe follows al…  $0
                                                                         ┊
-   nothing stops on cost. the spend card keeps count; watch it          ┊
-   yourself.                                                            ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+   no budget: nothing asks about cost. the spend card keeps count.      ┊
+                                                                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                                                                         ┊ Context
                                                                         ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
                                                                         ┊ 12k of 256k           5%
                                                                         ┊
                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                        ┊ Spend · no cap
+                                                                        ┊ Spend · no budget
                                                                         ┊ $0
                                                                         ┊ Build  ╌╌╌╌╌╌╌╌       $0
    ↑↓ move   space/←→ change   enter edit   esc done                    ┊

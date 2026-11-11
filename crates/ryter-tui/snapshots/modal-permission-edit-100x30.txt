@@ -18,7 +18,7 @@
                                                                         ┊ 12k of 256k           5%
                                                                         ┊
    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖   ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-     allow? · edit  app/server.js                             build     ┊ Spend · no cap
+     allow? · edit  app/server.js                             build     ┊ Spend · no budget
      what    edit  app/server.js                                        ┊ $0
      risk    changes a file in your project · /undo puts it back        ┊ Build  ╌╌╌╌╌╌╌╌       $0
    ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘   ┊
