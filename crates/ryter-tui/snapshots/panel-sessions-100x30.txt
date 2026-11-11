@@ -5,26 +5,26 @@
   0.2.0-patch                                                           ┊
                                                                         ┊ HATS
          ·  welcome · /help for keys                                    ┊ ● Plan   grok-4.6     $0
-                                                                        ┊ ┃ Build               $0
- ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊   grok-4.6
-   sessions                                                         0   ┊   asks first
-   no saved sessions in this directory                                  ┊ ● Audit  grok-4.6     $0
+ ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ ┃ Build               $0
+   sessions                                                         0   ┊   grok-4.6
+   no saved sessions in this directory                                  ┊   asks first
+                                                                        ┊ ● Audit  grok-4.6     $0
                                                                         ┊ ● Scribe follows al…  $0
                                                                         ┊
                                                                         ┊
-                                                                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-   enter resume   r rename   d delete   n new   type to filter   esc    ┊ Context
- ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+   enter resume   r rename   d delete   n new   type to filter   esc    ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊ Context
+                                                                        ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
                                                                         ┊ 12k of 256k           5%
                                                                         ┊
                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                                                                         ┊ Spend · no budget
                                                                         ┊ $0
-                                                                        ┊ Build  ╌╌╌╌╌╌╌╌       $0
+                                                                        ┊
                                                                         ┊
                                                                         ┊
   ╭──────────────────────────────────────────────────────────────────╮  ┊
   │› type filter…                                                    │  ┊
   ╰──────────────────────────────────────────────────────────────────╯  ┊
                                                                         ┊
- tab hat  ⇧tab mode  / commands  f2 instruments
+

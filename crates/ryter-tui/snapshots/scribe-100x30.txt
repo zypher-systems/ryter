@@ -11,7 +11,7 @@
          ┆    4     res.json(find(q))                                   ┊   follows all hats
          ├─ write  test/search.test.js                           +4 −0  ┊   docs only       1 turn
          ┆     5     assert.deepEqual(await search(''), [])             ┊
-         ┆     6   })                                                   ┊ Turns ●●●●●○○○
+         ┆     6   })                                                   ┊ Turns ●●●●●
          ┆     7 +                                                      ┊
          ┆     8 + test('a missing query finds nothing', async () => {  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
          ┆     9 +   assert.deepEqual(await search(), [])               ┊ Context

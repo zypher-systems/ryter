@@ -388,7 +388,33 @@ pub fn gauge_color(frac: f64, theme: Theme) -> Color {
     }
 }
 
-/// `Gauge`: `label ████░░░░  38%  value` (`R-POP-16`).
+/// The one gauge: a line, `━━━━╸╌╌╌╌`, `frac` of `width` in `fill` and the
+/// rest in `track`. The rail's and the panels' bars are this.
+pub fn bar(frac: f64, width: usize, fill: Color, track: Color, bg: Color) -> Vec<Span<'static>> {
+    let width = width.max(1);
+    let exact = frac.clamp(0.0, 1.0) * width as f64;
+    let full = (exact.floor() as usize).min(width);
+    let cap = usize::from(exact - full as f64 >= 0.5 && full < width);
+    let mut spans = Vec::new();
+    let ink = Style::default().fg(fill).bg(bg);
+    if full > 0 {
+        spans.push(Span::styled("━".repeat(full), ink));
+    }
+    if cap > 0 {
+        spans.push(Span::styled("╸".to_string(), ink));
+    }
+    let used = full + cap;
+    if used < width {
+        spans.push(Span::styled(
+            "╌".repeat(width - used),
+            Style::default().fg(track).bg(bg),
+        ));
+    }
+    spans
+}
+
+/// `Gauge`: `label ━━━━╌╌╌╌  38%  value` (`R-POP-16`), drawn with [`bar`]:
+/// the panels had blocks where the rail had a line.
 pub fn gauge(
     label: &str,
     frac: f64,
@@ -398,8 +424,6 @@ pub fn gauge(
     theme: Theme,
     color: Color,
 ) -> Line<'static> {
-    let frac = frac.clamp(0.0, 1.0);
-    let filled = (frac * cells as f64).round() as usize;
     let mut spans = Vec::new();
     if !label.is_empty() {
         spans.push(Span::styled(
@@ -409,14 +433,7 @@ pub fn gauge(
     } else {
         spans.push(Span::styled(" ", Style::default().bg(bg)));
     }
-    spans.push(Span::styled(
-        "█".repeat(filled),
-        Style::default().fg(color).bg(bg),
-    ));
-    spans.push(Span::styled(
-        "░".repeat(cells.saturating_sub(filled)),
-        Style::default().fg(theme.gauge_track).bg(bg),
-    ));
+    spans.extend(bar(frac, cells, color, theme.gauge_track, bg));
     spans.push(Span::styled(
         format!("  {value}"),
         Style::default().fg(theme.fg).bg(bg),

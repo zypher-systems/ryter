@@ -10,23 +10,23 @@
                                                                                                                     ┊   grok-4.6
                                                                                                                     ┊   asks first
       What are we building?                                                                                         ┊ ● Audit  grok-4.6                     $0
-                                                                                                                    ┊ ● Scribe follows all hats             $0
-                    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                  ┊
+                    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                  ┊ ● Scribe follows all hats             $0
                       spend · session                                                         $0                    ┊
-                      total  $0                                                                                     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                      no budget · /budget <amount> sets one: Ryter asks when spend reaches it                       ┊ Context
-                                                                                                                    ┊   ⢀⡴⠒⠒⠒⠒⢦⡀
-                      by role                                                                                       ┊  ⢰⠋      ⠙⡆ 12k
-                        nothing spent yet                                                                           ┊  ⢸   5%   ⡧ of 256k
-                                                                                                                    ┊  ⠸⣄      ⣠⠇
-                      by connection                                                                                 ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
-                        nothing spent yet                                                                           ┊
-                                                                                                                    ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                                                                    ┊ Spend · no budget
+                      total  $0                                                                                     ┊
+                      no budget · /budget <amount> sets one: Ryter asks when spend reaches it                       ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                                                                                                                    ┊ Context
+                      by role                                                                                       ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                        nothing spent yet                                                                           ┊ 12k of 256k                           5%
+                                                                                                                    ┊
+                      by connection                                                                                 ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                        nothing spent yet                                                                           ┊ Spend · no budget
                                                                                                                     ┊ $0
-                                                                                                                    ┊ Build  ╌╌╌╌╌╌╌╌                       $0
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
                       p project   e export csv   ↑↓ scroll   esc                                                    ┊
                     ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘                  ┊
+                                                                                                                    ┊
                                                                                                                     ┊
                                                                                                                     ┊
                                                                                                                     ┊
@@ -47,4 +47,4 @@
     │ Build  › what should change?                                                                               │  ┊
     ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  ┊
                                                                                                                     ┊
- tab hat  ⇧tab mode  / commands  f2 instruments
+

@@ -3,28 +3,28 @@
 
   New session                                       ● Idle · asks first ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                           ┊
-                                                                        ┊ HATS
-   ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖   ┊ ● Plan   grok-4.6     $0
-     tool permissions                                                   ┊ ┃ Build               $0
-    ›● ask     current                                                  ┊   grok-4.6
-        what the gate asks about (deleting, publishing, writing         ┊   asks first
-        outside the project, the project's .env) pauses for a y/n.      ┊ ● Audit  grok-4.6     $0
-                                                                        ┊ ● Scribe follows al…  $0
-     ○ always                                                           ┊
-        a yes to everything inside the project; writes outside it       ┊
-        and to the project's .env still ask.                            ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                        ┊ Context
-     ○ yolo                                                             ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-        a yes to every question, outside the project too. Root          ┊ 12k of 256k           5%
-        still asks; what is refused (secrets, the disk) stays           ┊
-     ↑↓ move   enter apply   esc   changes apply immediately            ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-   ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘   ┊ Spend · no budget
+ ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ HATS
+   tool permissions                                                     ┊ ● Plan   grok-4.6     $0
+  ›● ask     current                                                    ┊ ┃ Build               $0
+      what the gate asks about (deleting, publishing, writing outside   ┊   grok-4.6
+      the project, the project's .env) pauses for a y/n.                ┊   asks first
+                                                                        ┊ ● Audit  grok-4.6     $0
+   ○ always                                                             ┊ ● Scribe follows al…  $0
+      a yes to everything inside the project; writes outside it and     ┊
+      to the project's .env still ask.                                  ┊
+                                                                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+   ○ yolo                                                               ┊ Context
+      a yes to every question, outside the project too. Root still      ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+      asks; what is refused (secrets, the disk) stays refused.          ┊ 12k of 256k           5%
+   ↑↓ move   enter apply   esc   changes apply immediately              ┊
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                                                                        ┊ Spend · no budget
                                                                         ┊ $0
-                                                                        ┊ Build  ╌╌╌╌╌╌╌╌       $0
+                                                                        ┊
                                                                         ┊
                                                                         ┊
   ╭──────────────────────────────────────────────────────────────────╮  ┊
   │ Build  › what should change?                                     │  ┊
   ╰──────────────────────────────────────────────────────────────────╯  ┊
                                                                         ┊
- tab hat  ⇧tab mode  / commands  f2 instruments
+

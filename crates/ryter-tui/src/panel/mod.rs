@@ -587,6 +587,16 @@ fn docked_rect(dock: Rect, content_rows: u16, theme: Theme) -> Rect {
     }
 }
 
+/// The three widths a panel comes in, so two panels opened one after the
+/// other sit in the same place: a question or a short list, a form or a
+/// list, and what needs the room (a table of models, a diff, the keys).
+/// There were twelve widths, one a panel.
+pub const NARROW: u16 = 60;
+/// See [`NARROW`].
+pub const MEDIUM: u16 = 78;
+/// See [`NARROW`].
+pub const WIDE: u16 = 110;
+
 /// What a panel is drawn over: the body it floats in, the dock a docked
 /// panel sits at the foot of, and the rows freed for a question (`slot`).
 #[derive(Debug, Clone, Copy)]
@@ -594,17 +604,6 @@ pub struct Ground {
     pub body: Rect,
     pub dock: Rect,
     pub slot: Option<Rect>,
-}
-
-impl Ground {
-    /// A panel over `body` alone: docked at its foot.
-    pub fn over(body: Rect, slot: Option<Rect>) -> Self {
-        Self {
-            body,
-            dock: body,
-            slot,
-        }
-    }
 }
 
 /// Draw the focused panel (and the ones beneath it, dimmed) over `body`.

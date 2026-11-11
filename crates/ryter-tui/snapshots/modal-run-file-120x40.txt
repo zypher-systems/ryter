@@ -15,16 +15,16 @@
          ┆                                                                              ┊
          ◆  grok-4.6                                                                    ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
          ┆  Reading the loop now. The event loop drains reply line 0 reply line 1       ┊ Context
-         ┆  reply line 2 reply line 3 reply line 4 reply line 5 reply line 6 reply      ┊   ⢀⡴⠒⠒⠒⠒⢦⡀
-         ┆  line 7                                                                      ┊  ⢰⠋      ⠙⡆ 12k
-         ┆  ◲ waiting for you · run? · 0:12 · 85 tokens                                 ┊  ⢸   5%   ⡧ of 256k
-                                                                                        ┊  ⠸⣄      ⣠⠇
-                                                                                        ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
-                                                                                        ┊
+         ┆  reply line 2 reply line 3 reply line 4 reply line 5 reply line 6 reply      ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+         ┆  line 7                                                                      ┊ 12k of 256k               5%
+         ┆  ◲ waiting for you · run? · 0:12 · 85 tokens                                 ┊
                                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                                                                                         ┊ Spend · no budget
                                                                                         ┊ $0
-   ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖   ┊ Build  ╌╌╌╌╌╌╌╌           $0
+                                                                                        ┊
+                                                                                        ┊
+                                                                                        ┊
+   ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖   ┊
      how this project runs                                                          ┃   ┊
      start  docker compose up -d --wait                                             ┃   ┊
      ready  http://localhost:8000/healthz                                           ┃   ┊

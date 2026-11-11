@@ -13,12 +13,12 @@
 
       THIS PROJECT, A MONTH
        ask at usd (0 = off)  ‹ 0.00 ›                              default
-
-      nothing set: nothing asks about cost. the spend card keeps count.
-
-
       ↑↓ move   space/←→ change   enter edit   esc done
     ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
+
+
+  ╭──────────────────────────────────────────────────────────────────────────╮
+  │ Build  › what should change?                                             │
   ╰──────────────────────────────────────────────────────────────────────────╯
 
- tab hat  ⇧tab mode  / commands  f2 instruments                      Build · $0
+                                                                     Build · $0

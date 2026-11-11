@@ -13,7 +13,6 @@ mod keymap;
 mod motion;
 mod palette;
 mod panel;
-mod ring;
 mod run;
 mod select;
 mod shimmer;

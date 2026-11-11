@@ -7,24 +7,24 @@
                                                                                         ┊ HATS
          ·  welcome · /help for keys                                                    ┊ ● Plan   grok-4.6         $0
                                                                                         ┊ ┃ Build                   $0
-                                                                                        ┊   grok-4.6
-     ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖     ┊   asks first
-       permissions                                           edit default (allow)       ┊ ● Audit  grok-4.6         $0
-       durable allows without yolo · ~/.ryter/permissions.toml · can't open a refu      ┊ ● Scribe follows all ha…  $0
-                                                                                        ┊
+     ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖     ┊   grok-4.6
+       permissions                                           edit default (allow)       ┊   asks first
+       durable allows without yolo · ~/.ryter/permissions.toml · can't open a refu      ┊ ● Audit  grok-4.6         $0
+                                                                                        ┊ ● Scribe follows all ha…  $0
       › edit of project files          default (allow)                                  ┊
-                                                                                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-        No bash rules yet. a adds one (e.g. rm -rf target, or git push* =               ┊ Context
-        allow). The most specific pattern wins.                                         ┊   ⢀⡴⠒⠒⠒⠒⢦⡀
-                                                                                        ┊  ⢰⠋      ⠙⡆ 12k
-                                                                                        ┊  ⢸   5%   ⡧ of 256k
-                                                                                        ┊  ⠸⣄      ⣠⠇
-                                                                                        ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
+                                                                                        ┊
+        No bash rules yet. a adds one (e.g. rm -rf target, or git push* =               ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+        allow). The most specific pattern wins.                                         ┊ Context
+                                                                                        ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                                                                                        ┊ 12k of 256k               5%
                                                                                         ┊
                                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-       ↑↓ move   ←→/space answer   a add   d remove   esc close                         ┊ Spend · no budget
-     ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘     ┊ $0
-                                                                                        ┊ Build  ╌╌╌╌╌╌╌╌           $0
+                                                                                        ┊ Spend · no budget
+                                                                                        ┊ $0
+       ↑↓ move   ←→/space answer   a add   d remove   esc close                         ┊
+     ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘     ┊
+                                                                                        ┊
+                                                                                        ┊
                                                                                         ┊
                                                                                         ┊
                                                                                         ┊
@@ -37,4 +37,4 @@
   │ Build  › what should change?                                                     │  ┊
   ╰──────────────────────────────────────────────────────────────────────────────────╯  ┊
                                                                                         ┊
- tab hat  ⇧tab mode  / commands  f2 instruments
+

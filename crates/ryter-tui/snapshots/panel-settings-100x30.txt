@@ -7,8 +7,8 @@
   › start in                 ‹ plan ›                         default ┃ ┊ ● Plan   grok-4.6     $0
       read and propose first                                          ┃ ┊ ┃ Build               $0
                                                                       ┃ ┊   grok-4.6
-   SPEND                                                              ┃ ┊   asks first
-    budget usd (0 = off)     ‹ 0.00 ›                         default ┃ ┊ ● Audit  grok-4.6     $0
+   SPEND                                                              ┆ ┊   asks first
+    budget usd (0 = off)     ‹ 0.00 ›                         default ┆ ┊ ● Audit  grok-4.6     $0
     warn usd                 ‹ 1.00 ›                         default ┆ ┊ ● Scribe follows al…  $0
     rounds a turn (0 = off)  ‹ 150 ›                          default ┆ ┊
     audit usd (0 = off)      ‹ 0.00 ›                         default ┆ ┊
@@ -19,12 +19,12 @@
                                                                       ┆ ┊
    SANDBOX                                                            ┆ ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
     profile                  ‹ off ›                          default ┆ ┊ Spend · no budget
-                                                                      ┆ ┊ $0
-                   OFF           workspace     read-only              ┆ ┊ Build  ╌╌╌╌╌╌╌╌       $0
-   project files   read, write   read, write   read                   ┆ ┊
-   rest of home    read, write   no            no                     ┆ ┊
-   ↑↓ move   space/←→ change   enter edit   esc done                  ┆ ┊
+   ↑↓ move   space/←→ change   enter edit   esc done                  ┆ ┊ $0
  ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊
+                                                                        ┊
+                                                                        ┊
+  ╭──────────────────────────────────────────────────────────────────╮  ┊
+  │ Build  › what should change?                                     │  ┊
   ╰──────────────────────────────────────────────────────────────────╯  ┊
                                                                         ┊
- tab hat  ⇧tab mode  / commands  f2 instruments
+

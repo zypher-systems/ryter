@@ -12,29 +12,29 @@
          ●  dusty                                                                       ┊ ● Audit  claude-opu…  $0.040
          ┆  fix the blocking finding                                                    ┊ ● Scribe follows all ha…  $0
          ┆                                                                              ┊
-         ├─ write  app/server.js                                                 +1 −1  ┊ Turns ●●●●○○○○
+         ├─ write  app/server.js                                                 +1 −1  ┊ Turns ●●●●
          ┆    1   app.get('/search', (req, res) => {                                    ┊
          ┆    2 -   const q = (req.query.q || '').trim()                                ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
          ┆    2 +   const q = String(req.query.q ?? '').trim()                          ┊ Context
-         ┆    3     if (!q) return res.json([])                                         ┊   ⢀⡴⠒⠒⠒⠒⢦⡀
-         ┆    4     res.json(find(q))                                                   ┊  ⢰⠋      ⠙⡆ 97k
-         ├─ write  test/search.test.js                                           +4 −0  ┊  ⢸  38%   ⡧ of 256k
-         ┆     5     assert.deepEqual(await search(''), [])                             ┊  ⠸⣄      ⣠⠇
-         ┆     6   })                                                                   ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
-         ┆     7 +                                                                      ┊
-         ┆     8 + test('a missing query finds nothing', async () => {                  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-         ┆     9 +   assert.deepEqual(await search(), [])                               ┊ Spend · of $5.00
-         ┆    10 + })                                                                   ┊ $0.065          1% of budget
-         ╰─ ✓ answered · 2 files (2 changed, +5 −1) · 1.2s · $0.009                     ┊ ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-                                                                                        ┊ Plan   ╸╌╌╌╌╌╌╌       $0.004
-                                                                                        ┊ Build  ━━━━╌╌╌╌       $0.021
-                                                                                        ┊ Audit  ━━━━━━━━       $0.040
+         ┆    3     if (!q) return res.json([])                                         ┊ ━━━━━━━━━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+         ┆    4     res.json(find(q))                                                   ┊ 97k of 256k              38%
+         ├─ write  test/search.test.js                                           +4 −0  ┊
+         ┆     5     assert.deepEqual(await search(''), [])                             ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+         ┆     6   })                                                                   ┊ Spend · of $5.00
+         ┆     7 +                                                                      ┊ $0.065          1% of budget
+         ┆     8 + test('a missing query finds nothing', async () => {                  ┊ ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+         ┆     9 +   assert.deepEqual(await search(), [])                               ┊ Plan   ╸╌╌╌╌╌╌╌       $0.004
+         ┆    10 + })                                                                   ┊ Build  ━━━━╌╌╌╌       $0.021
+         ╰─ ✓ answered · 2 files (2 changed, +5 −1) · 1.2s · $0.009                     ┊ Audit  ━━━━━━━━       $0.040
                                                                                         ┊ Project
                                                                                         ┊ $4.82                  total
                                                                                         ┊ $1.24             this month
                                                                                         ┊ 3 unpriced
-  ╭──────────────────────────────────────────────────────────────────────────────────╮  ┊ 12 sessions
-  │ Build  › what should change?                                                     │  ┊
-  ╰──────────────────────────────────────────────────────────────────────────────────╯  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                                        ┊ Changes · 2
+                                                                                        ┊ 12 sessions
+                                                                                        ┊
+                                                                                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+  ╭──────────────────────────────────────────────────────────────────────────────────╮  ┊ Changes · 2
+  │ Build  › what should change?                                                     │  ┊ app/server.js          +2 −1
+  ╰──────────────────────────────────────────────────────────────────────────────────╯  ┊ test/search.test.js      +10
+                                                                                        ┊
  tab hat  ⇧tab mode  / commands  f2 instruments

@@ -7,32 +7,32 @@
                                                                                                                     ┊ HATS
            ·  welcome · /help for keys                                                                              ┊ ● Plan   grok-4.6                     $0
                                                                                                                     ┊ ┃ Build                               $0
-                                                                                                                    ┊   grok-4.6
-                       ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                     ┊   asks first
-                         budget                                                           off                       ┊ ● Audit  grok-4.6                     $0
-                         spent $0 · no budget                                                                       ┊ ● Scribe follows all hats             $0
+                    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                  ┊   grok-4.6
+                      budget                                                                 off                    ┊   asks first
+                      spent $0 · no budget                                                                          ┊ ● Audit  grok-4.6                     $0
+                                                                                                                    ┊ ● Scribe follows all hats             $0
+                      EVERY SESSION                                                                                 ┊
+                     › budget                [ off ]                                      config                    ┊
+                       budget usd            ‹ 5.00 ›                                    default                    ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                       warn at usd           ‹ 1.00 ›                                    default                    ┊ Context
+                                                                                                                    ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                      ONE MESSAGE                                                                                   ┊ 12k of 256k                           5%
+                       ask at usd (0 = off)  ‹ 0.00 ›                                    default                    ┊
+                                                                                                                    ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                      THIS PROJECT, A MONTH                                                                         ┊ Spend · no budget
+                       ask at usd (0 = off)  ‹ 0.00 ›                                    default                    ┊ $0
                                                                                                                     ┊
-                         EVERY SESSION                                                                              ┊
-                        › budget                [ off ]                                config                       ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                          budget usd            ‹ 5.00 ›                              default                       ┊ Context
-                          warn at usd           ‹ 1.00 ›                              default                       ┊   ⢀⡴⠒⠒⠒⠒⢦⡀
-                                                                                                                    ┊  ⢰⠋      ⠙⡆ 12k
-                         ONE MESSAGE                                                                                ┊  ⢸   5%   ⡧ of 256k
-                          ask at usd (0 = off)  ‹ 0.00 ›                              default                       ┊  ⠸⣄      ⣠⠇
-                                                                                                                    ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
-                         THIS PROJECT, A MONTH                                                                      ┊
-                          ask at usd (0 = off)  ‹ 0.00 ›                              default                       ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                                                                    ┊ Spend · no budget
-                         nothing set: nothing asks about cost. the spend card keeps count.                          ┊ $0
-                                                                                                                    ┊ Build  ╌╌╌╌╌╌╌╌                       $0
+                      nothing set: nothing asks about cost. the spend card keeps count.                             ┊
                                                                                                                     ┊
                                                                                                                     ┊
                                                                                                                     ┊
                                                                                                                     ┊
                                                                                                                     ┊
                                                                                                                     ┊
-                         ↑↓ move   space/←→ change   enter edit   esc done                                          ┊
-                       ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘                     ┊
+                                                                                                                    ┊
+                      ↑↓ move   space/←→ change   enter edit   esc done                                             ┊
+                    ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘                  ┊
+                                                                                                                    ┊
                                                                                                                     ┊
                                                                                                                     ┊
                                                                                                                     ┊
@@ -47,4 +47,4 @@
     │ Build  › what should change?                                                                               │  ┊
     ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  ┊
                                                                                                                     ┊
- tab hat  ⇧tab mode  / commands  f2 instruments
+

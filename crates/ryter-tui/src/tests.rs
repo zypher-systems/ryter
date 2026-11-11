@@ -3196,8 +3196,16 @@ fn snapshot_root_permission_card() {
         .with_answers(true, None),
     ));
     let drawn = render_to_string(&v, 176, 50);
+    // The title says what it is; the command is in the body, once, whole.
     assert!(
-        drawn.contains("run as root  sudo dnf install -y alsa-lib-devel pkgconf"),
+        drawn.contains("allow? · run as root · asked every time"),
+        "{drawn}"
+    );
+    assert_eq!(
+        drawn
+            .matches("sudo dnf install -y alsa-lib-devel pkgconf")
+            .count(),
+        1,
         "{drawn}"
     );
     assert!(drawn.contains("your password is asked next"), "{drawn}");

@@ -8,23 +8,23 @@
          ·  welcome · /help for keys                                                    ┊ ● Plan   grok-4.6         $0
                                                                                         ┊ ┃ Build                   $0
                                                                                         ┊   grok-4.6
-                                                                                        ┊   asks first
-    What are we building?                                                               ┊ ● Audit  grok-4.6         $0
-        ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖        ┊ ● Scribe follows all ha…  $0
-          doctor                              running… · trusted · sandbox off          ┊
-          ⠋ running checks…                                                             ┊
+     ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖     ┊   asks first
+       doctor                                    running… · trusted · sandbox off       ┊ ● Audit  grok-4.6         $0
+       ⠋ running checks…                                                                ┊ ● Scribe follows all ha…  $0
+                                                                                        ┊
+                                                                                        ┊
                                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                                                                                         ┊ Context
-                                                                                        ┊   ⢀⡴⠒⠒⠒⠒⢦⡀
-                                                                                        ┊  ⢰⠋      ⠙⡆ 12k
-                                                                                        ┊  ⢸   5%   ⡧ of 256k
-                                                                                        ┊  ⠸⣄      ⣠⠇
-          ↑↓ move   enter details   c copy/save report   esc                            ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
-        ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘        ┊
-                                                                                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                                                                                        ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                                                                                        ┊ 12k of 256k               5%
+       ↑↓ move   enter details   c copy/save report   esc                               ┊
+     ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                                                                                         ┊ Spend · no budget
                                                                                         ┊ $0
-                                                                                        ┊ Build  ╌╌╌╌╌╌╌╌           $0
+                                                                                        ┊
+                                                                                        ┊
+                                                                                        ┊
+                                                                                        ┊
                                                                                         ┊
                                                                                         ┊
                                                                                         ┊
@@ -37,4 +37,4 @@
   │ Build  › what should change?                                                     │  ┊
   ╰──────────────────────────────────────────────────────────────────────────────────╯  ┊
                                                                                         ┊
- tab hat  ⇧tab mode  / commands  f2 instruments
+

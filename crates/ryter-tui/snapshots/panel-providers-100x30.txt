@@ -4,27 +4,27 @@
   New session                                       ● Idle · asks first ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                           ┊
                                                                         ┊ HATS
-         ·  welcome · /help for keys                                    ┊ ● Plan   grok-4.6     $0
- ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ ┃ Build               $0
-   connections                                                      2   ┊   grok-4.6
-  ›● spacexsi  spacexsi · grok-4.6                            key set   ┊   asks first
-   ○ openrouter  openrouter · claude-sonnet-4.6                no key   ┊ ● Audit  grok-4.6     $0
-                                                                        ┊ ● Scribe follows al…  $0
-   ◇ web search  not set up · enter to choose                           ┊
+ ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ ● Plan   grok-4.6     $0
+   connections                                                      2   ┊ ┃ Build               $0
+  ›● spacexsi  spacexsi · grok-4.6                            key set   ┊   grok-4.6
+   ○ openrouter  openrouter · claude-sonnet-4.6                no key   ┊   asks first
+                                                                        ┊ ● Audit  grok-4.6     $0
+   ◇ web search  not set up · enter to choose                           ┊ ● Scribe follows al…  $0
                                                                         ┊
-   + add connection                                                     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-   ⚙ test connection  live GET /models on the highlighted row           ┊ Context
+   + add connection                                                     ┊
+   ⚙ test connection  live GET /models on the highlighted row           ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                                                                        ┊ Context
                                                                         ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-                                                                        ┊ 12k of 256k           5%
-   enter use   k set key   t test   d remove   esc                      ┊
- ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+   enter use   k set key   t test   d remove   esc                      ┊ 12k of 256k           5%
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊
+                                                                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                                                                         ┊ Spend · no budget
                                                                         ┊ $0
-                                                                        ┊ Build  ╌╌╌╌╌╌╌╌       $0
+                                                                        ┊
                                                                         ┊
                                                                         ┊
   ╭──────────────────────────────────────────────────────────────────╮  ┊
   │ Build  › what should change?                                     │  ┊
   ╰──────────────────────────────────────────────────────────────────╯  ┊
                                                                         ┊
- tab hat  ⇧tab mode  / commands  f2 instruments
+

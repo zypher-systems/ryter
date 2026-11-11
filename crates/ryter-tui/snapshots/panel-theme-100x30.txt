@@ -5,26 +5,26 @@
   0.2.0-patch                                                           ┊
                                                                         ┊ HATS
          ·  welcome · /help for keys                                    ┊ ● Plan   grok-4.6     $0
-                                                                        ┊ ┃ Build               $0
-        ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖        ┊   grok-4.6
-          theme                                              3          ┊   asks first
-         ›◆ dark  built-in                             current          ┊ ● Audit  grok-4.6     $0
-          ◆ light  built-in                                             ┊ ● Scribe follows al…  $0
-          ◆ default-16  built-in                                        ┊
+      ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖      ┊ ┃ Build               $0
+        theme                                                  3        ┊   grok-4.6
+       ›◆ dark  built-in                                 current        ┊   asks first
+        ◆ light  built-in                                               ┊ ● Audit  grok-4.6     $0
+        ◆ default-16  built-in                                          ┊ ● Scribe follows al…  $0
                                                                         ┊
-          ██████████████████████████  truecolor                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                        ┊ Context
-          ↑↓ preview   enter apply   esc revert                         ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-        ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘        ┊ 12k of 256k           5%
+        ██████████████████████████  truecolor                           ┊
+                                                                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+        ↑↓ preview   enter apply   esc revert                           ┊ Context
+      ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘      ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                                                                        ┊ 12k of 256k           5%
                                                                         ┊
                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                                                                         ┊ Spend · no budget
                                                                         ┊ $0
-                                                                        ┊ Build  ╌╌╌╌╌╌╌╌       $0
+                                                                        ┊
                                                                         ┊
                                                                         ┊
   ╭──────────────────────────────────────────────────────────────────╮  ┊
   │ Build  › what should change?                                     │  ┊
   ╰──────────────────────────────────────────────────────────────────╯  ┊
                                                                         ┊
- tab hat  ⇧tab mode  / commands  f2 instruments
+

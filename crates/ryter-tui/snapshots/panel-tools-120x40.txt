@@ -7,24 +7,24 @@
                                                                                         ┊ HATS
          ·  welcome · /help for keys                                                    ┊ ● Plan   grok-4.6         $0
                                                                                         ┊ ┃ Build                   $0
-                                                                                        ┊   grok-4.6
-           ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖           ┊   asks first
-             tool permissions                                                           ┊ ● Audit  grok-4.6         $0
-            ›● ask     current                                                          ┊ ● Scribe follows all ha…  $0
-                what the gate asks about (deleting, publishing, writing                 ┊
-                outside the project, the project's .env) pauses for a y/n.              ┊
-                                                                                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-             ○ always                                                                   ┊ Context
-                a yes to everything inside the project; writes outside it               ┊   ⢀⡴⠒⠒⠒⠒⢦⡀
-                and to the project's .env still ask.                                    ┊  ⢰⠋      ⠙⡆ 12k
-                                                                                        ┊  ⢸   5%   ⡧ of 256k
-             ○ yolo                                                                     ┊  ⠸⣄      ⣠⠇
-                a yes to every question, outside the project too. Root                  ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
-                still asks; what is refused (secrets, the disk) stays                   ┊
-             ↑↓ move   enter apply   esc   changes apply immediately                    ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-           ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘           ┊ Spend · no budget
-                                                                                        ┊ $0
-                                                                                        ┊ Build  ╌╌╌╌╌╌╌╌           $0
+     ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖     ┊   grok-4.6
+       tool permissions                                                                 ┊   asks first
+      ›● ask     current                                                                ┊ ● Audit  grok-4.6         $0
+          what the gate asks about (deleting, publishing, writing outside the           ┊ ● Scribe follows all ha…  $0
+          project, the project's .env) pauses for a y/n.                                ┊
+                                                                                        ┊
+       ○ always                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+          a yes to everything inside the project; writes outside it and to the          ┊ Context
+          project's .env still ask.                                                     ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                                                                                        ┊ 12k of 256k               5%
+       ○ yolo                                                                           ┊
+          a yes to every question, outside the project too. Root still asks; what       ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+          is refused (secrets, the disk) stays refused.                                 ┊ Spend · no budget
+       ↑↓ move   enter apply   esc   changes apply immediately                          ┊ $0
+     ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘     ┊
+                                                                                        ┊
+                                                                                        ┊
+                                                                                        ┊
                                                                                         ┊
                                                                                         ┊
                                                                                         ┊
@@ -37,4 +37,4 @@
   │ Build  › what should change?                                                     │  ┊
   ╰──────────────────────────────────────────────────────────────────────────────────╯  ┊
                                                                                         ┊
- tab hat  ⇧tab mode  / commands  f2 instruments
+

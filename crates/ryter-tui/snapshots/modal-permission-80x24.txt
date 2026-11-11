@@ -12,9 +12,9 @@
          ┆  Reading the loop now. The event loop drains
          ┆  ◲ writing · 0:12 · 59 tokens
    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
-     allow? · run  rm -rf target/ && cargo build --release            build
-     what    run  rm -rf target/ && cargo build --release
+     allow? · run                                                     build
      risk    runs a command that can change things · /undo covers files in t
+       rm -rf target/ && cargo build --release
    ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
 
   ╭──────────────────────────────────────────────────────────────────────────╮

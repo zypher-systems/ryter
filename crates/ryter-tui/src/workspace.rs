@@ -21,7 +21,7 @@ use crate::select::WorkspaceClick;
 use crate::sidebar::{self, HATS};
 use crate::theme::Theme;
 use crate::view::View;
-use crate::{composer, draw, palette, panel, ring};
+use crate::{composer, draw, palette, panel};
 
 /// Paint one frame of the workspace.
 pub fn draw(frame: &mut Frame, view: &View, theme: Theme) -> draw::Hit {
@@ -93,7 +93,20 @@ pub fn draw(frame: &mut Frame, view: &View, theme: Theme) -> draw::Hit {
     if view.panels.is_empty() {
         palette::draw(frame, ground, composer_rect.y, view, theme);
     }
-    let cursor = panel::draw(frame, full, panel::Ground::over(ground, slot), view, theme);
+    // A panel floats over the conversation and stops at the prompt: a tall
+    // one (`/help`, a plan) used to cover the prompt's top rows and leave
+    // its bottom border showing under the panel's edge. A docked card
+    // keeps the prompt's columns as before.
+    let above = Rect {
+        height: composer_rect.y.saturating_sub(ground.y),
+        ..ground
+    };
+    let over = panel::Ground {
+        body: if above.height >= 8 { above } else { ground },
+        dock: ground,
+        slot,
+    };
+    let cursor = panel::draw(frame, full, over, view, theme);
     if cursor.is_some() {
         composer::draw::paint_cursor(frame, cursor, theme);
     }
@@ -404,17 +417,11 @@ fn draw_side_foot(frame: &mut Frame, area: Rect, mut y: u16, view: &View, theme:
         let mut spans = vec![Span::styled(" Turns ", sty(theme.dim, bg))];
         let room = w.saturating_sub(8).min(sidebar::TURN_DOTS);
         let shown = turns.iter().rev().take(room).rev();
-        let n = shown.len();
         for hat in shown {
             spans.push(Span::styled("●", sty(theme.mode(*hat), bg)));
         }
-        // The row fills to eight: the turns to come are its hollow dots.
-        if n < sidebar::TURN_ROW.min(room) {
-            spans.push(Span::styled(
-                "○".repeat(sidebar::TURN_ROW.min(room) - n),
-                sty(theme.rule, bg),
-            ));
-        }
+        // A dot for each turn taken, in its hat's color, and nothing for
+        // turns to come: hollow dots up to eight read as a quota of eight.
         put(frame, area, y, Line::from(spans));
         y += 1;
     }
@@ -679,78 +686,34 @@ fn draw_conv_inspector(
             .ctx_pct
             .map(|p| format!("{p}%"))
             .unwrap_or_else(|| "—".into());
-        let ring_fits = area.height >= 28
-            && w >= ring::WIDTH + 10
-            && theme.mode != crate::theme::ColorMode::Mono
-            && y + ring::HEIGHT as u16 <= area.height;
-        if ring_fits {
-            // The dial: the ring at the left, the counts beside it, the
-            // percentage in its middle.
-            let rows = ring::rows(frac, sidebar::gauge_color(view, theme), theme.rule, bg);
-            let beside_x = ring::WIDTH + 3;
-            for (i, row) in rows.into_iter().enumerate() {
-                let mut spans = vec![Span::styled("  ", sty(theme.dim, bg))];
-                spans.extend(row.spans);
-                let beside = match i {
-                    1 => Some(Span::styled(
-                        format!(" {used}"),
-                        sty(theme.fg, bg).add_modifier(Modifier::BOLD),
-                    )),
-                    2 => Some(Span::styled(format!(" of {window}"), sty(theme.dim, bg))),
-                    _ => None,
-                };
-                if let Some(s) = beside {
-                    spans.push(s);
-                }
-                put(frame, area, y + i as u16, Line::from(spans));
-            }
-            // The percentage sits in the ring's middle row, centred.
-            let mid = y + (ring::HEIGHT / 2) as u16;
-            let inner_w = ring::WIDTH - 2;
-            let text = wrap::truncate(&pct, inner_w);
-            let x = 2 + 1 + (inner_w - wrap::width(&text)) / 2;
-            frame.render_widget(
-                Paragraph::new(Line::from(Span::styled(
-                    text.clone(),
-                    sty(theme.fg, bg).add_modifier(Modifier::BOLD),
-                ))),
-                Rect {
-                    x: area.x + x as u16,
-                    y: area.y + mid,
-                    width: (wrap::width(&text) as u16).min(area.width.saturating_sub(x as u16)),
-                    height: 1,
-                },
-            );
-            let _ = beside_x;
-            y += ring::HEIGHT as u16 + 1;
-        } else {
-            let gauge_w = w.saturating_sub(2).clamp(4, 24);
-            let mut spans = vec![Span::styled(" ", sty(theme.dim, bg))];
-            spans.extend(gauge_spans(
-                frac,
-                gauge_w,
-                sidebar::gauge_color(view, theme),
-                theme.rule,
+        // One gauge on the rail, the bar the spend has: the context
+        // was a dial of its own, six rows for one number.
+        let gauge_w = w.saturating_sub(2).clamp(4, 24);
+        let mut spans = vec![Span::styled(" ", sty(theme.dim, bg))];
+        spans.extend(crate::panel::widgets::bar(
+            frac,
+            gauge_w,
+            sidebar::gauge_color(view, theme),
+            theme.rule,
+            bg,
+        ));
+        put(frame, area, y, Line::from(spans));
+        y += 1;
+        put(
+            frame,
+            area,
+            y,
+            sidebar::ends(
+                vec![Span::styled(
+                    format!(" {used} of {window}"),
+                    sty(theme.dim, bg),
+                )],
+                vec![Span::styled(pct, sty(theme.dim, bg))],
+                w,
                 bg,
-            ));
-            put(frame, area, y, Line::from(spans));
-            y += 1;
-            put(
-                frame,
-                area,
-                y,
-                sidebar::ends(
-                    vec![Span::styled(
-                        format!(" {used} of {window}"),
-                        sty(theme.dim, bg),
-                    )],
-                    vec![Span::styled(pct, sty(theme.dim, bg))],
-                    w,
-                    bg,
-                ),
-            );
-            y += 2;
-        }
+            ),
+        );
+        y += 2;
     }
     rule(frame, area, &mut y, theme);
     let cap = sidebar::cap(view);
@@ -782,7 +745,7 @@ fn draw_conv_inspector(
         if view.budget_mark() > 0.0 && view.spent().is_some() && y < area.height {
             let frac = (view.spent().unwrap_or(0.0) / view.budget_mark()).clamp(0.0, 1.0);
             let mut spans = vec![Span::styled(" ", sty(theme.dim, bg))];
-            spans.extend(gauge_spans(
+            spans.extend(crate::panel::widgets::bar(
                 frac,
                 w.saturating_sub(2).clamp(4, 24),
                 theme.mode(view.mode),
@@ -795,13 +758,17 @@ fn draw_conv_inspector(
         // A row for each hat that spent, and for the one that is on: its
         // name, a bar against the hat that spent most, and its amount.
         let mut most = 0.0f64;
+        let mut spenders = 0;
         for hat in HATS {
             if let Some(row) = view.spend_rows_role.get(hat.as_str()) {
                 most = most.max(row.usd);
+                spenders += usize::from(row.usd > 0.0);
             }
         }
         for hat in HATS {
-            if y >= area.height {
+            // One hat's spend is the total above, said twice: the rows
+            // are for telling two hats apart.
+            if y >= area.height || spenders < 2 {
                 break;
             }
             let usd = view
@@ -820,7 +787,13 @@ fn draw_conv_inspector(
                 ),
                 Span::styled(" ", sty(theme.dim, bg)),
             ];
-            left.extend(gauge_spans(frac, 8, theme.mode(hat), theme.rule, bg));
+            left.extend(crate::panel::widgets::bar(
+                frac,
+                8,
+                theme.mode(hat),
+                theme.rule,
+                bg,
+            ));
             put(
                 frame,
                 area,
@@ -839,8 +812,17 @@ fn draw_conv_inspector(
         }
         // B — project cost glance when the project has calls or unpriced calls.
         // Absent when empty; never a fake $0.00 row.
+        // Only where the project holds calls that are not this session's:
+        // in a project's first session its total, its month and the
+        // session's spend were one figure said three times.
         if let Some(p) = &view.project_spend {
-            if p.calls > 0 || p.unpriced_calls > 0 {
+            let here: u64 = view
+                .spend_rows_role
+                .values()
+                .map(|r| u64::from(r.calls))
+                .sum();
+            let beyond = p.calls > here;
+            if (p.calls > 0 || p.unpriced_calls > 0) && beyond {
                 y = draw_project_spend_glance(frame, area, y, p, theme, bg, w);
             }
         }
@@ -884,7 +866,7 @@ fn draw_conv_inspector(
             y += 1;
         }
     }
-    if !view.plan_steps.is_empty() || view.plan_file.is_some() {
+    if !view.plan_steps.is_empty() {
         rule(frame, area, &mut y, theme);
     }
     if !view.plan_steps.is_empty() {
@@ -916,26 +898,9 @@ fn draw_conv_inspector(
                 y += 1;
             }
         }
-    } else if let Some(label) = &view.plan_file {
-        // The day and the heading, over two rows when the pane is narrow.
-        if section(frame, &mut y, "Plan") {
-            for row in wrap::wrap_plain(label, w.saturating_sub(2))
-                .into_iter()
-                .take(2)
-            {
-                if y >= area.height {
-                    break;
-                }
-                put(
-                    frame,
-                    area,
-                    y,
-                    Line::from(Span::styled(format!(" {row}"), sty(theme.fg, bg))),
-                );
-                y += 1;
-            }
-        }
     }
+    // The plan's file is named once, under the hats (`plan.md`): it was
+    // here a second time whenever the plan had no steps to show.
 }
 
 fn draw_hint(frame: &mut Frame, area: Rect, view: &View, theme: Theme) {
@@ -958,6 +923,10 @@ fn draw_hint(frame: &mut Frame, area: Rect, view: &View, theme: Theme) {
     let mut items: Vec<(&str, &str)> = Vec::new();
     if view.palette.is_some() {
         items.extend([("↑↓", "move"), ("enter", "run"), ("esc", "close")]);
+    } else if !view.panels.is_empty() && !asking {
+        // A panel has the keys, and names them on its own last row: Tab
+        // moves through its form, not through the hats, so the hats' keys
+        // are not offered under it.
     } else if asking {
         items.extend(own);
         items.extend([
@@ -1041,7 +1010,9 @@ fn pill(view: &View) -> String {
     if waiting {
         return format!("{dot} Waiting for you · {}", perm_word(view));
     }
-    let mut s = view.activity.verb.label();
+    // `Running ls -a`, as the status row says it: a command's own first
+    // letter is not ours to capitalise (`Ls -a`).
+    let mut s = view.activity.verb_text();
     if let Some(c) = s.chars().next() {
         s.replace_range(..c.len_utf8(), &c.to_uppercase().to_string());
     }
@@ -1097,35 +1068,6 @@ fn folder_name(view: &View) -> String {
 
 /// A thick line with a cap (`━━╸`) on a dashed track (`╌╌`). A half cell
 /// or more past the last whole one earns the cap.
-fn gauge_spans(
-    frac: f64,
-    width: usize,
-    fill: Color,
-    track: Color,
-    bg: Color,
-) -> Vec<Span<'static>> {
-    let width = width.max(1);
-    let exact = frac.clamp(0.0, 1.0) * width as f64;
-    let full = (exact.floor() as usize).min(width);
-    let cap = usize::from(exact - full as f64 >= 0.5 && full < width);
-    let mut spans = Vec::new();
-    let ink = Style::default().fg(fill).bg(bg);
-    if full > 0 {
-        spans.push(Span::styled("━".repeat(full), ink));
-    }
-    if cap > 0 {
-        spans.push(Span::styled("╸".to_string(), ink));
-    }
-    let used = full + cap;
-    if used < width {
-        spans.push(Span::styled(
-            "╌".repeat(width - used),
-            Style::default().fg(track).bg(bg),
-        ));
-    }
-    spans
-}
-
 fn short_count(n: u64) -> String {
     if n >= 1_000_000 {
         format!("{:.1}M", n as f64 / 1_000_000.0)
@@ -1222,7 +1164,8 @@ fn draw_project_spend_glance(
         );
         y += 1;
     }
-    if y < area.height {
+    // The month, where it is not the whole of it.
+    if y < area.height && (p.total_usd - p.this_month()).abs() >= 0.0005 {
         put(
             frame,
             area,

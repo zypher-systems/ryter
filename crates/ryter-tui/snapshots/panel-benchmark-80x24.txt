@@ -13,12 +13,12 @@
       model charges. the sandbox is the build hat's (Landlock, Linux only;
       off where it can't apply). the table goes to ~/.ryter/bench/.
 
-
-
-
-
       ↑↓ move   ←→ change   enter pick/start   ⌫ unpick   esc close
     ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
+
+
+  ╭──────────────────────────────────────────────────────────────────────────╮
+  │ Build  › what should change?                                             │
   ╰──────────────────────────────────────────────────────────────────────────╯
 
- tab hat  ⇧tab mode  / commands  f2 instruments                      Build · $0
+                                                                     Build · $0

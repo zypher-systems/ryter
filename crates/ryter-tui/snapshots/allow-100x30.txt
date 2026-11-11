@@ -20,7 +20,7 @@
    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖   ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
      allow? · edit  app/server.js                             build     ┊ Spend · no budget
      what    edit  app/server.js                                        ┊ $0
-     risk    changes a file in your project · /undo puts it back        ┊ Build  ╌╌╌╌╌╌╌╌       $0
+     risk    changes a file in your project · /undo puts it back        ┊
    ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘   ┊
                                                                         ┊
   ╭──────────────────────────────────────────────────────────────────╮  ┊

@@ -110,7 +110,7 @@ impl Panel for Help {
     }
 
     fn size(&self, _view: &View) -> (u16, u16) {
-        (84, 28)
+        (super::WIDE, 28)
     }
 
     fn render(&self, view: &View, width: u16, height: u16, theme: Theme) -> Body {

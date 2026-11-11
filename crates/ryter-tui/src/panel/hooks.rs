@@ -120,7 +120,7 @@ impl Panel for Hooks {
     }
 
     fn size(&self, view: &View) -> (u16, u16) {
-        (78, (view.hooks.len() + 6).clamp(8, 20) as u16)
+        (super::MEDIUM, (view.hooks.len() + 6).clamp(8, 20) as u16)
     }
 
     fn render(&self, view: &View, width: u16, _height: u16, theme: Theme) -> Body {

@@ -256,7 +256,7 @@ impl Panel for Budget {
     }
 
     fn size(&self, _view: &View) -> (u16, u16) {
-        (72, 21)
+        (super::MEDIUM, 21)
     }
 
     fn render(&self, view: &View, width: u16, height: u16, theme: Theme) -> Body {

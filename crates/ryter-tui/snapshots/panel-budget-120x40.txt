@@ -4,32 +4,32 @@
 
   New session                                                       ● Idle · asks first ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                                           ┊
-                                                                                        ┊ HATS
-        ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖        ┊ ● Plan   grok-4.6         $0
-          budget                                                           off          ┊ ┃ Build                   $0
-          spent $0 · no budget                                                          ┊   grok-4.6
-                                                                                        ┊   asks first
-          EVERY SESSION                                                                 ┊ ● Audit  grok-4.6         $0
-         › budget                [ off ]                                config          ┊ ● Scribe follows all ha…  $0
-           budget usd            ‹ 5.00 ›                              default          ┊
-           warn at usd           ‹ 1.00 ›                              default          ┊
+     ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖     ┊ HATS
+       budget                                                                 off       ┊ ● Plan   grok-4.6         $0
+       spent $0 · no budget                                                             ┊ ┃ Build                   $0
+                                                                                        ┊   grok-4.6
+       EVERY SESSION                                                                    ┊   asks first
+      › budget                [ off ]                                      config       ┊ ● Audit  grok-4.6         $0
+        budget usd            ‹ 5.00 ›                                    default       ┊ ● Scribe follows all ha…  $0
+        warn at usd           ‹ 1.00 ›                                    default       ┊
+                                                                                        ┊
+       ONE MESSAGE                                                                      ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+        ask at usd (0 = off)  ‹ 0.00 ›                                    default       ┊ Context
+                                                                                        ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+       THIS PROJECT, A MONTH                                                            ┊ 12k of 256k               5%
+        ask at usd (0 = off)  ‹ 0.00 ›                                    default       ┊
                                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-          ONE MESSAGE                                                                   ┊ Context
-           ask at usd (0 = off)  ‹ 0.00 ›                              default          ┊   ⢀⡴⠒⠒⠒⠒⢦⡀
-                                                                                        ┊  ⢰⠋      ⠙⡆ 12k
-          THIS PROJECT, A MONTH                                                         ┊  ⢸   5%   ⡧ of 256k
-           ask at usd (0 = off)  ‹ 0.00 ›                              default          ┊  ⠸⣄      ⣠⠇
-                                                                                        ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
-          nothing set: nothing asks about cost. the spend card keeps count.             ┊
-                                                                                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                                        ┊ Spend · no budget
+       nothing set: nothing asks about cost. the spend card keeps count.                ┊ Spend · no budget
                                                                                         ┊ $0
-                                                                                        ┊ Build  ╌╌╌╌╌╌╌╌           $0
                                                                                         ┊
                                                                                         ┊
                                                                                         ┊
-          ↑↓ move   space/←→ change   enter edit   esc done                             ┊
-        ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘        ┊
+                                                                                        ┊
+                                                                                        ┊
+                                                                                        ┊
+       ↑↓ move   space/←→ change   enter edit   esc done                                ┊
+     ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘     ┊
+                                                                                        ┊
                                                                                         ┊
                                                                                         ┊
                                                                                         ┊
@@ -37,4 +37,4 @@
   │ Build  › what should change?                                                     │  ┊
   ╰──────────────────────────────────────────────────────────────────────────────────╯  ┊
                                                                                         ┊
- tab hat  ⇧tab mode  / commands  f2 instruments
+

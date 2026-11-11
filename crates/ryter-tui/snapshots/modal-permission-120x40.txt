@@ -15,19 +15,19 @@
          ┆                                                                              ┊
          ◆  grok-4.6                                                                    ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
          ┆  Reading the loop now. The event loop drains                                 ┊ Context
-         ┆  ◲ writing · 0:12 · 59 tokens                                                ┊   ⢀⡴⠒⠒⠒⠒⢦⡀
-                                                                                        ┊  ⢰⠋      ⠙⡆ 12k
-                                                                                        ┊  ⢸   5%   ⡧ of 256k
-                                                                                        ┊  ⠸⣄      ⣠⠇
-                                                                                        ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
+         ┆  ◲ writing · 0:12 · 59 tokens                                                ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                                                                                        ┊ 12k of 256k               5%
                                                                                         ┊
                                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                                                                                         ┊ Spend · no budget
                                                                                         ┊ $0
-                                                                                        ┊ Build  ╌╌╌╌╌╌╌╌           $0
+                                                                                        ┊
+                                                                                        ┊
+                                                                                        ┊
+                                                                                        ┊
+                                                                                        ┊
    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖   ┊
-     allow? · run  rm -rf target/ && cargo build --release                    build     ┊
-     what    run  rm -rf target/ && cargo build --release                               ┊
+     allow? · run                                                             build     ┊
      risk    runs a command that can change things · /undo covers files in the proje    ┊
        rm -rf target/ && cargo build --release                                          ┊
      ⏎ allow   n deny   r add rule                                                      ┊

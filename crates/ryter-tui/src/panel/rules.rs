@@ -278,7 +278,7 @@ impl Panel for Rules {
 
     fn size(&self, _view: &View) -> (u16, u16) {
         let longest = self.files.iter().map(|f| f.lines.len()).max().unwrap_or(0);
-        (78, (longest + 6).clamp(10, 24) as u16)
+        (super::MEDIUM, (longest + 6).clamp(10, 24) as u16)
     }
 
     fn render(&self, _view: &View, width: u16, height: u16, theme: Theme) -> Body {

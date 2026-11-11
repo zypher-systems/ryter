@@ -18,9 +18,9 @@
                                                                         ┊ 12k of 256k           5%
                                                                         ┊
    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖   ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-     allow? · run  rm -rf target/ && cargo build --release    build     ┊ Spend · no budget
-     what    run  rm -rf target/ && cargo build --release               ┊ $0
-     risk    runs a command that can change things · /undo covers fi    ┊ Build  ╌╌╌╌╌╌╌╌       $0
+     allow? · run                                             build     ┊ Spend · no budget
+     risk    runs a command that can change things · /undo covers fi    ┊ $0
+       rm -rf target/ && cargo build --release                          ┊
    ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘   ┊
                                                                         ┊
   ╭──────────────────────────────────────────────────────────────────╮  ┊

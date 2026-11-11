@@ -15,16 +15,16 @@
          ┆                                                                              ┊
          ◆  grok-4.6                                                                    ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
          ┆  Reading the loop now. The event loop drains                                 ┊ Context
-         ┆  ◲ writing · 0:12 · 59 tokens                                                ┊   ⢀⡴⠒⠒⠒⠒⢦⡀
-         ┆  reasoning · 0:12   ^r close ▴                                               ┊  ⢰⠋      ⠙⡆ 12k
-         ┆   The user wants the loop wired. I should read run.rs first, then The user   ┊  ⢸   5%   ⡧ of 256k
-         ┆   wants the loop wired. I should read run.rs first, then The user wants      ┊  ⠸⣄      ⣠⠇
-         ┆   the loop wired. I should read run.rs first, then                           ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
-                                                                                        ┊
-                                                                                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                                        ┊ Spend · no budget
+         ┆  ◲ writing · 0:12 · 59 tokens                                                ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+         ┆  reasoning · 0:12   ^r close ▴                                               ┊ 12k of 256k               5%
+         ┆   The user wants the loop wired. I should read run.rs first, then The user   ┊
+         ┆   wants the loop wired. I should read run.rs first, then The user wants      ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+         ┆   the loop wired. I should read run.rs first, then                           ┊ Spend · no budget
                                                                                         ┊ $0
-                                                                                        ┊ Build  ╌╌╌╌╌╌╌╌           $0
+                                                                                        ┊
+                                                                                        ┊
+                                                                                        ┊
+                                                                                        ┊
                                                                                         ┊
                                                                                         ┊
                                                                                         ┊

@@ -6125,6 +6125,50 @@ mod tests {
         })
     }
 
+    /// The card is given the command whole. It was given its first 120
+    /// characters (`summary_args`), so the end of a long command, the
+    /// part a `&&` chain does its damage in, was approved without ever
+    /// having been on the screen. What the model is told after a no
+    /// stays short.
+    #[tokio::test]
+    async fn the_card_is_given_a_long_command_whole() {
+        let command = format!(
+            "echo {} && rm -rf src && echo the-very-end",
+            "padding ".repeat(30)
+        );
+        assert!(command.len() > 240);
+        let p = ReplayProvider::scripted(vec![
+            call("bash", serde_json::json!({"command": command})),
+            say("left it"),
+        ]);
+        let (_home, cwd, mut agent) = repo_setup(p);
+        std::fs::create_dir_all(cwd.path().join("src")).unwrap();
+        std::fs::write(cwd.path().join("src/a.rs"), "x\n").unwrap();
+        agent.role = Role::Build;
+        agent.ctx.role = Role::Build;
+        let answerer = answering(&mut agent, crate::user_io::Permission::Deny);
+        let (tx, events) = std::sync::mpsc::channel();
+        agent.sink = Some(tx);
+        agent.turn("clean up").await.unwrap();
+        agent.ctx.user_io = None;
+        let asked = answerer.join().unwrap();
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert_eq!(asked[0], format!("bash: {command}"));
+        assert!(cwd.path().join("src/a.rs").exists());
+        // The model's refusal names it in short.
+        let events: Vec<AgentEvent> = events.try_iter().collect();
+        let told = events
+            .iter()
+            .find_map(|e| match e {
+                AgentEvent::ToolResult { output, .. } if output.contains("denied by user") => {
+                    Some(output.clone())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{events:?}"));
+        assert!(!told.contains("the-very-end"), "{told}");
+    }
+
     /// A permission card is in the session's log, beside the call that put
     /// it up: what was asked, the answer, how long it took, and the turn.
     /// The first real run on 0.19.0 had some two dozen asks and its log

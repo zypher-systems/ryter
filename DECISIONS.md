@@ -2,6 +2,22 @@
 
 Why, not what. Non-obvious choices are recorded here, newest first.
 
+### 2026-11-11 — One pass for consistency: the card's command whole, one gauge, a figure once, three widths
+
+**What was found.** The review of 2026-11-11 counted, on real screens of 0.44.3: the command on an allow card four times (the transcript's row, the title, a `what` row, the body), cut short each time; nine dollar figures on the rail for a four-cent session, three of them the same number (session, project total, this month); the plan's file named twice; a ring of braille dots six rows high for one percentage beside line gauges and block gauges elsewhere; `Turns ●○○○○○○○`, which reads as one of eight; twelve panel widths; `/help` drawn over the prompt's top rows with the prompt's bottom border showing under it; and a status chip reading `Ls -a` for a command. Building the card's fix found the cause was not the screen's alone: `summary_args` gives the gate's question a command's first 120 characters, so the rest was never sent to the card. A yes was a yes to text that had not been shown.
+
+**Decision.** The layout stays as ruled (one rail at the right, the hats on top). Inside it:
+
+- The gate's question carries the command whole (`card_args`; `summary_args` stays for the log's line and what the model is told). The card wraps it, scrolls it, and on a short card drops the model's reason before a row of the command. The title says `run` and the `what` row is gone for a command; a script still has the command that asked named in the title. An edit's card keeps its rows: its checks on having read a change whole are counted from them.
+- One gauge, `widgets::bar`: the rail's line. The context's ring (chosen 2026-10-20 with the softer screen) and the panels' block gauge are replaced by it. This reverses a choice of the user's on the review's recommendation, which they accepted; it is one function to put back.
+- A figure is on the rail once: a hat's spend row only when two hats have spent, the project's block only when it holds calls that are not this session's, its month only when that is not its total. The per-hat rows the user had restored (2026-10-20) are kept wherever they tell two hats apart.
+- The turns' row shows the turns taken and no hollow dots for turns to come.
+- Panels are 60, 78 or 110 wide and float in the rows above the prompt. The foot is quiet under a panel, whose own last row names its keys.
+- A table has round corners, as the code block and the prompt have. Three kinds of edge remain and each means one thing: a filled slab is something over the conversation, a round line box is something in it, a dotted line divides.
+- The status chip says `Running ls -a`, as the status row does.
+
+Not done: the edit card's `what` row beside its `change` row, three risk lines too long for a card 78 wide (the wording pass), the literal `##` before a heading. And one finding of the review is withdrawn: the light theme's title read as nearly invisible in a capture, but the frame Ryter draws has the theme's own text color there, so it was the capture.
+
 ### 2026-11-11 — A budget is counted over a message, a session, or the project's month
 
 **What was open.** The session was the only thing a budget could be counted over, and it is the unit people think in least: what they said they wanted was to stop one task running away, and to know what a project costs them a month. The warning level changed the color of a number and said nothing. And `/budget N` typed in the chat saved itself as the budget of every later session (0.45.0's entry left all three open for a ruling; the user's word on 2026-11-11 was to build what the review recommended).

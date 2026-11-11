@@ -3,28 +3,28 @@
 
   New session                                       ● Idle · asks first ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                           ┊
-                                                                        ┊ HATS
- ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ ● Plan   grok-4.6     $0
-   mcp                                                         0/0 up   ┊ ┃ Build               $0
-  ›○ inbound  let other agents drive this s…enabled · restart to bind   ┊   grok-4.6
-                                                                        ┊   asks first
-   outbound servers                                                     ┊ ● Audit  grok-4.6     $0
-     none configured                                                    ┊ ● Scribe follows al…  $0
-   + add server  stdio command → ~/.ryter/mcp.toml                      ┊
+ ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ HATS
+   mcp                                                         0/0 up   ┊ ● Plan   grok-4.6     $0
+  ›○ inbound  let other agents drive this s…enabled · restart to bind   ┊ ┃ Build               $0
+                                                                        ┊   grok-4.6
+   outbound servers                                                     ┊   asks first
+     none configured                                                    ┊ ● Audit  grok-4.6     $0
+   + add server  stdio command → ~/.ryter/mcp.toml                      ┊ ● Scribe follows al…  $0
+                                                                        ┊
                                                                         ┊
                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                                                                         ┊ Context
                                                                         ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
                                                                         ┊ 12k of 256k           5%
                                                                         ┊
-                                                                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-   enter open/toggle   r reconnect   d remove   esc                     ┊ Spend · no budget
- ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊ $0
-                                                                        ┊ Build  ╌╌╌╌╌╌╌╌       $0
+   enter open/toggle   r reconnect   d remove   esc                     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊ Spend · no budget
+                                                                        ┊ $0
+                                                                        ┊
                                                                         ┊
                                                                         ┊
   ╭──────────────────────────────────────────────────────────────────╮  ┊
   │ Build  › what should change?                                     │  ┊
   ╰──────────────────────────────────────────────────────────────────╯  ┊
                                                                         ┊
- tab hat  ⇧tab mode  / commands  f2 instruments
+

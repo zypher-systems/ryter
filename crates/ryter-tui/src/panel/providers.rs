@@ -233,7 +233,7 @@ impl Panel for Providers {
     }
 
     fn size(&self, view: &View) -> (u16, u16) {
-        (70, (self.len(view) + 4).clamp(8, 18) as u16)
+        (super::MEDIUM, (self.len(view) + 4).clamp(8, 18) as u16)
     }
 
     fn render(&self, view: &View, width: u16, _height: u16, theme: Theme) -> Body {

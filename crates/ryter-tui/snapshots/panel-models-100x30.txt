@@ -18,13 +18,13 @@
                         │                                               ┊ 12k of 256k           5%
                         │                                               ┊
                         │                                               ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                        │                                               ┊ Spend · no budget
-                        │                                               ┊ $0
-                        │                                               ┊ Build  ╌╌╌╌╌╌╌╌       $0
-                        │                                               ┊
-                        │ spacexsi · grok-4.6 · reasoning auto (medi…   ┊
-   ↑↓ seat   → models   │ enter set for all hats   ← seats   esc done   ┊
+                        │ spacexsi · grok-4.6 · reasoning auto (medi…   ┊ Spend · no budget
+   ↑↓ seat   → models   │ enter set for all hats   ← seats   esc done   ┊ $0
  ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊
+                                                                        ┊
+                                                                        ┊
+  ╭──────────────────────────────────────────────────────────────────╮  ┊
+  │› typing goes to the search in the panel above                    │  ┊
   ╰──────────────────────────────────────────────────────────────────╯  ┊
                                                                         ┊
- tab hat  ⇧tab mode  / commands  f2 instruments
+

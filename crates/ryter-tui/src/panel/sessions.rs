@@ -188,7 +188,7 @@ impl Panel for Sessions {
     }
 
     fn size(&self, _view: &View) -> (u16, u16) {
-        (86, (self.rows.len() + 3).clamp(5, 20) as u16)
+        (super::WIDE, (self.rows.len() + 3).clamp(5, 20) as u16)
     }
 
     fn render(&self, view: &View, width: u16, height: u16, theme: Theme) -> Body {
