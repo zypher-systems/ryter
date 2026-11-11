@@ -721,12 +721,10 @@ pub fn run(init: WorkerInit) {
                 };
                 apply(&mut cfg);
                 if let Some(a) = &mut agent {
-                    // A budget set is a new one: an earlier yes past the
-                    // old one no longer counts.
-                    if (a.budget_usd - budget_usd).abs() > f64::EPSILON {
-                        a.budget_passed = 0.0;
-                    }
-                    a.budget_usd = budget_usd;
+                    // A budget that changed is a new one: an earlier yes
+                    // past the old one no longer counts. Before the copy
+                    // below, which is what it compares with.
+                    a.set_budgets(budget_usd, turn_usd, month_usd);
                     a.max_turns = ryter_core::config::rounds_cap(rounds);
                     a.ctx.web = web;
                     if let Some(c) = &mut a.cfg {

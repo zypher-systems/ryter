@@ -1851,11 +1851,13 @@ struct UiFile {
     receipts: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     open_pages: Option<bool>,
-    #[serde(
-        rename = "start_mode",
-        alias = "start_hat",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    start_mode: Option<String>,
+    /// `start_hat`, the key's name until 0.47: read, never written. Its
+    /// own field and not an alias, so a file with both keys loads and
+    /// `start_mode` is the one that counts; as an alias the pair was a
+    /// duplicate field, which refused the whole file.
+    #[serde(default, skip_serializing)]
     start_hat: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     bell: Option<bool>,
@@ -1878,7 +1880,8 @@ impl From<&UiConfig> for UiFile {
             line_numbers: Some(ui.line_numbers),
             receipts: Some(ui.receipts),
             open_pages: Some(ui.open_pages),
-            start_hat: Some(ui.start_hat.clone()),
+            start_mode: Some(ui.start_hat.clone()),
+            start_hat: None,
             bell: Some(ui.bell),
             nerd_font: Some(ui.nerd_font),
             caps: Some(ui.caps.clone()),
@@ -1918,7 +1921,7 @@ impl UiFile {
         if let Some(v) = self.open_pages {
             ui.open_pages = v;
         }
-        if let Some(v) = self.start_hat {
+        if let Some(v) = self.start_mode.or(self.start_hat) {
             ui.start_hat = v;
         }
         if let Some(v) = self.bell {
@@ -4028,6 +4031,42 @@ mod tests {
         let cfg = load_at(TempDir::new().unwrap().path(), None, false).unwrap();
         assert!(cfg.follows_all_hats(Role::Audit));
         assert_eq!(cfg.spend.audit_usd, 0.0);
+    }
+
+    /// Review 118, round 1. `start_mode` beside `start_hat` in one `[ui]`
+    /// table is what a person gets by adding the new key and leaving the
+    /// old one: it loads, and the new key is the one that counts. As an
+    /// alias of one field the pair was a duplicate, which refused the
+    /// whole of `config.toml` and silently dropped all of `settings.toml`.
+    #[test]
+    fn the_old_start_key_beside_the_new_one_loads() {
+        let home = TempDir::new().unwrap();
+        fs::write(
+            home.path().join("config.toml"),
+            "[ui]\nstart_hat = \"build\"\nstart_mode = \"audit\"\ntheme = \"light\"\n",
+        )
+        .unwrap();
+        let cfg = load_at(home.path(), None, false).unwrap();
+        assert_eq!(cfg.ui.start_hat, "audit");
+        assert_eq!(cfg.ui.theme, "light");
+
+        let home = TempDir::new().unwrap();
+        fs::write(
+            home.path().join("settings.toml"),
+            "session_budget_usd = 3.0\n[ui]\nstart_mode = \"build\"\nstart_hat = \"plan\"\n",
+        )
+        .unwrap();
+        let cfg = load_at(home.path(), None, false).unwrap();
+        assert_eq!(cfg.ui.start_hat, "build");
+        assert_eq!(
+            cfg.spend.session_budget_usd, 3.0,
+            "the rest of the file loaded"
+        );
+        // Saved again, only the new key is written.
+        save_settings(home.path(), &cfg).unwrap();
+        let saved = fs::read_to_string(home.path().join("settings.toml")).unwrap();
+        assert!(saved.contains("start_mode = \"build\""), "{saved}");
+        assert!(!saved.contains("start_hat"), "{saved}");
     }
 
     /// A hat is a mode from 0.47, and what was written or saved under the

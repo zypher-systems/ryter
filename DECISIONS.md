@@ -2,6 +2,26 @@
 
 Why, not what. Non-obvious choices are recorded here, newest first.
 
+### 2026-11-11 — Review 118, round 1: a changed budget is a new one, a draft is a message, and the note under either word
+
+**What the reviews found.** Both rejected `545c179`. Each finding was reproduced by a test before it was fixed.
+
+- The commit message's draft is given the conversation without the modes' notes, and `conversation_digest` cut `[hat:` only. This release writes `[mode: …]`, so the mode's instruction went into the draft's prompt as the user's words. The rename had found the other three readers of the note and missed this one, which spelled the prefix without its space.
+- A yes past the month's budget set a mark that a later change to that budget did not clear: with $16 spent, a $10 budget and a yes to $20, lowering the budget to $5 left the next request measured against $20 and sent without a question. The session's budget cleared its mark on a change; the month's and one message's did not.
+- The month's count was begun only by a turn. A commit message's draft is a request outside any turn, so in a session that had sent no message a project past its month had the draft sent and billed unasked, and after a turn the draft was counted against the last message's limit.
+- (Note.) `start_mode` beside `start_hat` in one `[ui]` table was a duplicate field: it refused the whole of `config.toml`, and `settings.toml` was dropped whole without a word.
+- (Note.) The card's text was cut at 4,000 characters with nothing said, on a card whose point is that the command is all there, and the release notes said it was.
+
+**Decision.**
+
+- The digest reads the note through `Role::note_rest`, as compaction and the screen do. No reader of the note spells the prefix for itself any more.
+- `Agent::set_budgets` is the one place the three budgets are set while a session runs. A figure that changed drops the yes given past the old one; a figure left as it was keeps it. The worker calls it in place of setting the session's budget itself.
+- `Agent::begin_count` starts a message's count, and a request made outside a turn begins one of its own: the month is read for it and the last message's spend is not held against it.
+- `start_hat` is a field of its own in the `[ui]` a file is read into, never written, and `start_mode` wins when both are there.
+- The card's cap is 20,000 characters, and a call past it ends with a line saying where it was cut and by how many characters. The yes is still to the whole command: refusing to ask about one that long would be a different gate, and nobody asked for that.
+
+No version bump: review fixes to a release that has not shipped ride with it.
+
 ### 2026-11-11 — A hat is a mode
 
 **What was ruled.** The review of 2026-11-11 gave the hat vocabulary as part of why Ryter read as a toy, and the wording pass left it alone on the ruling of 2026-10-10 ("hat" stays). The user expected it changed, and on being asked chose: **mode** for a hat, **specialists** for what `Shift+Tab` reaches, the old names kept as aliases. This reverses the 2026-10-10 ruling on the word.
