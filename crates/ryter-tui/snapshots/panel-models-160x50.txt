@@ -4,22 +4,22 @@
 
     New session                                                                            ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
     0.2.0-patch                                                                                                     ┊
-                                                                                                                    ┊ HATS
+                                                                                                                    ┊ MODES
            ·  welcome · /help for keys                                                                              ┊ ● Plan   grok-4.6                     $0
                                                                                                                     ┊ ┃ Build                               $0
     ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖  ┊   grok-4.6
       models                                                                                         5 · loading    ┊   asks when risky
       SEATS                     │ ⌕ type to filter                                                                  ┊ ● Audit  grok-4.6                     $0
-     ›  All hats                │ model           context   in/M  out/M  reasoning  connection                      ┊ ● Scribe follows all hats             $0
+     ›  All modes               │ model           context   in/M  out/M  reasoning  connection                      ┊ ● Scribe follows all modes            $0
         grok-4.6                │ grok-4.7           500k     $2     $6  auto       spacexsi                        ┊
         Plan                    │ grok-4.6           500k     $2     $6  auto       spacexsi                        ┊
-        follows all hats        │ grok-4.5           500k     $2     $6  auto       spacexsi                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+        follows all modes       │ grok-4.5           500k     $2     $6  auto       spacexsi                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
         Build                   │ grok-4.3             1M  $1.25   $2.5  auto       spacexsi                        ┊ Context
-        follows all hats        │ grok-build-0.1     256k     $1     $2  auto       spacexsi                        ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+        follows all modes       │ grok-build-0.1     256k     $1     $2  auto       spacexsi                        ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
         Audit                   │                                                                                   ┊ 12k of 256k                           5%
-        follows all hats        │                                                                                   ┊
+        follows all modes       │                                                                                   ┊
         Scribe                  │                                                                                   ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-        follows all hats        │                                                                                   ┊ Spend · no budget
+        follows all modes       │                                                                                   ┊ Spend · no budget
                                 │                                                                                   ┊ $0
                                 │                                                                                   ┊
                                 │                                                                                   ┊
@@ -30,7 +30,7 @@
                                 │                                                                                   ┊
                                 │                                                                                   ┊
                                 │ spacexsi · grok-4.6 · reasoning auto (medium in build) · 500k ctx · $2/M inpu…    ┊
-      ↑↓ seat   → models        │ enter set for all hats   ← seats   esc done   tab reasoning   s sort              ┊
+      ↑↓ seat   → models        │ enter set for all modes   ← seats   esc done   tab reasoning   s sort             ┊
     ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘  ┊
                                                                                                                     ┊
                                                                                                                     ┊

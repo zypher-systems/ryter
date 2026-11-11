@@ -172,8 +172,8 @@ impl RunFile {
         let mut s = String::from(
             "# How this project runs. Ryter starts it, waits for `ready` to answer,\n\
              # runs `test`, and stops it with `stop`; `check` is the fast check it runs\n\
-             # itself after the build hat's edits; `build`, `lint` and `format` are the\n\
-             # model's verbs for those. Change it here or ask the build hat to propose\n\
+             # itself after the build mode's edits; `build`, `lint` and `format` are the\n\
+             # model's verbs for those. Change it here or ask the build mode to propose\n\
              # a new one; Ryter asks you to approve it again.\n",
         );
         s.push_str(&format!("schema = {}\n", crate::schema::SCHEMA));

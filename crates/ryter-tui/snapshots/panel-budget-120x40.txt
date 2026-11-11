@@ -4,13 +4,13 @@
 
   New session                                                  ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                                           ┊
-     ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖     ┊ HATS
+     ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖     ┊ MODES
        budget                                                                 off       ┊ ● Plan   grok-4.6         $0
        spent $0 · no budget                                                             ┊ ┃ Build                   $0
                                                                                         ┊   grok-4.6
        EVERY SESSION                                                                    ┊   asks when risky
       › budget              [ off ]                                       default       ┊ ● Audit  grok-4.6         $0
-        budget $            ‹ 5.00 ›                                      default       ┊ ● Scribe follows all ha…  $0
+        budget $            ‹ 5.00 ›                                      default       ┊ ● Scribe follows all mo…  $0
         warn at $           ‹ 1.00 ›                                      default       ┊
                                                                                         ┊
        ONE MESSAGE                                                                      ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈

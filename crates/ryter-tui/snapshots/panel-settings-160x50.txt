@@ -4,13 +4,13 @@
 
     New session                                                                            ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
     0.2.0-patch                                                                                                     ┊
-                                                                                                                    ┊ HATS
+                                                                                                                    ┊ MODES
                     ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                  ┊ ● Plan   grok-4.6                     $0
                       settings                                                                   ┃                  ┊ ┃ Build                               $0
                       STARTUP                                                                    ┃                  ┊   grok-4.6
                      › start in                 ‹ plan ›                                 default ┃                  ┊   asks when risky
                          read and propose first                                                  ┃                  ┊ ● Audit  grok-4.6                     $0
-                                                                                                 ┃                  ┊ ● Scribe follows all hats             $0
+                                                                                                 ┃                  ┊ ● Scribe follows all modes            $0
                       SPEND                                                                      ┃                  ┊
                        budget $ (0 = off)       ‹ 0.00 ›                                 default ┃                  ┊
                        warn at $                ‹ 1.00 ›                                 default ┃                  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈

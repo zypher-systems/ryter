@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate benchmark fixtures, then exercise simulated or explicitly budgeted live hats.
+"""Validate benchmark fixtures, then exercise simulated or explicitly budgeted live modes.
 
 python3 bench/run.py --mode reference
 python3 bench/run.py --mode simulated --binary target/debug/ryter
@@ -35,7 +35,7 @@ PHASES = ['plan', 'build', 'review']
 
 
 def score(row):
-    """`completed` is hidden acceptance; `flow_completed` also needs every hat
+    """`completed` is hidden acceptance; `flow_completed` also needs every mode
     to have finished and the review to have passed. A review that passed work
     the hidden tests fail is a false pass: how far a review can be trusted."""
     row['completed'] = passed(row['acceptance'])
@@ -151,7 +151,7 @@ def simulate_responses(phase, task, spec, broken=False):
         writes = [('write', {'path': rel, 'content': f.read_text()}) for rel, f in zip(rels, files)]
         return ([reply('Reading the files the task already has.', reads)] if reads else []) + [
             reply('', writes), reply('Reference implementation written by simulated builder.')]
-    # The review hat runs the project's checks through the run file the
+    # The review mode runs the project's checks through the run file the
     # harness provided, as the design says it may.
     return [reply('', [('run_project', {'action': 'test'})]),
             reply('Simulated reviewer verdict; compare against hidden tests.\nVERDICT: PASS')]
@@ -219,7 +219,7 @@ mode = "off"
     for index, phase in enumerate(PHASES):
         if provider:
             provider.responses.extend(simulate_responses(phase, task, spec, args.simulate_broken_build))
-        command = [str(args.binary), '--json', '--hat', phase, '--always-approve',
+        command = [str(args.binary), '--json', '--mode', phase, '--always-approve',
                    '--connection', 'fixture' if provider else args.connection,
                    '--model', 'fixture-model' if provider else args.model,
                    '--sandbox', 'off' if provider else 'workspace', '-p', phase_prompt(phase, spec)]

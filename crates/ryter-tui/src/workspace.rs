@@ -72,7 +72,7 @@ pub fn draw(frame: &mut Frame, view: &View, theme: Theme) -> draw::Hit {
         height: r.height.saturating_sub(pad),
         ..r
     };
-    debug_assert_eq!(side_w, 0, "the hats live on the one rail");
+    debug_assert_eq!(side_w, 0, "the modes live on the one rail");
     let _ = side;
     // The text reads from the left edge, a gutter in from it where the
     // column has the room: the conversation keeps its seventy columns.
@@ -228,7 +228,7 @@ fn draw_hats_block(
         frame,
         area,
         y,
-        Line::from(Span::styled(" HATS", sty(theme.dim, bg))),
+        Line::from(Span::styled(" MODES", sty(theme.dim, bg))),
     );
     y += 1;
     for hat in HATS {
@@ -267,7 +267,7 @@ fn draw_hat_compact(frame: &mut Frame, area: Rect, y: u16, hat: Role, view: &Vie
     let model = crate::chat::short_model(view.model_of(hat));
     let own = view.hats.get(hat.as_str()).is_some_and(|m| m.is_override());
     let model = if hat == Role::Scribe && !own {
-        "follows all hats".to_string()
+        "follows all modes".to_string()
     } else {
         model.to_string()
     };
@@ -373,7 +373,7 @@ fn draw_hat(
     let model = crate::chat::short_model(view.model_of(hat));
     let own = view.hats.get(hat.as_str()).is_some_and(|m| m.is_override());
     let model = if hat == Role::Scribe && !own {
-        "follows all hats".to_string()
+        "follows all modes".to_string()
     } else {
         model.to_string()
     };
@@ -930,15 +930,15 @@ fn draw_hint(frame: &mut Frame, area: Rect, view: &View, theme: Theme) {
     } else if asking {
         items.extend(own);
         items.extend([
-            ("tab", "hat"),
-            ("⇧tab", "mode"),
+            ("tab", "mode"),
+            ("⇧tab", "specialists"),
             ("/", "commands"),
             ("f2", "rail"),
         ]);
     } else {
         items.extend([
-            ("tab", "hat"),
-            ("⇧tab", "mode"),
+            ("tab", "mode"),
+            ("⇧tab", "specialists"),
             ("/", "commands"),
             ("f2", "rail"),
         ]);
@@ -1395,7 +1395,7 @@ mod tests {
         assert!(!text.contains("Search commands"), "{text}");
         assert!(!text.contains("Conversation"), "no view tabs: {text}");
         assert!(!text.contains("Sessions"), "no view tabs: {text}");
-        assert!(text.contains("HATS"), "{text}");
+        assert!(text.contains("MODES"), "{text}");
         assert!(text.contains("Build"), "{text}");
         assert!(!text.contains("alt 1") && !text.contains("f6"), "{text}");
         assert!(!text.contains("focus ·"), "{text}");
@@ -1411,7 +1411,7 @@ mod tests {
             .flat_map(|y| (0..160u16).map(move |x| (x, y)))
             .find(|&at| buf[at].symbol() == "B" && buf[at].bg == theme.build)
             .expect("build chip");
-        assert_eq!(buf[chip].bg, theme.build, "the chip is the hat");
+        assert_eq!(buf[chip].bg, theme.build, "the chip is the mode");
         let light = Theme::truecolor_light();
         let light_text = crate::draw::render_with_theme(&v, 160, 50, light);
         assert!(light_text.contains("RYTER"), "{light_text}");
@@ -1501,7 +1501,7 @@ mod tests {
             hit.clicks
                 .iter()
                 .all(|(c, _)| matches!(c, WorkspaceClick::Wear(_))),
-            "only hat clicks remain: {:?}",
+            "only mode clicks remain: {:?}",
             hit.clicks
         );
     }

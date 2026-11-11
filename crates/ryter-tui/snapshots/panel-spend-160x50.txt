@@ -4,18 +4,18 @@
 
     New session                                                                            ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
     0.2.0-patch                                                                                                     ┊
-                                                                                                                    ┊ HATS
+                                                                                                                    ┊ MODES
            ·  welcome · /help for keys                                                                              ┊ ● Plan   grok-4.6                     $0
                                                                                                                     ┊ ┃ Build                               $0
                                                                                                                     ┊   grok-4.6
                                                                                                                     ┊   asks when risky
       What are we building?                                                                                         ┊ ● Audit  grok-4.6                     $0
-                    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                  ┊ ● Scribe follows all hats             $0
+                    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                  ┊ ● Scribe follows all modes            $0
                       spend · session                                                         $0                    ┊
                       total  $0                                                                                     ┊
                       no budget · /budget <amount> sets one: Ryter asks when spend reaches it                       ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                                                                                                                     ┊ Context
-                      by hat                                                                                        ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                      by mode                                                                                       ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
                         nothing spent yet                                                                           ┊ 12k of 256k                           5%
                                                                                                                     ┊
                       by connection                                                                                 ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈

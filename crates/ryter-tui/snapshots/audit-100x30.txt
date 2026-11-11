@@ -3,13 +3,13 @@
 
   New session                                  ● Done · asks when risky ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                           ┊
-                                                                        ┊ HATS
+                                                                        ┊ MODES
          ●  dusty  trim the query                                ↑ 18   ┊ ● Plan   grok-4.6     $0
   ‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥  ┊ ┃ Build               $0
          ╰─ ✓ 2 tools · 2 files (1 new, 1 changed, +8 −1) · 2.1s        ┊   grok-4.6
          ┆                                                              ┊   asks when risky
-         ·  switched to the audit hat (claude-opus-5.5) · Tab to        ┊ ● Audit  claude-opu…  $0
-         ┆  change it again                                             ┊ ● Scribe follows al…  $0
+         ·  switched to audit mode (claude-opus-5.5) · Tab to change    ┊ ● Audit  claude-opu…  $0
+         ┆  it again                                                    ┊ ● Scribe follows al…  $0
          ┆                                                              ┊
          ◆  claude-opus-5.5                                             ┊ Turns ●
          ┆  • blocking  app/server.js:6 : an empty query returns        ┊
@@ -22,9 +22,9 @@
          ·  audit · claude-opus-5.5 · ✗ failed, unfiled · $0.040        ┊ Spend · no budget
          ╰─ ✓ answered · 3.0s                                           ┊ $0
          ┆                                                              ┊
-         ·  switched to the build hat · Tab to change it again          ┊
+         ·  switched to build mode · Tab to change it again             ┊
   ╭──────────────────────────────────────────────────────────────────╮  ┊
   │ Build  › what should change?                                     │  ┊
   ╰──────────────────────────────────────────────────────────────────╯  ┊
                                                                         ┊
- tab hat  ⇧tab mode  / commands  f2 rail
+ tab mode  ⇧tab specialists  / commands  f2 rail

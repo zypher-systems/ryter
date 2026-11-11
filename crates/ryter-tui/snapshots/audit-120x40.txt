@@ -4,13 +4,13 @@
 
   New session                                                  ● Done · asks when risky ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                                           ┊
-                                                                                        ┊ HATS
+                                                                                        ┊ MODES
          ●  dusty  trim the query                                                 ↑ 7   ┊ ● Plan   grok-4.6         $0
   ‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥  ┊ ┃ Build                   $0
          ┆    5 +   const q = (req.query.q || '').trim()                                ┊   grok-4.6
          ┆    6 +   if (!q) return res.json([])                                         ┊   asks when risky
          ┆    7     res.json(find(q))                                                   ┊ ● Audit  claude-opus-5.5  $0
-         ┆    8   })                                                                    ┊ ● Scribe follows all ha…  $0
+         ┆    8   })                                                                    ┊ ● Scribe follows all mo…  $0
          ├─ write  test/search.test.js                                   new · 6 lines  ┊
          ┆    1 + import { test } from 'node:test'                                      ┊ Turns ●
          ┆    2 + import assert from 'node:assert'                                      ┊
@@ -20,7 +20,7 @@
          ┆    6 + })                                                                    ┊ 12k of 256k               5%
          ╰─ ✓ 2 tools · 2 files (1 new, 1 changed, +8 −1) · 2.1s                        ┊
          ┆                                                                              ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-         ·  switched to the audit hat (claude-opus-5.5) · Tab to change it again        ┊ Spend · no budget
+         ·  switched to audit mode (claude-opus-5.5) · Tab to change it again           ┊ Spend · no budget
          ┆                                                                              ┊ $0
          ◆  claude-opus-5.5                                                             ┊
          ┆  • blocking  app/server.js:6 : an empty query returns early, but  find       ┊
@@ -32,9 +32,9 @@
          ·  audit · claude-opus-5.5 · ✗ failed, unfiled · $0.040                        ┊
          ╰─ ✓ answered · 3.0s                                                           ┊
          ┆                                                                              ┊
-         ·  switched to the build hat · Tab to change it again                          ┊
+         ·  switched to build mode · Tab to change it again                             ┊
   ╭──────────────────────────────────────────────────────────────────────────────────╮  ┊
   │ Build  › what should change?                                                     │  ┊
   ╰──────────────────────────────────────────────────────────────────────────────────╯  ┊
                                                                                         ┊
- tab hat  ⇧tab mode  / commands  f2 rail
+ tab mode  ⇧tab specialists  / commands  f2 rail

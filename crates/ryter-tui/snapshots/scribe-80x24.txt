@@ -21,4 +21,4 @@
   │ Scribe  › what should be documented?                                     │
   ╰──────────────────────────────────────────────────────────────────────────╯
 
- tab hat  ⇧tab mode  / commands  f2 rail                        Scribe · $0.065
+ tab mode  ⇧tab specialists  / commands  f2 rail                Scribe · $0.065

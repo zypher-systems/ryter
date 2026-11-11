@@ -3,7 +3,7 @@
 
  ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ ryter  ⎇ 0.2.0-patch
    help                                               [keys] commands ┃ ┊
-   ⌕ type to filter                                                   ┃ ┊ HATS
+   ⌕ type to filter                                                   ┃ ┊ MODES
    GLOBAL                                                             ┃ ┊ ● Plan   grok-4.6     $0
     ^c         clear composer → cancel turn → quit (double-press)     ┃ ┊ ┃ Build               $0
     ^d         quit when the composer is empty                        ┆ ┊   grok-4.6

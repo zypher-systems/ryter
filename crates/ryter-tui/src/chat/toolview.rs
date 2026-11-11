@@ -21,7 +21,7 @@ pub fn verb(tool: &str) -> &str {
         "grep" => "search",
         "glob" => "find",
         "list_dir" => "list",
-        "request_hat" => "hat",
+        "request_hat" => "mode",
         "ask_user" => "ask",
         "record_decision" => "decide",
         "present_plan" => "plan",

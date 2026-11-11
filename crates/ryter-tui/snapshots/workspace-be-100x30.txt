@@ -3,7 +3,7 @@
 
   empty-query fix                              ● Done · asks when risky ┊ shop  ⎇ search-patch
   search-patch  ·  2 files uncommitted                                  ┊
-                                                                        ┊ HATS
+                                                                        ┊ MODES
          ●  dusty  fix the blocking finding                       ↑ 2   ┊ ● Plan   grok-4…  $0.004
   ‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥  ┊ ┃ Build           $0.021
          ●  dusty                                                       ┊   deepseek-pro-latest
@@ -27,4 +27,4 @@
   │ Build  › what should change?                                     │  ┊ Audit  ━━━━━━━━   $0.040
   ╰──────────────────────────────────────────────────────────────────╯  ┊ Project
                                                                         ┊ $4.82              total
- tab hat  ⇧tab mode  / commands  f2 rail
+ tab mode  ⇧tab specialists  / commands  f2 rail

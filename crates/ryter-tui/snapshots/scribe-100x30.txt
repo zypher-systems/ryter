@@ -3,12 +3,12 @@
 
   empty-query fix                              ● Done · asks when risky ┊ shop  ⎇ search-patch
   search-patch  ·  2 files uncommitted                                  ┊
-                                                                        ┊ HATS
+                                                                        ┊ MODES
          ●  dusty  fix the blocking finding                       ↑ 8   ┊ ● Plan   grok-4…  $0.004
   ‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥  ┊ ● Build  deepse…  $0.021
          ┆    2 +   const q = String(req.query.q ?? '').trim()          ┊ ● Audit  claude…  $0.040
          ┆    3     if (!q) return res.json([])                         ┊ ┃ Scribe              $0
-         ┆    4     res.json(find(q))                                   ┊   follows all hats
+         ┆    4     res.json(find(q))                                   ┊   follows all modes
          ├─ write  test/search.test.js                           +4 −0  ┊   docs only       1 turn
          ┆     5     assert.deepEqual(await search(''), [])             ┊
          ┆     6   })                                                   ┊ Turns ●●●●●
@@ -27,4 +27,4 @@
   │ Scribe  › what should be documented?                             │  ┊ Scribe ╌╌╌╌╌╌╌╌       $0
   ╰──────────────────────────────────────────────────────────────────╯  ┊
                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
- tab hat  ⇧tab mode  / commands  f2 rail
+ tab mode  ⇧tab specialists  / commands  f2 rail

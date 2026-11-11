@@ -4,29 +4,29 @@
 
   New session                                                  ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                                           ┊
-                                                                                        ┊ HATS
+                                                                                        ┊ MODES
       ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖      ┊ ● Plan   grok-4.6         $0
-        Commands                                                         5 of 33        ┊ ┃ Build                   $0
+        Commands                                                        10 of 33        ┊ ┃ Build                   $0
         mo                                                                              ┊   grok-4.6
-       ›/models         Choose models: one for every hat, or one each for pl… ▸         ┊   asks when risky
-    Wh  /permissions    Durable allow/ask/deny bash rules from the TUI        ▸         ┊ ● Audit  grok-4.6         $0
-        /benchmark      Run the bench's tasks on a model and see tasks solve… ▸         ┊ ● Scribe follows all ha…  $0
-    De  /tools          Tool permission mode for this session                 ▸         ┊
-    le  ↑↓ move  enter run  esc close                                                   ┊
-      ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘      ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-    / commands                                                                          ┊ Context
-                                                                                        ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-                                                                                        ┊ 12k of 256k               5%
-                                                                                        ┊
+        MODEL & PROVIDERS                                                               ┊   asks when risky
+    Wh ›/models         Choose models: one for every mode, or one each for p… ▸         ┊ ● Audit  grok-4.6         $0
+                                                                                        ┊ ● Scribe follows all mo…  $0
+    De  CONFIGURATION                                                                   ┊
+    le  /permissions    Durable allow/ask/deny bash rules from the TUI        ▸         ┊
                                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+    /   MODES                                                                           ┊ Context
+        /audit          The audit mode audits your uncommitted changes now, a…          ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+        /build          Build mode: make changes in your files                          ┊ 12k of 256k               5%
+        /plan           Plan mode: read and propose, change nothing                     ┊
+        /scribe         Scribe mode: write documentation only, change no code           ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                                                                                         ┊ Spend · no budget
-                                                                                        ┊ $0
+        MODEL & PROVIDERS                                                               ┊ $0
+        /benchmark      Run the bench's tasks on a model and see tasks solve… ▸         ┊
                                                                                         ┊
-                                                                                        ┊
-                                                                                        ┊
-                                                                                        ┊
-                                                                                        ┊
-                                                                                        ┊
+        CONTEXT                                                                         ┊
+        /spend          Spend by mode, connection, and turn                   ▸         ┊
+        ↑↓ move  enter run  esc close                                                   ┊
+      ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘      ┊
                                                                                         ┊
                                                                                         ┊
                                                                                         ┊

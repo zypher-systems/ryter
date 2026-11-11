@@ -4482,7 +4482,7 @@ pub fn bash_hint(args: &Value, ctx: &ToolContext) -> Option<&'static str> {
     });
     if wants_root {
         return Some(if ctx.role != Role::Build || ctx.read_only {
-            "Running a command as root is the build hat's, with the user's yes and their \
+            "Running a command as root is the build mode's, with the user's yes and their \
              password. Tell the user what needs root and why; they can switch to build."
         } else if ctx.sandbox.is_some() {
             "`sudo` cannot gain privilege under a sandbox profile. Tell the user the command \
@@ -4493,7 +4493,7 @@ pub fn bash_hint(args: &Value, ctx: &ToolContext) -> Option<&'static str> {
              install -y alsa-lib-devel`). Ryter then asks the user, and sudo asks \
              them for their password. Refused: sudo's own options (`-n`, `-u`, `-E`, `-S`, \
              `-i`), sudo behind another program (`env`, `timeout`, `xargs`) or inside `$(…)`, \
-             and a command the build hat is refused without it (`systemctl`, `chown`, a shell \
+             and a command the build mode is refused without it (`systemctl`, `chown`, a shell \
              handed text, a write to `/etc`). As root, also refused: a program that runs a text of \
              its own (`sudo python3 x.py`, `sudo sh x.sh`, `sudo awk`, `sudo sed`), a file \
              the user's account can't read or a folder that holds one (name the files \
@@ -4509,7 +4509,7 @@ pub fn bash_hint(args: &Value, ctx: &ToolContext) -> Option<&'static str> {
         return Some(
             "`declare -n` makes one name stand for another, so `$NAME` is not what was \
              written to it and the command the gate reads is not the one that runs. \
-             Refused in every hat; use the variable itself.",
+             Refused in every mode; use the variable itself.",
         );
     }
     let searches_a_secret = segments(cmd).iter().any(|s| {
@@ -4598,12 +4598,12 @@ pub fn bash_hint(args: &Value, ctx: &ToolContext) -> Option<&'static str> {
     if secret {
         return Some(
             "This command names a secret file (`.env`, a key, a credentials file) or a \
-             folder where keys are kept, which no hat reads. Leave that path out.",
+             folder where keys are kept, which no mode reads. Leave that path out.",
         );
     }
     if escapes && ctx.role != Role::Build {
         return Some(
-            "This command reads a file outside this project, which this hat doesn't do. It \
+            "This command reads a file outside this project, which this mode doesn't do. It \
              reads the project, scratch space (`/tmp`) and the user's home folder; a `.ryter` \
              folder outside the project is Ryter's own, not the project's. This project's \
              record is in its own `.ryter/`, which can be read.",
@@ -4653,10 +4653,10 @@ pub fn bash_hint(args: &Value, ctx: &ToolContext) -> Option<&'static str> {
         })
         .then_some(if ctx.role == Role::Build {
             "A shell handed a command as text (`bash -c`, `sh <<<`, a pipe into `sh`) is \
-             refused in every hat: the gate can't read it. Write the command out instead."
+             refused in every mode: the gate can't read it. Write the command out instead."
         } else {
-            "Inline code (`-c`, `-e`, heredocs, stdin) runs in the build hat. This \
-             hat runs only what the gate can read: a file in the project (`python3 \
+            "Inline code (`-c`, `-e`, heredocs, stdin) runs in build mode. This \
+             mode runs only what the gate can read: a file in the project (`python3 \
              probe.py`, `python3 -m unittest tests.test_probe`)."
         })
 }
@@ -11777,7 +11777,7 @@ mod tests {
         let c = ctx_for(Role::Plan, dir.path());
         assert!(
             bash_hint(&json!({"command": "sudo dnf install -y x"}), &c)
-                .is_some_and(|h| h.contains("build hat")),
+                .is_some_and(|h| h.contains("build mode")),
         );
     }
 
@@ -14453,7 +14453,7 @@ mod tests {
             assert_eq!(
                 bash(cmd, Role::Audit, dir.path()),
                 Decision::Deny,
-                "{cmd} should not pass the review hat's allowlist"
+                "{cmd} should not pass the review mode's allowlist"
             );
         }
     }

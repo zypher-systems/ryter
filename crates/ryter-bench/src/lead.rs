@@ -47,7 +47,7 @@ pub fn lead(command: &[String], control: impl Read + Send + 'static) -> i32 {
     let mut guard = match Guard::arm() {
         Ok(guard) => guard,
         Err(why) => {
-            eprintln!("ryter bench-lead: the hat's tree cannot be guarded here: {why}");
+            eprintln!("ryter bench-lead: the mode's tree cannot be guarded here: {why}");
             return UNGUARDED;
         }
     };
@@ -72,7 +72,7 @@ pub fn lead(command: &[String], control: impl Read + Send + 'static) -> i32 {
     if let Err(why) = guard.saw(&hat) {
         // The guard did not prove itself on the hat's own process: nothing
         // it starts can be trusted to be seen, so it does not get to start.
-        eprintln!("ryter bench-lead: the hat's tree cannot be guarded here: {why}");
+        eprintln!("ryter bench-lead: the mode's tree cannot be guarded here: {why}");
         term_group(&hat);
         let _ = guard.end_tree();
         let _ = hat.kill();
@@ -112,7 +112,7 @@ pub fn lead(command: &[String], control: impl Read + Send + 'static) -> i32 {
     };
     // However the hat ended, nothing of its tree lives on past here.
     if !guard.end_tree() {
-        eprintln!("ryter bench-lead: processes the hat started could not be ended");
+        eprintln!("ryter bench-lead: processes the mode started could not be ended");
         code = SURVIVORS;
     }
     let _ = hat.kill();
@@ -269,7 +269,7 @@ impl Guard {
 }
 
 #[cfg(not(target_os = "linux"))]
-const NO_GUARD: &str = "the bench runs the model's build hat under a guard that ends every process it started, which needs a Linux child subreaper; this platform has no equivalent, so the bench runs on Linux only";
+const NO_GUARD: &str = "the bench runs the model's build mode under a guard that ends every process it started, which needs a Linux child subreaper; this platform has no equivalent, so the bench runs on Linux only";
 
 /// Whether this platform can guard a task's tree, so that a run can be
 /// refused before it starts rather than task by task.

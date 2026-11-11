@@ -55,19 +55,19 @@ api_backend = "responses"
 env_key = "OPENAI_API_KEY"
 default_model = "gpt-6.1-sol"
 
-# The model every hat uses. (`[orchestrator]` still loads under this name.)
+# The model every mode uses. (`[orchestrator]` still loads under this name.)
 [model]
 connection = "spacexsi"
 model = "grok-4.6"
 
-# A hat can have a model of its own: plan, build, audit, scribe. Set them in the
-# TUI (/models), or uncomment (`[specialists.*]` and `[hats.review]` still load;
+# A mode can have a model of its own: plan, build, audit, scribe. Set them in the
+# TUI (/models), or uncomment (`[specialists.*]` and `[modes.review]` still load;
 # `review` is audit). The scribe writes documentation only: a small, cheap model
-# does. Per-hat choices from /models are kept in ~/.ryter/hats.toml.
-# [hats.audit]
+# does. Per-mode choices from /models are kept in ~/.ryter/modes.toml.
+# [modes.audit]
 # connection = "openrouter"
 # model = "anthropic/claude-sonnet-4.6"
-# [hats.scribe]
+# [modes.scribe]
 # connection = "openrouter"
 # model = "anthropic/claude-haiku-4.5"
 
@@ -85,7 +85,7 @@ turn_usd = 0
 month_usd = 0
 # Said in the chat once, as the session's spend passes it (0 = never).
 warn_usd = 1.00
-# The most one turn in the audit hat may spend. Off (0) by default: set it in /settings.
+# The most one turn in audit mode may spend. Off (0) by default: set it in /settings.
 audit_usd = 0
 # Pull the public price catalog (models.dev) once a day, so a model the shipped
 # tables don't know is still priced, cache reads and writes included. It lands
@@ -100,10 +100,10 @@ catalog = true
 # [limits]
 # rounds = 150
 
-# The scout: the plan and audit hats send it one question at a time, and it
-# reads (read_file, list_dir, grep, glob) under the asking hat's gate and
+# The scout: the plan and audit modes send it one question at a time, and it
+# reads (read_file, list_dir, grep, glob) under the asking mode's gate and
 # answers with paths and lines; its reading stays out of the conversation.
-# It runs on the asking hat's model unless one is named here; a cheap one
+# It runs on the asking mode's model unless one is named here; a cheap one
 # does. The caps are per question; the session budget still applies.
 # [scout]
 # connection = "openrouter"
@@ -116,10 +116,10 @@ catalog = true
 [ui]
 username = ""              # speaker name for your messages; "" → git user.name → $USER → "you"
 theme = "dark"             # dark | light | default-16 | <name> from ~/.ryter/themes/<name>.toml
-start_hat = "plan"         # the hat a new session opens in: plan | build | audit | last (the hat this project's last session ended in)
+start_mode = "plan"         # the mode a new session opens in: plan | build | audit | last (the mode this project's last session ended in)
 bell = false               # ring the terminal bell when a question opens (a permission, a plan, ask_user)
-nerd_font = false          # icons for hats, files, git, and status. Set true when the terminal uses a Nerd Font. RYTER_NERD_FONT=1 does the same when this key is absent
-caps = "auto"              # round ends on the hat chip: "round", "square", or "auto" (round in kitty, WezTerm, Ghostty, iTerm2 and Windows Terminal, which draw the glyphs themselves, and with nerd_font)
+nerd_font = false          # icons for modes, files, git, and status. Set true when the terminal uses a Nerd Font. RYTER_NERD_FONT=1 does the same when this key is absent
+caps = "auto"              # round ends on the mode chip: "round", "square", or "auto" (round in kitty, WezTerm, Ghostty, iTerm2 and Windows Terminal, which draw the glyphs themselves, and with nerd_font)
 reasoning = "collapsed"    # collapsed | expanded | off — startup state of the thinking strip
 mouse = true               # false disables mouse capture (use the terminal's own selection)
 panel = true               # the instruments beside the conversation at startup; ^b or F2 toggles them
@@ -129,7 +129,7 @@ line_numbers = true        # gutter in code blocks
 receipts = true            # /commit adds a `Ryter:` trailer: model, cost, tests
 open_pages = true          # open a page the model shows (show_page) in your browser; off, you get the link only
 
-# What the build hat asks about, as your own rules. Shipped, the work
+# What the build mode asks about, as your own rules. Shipped, the work
 # runs (edits, toolchains, scripts, containers, git commit) and a question is
 # kept for deleting, discarding work in git, publishing, and writing outside the
 # project, scratch space and your home folder. A rule moves any of those, either
@@ -179,7 +179,7 @@ allow_dangerous = false
 # mode = "install"              # install | notify | off
 
 # Public web tools (SSRF-blocked: no localhost / private IPs). On by default.
-# The plan and audit hats use web_fetch and web_search; build and scribe do not.
+# The plan and audit modes use web_fetch and web_search; build and scribe do not.
 # A search still needs a provider, chosen in /provider or set as [search] in this file.
 # [features]
 # web = false                   # set false to turn the web tools off

@@ -2,18 +2,18 @@
     ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
       models                                                   5 · loading
       SEATS                │ ⌕ type to filter
-     ›  All hats           │ model            in/M  out/M
+     ›  All modes          │ model            in/M  out/M
         grok-4.6           │ grok-4.7           $2     $6
         Plan               │ grok-4.6           $2     $6
-        follows all hats   │ grok-4.5           $2     $6
+        follows all modes  │ grok-4.5           $2     $6
         Build              │ grok-4.3        $1.25   $2.5
-        follows all hats   │ grok-build-0.1     $1     $2
+        follows all modes  │ grok-build-0.1     $1     $2
         Audit              │
-        follows all hats   │
+        follows all modes  │
         Scribe             │
-        follows all hats   │
+        follows all modes  │
                            │ spacexsi · grok-4.6 · reasoning auto (medium…
-      ↑↓ seat   → models   │ enter set for all hats   ← seats   esc done
+      ↑↓ seat   → models   │ enter set for all modes   ← seats   esc done
     ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
 
 

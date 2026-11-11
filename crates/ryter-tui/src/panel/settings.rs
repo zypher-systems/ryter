@@ -69,7 +69,7 @@ fn start_hat_note(value: &str) -> &'static str {
     match value {
         "build" => "straight to work",
         "audit" | "review" => "open on an audit",
-        "last" => "the hat this project closed in",
+        "last" => "the mode this project closed in",
         _ => "read and propose first",
     }
 }

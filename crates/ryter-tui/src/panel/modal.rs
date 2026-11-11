@@ -182,7 +182,7 @@ impl PermissionModal {
     /// money. Its title and the words for yes and no.
     fn question(&self) -> Option<(&'static str, &'static str, &'static str)> {
         match self.tool.as_str() {
-            "switch hat" => Some(("switch hat?", "switch", "stay")),
+            "switch mode" => Some(("switch mode?", "switch", "stay")),
             "audit" => Some(("audit?", "audit", "not now")),
             // Spend has reached the session's budget: go on, or stop here.
             "budget" => Some(("budget reached · go on?", "go on", "stop here")),
@@ -1570,10 +1570,10 @@ mod tests {
     fn a_hat_switch_is_yes_or_no() {
         let v = view();
         let mut m = PermissionModal::new(
-            "switch hat".into(),
-            "switch to the build hat: carry out the plan".into(),
+            "switch mode".into(),
+            "switch to build mode: carry out the plan".into(),
         );
-        assert_eq!(m.title(&v), "switch hat?");
+        assert_eq!(m.title(&v), "switch mode?");
         assert!(!m.legend(&v).contains("allow all"));
         assert!(matches!(press(&mut m, 'a'), Outcome::Stay));
         assert!(

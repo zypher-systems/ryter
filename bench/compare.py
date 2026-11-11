@@ -135,7 +135,7 @@ def command_for(run, binary, prompt, cap_usd):
     no question asked of a person. `cap_usd` is this task's cap where the
     tool has one."""
     if run.tool == 'ryter':
-        return [str(binary), '--json', '--hat', 'build', '--always-approve', '--sandbox', 'workspace',
+        return [str(binary), '--json', '--mode', 'build', '--always-approve', '--sandbox', 'workspace',
                 '--connection', run.connection, '--model', run.model, '-p', prompt]
     if run.tool == 'claude':
         return ['claude', '-p', prompt, '--output-format', 'json', '--dangerously-skip-permissions',

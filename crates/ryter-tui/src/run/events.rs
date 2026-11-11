@@ -315,7 +315,7 @@ fn apply_inner(view: &mut View, ev: &AgentEvent) {
                 format!(" ({})", crate::chat::short_model(view.hat_model()))
             };
             view.system(format!(
-                "switched to the {role} hat{own} · Tab to change it again"
+                "switched to {role} mode{own} · Tab to change it again"
             ));
         }
         AgentEvent::Checkpoint { sha } => view.last_checkpoint = sha.clone(),
@@ -1311,7 +1311,7 @@ mod tests {
             "the scout's prompt moved the ring"
         );
         assert_eq!(v.activity.tokens, 10, "the strip took the scout's output");
-        assert_eq!(v.spend, Some(0.02), "the scout's cost is the hat's");
+        assert_eq!(v.spend, Some(0.02), "the scout's cost is the mode's");
         assert_eq!(v.spend_rows_role["plan"].calls, 2);
     }
 

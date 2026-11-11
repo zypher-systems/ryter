@@ -38,6 +38,7 @@ class Acceptance(unittest.TestCase):
         hats = self.fixture.config.parent / 'hats.toml'
         hats.write_text('[review]\nconnection="fixture"\nmodel="wrong-expensive-model"\n')
         self.provider.responses.append(reply())
+        # hats.toml and --hat are the names from before 0.47: both still load.
         self.successful('--hat', 'audit', '--connection', 'fixture', '--model', 'fixture-model', '-p', 'audit')
         self.assertEqual(self.provider.requests[-1]['model'], 'fixture-model')
         self.assertIn('wrong-expensive-model', hats.read_text(), 'do not rewrite user defaults')
@@ -45,11 +46,11 @@ class Acceptance(unittest.TestCase):
     def test_each_hat_is_sent_and_read_only_hats_refuse_writes(self):
         for hat in ['plan', 'audit']:
             self.provider.responses.extend([reply('', [('write', {'path':'source.txt', 'content':'bad'})]), reply()])
-            events = self.successful('--hat', hat, '--always-approve', '-p', 'try fixture edit')
+            events = self.successful('--mode', hat, '--always-approve', '-p', 'try fixture edit')
             result = next(e for e in events if e['kind'] == 'tool_result')
             self.assertTrue(result['is_error'], hat)
             self.assertFalse((self.fixture.project / 'source.txt').exists())
-            self.assertTrue(any(f'[hat: {hat}' in str(m['content'])
+            self.assertTrue(any(f'[mode: {hat}' in str(m['content'])
                                 for m in self.provider.requests[-1]['messages']))
 
     def test_budget_stops_and_resume_sends_nothing(self):

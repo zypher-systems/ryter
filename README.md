@@ -2,9 +2,9 @@
 
 Ryter is Zypher Systems’ terminal AI coding harness.
 
-One model works in your project, with you, and `Tab` switches between its two working hats, **plan** and **build**; `Shift+Tab` reaches the specialists, **audit** and **scribe**. Each hat can run on a model of its own: a strong one to plan, a cheaper one to build, a different one to audit, a small one to write the docs. Bring your own keys: **SpaceXSI**, **OpenRouter**, **Anthropic** and **OpenAI** are built in, and local model servers (Ollama, LM Studio, llama.cpp) work without one.
+One model works in your project, with you, and `Tab` switches between its two working modes, **plan** and **build**; `Shift+Tab` reaches the specialists, **audit** and **scribe**. Each mode can run on a model of its own: a strong one to plan, a cheaper one to build, a different one to audit, a small one to write the docs. Bring your own keys: **SpaceXSI**, **OpenRouter**, **Anthropic** and **OpenAI** are built in, and local model servers (Ollama, LM Studio, llama.cpp) work without one.
 
-![Ryter in the build hat: the conversation holds the request, the diff of app/server.js and the new test file, and the reply with its cost; the rail at the right has the four hats with their models and spend, the plan on record, the context ring, the spend per hat and the two uncommitted files.](docs/screenshots/build.png)
+![Ryter in build mode: the conversation holds the request, the diff of app/server.js and the new test file, and the reply with its cost; the rail at the right has the four modes with their models and spend, the plan on record, the context ring, the spend per mode and the two uncommitted files.](docs/screenshots/build.png)
 
 Linux first. The current release is 0.44.3. Apache-2.0.
 
@@ -28,7 +28,7 @@ From source (Rust 1.88+): `cargo install --git https://codevault.sh/zypher-syste
 export OPENROUTER_API_KEY=...   # or XAI_API_KEY, ANTHROPIC_API_KEY, OPENAI_API_KEY, or a local model: see below
 cd your-project
 ryter doctor                    # checks keys, terminal, sandbox; no network
-ryter                           # the TUI, in the plan hat ([ui] start_hat picks another)
+ryter                           # the TUI, in plan mode ([ui] start_mode picks another)
 ryter -p "say hi"               # one headless turn
 ```
 
@@ -40,20 +40,20 @@ Full usage: [docs/guide.md](docs/guide.md).
 
 ## How it works
 
-One model works in your files. `Tab` cycles its hat, and the message box shows the hat in its own color:
+One model works in your files. `Tab` cycles its mode, and the message box shows the mode in its own color:
 
-| Hat | Does |
+| Mode | Does |
 | --- | --- |
 | **plan** | reads and proposes; shows you a plan to approve, adjust or reject; changes nothing |
 | **build** | changes your files; your toolchains and the project's containers run, and edits, deletions and publishing ask first |
 | **audit** | runs everything the project has against the plan you approved, the product included, and files its findings on a card you can hand to the builder; a checkpoint puts back what it changed, and what you edited meanwhile is kept |
 | **scribe** | writes the documentation and nothing else: `.md`, `.txt` and their kind; give it a cheap model |
 
-![Ryter in the plan hat. Plan is the filled chip on the prompt and the marked hat on the rail, read only on its own model; the conversation still holds the diff from the build.](docs/screenshots/plan.png)
+![Ryter in plan mode. Plan is the filled chip on the prompt and the marked mode on the rail, read only on its own model; the conversation still holds the diff from the build.](docs/screenshots/plan.png)
 
-- **A plan is approved in its own panel.** `y` saves it as `.ryter/plan.md` (and a dated copy under `.ryter/plans/`) and the build starts from that file; that is the one hat change Ryter makes on its own. Where the work later differs from it, the difference and the reason are recorded in `.ryter/decisions.md`, which an audit reads.
-- **Each hat can have its own model** (`/models`). The hats share one conversation, and Ryter says what it costs when a different model takes over.
-- **An audit is a hat and `Enter`.** `Shift+Tab` puts the audit hat on with "Audit this project" in the prompt, `Enter` asks, and a card says what it will cost before it starts (`/audit` asks for one from any hat). It ends on a card: the verdict and the findings, written to `.ryter/audit.md`; `Enter` again hands them to the build hat to repair.
+- **A plan is approved in its own panel.** `y` saves it as `.ryter/plan.md` (and a dated copy under `.ryter/plans/`) and the build starts from that file; that is the one mode change Ryter makes on its own. Where the work later differs from it, the difference and the reason are recorded in `.ryter/decisions.md`, which an audit reads.
+- **Each mode can have its own model** (`/models`). The modes share one conversation, and Ryter says what it costs when a different model takes over.
+- **An audit is a mode and `Enter`.** `Shift+Tab` puts the audit mode on with "Audit this project" in the prompt, `Enter` asks, and a card says what it will cost before it starts (`/audit` asks for one from any mode). It ends on a card: the verdict and the findings, written to `.ryter/audit.md`; `Enter` again hands them to build mode to repair.
 - **Before each build turn Ryter checkpoints your files**, and `/undo` puts them back. `/changes` shows what changed, file by file with diffs, and can undo a single file.
 - **`/commit`** drafts the message from the diff and from what the model said about why, and commits the files you choose. Its receipt trailer records the model, the cost, the test result and the review (`Ryter: deepseek-pro-latest · $0.34 · tests ✓ 13 passed · review ✓ grok-4.7`).
 - **Every call is priced** as it happens, for the session and for the project: cache reads and cache writes at their own rates, and where the provider states what it charged (SpaceXSI, OpenRouter), that figure. A model with no known price shows `$?.??`, never a fake `$0.00`. `/budget 5` sets a budget for the session: when spend reaches it, Ryter asks before it goes on (a headless run stops there). The `/budget` panel holds the budget every session starts with, a limit for one message, and a budget for the project's month.
@@ -91,8 +91,8 @@ Run it yourself on Linux: `/benchmark` in the TUI, or `ryter bench --level hard 
 ryter                         TUI
 ryter -p TEXT [--json]        one headless turn
 ryter -c -p TEXT              continue the latest session headless
-ryter --hat build|plan|audit|scribe -p TEXT    (default build)
-ryter --hat build             the TUI in that hat, for this run
+ryter --mode build|plan|audit|scribe -p TEXT    (default build)
+ryter --mode build             the TUI in that mode, for this run
 ryter --connection spacexsi|openrouter|anthropic|openai
 ryter --sandbox off|workspace|read-only
 ryter spend [session]

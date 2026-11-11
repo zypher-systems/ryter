@@ -4,15 +4,15 @@
 
   New session                                                  ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                                           ┊
-                                                                                        ┊ HATS
+                                                                                        ┊ MODES
          ·  welcome · /help for keys                                                    ┊ ● Plan   grok-4.6         $0
                                                                                         ┊ ┃ Build                   $0
      ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖     ┊   grok-4.6
        spend · session                                                         $0       ┊   asks when risky
        total  $0                                                                        ┊ ● Audit  grok-4.6         $0
-       no budget · /budget <amount> sets one: Ryter asks when spend reaches it          ┊ ● Scribe follows all ha…  $0
+       no budget · /budget <amount> sets one: Ryter asks when spend reaches it          ┊ ● Scribe follows all mo…  $0
                                                                                         ┊
-       by hat                                                                           ┊
+       by mode                                                                          ┊
          nothing spent yet                                                              ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                                                                                         ┊ Context
        by connection                                                                    ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌

@@ -16,9 +16,9 @@
          ·  audit · claude-opus-5.5 · ✗ failed, unfiled · $0.040
          ╰─ ✓ answered · 3.0s
          ┆
-         ·  switched to the build hat · Tab to change it again
+         ·  switched to build mode · Tab to change it again
   ╭──────────────────────────────────────────────────────────────────────────╮
   │ Build  › what should change?                                             │
   ╰──────────────────────────────────────────────────────────────────────────╯
 
- tab hat  ⇧tab mode  / commands  f2 rail                             Build · $0
+ tab mode  ⇧tab specialists  / commands  f2 rail                     Build · $0

@@ -31,7 +31,7 @@ pub fn followed(own: &[&str]) -> String {
     } else {
         "had models of their own"
     };
-    format!(" · all hats follow it ({names} {had})")
+    format!(" · all modes follow it ({names} {had})")
 }
 
 /// How long a word on the last row stays (`copied 3 lines`).

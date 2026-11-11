@@ -128,7 +128,7 @@ fn audit_tree_notice(restored: &[String], kept: &[String], before: &str) -> Stri
     if !restored.is_empty() {
         let them = if restored.len() == 1 { "it" } else { "them" };
         s.push_str(&format!(
-            "the audit hat changed {} file{}; put back from the checkpoint: {}. `/redo` brings \
+            "the audit mode changed {} file{}; put back from the checkpoint: {}. `/redo` brings \
              {them} back as the audit left {them}, until the next build turn.",
             restored.len(),
             if restored.len() == 1 { "" } else { "s" },
@@ -1630,27 +1630,27 @@ impl Agent {
             .trim();
         let Ok(to) = hat.parse::<Role>() else {
             return Ok(ToolOutput::err(format!(
-                "unknown hat {hat:?}: build, plan, audit, or scribe"
+                "unknown mode {hat:?}: build, plan, audit, or scribe"
             )));
         };
         if to == self.role {
             return Ok(ToolOutput {
-                text: format!("already in the {to} hat"),
+                text: format!("already in {to} mode"),
                 is_error: false,
                 diff: None,
             });
         }
         let Some(io) = self.ctx.user_io.clone() else {
             return Ok(ToolOutput::err(format!(
-                "nobody can answer here (headless). Tell the user to run again with --hat {to}"
+                "nobody can answer here (headless). Tell the user to run again with --mode {to}"
             )));
         };
         let summary = if reason.is_empty() {
-            format!("switch to the {to} hat")
+            format!("switch to {to} mode")
         } else {
-            format!("switch to the {to} hat: {reason}")
+            format!("switch to {to} mode: {reason}")
         };
-        let answer = io.permission("switch hat", &summary, &self.ctx.cancel);
+        let answer = io.permission("switch mode", &summary, &self.ctx.cancel);
         if self.ctx.cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
@@ -1677,7 +1677,7 @@ impl Agent {
                 };
                 Ok(ToolOutput {
                     text: format!(
-                        "the user said yes: you are in the {to} hat now (was {from}); {now}. \
+                        "the user said yes: you are in {to} mode now (was {from}); {now}. \
                          Carry on in this turn."
                     ),
                     is_error: false,
@@ -1685,10 +1685,10 @@ impl Agent {
                 })
             }
             crate::user_io::Permission::TimedOut => Ok(ToolOutput::err(
-                crate::user_io::timed_out_waiting("switch hat", &summary),
+                crate::user_io::timed_out_waiting("switch mode", &summary),
             )),
             crate::user_io::Permission::Deny => Ok(ToolOutput::err(format!(
-                "the user said no: stay in the {} hat, and ask what they want instead",
+                "the user said no: stay in {} mode, and ask what they want instead",
                 self.role
             ))),
         }
@@ -1718,7 +1718,7 @@ impl Agent {
         };
         if !self.role.is_hat() {
             return Ok(ToolOutput::err(
-                "plans are presented from the plan and build hats",
+                "plans are presented from the plan and build modes",
             ));
         }
         if plan.len() > crate::plan::MAX_BYTES {
@@ -1733,8 +1733,8 @@ impl Agent {
             // Headless: the plan hat answers with the plan; the build hat was
             // asked for the change itself, and a plan nobody approves is not it.
             return Ok(ToolOutput::err(if self.role == Role::Build {
-                "nobody can approve a plan here (headless), so nothing was saved. You wear \
-                 the build hat and were asked for the change: make it now, then say what \
+                "nobody can approve a plan here (headless), so nothing was saved. You are in \
+                 build mode and were asked for the change: make it now, then say what \
                  you did."
             } else {
                 "nobody can approve a plan here (headless), so nothing was saved. Give the \
@@ -1789,7 +1789,7 @@ impl Agent {
                 }
                 Ok(ToolOutput::ok(format!(
                     "The user approved the plan. It is saved at `{shown}`, and you are in the \
-                     build hat{}: you may change files and run commands. Carry the plan out \
+                     build mode{}: you may change files and run commands. Carry the plan out \
                      now, in this turn, a step at a time, and check each step the way the \
                      plan says. Where the work has to differ from the plan and still meets \
                      its goal, record the difference with record_decision before you build \
@@ -1811,7 +1811,7 @@ impl Agent {
                 self.emit(AgentEvent::Planned { approved: false })?;
                 Ok(ToolOutput::err(format!(
                     "the user rejected the plan: nothing was saved, and you are still in the \
-                     {} hat. Ask what they would like instead; don't present the same plan \
+                     {} mode. Ask what they would like instead; don't present the same plan \
                      again",
                     self.role
                 )))
@@ -1857,7 +1857,7 @@ impl Agent {
                 // The model this hat runs on, which may be its own.
                 let (_, model, _) = self.hat_stack();
                 format!(
-                    "{} hat ({})",
+                    "{} mode ({})",
                     self.role,
                     model.rsplit('/').next().unwrap_or(&model)
                 )
@@ -1873,7 +1873,7 @@ impl Agent {
         // it was asked to find.
         if !matches!(self.role, Role::Plan | Role::Build) {
             return Ok(ToolOutput::err(format!(
-                "decisions are recorded from the plan and build hats, not the {} hat. Say \
+                "decisions are recorded from the plan and build modes, not the {} mode. Say \
                  in your answer what differs from the plan.",
                 self.role
             )));
@@ -1904,7 +1904,7 @@ impl Agent {
                     ),
                 })?;
                 return Ok(ToolOutput::ok(format!(
-                    "Recorded in `{}` under `{}`. Every hat reads it at the start of a \
+                    "Recorded in `{}` under `{}`. Every mode reads it at the start of a \
                      session, and an audit reads it.",
                     crate::decisions::FILE,
                     crate::decisions::WORK
@@ -2262,7 +2262,7 @@ impl Agent {
         }
         if verb == "format" && self.role == Role::Audit {
             return Ok(ToolOutput::err(
-                "format changes files: the audit hat changes nothing. What is unformatted \
+                "format changes files: the audit mode changes nothing. What is unformatted \
                  is a finding.",
             ));
         }
@@ -2530,7 +2530,7 @@ impl Agent {
         use crate::tools::ToolOutput;
         if self.role != Role::Audit {
             return ToolOutput::err(format!(
-                "an audit is filed from the audit hat, not the {} hat",
+                "an audit is filed from audit mode, not the {} mode",
                 self.role
             ));
         }
@@ -3023,8 +3023,8 @@ impl Agent {
     fn not_the_plan_hat(&self, tool: &str) -> Option<crate::tools::ToolOutput> {
         matches!(self.role, Role::Plan | Role::Scribe).then(|| {
             crate::tools::ToolOutput::err(format!(
-                "{tool} is the build and audit hats': the {} hat changes and starts \
-                 nothing. Tell the user to press {} to the build hat.",
+                "{tool} is the build and audit modes': the {} mode changes and starts \
+                 nothing. Tell the user to press {} to build mode.",
                 self.role,
                 if self.role == Role::Plan {
                     "Tab"
@@ -3045,8 +3045,8 @@ impl Agent {
             match crate::tools::decide("bash", &args, &self.ctx) {
                 crate::tools::Decision::Allow | crate::tools::Decision::Ask => None,
                 _ => Some(format!(
-                    "`{cmd}` is more than --always-approve covers in the {} hat (it reaches \
-                     outside the project, or changes what this hat may not). Nothing ran. \
+                    "`{cmd}` is more than --always-approve covers in {} mode (it reaches \
+                     outside the project, or changes what this mode may not). Nothing ran. \
                      The user can approve the run file in the TUI.",
                     self.role
                 )),
@@ -3390,7 +3390,7 @@ impl Agent {
                     if crate::run::compose_up(&run, &root, &self.ctx.cancel) {
                         return Ok(ToolOutput::ok(format!(
                             "It is already running: the project's compose stack is up{}, \
-                             started earlier in this project (by the build hat, or by the \
+                             started earlier in this project (by the build mode, or by the \
                              user), and this session won't start it a second time. Go on to \
                              its tests, against the running stack.",
                             run.ready
@@ -4313,14 +4313,14 @@ impl Agent {
         Some(match cost {
             // "about $0.00" reads as free.
             Some(usd) if usd < 0.005 => format!(
-                "{} hat · {short} re-reads {size} tokens, under a cent",
+                "{} mode · {short} re-reads {size} tokens, under a cent",
                 self.role
             ),
             Some(usd) => format!(
-                "{} hat · {short} re-reads {size} tokens, about ${usd:.2}",
+                "{} mode · {short} re-reads {size} tokens, about ${usd:.2}",
                 self.role
             ),
-            None => format!("{} hat · {short} re-reads {size} tokens", self.role),
+            None => format!("{} mode · {short} re-reads {size} tokens", self.role),
         })
     }
 
@@ -4398,7 +4398,7 @@ impl Agent {
         use crate::tools::ToolOutput;
         if !matches!(self.role, Role::Plan | Role::Audit) {
             return Ok(ToolOutput::err(format!(
-                "denied: scout is the plan and audit hats' tool; the {} hat reads for itself. \
+                "denied: scout is the plan and audit modes' tool; the {} mode reads for itself. \
                  Tell the user, who can switch to plan or audit.",
                 self.role
             )));
@@ -5419,7 +5419,7 @@ mod tests {
         assert_eq!(agent.ctx.role, Role::Build);
         assert_eq!(agent.session.meta.mode, Some(Role::Build));
         let first = &agent.session.transcript[0].content;
-        assert!(first.starts_with("[hat: build"), "{first}");
+        assert!(first.starts_with("[mode: build"), "{first}");
         assert!(
             asked.tools.lock().unwrap()[0] > 0,
             "the model was offered tools"
@@ -5766,7 +5766,7 @@ mod tests {
         assert!(
             result
                 .content
-                .starts_with("denied: scout is the plan and audit hats' tool"),
+                .starts_with("denied: scout is the plan and audit modes' tool"),
             "{}",
             result.content
         );
@@ -6724,7 +6724,7 @@ mod tests {
         let out = agent.test_verb(&serde_json::json!({})).unwrap();
         assert!(out.is_error);
         assert!(
-            out.text.starts_with("test is the build and audit hats'"),
+            out.text.starts_with("test is the build and audit modes'"),
             "{}",
             out.text
         );
@@ -6836,7 +6836,7 @@ mod tests {
         assert!(out.is_error);
         assert!(
             out.text
-                .starts_with("format changes files: the audit hat changes nothing"),
+                .starts_with("format changes files: the audit mode changes nothing"),
             "{}",
             out.text
         );
@@ -6844,7 +6844,7 @@ mod tests {
         agent.ctx.role = Role::Plan;
         let out = agent.run_verb("build").unwrap();
         assert!(
-            out.text.starts_with("build is the build and audit hats'"),
+            out.text.starts_with("build is the build and audit modes'"),
             "{}",
             out.text
         );
@@ -7593,7 +7593,7 @@ mod tests {
         std::fs::write(&file, "test = \"echo x > /opt/ryter-not-here.txt\"\n").unwrap();
         let out = headless(&mut agent, Role::Build, true).await;
         assert!(
-            out.contains("more than --always-approve covers in the build hat"),
+            out.contains("more than --always-approve covers in build mode"),
             "{out}"
         );
         std::fs::write(&file, "test = \"rm hello.txt\"\n").unwrap();
@@ -7607,7 +7607,7 @@ mod tests {
         assert_eq!(out, "$ echo ok\nok\n");
         let out = headless(&mut agent, Role::Plan, true).await;
         assert!(
-            out.contains("run_project is the build and audit hats'"),
+            out.contains("run_project is the build and audit modes'"),
             "{out}"
         );
     }
@@ -7680,13 +7680,13 @@ mod tests {
             .collect();
         assert_eq!(said.len(), 2, "{said:?}");
         assert!(
-            said[0].starts_with("audit hat · reviewer-model re-reads ")
+            said[0].starts_with("audit mode · reviewer-model re-reads ")
                 && said[0].contains("k tokens"),
             "{said:?}"
         );
         let short = main.rsplit('/').next().unwrap();
         assert!(
-            said[1].starts_with(&format!("build hat · {short} re-reads ")),
+            said[1].starts_with(&format!("build mode · {short} re-reads ")),
             "{said:?}"
         );
         // Where the model has a price, the line says what the re-read costs.
@@ -7824,7 +7824,7 @@ mod tests {
         assert!(
             result.contains("The user approved the plan")
                 && result.contains(&saved)
-                && result.contains("build hat now (was plan)"),
+                && result.contains("build mode now (was plan)"),
             "{result}"
         );
         // It went on to build, in the same turn.
@@ -8041,7 +8041,7 @@ mod tests {
         let (file, _, _) = decision_recorded(Role::Build, Some(CMS_PLAN), "model").await;
         let file = file.expect("the decisions file");
         assert!(
-            file.contains("- Decided by: build hat (grok-4.6) · 20"),
+            file.contains("- Decided by: build mode (grok-4.6) · 20"),
             "{file}"
         );
     }
@@ -8058,13 +8058,13 @@ mod tests {
         let (file, result, notices) = decision_recorded(Role::Audit, Some(CMS_PLAN), "user").await;
         assert_eq!(file, None);
         assert!(
-            result.contains("recorded from the plan and build hats, not the audit hat"),
+            result.contains("recorded from the plan and build modes, not the audit mode"),
             "{result}"
         );
         // The hat's own line, what an audit should cost, and nothing of a
         // decision.
         assert!(
-            matches!(&notices[..], [one] if one.starts_with("audit hat · an audit with ")),
+            matches!(&notices[..], [one] if one.starts_with("audit mode · an audit with ")),
             "{notices:?}"
         );
         // The plan hat may: the user can change their mind while planning
@@ -8119,7 +8119,7 @@ mod tests {
                  ### SQLite through better-sqlite3\n\
                  - Chose: better-sqlite3 over an ORM\n\
                  - Why: one file, synchronous, nothing to configure\n\
-                 - Decided by: build hat (grok-4.6) · 20"
+                 - Decided by: build mode (grok-4.6) · 20"
             ),
             "{file}"
         );
@@ -8239,7 +8239,7 @@ mod tests {
             plan_then_offer_build(crate::user_io::Permission::Allow).await;
         assert_eq!(
             asked,
-            "switch hat: switch to the build hat: carry out the plan"
+            "switch mode: switch to build mode: carry out the plan"
         );
         assert_eq!(agent.role, Role::Build);
         assert_eq!(agent.session.meta.mode, Some(Role::Build));
@@ -8491,7 +8491,7 @@ mod tests {
             .find(|m| m.role == "user")
             .unwrap();
         assert!(
-            first.content.starts_with("[hat: build"),
+            first.content.starts_with("[mode: build"),
             "{}",
             first.content
         );
@@ -9608,7 +9608,7 @@ mod tests {
         agent.ctx.user_io = None;
         assert_eq!(asked.join().unwrap().len(), 1);
         let evs: Vec<AgentEvent> = events.try_iter().collect();
-        assert!(!noticed(&evs, "audit hat · an audit with"), "{evs:?}");
+        assert!(!noticed(&evs, "audit mode · an audit with"), "{evs:?}");
         assert!(matches!(
             audited(&evs)[..],
             [AgentEvent::Audited { filed: true, .. }]
@@ -9624,7 +9624,7 @@ mod tests {
         let evs: Vec<AgentEvent> = events.try_iter().collect();
         let line = evs.iter().position(|e| {
             matches!(e, AgentEvent::Notice { message }
-                if message.starts_with("audit hat · an audit with ") && message.contains(": about $"))
+                if message.starts_with("audit mode · an audit with ") && message.contains(": about $"))
         });
         let spent = evs
             .iter()
@@ -9813,7 +9813,7 @@ mod tests {
         let switched = at(&|e| matches!(e, AgentEvent::ModeChanged { role: Role::Build }));
         assert!(
             filed < switched,
-            "the audit closes before the hat changes: {evs:?}"
+            "the audit closes before the mode changes: {evs:?}"
         );
     }
 
@@ -10588,7 +10588,7 @@ mod tests {
             .find(|m| m.role == "tool")
             .unwrap();
         assert!(
-            refused.content.contains("filed from the audit hat"),
+            refused.content.contains("filed from audit mode"),
             "{}",
             refused.content
         );
@@ -10710,7 +10710,7 @@ mod tests {
             .collect();
         assert_eq!(said.len(), 2, "{said:?}");
         assert_eq!(said[0].0, "user");
-        assert!(said[0].1.starts_with("[hat: audit"), "{said:?}");
+        assert!(said[0].1.starts_with("[mode: audit"), "{said:?}");
         assert!(
             said[0].1.contains(
                 "[Ryter] Audit the uncommitted changes before they are committed: 1 file, +2 −1."
@@ -10727,7 +10727,10 @@ mod tests {
         assert_eq!(reviewed(&events), [Some(true)]);
         // The card said what it should cost; the hat's line doesn't repeat it.
         assert!(asked[0].contains("\nabout $"), "{asked:?}");
-        assert!(!noticed(&events, "audit hat · an audit with"), "{events:?}");
+        assert!(
+            !noticed(&events, "audit mode · an audit with"),
+            "{events:?}"
+        );
         // A review leaves nothing in the project.
         for f in ["ROADMAP.md", "DECISIONS.md", "notes"] {
             assert!(!cwd.path().join(f).exists(), "{f} was created");
