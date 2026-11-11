@@ -339,7 +339,7 @@ fn execute(
         .arg(&opts.binary)
         .args([
             "--json",
-            "--hat",
+            "--mode",
             "build",
             "--always-approve",
             "--no-remember",
@@ -458,7 +458,7 @@ fn execute(
         // The leader could not guard the hat's tree here and did not run
         // the hat (or ended it as soon as that was known).
         result.error = Some(format!(
-            "the hat's tree could not be guarded, so the task is not scored: {}",
+            "the mode's tree could not be guarded, so the task is not scored: {}",
             if last_err.is_empty() {
                 "see the task's stderr".to_string()
             } else {

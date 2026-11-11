@@ -2,6 +2,19 @@
 
 Why, not what. Non-obvious choices are recorded here, newest first.
 
+### 2026-11-11 — A hat is a mode
+
+**What was ruled.** The review of 2026-11-11 gave the hat vocabulary as part of why Ryter read as a toy, and the wording pass left it alone on the ruling of 2026-10-10 ("hat" stays). The user expected it changed, and on being asked chose: **mode** for a hat, **specialists** for what `Shift+Tab` reaches, the old names kept as aliases. This reverses the 2026-10-10 ruling on the word.
+
+**Decision.** The word changes wherever a person or the model reads it, and nowhere that something saved depends on it.
+
+- Changed: every string on the screen and in a message (`MODES` on the rail, `All modes`, `switch mode?`, `asks when risky` stays), what the model is told (the prompt, the tools' descriptions, the gate's refusals), the note in front of each message (`[mode: build — …]`), the CLI's flag and help, the guide, the README, the example config, the bench's commands. `in the build hat` reads `in build mode`. The last row is `tab mode  ⇧tab specialists`: `mode` there used to mean the row.
+- Kept loading, never written: `--hat`; `[hats.*]` (after `[specialists.*]`, before `[modes.*]`, which wins); `~/.ryter/hats.toml`, read when there is no `modes.toml`, and left where it is so an older Ryter beside this one still finds it; `[ui] start_hat`; `[hat: …]` at the head of a saved message; `user (build hat)` in a saved extract.
+- Left as they are: the tool the model calls (`request_hat`, argument `hat`), since saved transcripts hold calls to it and a provider is sent them back; the event kinds in `events.jsonl` and `--json` (`hat_set`); the hook's `hat` field, which now has `mode` beside it; the code's own names (`Role`, `hats`, `hat_note`) and its comments. `seats` in `/models` was not part of the ruling.
+- `mode` already meant other things on the screen (`permission mode`, `yolo`, `crew mode (removed)`). They are left: each has its own noun in front of it.
+
+Not done: renaming the archive documents (`docs/hats.md`, `hat-rack-design.md`, `sidebar-design.md`), which are records of what was decided then.
+
 ### 2026-11-11 — A wording pass: the words say what the program does
 
 **What was found.** Words on the screen that were left from an earlier design or said something untrue. `asks first` beside the build hat and on the status chip, for a gate that runs an edit in the project and an ordinary command without a word (seen on the 2026-11-11 drive: an edit and a command ran under it), and the same two words under yolo. `by role` in `/spend` and the spend drawer where every other surface says hat. `instruments` on the last row and in `/help` for what the guide and the code call the rail. `features.web`, a config key, as a row's label in `/settings`. `usd` in every amount's label. `config` in the column that says whether a setting is the default, and in `/budget` that column the wrong way round (a budget switched on read `default`). `N unpriced` on the rail for calls that were priced and cut off. Three risk lines longer than the card that shows them.

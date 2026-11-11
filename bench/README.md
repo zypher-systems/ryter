@@ -16,22 +16,22 @@ python3 bench/run.py --mode simulated --simulate-broken-build --task pager-off-b
 
 The simulated provider scripts plan, build and audit turns through the real CLI,
 permission gate, filesystem tools, session persistence and spending code. The
-runner still passes `--hat review` for the third phase: that name selects the
-audit hat. Its builder writes reference answers; its verdicts and charges are
+runner still passes `--mode review` for the third phase: that name selects the
+audit mode. Its builder writes reference answers; its verdicts and charges are
 synthetic. Those scores validate the harness, not a model's ability. The
 simulated auditor runs the project's checks through the run file the harness
-provides (`run_project`, action `test`), as the audit hat may. The
+provides (`run_project`, action `test`), as the audit mode may. The
 broken-builder control leaves the fixture unchanged while the simulated auditor
 claims it passed; the hidden checks must identify that false pass. One task
-shows the audit hat's limit: `runner-script`'s checks are a script of the
+shows the audit mode's limit: `runner-script`'s checks are a script of the
 project's own (`sh dev lint`), and headless `--always-approve` goes only as far
-as the audit hat's gate, which refuses that; its `checks_pass` is false while
+as the audit mode's gate, which refuses that; its `checks_pass` is false while
 the scripted verdict still says PASS. In the TUI the user's approval of the run
 file goes further.
 
 Live runs are opt-in and use the app's existing configured connection and key.
 The runner never copies credentials. It explicitly selects the model for every
-hat and uses `workspace` sandboxing, so live mode requires Linux/Landlock and a
+mode and uses `workspace` sandboxing, so live mode requires Linux/Landlock and a
 private Ryter home outside shared scratch. Use only a budget the user approved:
 
 ```sh
@@ -50,14 +50,14 @@ costs take precedence. No CI job runs live mode.
 
 Plan replies are headless proposals, followed by the harness's explicit build
 instruction. Headless `--always-approve` covers the fixture's run file within the
-audit hat's policy. The complete interactive approval protocol is separately
+audit mode's policy. The complete interactive approval protocol is separately
 covered by `agent::tests::acceptance`, including plan approval, an audit, approved
 run commands, resume, undo/redo, later user edits and commit receipts.
 
 `--task NAME` selects tasks; `--output PATH` chooses a new report directory.
 `report.json` records source hashes, prerequisites, baseline/reference results,
-per-hat outcomes, hidden acceptance, false review passes and recorded cost.
-Hidden tests are copied into the live project only after all hats finish. Inspect
+per-mode outcomes, hidden acceptance, false review passes and recorded cost.
+Hidden tests are copied into the live project only after all modes finish. Inspect
 saved phase events to distinguish expected negative checks from harness errors.
 
 Each task:
@@ -133,21 +133,21 @@ Several models (`-m` repeated from the shell, `-m connection=model` for one on
 another connection) run in turn under the same budget each and end in a
 comparison, a line per model, most solved first then cheapest, and the tasks
 against the models: the way to pick the cheapest model with a clean sheet for
-a job. Either way each task runs in a fresh copy under the build hat as
-its own `ryter` process (`--json --hat build --always-approve`, the user's
+a job. Either way each task runs in a fresh copy under the build mode as
+its own `ryter` process (`--json --mode build --always-approve`, the user's
 environment for its login, a per-task cap in the copy's `.ryter/config.toml`,
 `--no-remember` so the run leaves the user's default connection and last model
 alone), and is scored by its hidden tests in the bare environment described
-below, under the same sandbox as the build hat had: the tests import and build
-what the model wrote. The hat runs under a leader process of Ryter's own
-(`ryter bench-lead`), a Linux child subreaper: a process of the hat's whose
-parent exits is reparented to the leader rather than to `init`, so the hat's
+below, under the same sandbox as the build mode had: the tests import and build
+what the model wrote. The mode runs under a leader process of Ryter's own
+(`ryter bench-lead`), a Linux child subreaper: a process of the mode's whose
+parent exits is reparented to the leader rather than to `init`, so the mode's
 tree is whole however a process detaches (`setsid`, a scrubbed environment, a
-daemon's double fork), and when the hat ends, or the runner ends it, the
+daemon's double fork), and when the mode ends, or the runner ends it, the
 leader stops and kills everything under itself before it exits. A task whose
 tree could not be emptied is not scored, and a leader that did not come back
-to say so within its grace counts the same. The leader is the hat's parent and
-runs as the same user, so a command of the model's could kill it; the hat's
+to say so within its grace counts the same. The leader is the mode's parent and
+runs as the same user, so a command of the model's could kill it; the mode's
 Landlock sandbox keeps it from signalling anything outside the sandbox (Linux
 6.12 and later), and where it cannot (the sandbox `off`, an older kernel) the
 run says so at its start. A guard lost that way is a task unscored, the run
@@ -164,10 +164,10 @@ The hidden tests travel in the binary deflated and
 masked, so the binary, which the sandbox lets a model read, does not show them
 to `grep`; a cover, not a secret. The run goes to
 `~/.ryter/bench/<date-time>-<model>/` (`-2`, `-3` when the minute's name is
-taken): `report.json`, `RESULTS.md`, and per task the prompt, the build hat's
+taken): `report.json`, `RESULTS.md`, and per task the prompt, the build mode's
 events and stderr; the project copies are removed once scored. The budget, the
 reserve and the per-task cap work as in the comparison runner; `--sandbox` is
-the build hat's (`workspace` on a Linux whose kernel has Landlock, else
+the build mode's (`workspace` on a Linux whose kernel has Landlock, else
 `off`). Ctrl-C, or quitting the TUI, ends the task in progress with
 everything it started and skips the rest; a task cut short, in the model's
 turn or in its scoring, is not scored, and what it cost still counts. The
@@ -279,9 +279,9 @@ is the cheapest host for any tool that passes the id through.
 ## Recorded live result
 
 See [the October 2 acceptance report](../docs/acceptance-2026-10-02.md), made on
-0.12.0 with four hats: six of ten implementations passed hidden checks, five
-completed with both verification hats passing, and three incorrect
-implementations received false passes from each hat. The authorized $5 run
+0.12.0 with four modes: six of ten implementations passed hidden checks, five
+completed with both verification modes passing, and three incorrect
+implementations received false passes from each mode. The authorized $5 run
 recorded $0.418755831. The benchmark still runs three phases: plan, build and
 audit. The scribe is not a phase. The audit runs the checks; `flow_completed`
 and the false-pass count are the audit's alone. No live calls run in CI.

@@ -165,5 +165,5 @@ fn without_a_subreaper_the_hat_is_not_run() {
         String::from_utf8_lossy(&out.stderr).contains("Linux only"),
         "{out:?}"
     );
-    assert!(!marker.exists(), "the hat ran without a guard");
+    assert!(!marker.exists(), "the mode ran without a guard");
 }

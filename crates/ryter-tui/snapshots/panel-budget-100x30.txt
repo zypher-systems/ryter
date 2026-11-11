@@ -3,7 +3,7 @@
 
  ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ ryter  ⎇ 0.2.0-patch
    budget                                                         off   ┊
-   spent $0 · no budget                                                 ┊ HATS
+   spent $0 · no budget                                                 ┊ MODES
                                                                         ┊ ● Plan   grok-4.6     $0
    EVERY SESSION                                                        ┊ ┃ Build               $0
   › budget              [ off ]                               default   ┊   grok-4.6

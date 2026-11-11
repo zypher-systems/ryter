@@ -1421,7 +1421,7 @@ fn settings_pick_the_hat_a_session_starts_in() {
     for (want, note) in [
         ("build", "straight to work"),
         ("audit", "open on an audit"),
-        ("last", "the hat this project closed in"),
+        ("last", "the mode this project closed in"),
         ("plan", "read and propose first"),
     ] {
         let _ = crate::run_keys_handle(&mut v, KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
@@ -1985,7 +1985,7 @@ fn snapshot_review() {
     let mut v = edited();
     v.panels.push(Box::new(PermissionModal::new(
         "audit".into(),
-        "x-ai/grok-4.7 on openrouter (the audit hat's model)\naudits 2 files, +8 −1, read-only\nabout $0.02–$0.31 of your $5.00 limit\nyour last 4 audits with it cost $0.03–$0.19".into(),
+        "x-ai/grok-4.7 on openrouter (the audit mode's model)\naudits 2 files, +8 −1, read-only\nabout $0.02–$0.31 of your $5.00 limit\nyour last 4 audits with it cost $0.03–$0.19".into(),
     )));
     all_sizes("modal-review", &v);
     all_sizes("audit", &reviewed(Some(false)));
@@ -4766,18 +4766,18 @@ fn a_model_for_all_hats_is_every_hats() {
     // The hats that had their own, in the seats' order.
     assert_eq!(v.hats_follow(), ["plan", "audit", "scribe"]);
     assert!(v.hats.is_empty());
-    assert_eq!(v.hat_model(), v.model, "the audit hat follows all hats");
+    assert_eq!(v.hat_model(), v.model, "the audit mode follows all modes");
     assert!(v.hats_follow().is_empty(), "nothing left to put back");
 
     let said = crate::view::followed;
     assert_eq!(said(&[]), "");
     assert_eq!(
         said(&["audit"]),
-        " · all hats follow it (audit had a model of its own)"
+        " · all modes follow it (audit had a model of its own)"
     );
     assert_eq!(
         said(&["plan", "audit", "scribe"]),
-        " · all hats follow it (plan, audit and scribe had models of their own)"
+        " · all modes follow it (plan, audit and scribe had models of their own)"
     );
 }
 

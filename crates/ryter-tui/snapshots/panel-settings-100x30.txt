@@ -3,7 +3,7 @@
 
  ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ ryter  ⎇ 0.2.0-patch
    settings                                                           ┃ ┊
-   STARTUP                                                            ┃ ┊ HATS
+   STARTUP                                                            ┃ ┊ MODES
   › start in                 ‹ plan ›                         default ┃ ┊ ● Plan   grok-4.6     $0
       read and propose first                                          ┃ ┊ ┃ Build               $0
                                                                       ┃ ┊   grok-4.6

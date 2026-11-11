@@ -3,7 +3,7 @@
 
   New session                                  ● Done · asks when risky ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                           ┊
-                                                                        ┊ HATS
+                                                                        ┊ MODES
          ●  dusty  trim the query                                 ↑ 2   ┊ ● Plan   grok-4.6     $0
   ‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥  ┊ ┃ Build               $0
          ┆                                                              ┊   grok-4.6
@@ -27,4 +27,4 @@
   │ Build  › what should change?                                     │  ┊
   ╰──────────────────────────────────────────────────────────────────╯  ┊
                                                                         ┊
- tab hat  ⇧tab mode  / commands  f2 rail
+ tab mode  ⇧tab specialists  / commands  f2 rail

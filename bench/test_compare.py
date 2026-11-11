@@ -60,7 +60,7 @@ class Runs(unittest.TestCase):
     def test_every_tool_runs_without_asking_and_ryter_is_sandboxed(self):
         prompt = 'do the thing'
         ryter = command_for(Run('ryter=or:m'), '/bin/ryter', prompt, 0.5)
-        self.assertEqual(ryter[:3], ['/bin/ryter', '--json', '--hat'])
+        self.assertEqual(ryter[:3], ['/bin/ryter', '--json', '--mode'])
         self.assertIn('--always-approve', ryter)
         self.assertEqual(ryter[ryter.index('--sandbox') + 1], 'workspace')
         self.assertEqual(ryter[-1], prompt)

@@ -3,7 +3,7 @@
 
  ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ ryter  ⎇ 0.2.0-patch
    routing · openrouter                                               ┃ ┊
-   ORDER OF HOSTS                                                     ┃ ┊ HATS
+   ORDER OF HOSTS                                                     ┃ ┊ MODES
   › sort hosts by           ‹ price ›                             set ┃ ┊ ● Plan   grok-4.6     $0
       price: the cheapest host; throughput: the fastest; latency: the ┃ ┊ ┃ Build               $0
       soonest to answer. A sort turns OpenRouter's load balancing off ┃ ┊   grok-4.6

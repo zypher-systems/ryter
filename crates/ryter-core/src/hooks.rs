@@ -233,6 +233,9 @@ impl HookSet {
             json!({
                 "event": "SessionStart",
                 "cwd": cwd.to_string_lossy(),
+                // `mode` is the word now; `hat` stays for the hooks
+                // written against it.
+                "mode": hat.as_str(),
                 "hat": hat.as_str(),
             }),
             cwd,

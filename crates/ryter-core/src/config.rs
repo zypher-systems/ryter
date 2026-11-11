@@ -120,7 +120,7 @@ fn apply_old_review_file(cfg: &mut Config, home: &Path) {
     else {
         return;
     };
-    if !hats_path(home).exists()
+    if !hats_file(home).exists()
         && cfg.connections.contains_key(&old.connection)
         && !cfg.hats.get("audit").is_some_and(RoleModel::is_override)
     {
@@ -200,7 +200,9 @@ pub struct UiConfig {
     /// chat gives its link only.
     pub open_pages: bool,
     /// The hat a new session opens in: `plan` | `build` | `review` | `last`
-    /// (the hat this project's latest session ended in).
+    /// (the hat this project's latest session ended in). `start_mode` on
+    /// disk; `start_hat`, its name until 0.47, still loads.
+    #[serde(rename = "start_mode", alias = "start_hat")]
     pub start_hat: String,
     /// Ring the terminal's bell when a question opens (a permission, a
     /// plan, an `ask_user`, the trust prompt). Off: the screen says it.
@@ -267,6 +269,7 @@ pub const UI_KEYS: &[&str] = &[
     // screen): a settings file that still names a layout loads.
     "layout",
     "open_pages",
+    "start_mode",
     "start_hat",
     // Retired with the sidebar screen: the fedora behind the
     // conversation. A settings file that still sets it loads.
@@ -1154,7 +1157,7 @@ pub fn load_at(home: &Path, project_root: Option<&Path>, trusted: bool) -> Resul
             }
         }
     }
-    apply_hats_file(&mut cfg, &hats_path(home));
+    apply_hats_file(&mut cfg, &hats_file(home));
     apply_mcp_file(&mut cfg, &home.join("mcp.toml"));
     apply_hooks_file(&mut cfg, &home.join("hooks.toml"));
     apply_connections_file(&mut cfg, &home.join("connections.toml"));
@@ -1195,9 +1198,28 @@ pub fn hat_seat_name(name: &str) -> &str {
     }
 }
 
-/// `~/.ryter/hats.toml`: the model each hat runs on, where it has its own.
+/// `~/.ryter/modes.toml`: the model each mode runs on, where it has its
+/// own. What Ryter writes.
 pub fn hats_path(home: &Path) -> PathBuf {
+    home.join("modes.toml")
+}
+
+/// `~/.ryter/hats.toml`, the file's name until 0.47. It is read when there
+/// is no `modes.toml` yet and never written or removed: an older Ryter
+/// beside this one still finds it.
+pub fn old_hats_path(home: &Path) -> PathBuf {
     home.join("hats.toml")
+}
+
+/// The modes' file to read: `modes.toml`, or the old `hats.toml` when
+/// that is all there is.
+pub fn hats_file(home: &Path) -> PathBuf {
+    let now = hats_path(home);
+    if now.exists() {
+        now
+    } else {
+        old_hats_path(home)
+    }
 }
 
 fn apply_hats_file(cfg: &mut Config, path: &Path) {
@@ -1726,7 +1748,7 @@ fn merge_file(cfg: &mut Config, path: &Path) -> Result<()> {
     };
     if !crate::role::START_HATS.contains(&start.as_str()) {
         cfg.warnings.push(format!(
-            "{}: [ui] start_hat = {:?} is not plan, build, audit or last; starting in plan",
+            "{}: [ui] start_mode = {:?} is not plan, build, audit or last; starting in plan",
             path.display(),
             cfg.ui.start_hat
         ));
@@ -1774,7 +1796,10 @@ struct ConfigFile {
     /// Legacy `[orchestrator]`; used when `[model]` is absent.
     #[serde(default)]
     orchestrator: Option<RoleModel>,
-    /// `[hats.*]` — a hat's own model in config.toml.
+    /// `[modes.*]` — a mode's own model in config.toml.
+    #[serde(default)]
+    modes: BTreeMap<String, RoleModel>,
+    /// `[hats.*]`, the name the table had until 0.47: it still loads.
     #[serde(default)]
     hats: BTreeMap<String, RoleModel>,
     /// Legacy `[specialists.*]`; merged under [`Self::hats`] when applying.
@@ -1826,7 +1851,11 @@ struct UiFile {
     receipts: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     open_pages: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "start_mode",
+        alias = "start_hat",
+        skip_serializing_if = "Option::is_none"
+    )]
     start_hat: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     bell: Option<bool>,
@@ -1917,8 +1946,14 @@ impl ConfigFile {
         }
         // Only the hats: a row for a crew role (`[specialists.builder]` /
         // `[hats.builder]`, from before crew mode was removed) is left behind.
-        // Old `[specialists.*]` loads first; `[hats.*]` wins on the same seat.
-        for (k, v) in self.specialists.into_iter().chain(self.hats) {
+        // Old `[specialists.*]` loads first, then `[hats.*]`; `[modes.*]`,
+        // the name now, wins on the same seat.
+        for (k, v) in self
+            .specialists
+            .into_iter()
+            .chain(self.hats)
+            .chain(self.modes)
+        {
             let k = hat_seat_name(&k).to_string();
             if HAT_ROLES.contains(&k.as_str()) {
                 cfg.hats.insert(k, v);
@@ -2832,16 +2867,18 @@ mod tests {
         assert!(cfg.warnings.is_empty(), "{:?}", cfg.warnings);
         // `watermark` was retired with the sidebar screen: a file that
         // still sets it, either way, loads without a word.
-        for (hat, mark) in [
-            ("build", "true"),
-            ("audit", "false"),
-            ("review", "true"),
-            ("last", "false"),
-            ("plan", "true"),
+        // `start_mode` is the key; `start_hat`, its name until 0.47, loads
+        // the same.
+        for (key, hat, mark) in [
+            ("start_mode", "build", "true"),
+            ("start_mode", "audit", "false"),
+            ("start_hat", "build", "true"),
+            ("start_hat", "audit", "false"),
+            ("start_hat", "review", "true"),
+            ("start_mode", "last", "false"),
+            ("start_mode", "plan", "true"),
         ] {
-            let cfg = load(&format!(
-                "[ui]\nstart_hat = \"{hat}\"\nwatermark = {mark}\n"
-            ));
+            let cfg = load(&format!("[ui]\n{key} = \"{hat}\"\nwatermark = {mark}\n"));
             // The audit hat's old name loads as its new one.
             let want = if hat == "review" { "audit" } else { hat };
             assert_eq!(cfg.ui.start_hat, want);
@@ -2852,12 +2889,12 @@ mod tests {
             let cfg = load(&format!("[ui]\nstart_hat = \"{bad}\"\n"));
             assert_eq!(cfg.ui.start_hat, "plan", "{bad}");
             assert_eq!(cfg.warnings.len(), 1, "{bad}: {:?}", cfg.warnings);
-            assert!(cfg.warnings[0].contains("start_hat"), "{:?}", cfg.warnings);
+            assert!(cfg.warnings[0].contains("start_mode"), "{:?}", cfg.warnings);
         }
         // The shipped example names both keys, so neither is a stranger.
         let example = include_str!("../../../config.example.toml");
         assert!(unknown_ui_keys(example).is_empty());
-        assert!(example.contains("start_hat = \"plan\""));
+        assert!(example.contains("start_mode = \"plan\""));
         assert!(!example.contains("watermark"), "the setting was retired");
     }
 
@@ -2877,7 +2914,7 @@ mod tests {
         assert_eq!(cfg.default_connection, "spacexsi");
         assert!(
             cfg.hats.is_empty(),
-            "every hat follows one model until the user says otherwise"
+            "every mode follows one model until the user says otherwise"
         );
     }
 
@@ -3035,7 +3072,7 @@ mod tests {
         assert_eq!(
             cfg.hats.keys().collect::<Vec<_>>(),
             ["audit"],
-            "only the hats"
+            "only the modes"
         );
         assert_eq!(cfg.spend.session_budget_usd, 4.0);
         // A role that is gone runs on nothing of its own.
@@ -3991,6 +4028,55 @@ mod tests {
         let cfg = load_at(TempDir::new().unwrap().path(), None, false).unwrap();
         assert!(cfg.follows_all_hats(Role::Audit));
         assert_eq!(cfg.spend.audit_usd, 0.0);
+    }
+
+    /// A hat is a mode from 0.47, and what was written or saved under the
+    /// old word still loads. `[hats.*]` in `config.toml` loads beside
+    /// `[modes.*]`, which wins on the same seat. `hats.toml` is read while
+    /// there is no `modes.toml`; a save writes `modes.toml` and leaves the
+    /// old file as it was, for an older Ryter beside this one; and from
+    /// then on `modes.toml` is the one read.
+    #[test]
+    fn the_old_names_for_a_modes_model_still_load() {
+        let model = |cfg: &Config, seat: &str| cfg.hats.get(seat).and_then(|rm| rm.model.clone());
+        let dir = TempDir::new().unwrap();
+        fs::write(
+            dir.path().join("config.toml"),
+            "[hats.audit]\nconnection = \"openrouter\"\nmodel = \"old/auditor\"\n\
+             [hats.scribe]\nconnection = \"openrouter\"\nmodel = \"old/writer\"\n\
+             [modes.scribe]\nconnection = \"openrouter\"\nmodel = \"new/writer\"\n",
+        )
+        .unwrap();
+        let cfg = load_at(dir.path(), None, false).unwrap();
+        assert_eq!(model(&cfg, "audit").as_deref(), Some("old/auditor"));
+        assert_eq!(model(&cfg, "scribe").as_deref(), Some("new/writer"));
+
+        let dir = TempDir::new().unwrap();
+        let old = "[build]\nconnection = \"openrouter\"\nmodel = \"old/builder\"\n";
+        fs::write(old_hats_path(dir.path()), old).unwrap();
+        let mut cfg = load_at(dir.path(), None, false).unwrap();
+        assert_eq!(model(&cfg, "build").as_deref(), Some("old/builder"));
+        assert!(!hats_path(dir.path()).exists());
+        cfg.hats.insert(
+            "plan".into(),
+            RoleModel {
+                connection: Some("openrouter".into()),
+                model: Some("new/planner".into()),
+            },
+        );
+        save_hats(dir.path(), &cfg.hats).unwrap();
+        assert_eq!(hats_path(dir.path()).file_name().unwrap(), "modes.toml");
+        assert_eq!(fs::read_to_string(old_hats_path(dir.path())).unwrap(), old);
+        // What the old file held was carried into the new one, which is
+        // read from now on: a change to the old file is no longer seen.
+        fs::write(
+            old_hats_path(dir.path()),
+            "[build]\nconnection = \"openrouter\"\nmodel = \"stale\"\n",
+        )
+        .unwrap();
+        let again = load_at(dir.path(), None, false).unwrap();
+        assert_eq!(model(&again, "build").as_deref(), Some("old/builder"));
+        assert_eq!(model(&again, "plan").as_deref(), Some("new/planner"));
     }
 
     /// A hat runs on its own model when it has one, and on the one every hat

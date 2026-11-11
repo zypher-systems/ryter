@@ -67,7 +67,7 @@ fn project_lines(view: &View, w: usize, theme: Theme) -> Vec<Line<'static>> {
     lines.push(widgets::note(
         &if crew > 0.005 {
             format!(
-                "this month {} · hats {} · crew mode (removed) {}",
+                "this month {} · modes {} · crew mode (removed) {}",
                 turn_usd(p.this_month()),
                 turn_usd(p.solo_usd()),
                 turn_usd(crew)
@@ -88,7 +88,7 @@ fn project_lines(view: &View, w: usize, theme: Theme) -> Vec<Line<'static>> {
         ));
     }
     for (title, map, n) in [
-        ("by hat", &p.by_role, 8),
+        ("by mode", &p.by_role, 8),
         ("by model", &p.by_model, 8),
         ("by month", &p.by_month, 12),
     ] {
@@ -302,7 +302,7 @@ impl Panel for Spend {
             ));
         }
         lines.push(widgets::blank(theme));
-        lines.push(widgets::note("by hat", theme));
+        lines.push(widgets::note("by mode", theme));
         if view.spend_rows_role.is_empty() {
             lines.push(widgets::note("  nothing spent yet", theme));
         } else {
@@ -426,7 +426,7 @@ mod tests {
         }
         let t = text(panel.render(&v, 78, 26, theme));
         assert!(
-            t.contains("hats $1.00") && t.contains("crew mode (removed) $2.00"),
+            t.contains("modes $1.00") && t.contains("crew mode (removed) $2.00"),
             "{t}"
         );
     }

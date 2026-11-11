@@ -4,13 +4,13 @@
 
     New session                                                                            ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
     0.2.0-patch                                                                                                     ┊
-                                                                                                                    ┊ HATS
+                                                                                                                    ┊ MODES
            ·  welcome · /help for keys                                                                              ┊ ● Plan   grok-4.6                     $0
                                                                                                                     ┊ ┃ Build                               $0
                                                                                                                     ┊   grok-4.6
                                                                                                                     ┊   asks when risky
       What are we building?                                                                                         ┊ ● Audit  grok-4.6                     $0
-                                                                                                                    ┊ ● Scribe follows all hats             $0
+                                                                                                                    ┊ ● Scribe follows all modes            $0
                     ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                  ┊
                       context                                                                 5%                    ┊
                       used ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌  5%  12.4k / 256k tokens                                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈

@@ -12,7 +12,7 @@
          ╰─ ✓ 2 tools · 2 files (1 new, 1 changed, +8 −1) · 2.1s
    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
      audit?                                                           audit
-     x-ai/grok-4.7 on openrouter (the audit hat's model)
+     x-ai/grok-4.7 on openrouter (the audit mode's model)
      audits 2 files, +8 −1, read-only
      ⏎ audit   n not now
    ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
@@ -21,4 +21,4 @@
   │ Build  › what should change?                                             │
   ╰──────────────────────────────────────────────────────────────────────────╯
 
- ⏎ audit  n not now  tab hat  ⇧tab mode  / commands  f2 rail         Build · $0
+ ⏎ audit  n not now  tab mode  ⇧tab specialists  / commands          Build · $0

@@ -111,6 +111,15 @@ impl Role {
         if self.is_hat() { self } else { Self::Build }
     }
 
+    /// What follows the opening of a mode's note in front of a message:
+    /// `[mode: build — …]`, or `[hat: build — …]` as every session saved
+    /// before 0.47 has it. `None`: the message does not start with one.
+    pub fn note_rest(content: &str) -> Option<&str> {
+        content
+            .strip_prefix("[mode: ")
+            .or_else(|| content.strip_prefix("[hat: "))
+    }
+
     /// The line put in front of each message in a hat, so the model knows
     /// what it may do this turn without the system prompt (and the prompt
     /// cache) changing on every switch.
@@ -119,10 +128,10 @@ impl Role {
             // What the hat allows, not orders: a directive here made the model
             // start working on "are you there?".
             Self::Build => Some(
-                "[hat: build — you may change files and run commands when the request calls for it]",
+                "[mode: build — you may change files and run commands when the request calls for it]",
             ),
             Self::Plan => Some(
-                "[hat: plan — nothing may change; read and think. check_package tells you a \
+                "[mode: plan — nothing may change; read and think. check_package tells you a \
                  dependency's latest release and its known advisories; ask it before you pin a \
                  version. web_search and web_fetch are yours for what is current on the web. \
                  A question that takes reading several files goes to scout, which answers with \
@@ -130,13 +139,13 @@ impl Role {
                  files, risks, and how to verify]",
             ),
             Self::Audit => Some(
-                "[hat: audit — nothing may change; read, run the tests and the product, and \
+                "[mode: audit — nothing may change; read, run the tests and the product, and \
                  ask check_package what is known against the dependencies; a question that \
                  takes reading several files goes to scout. When asked for an audit, end with \
                  findings, blocking ones first, then your verdict]",
             ),
             Self::Scribe => Some(
-                "[hat: scribe — write documentation only: .md, .txt and their kind. Read \
+                "[mode: scribe — write documentation only: .md, .txt and their kind. Read \
                  anything; change no code. Say what you read]",
             ),
             Self::Crew => None,
@@ -207,7 +216,7 @@ impl FromStr for Role {
             "audit" | "review" => Ok(Self::Audit),
             "scribe" => Ok(Self::Scribe),
             other => Err(Error::Config(format!(
-                "unknown hat {other:?}: build, plan, audit, or scribe"
+                "unknown mode {other:?}: build, plan, audit, or scribe"
             ))),
         }
     }
@@ -216,6 +225,25 @@ impl FromStr for Role {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A message's note reads under the word it was saved with: `[mode: …]`
+    /// now, `[hat: …]` in every session from before 0.47.
+    #[test]
+    fn a_saved_note_reads_under_either_word() {
+        assert_eq!(
+            Role::note_rest("[mode: build — x]\n\nhi"),
+            Some("build — x]\n\nhi")
+        );
+        assert_eq!(
+            Role::note_rest("[hat: plan — x]\n\nhi"),
+            Some("plan — x]\n\nhi")
+        );
+        assert_eq!(Role::note_rest("hat: plan"), None);
+        for role in [Role::Build, Role::Plan, Role::Audit, Role::Scribe] {
+            let note = role.hat_note().unwrap();
+            assert!(note.starts_with(&format!("[mode: {role} ")), "{note}");
+        }
+    }
 
     #[test]
     fn a_new_session_opens_in_the_hat_the_setting_names() {

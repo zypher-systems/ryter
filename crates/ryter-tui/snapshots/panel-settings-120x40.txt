@@ -4,13 +4,13 @@
 
      ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖     ┊ ryter  ⎇ 0.2.0-patch
        settings                                                                   ┃     ┊
-       STARTUP                                                                    ┃     ┊ HATS
+       STARTUP                                                                    ┃     ┊ MODES
       › start in                 ‹ plan ›                                 default ┃     ┊ ● Plan   grok-4.6         $0
           read and propose first                                                  ┃     ┊ ┃ Build                   $0
                                                                                   ┃     ┊   grok-4.6
        SPEND                                                                      ┃     ┊   asks when risky
         budget $ (0 = off)       ‹ 0.00 ›                                 default ┃     ┊ ● Audit  grok-4.6         $0
-        warn at $                ‹ 1.00 ›                                 default ┃     ┊ ● Scribe follows all ha…  $0
+        warn at $                ‹ 1.00 ›                                 default ┃     ┊ ● Scribe follows all mo…  $0
         rounds a turn (0 = off)  ‹ 150 ›                                  default ┃     ┊
         audit $ (0 = off)        ‹ 0.00 ›                                 default ┃     ┊
                                                                                   ┃     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈

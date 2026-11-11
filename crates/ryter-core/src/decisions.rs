@@ -24,7 +24,7 @@ const MAX_LINE: usize = 400;
 
 const HEADER: &str = "# Decisions\n\n\
 Where the work differs from a plan you approved, and the choices made in the work, \
-each with its reason. Ryter adds an entry when one is decided; every hat reads them at \
+each with its reason. Ryter adds an entry when one is decided; every mode reads them at \
 the start of a session, and an audit reads them. Remove an entry you don't agree with.\n";
 
 /// The heading the work's own choices are filed under.
@@ -409,7 +409,7 @@ mod tests {
             title: "SQLite through better-sqlite3".into(),
             chose: "better-sqlite3 over an ORM".into(),
             why: "one file, synchronous, nothing to configure".into(),
-            by: "build hat (grok-4.6)".into(),
+            by: "build mode (grok-4.6)".into(),
         };
         record_choice_at(root.path(), &choice, "2026-10-01 14:30").unwrap();
         record_at(
@@ -438,7 +438,7 @@ mod tests {
             text[work..plan].contains(
                 "### SQLite through better-sqlite3\n- Chose: better-sqlite3 over an ORM\n\
                  - Why: one file, synchronous, nothing to configure\n\
-                 - Decided by: build hat (grok-4.6) · 2026-10-01 14:30\n\n\
+                 - Decided by: build mode (grok-4.6) · 2026-10-01 14:30\n\n\
                  ### Dates as ISO strings\n"
             ),
             "{text}"

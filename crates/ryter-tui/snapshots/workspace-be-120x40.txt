@@ -4,13 +4,13 @@
 
   empty-query fix                                              ● Done · asks when risky ┊ shop  ⎇ search-patch
   search-patch  ·  2 files uncommitted                                                  ┊
-                                                                                        ┊ HATS
+                                                                                        ┊ MODES
          ●  search returns everything for an empty query                 ✓ answered  ▸  ┊ ● Plan   grok-4.6     $0.004
          ●  build the plan                    ✓ answered · 2 files (1 new, 1 chang…  ▸  ┊ ┃ Build               $0.021
          ●  review it                                                    ✓ answered  ▸  ┊   deepseek-pro-latest
                                                                                         ┊   asks when risky    2 turns
          ●  dusty                                                                       ┊ ● Audit  claude-opu…  $0.040
-         ┆  fix the blocking finding                                                    ┊ ● Scribe follows all ha…  $0
+         ┆  fix the blocking finding                                                    ┊ ● Scribe follows all mo…  $0
          ┆                                                                              ┊
          ├─ write  app/server.js                                                 +1 −1  ┊ Turns ●●●●
          ┆    1   app.get('/search', (req, res) => {                                    ┊
@@ -37,4 +37,4 @@
   │ Build  › what should change?                                                     │  ┊ app/server.js          +2 −1
   ╰──────────────────────────────────────────────────────────────────────────────────╯  ┊ test/search.test.js      +10
                                                                                         ┊
- tab hat  ⇧tab mode  / commands  f2 rail
+ tab mode  ⇧tab specialists  / commands  f2 rail

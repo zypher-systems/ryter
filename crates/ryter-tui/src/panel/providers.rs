@@ -366,7 +366,7 @@ impl Panel for Providers {
             }
             Mode::PickSearch { idx } => {
                 lines.push(widgets::text(
-                    "where web_search looks, for the plan and audit hats",
+                    "where web_search looks, for the plan and audit modes",
                     theme,
                 ));
                 lines.push(widgets::blank(theme));

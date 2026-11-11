@@ -21,4 +21,4 @@
   │ Build  › what should change?                                             │
   ╰──────────────────────────────────────────────────────────────────────────╯
 
- tab hat  ⇧tab mode  / commands  f2 rail                             Build · $0
+ tab mode  ⇧tab specialists  / commands  f2 rail                     Build · $0

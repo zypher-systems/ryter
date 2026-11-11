@@ -4,13 +4,13 @@
 
     New session                                                                 ● Waiting for you · asks when risky ┊ ryter  ⎇ 0.2.0-patch
     0.2.0-patch                                                                                                     ┊
-                                                                                                                    ┊ HATS
+                                                                                                                    ┊ MODES
            ·  welcome · /help for keys                                                                              ┊ ● Plan   grok-4.6                     $0
            ●  summarise the plan                                                                     ✓ answered  ▸  ┊ ┃ Build                               $0
                                                                                                                     ┊   grok-4.6
            ●  dusty                                                                                                 ┊   asks when risky
            ┆  now implement step one                                                                                ┊ ● Audit  grok-4.6                     $0
-           ┆                                                                                                        ┊ ● Scribe follows all hats             $0
+           ┆                                                                                                        ┊ ● Scribe follows all modes            $0
            ├─ read   crates/ryter-tui/src/run/mod.rs                                                                ┊
            ┆                                                                                                        ┊
            ◆  grok-4.6                                                                                              ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
@@ -47,4 +47,4 @@
     │ Build  › type to queue the next message, / for commands                                                    │  ┊
     ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  ┊
                                                                                                                     ┊
- ⏎ approve  e adjust  n reject  tab hat  ⇧tab mode  / commands  f2 rail
+ ⏎ approve  e adjust  n reject  tab mode  ⇧tab specialists  / commands  f2 rail

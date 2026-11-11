@@ -4,13 +4,13 @@
 
   New session                                                  ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                                           ┊
-                                                                                        ┊ HATS
+                                                                                        ┊ MODES
                                                                                         ┊ ● Plan   grok-4.6         $0
                                                                                         ┊ ┃ Build                   $0
                                                                                         ┊   grok-4.6
                                                                                         ┊   asks when risky
     What are we building?                                                               ┊ ● Audit  grok-4.6         $0
-                                                                                        ┊ ● Scribe follows all ha…  $0
+                                                                                        ┊ ● Scribe follows all mo…  $0
     Describe a change, ask a question, or pick up where you                             ┊
     left off.                                                                           ┊
                                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
@@ -37,4 +37,4 @@
   │ Build  › what should change?                                                     │  ┊
   ╰──────────────────────────────────────────────────────────────────────────────────╯  ┊
                                                                                         ┊
- tab hat  ⇧tab mode  / commands  f2 rail
+ tab mode  ⇧tab specialists  / commands  f2 rail

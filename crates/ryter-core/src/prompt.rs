@@ -204,10 +204,10 @@ pub fn machine((docker, podman): (bool, bool), sandbox: crate::sandbox::SandboxP
     if cfg!(unix) && sandbox == SandboxProfile::Off {
         lines.push(
             "- Root: when the work needs a system package or another command as root, the \
-             build hat runs `sudo <command>`, written plainly with no options to sudo itself \
+             build mode runs `sudo <command>`, written plainly with no options to sudo itself \
              and in a call of its own (`sudo dnf install -y alsa-lib-devel`). The user is asked, and types their \
              password in Ryter; you never see it. Ask once for what is needed instead of \
-             building around a missing package. The other hats, and a run with nobody at \
+             building around a missing package. The other modes, and a run with nobody at \
              the screen, can't: name the command for the user."
                 .to_string(),
         );
@@ -367,8 +367,8 @@ mod tests {
         for file in [".ryter/plan.md", ".ryter/audit.md", ".ryter/decisions.md"] {
             assert!(section.contains(file), "{file}");
         }
-        assert!(section.contains("build hat works from it"));
-        assert!(section.contains("audit hat judges"));
+        assert!(section.contains("build mode works from it"));
+        assert!(section.contains("audit mode judges"));
         assert!(section.contains("scribe documents"));
     }
 

@@ -231,7 +231,7 @@ impl Panel for Sessions {
             .collect();
         if n > 0 {
             lines.extend(widgets::table_sized(
-                &["title", "updated", "msgs", "spend", "hat", "id"],
+                &["title", "updated", "msgs", "spend", "mode", "id"],
                 &measure,
                 &rows,
                 &[

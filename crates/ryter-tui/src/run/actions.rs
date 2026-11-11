@@ -657,7 +657,7 @@ fn clean_storage(view: &mut View, cx: &mut Ctx, plan: &ryter_core::storage::Plan
 /// The hat note Ryter puts in front of a solo message is for the model; the
 /// chat shows what the user typed.
 fn strip_hat_note(content: &str) -> String {
-    match content.strip_prefix("[hat: ") {
+    match ryter_core::Role::note_rest(content) {
         Some(rest) => match rest.split_once("]\n\n") {
             Some((_, typed)) => typed.to_string(),
             None => content.to_string(),
@@ -668,8 +668,7 @@ fn strip_hat_note(content: &str) -> String {
 
 /// The hat a saved message's note names: `[hat: review — …]`.
 fn hat_of_note(content: &str) -> Option<ryter_core::Role> {
-    content
-        .strip_prefix("[hat: ")?
+    ryter_core::Role::note_rest(content)?
         .split([' ', ']'])
         .next()?
         .parse()
@@ -1001,7 +1000,7 @@ fn set_model(view: &mut View, cx: &mut Ctx, connection: Option<String>, model: S
                 "model · {model}{on}{}",
                 crate::view::followed(&own)
             ));
-            check_model(cx, connection.clone(), model.clone(), "all hats".into());
+            check_model(cx, connection.clone(), model.clone(), "all modes".into());
             cx.send(Work::Reconnect {
                 name: connection,
                 model,
@@ -1224,7 +1223,7 @@ fn set_search(view: &mut View, cx: &mut Ctx, provider: String, url: Option<Strin
         _ => view.system(format!("web search · {provider}")),
     }
     if !view.web {
-        view.system("web is off in /settings; turn it on for the plan and audit hats to search");
+        view.system("web is off in /settings; turn it on for the plan and audit modes to search");
     }
     if !has_key {
         perform(view, cx, Action::BeginSetKey(provider));
