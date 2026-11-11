@@ -11,16 +11,16 @@ Linux first. The current release is 0.44.3. Apache-2.0.
 ## Install
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/zypher-systems/ryter/main/install.sh | sh
+curl -fsSL https://codevault.sh/zypher-systems/Ryter/raw/main/install.sh | sh
 ```
 
-This installs a prebuilt binary to `~/.local/bin` for Linux (x86_64 and arm64, static, any distro) or macOS (Apple Silicon and Intel). The download is checked against the release's `SHA256SUMS` first. `RYTER_VERSION=v0.44.3` pins the current release and `RYTER_INSTALL_DIR` picks the folder. Linux gets the full feature set; on macOS everything works except the Landlock sandbox and the bench, which are Linux-only. On Windows, run Ryter under WSL2: the installer sees Linux there and installs the Linux binary. There is no native Windows build; the command gate reads POSIX shell commands and paths, and a port is not planned before 1.0.
+This installs a prebuilt binary to `~/.local/bin` for Linux on x86_64 (static, any distro), from Ryter's [releases](https://codevault.sh/zypher-systems/Ryter/releases) on codevault. The download is checked against the release's `SHA256SUMS` first. `RYTER_VERSION=v0.44.3` pins a release and `RYTER_INSTALL_DIR` picks the folder. Releases up to 0.44.3 also have arm64 Linux and macOS (Apple Silicon and Intel) builds; newer ones build from source there (below). Linux gets the full feature set; on macOS everything works except the Landlock sandbox and the bench, which are Linux-only. On Windows, run Ryter under WSL2: the installer sees Linux there and installs the Linux binary. There is no native Windows build; the command gate reads POSIX shell commands and paths, and a port is not planned before 1.0.
 
 The installer verifies signed checksums against the same pinned release key as the updater. It requires OpenSSL 3+ with Ed25519 support; set `RYTER_INSTALL_OPENSSL` to its executable if it is not the default `openssl`. Unsigned older releases and invalid signatures are refused before extraction.
 
 Ryter keeps itself up to date. When it starts, at most once a day, it checks for a newer release. If there is one, it installs it, and you restart to use it. `ryter update` does the same on demand, and `ryter update --check` only says whether one is out. An update installs only when its signature matches Ryter's release key and the download matches its checksum. `/settings` → *updates* changes this to *notify* (say it's out, don't install) or *off*. Releases before 0.9.0 don't update themselves: run the install script once more to get 0.9.0.
 
-From source (Rust 1.88+): `cargo install --git https://github.com/zypher-systems/ryter ryter-cli`. A build from source doesn't update itself; update it the way you built it.
+From source (Rust 1.88+): `cargo install --git https://codevault.sh/zypher-systems/Ryter ryter-cli`. A build from source doesn't update itself; update it the way you built it.
 
 ## Quick start
 

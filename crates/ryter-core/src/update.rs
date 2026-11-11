@@ -1,5 +1,5 @@
-//! Updating Ryter itself from its GitHub releases (`ryter update`, and the
-//! check at launch).
+//! Updating Ryter itself from its releases on codevault (`ryter update`, and
+//! the check at launch).
 //!
 //! A release carries `SHA256SUMS` and `SHA256SUMS.sig`, an ed25519 signature
 //! over the sums made by the release workflow with a key only it holds.
@@ -23,9 +23,13 @@ use crate::error::{Error, Result};
 
 /// The latest published release. Drafts are never listed, so publishing a
 /// release is what offers it to everyone.
-const LATEST: &str = "https://api.github.com/repos/zypher-systems/ryter/releases/latest";
+const LATEST: &str = "https://codevault.sh/api/repos/zypher-systems~Ryter/releases/latest";
 /// Release files: `<DOWNLOADS>/<tag>/<file>`.
-const DOWNLOADS: &str = "https://github.com/zypher-systems/ryter/releases/download";
+const DOWNLOADS: &str = "https://codevault.sh/zypher-systems/Ryter/releases/download";
+/// A release's page, with its notes: `<PAGES>/<tag>`.
+const PAGES: &str = "https://codevault.sh/zypher-systems/Ryter/releases/tag";
+/// Where the source is, for `cargo install --git`.
+const SOURCE: &str = "https://codevault.sh/zypher-systems/Ryter";
 
 /// The public half of the release signing key, as the release workflow
 /// checks every signature against it.
@@ -85,12 +89,12 @@ const CHECK_EVERY_SECS: u64 = 24 * 60 * 60;
 
 /// The install script, for when Ryter can't replace itself.
 const INSTALL: &str =
-    "curl -fsSL https://raw.githubusercontent.com/zypher-systems/ryter/main/install.sh | sh";
+    "curl -fsSL https://codevault.sh/zypher-systems/Ryter/raw/main/install.sh | sh";
 
 /// The install script, putting Ryter in `dir`.
 fn install_into(dir: &Path) -> String {
     format!(
-        "curl -fsSL https://raw.githubusercontent.com/zypher-systems/ryter/main/install.sh | \
+        "curl -fsSL https://codevault.sh/zypher-systems/Ryter/raw/main/install.sh | \
          RYTER_INSTALL_DIR='{}' sh",
         dir.display()
     )
@@ -127,7 +131,8 @@ impl std::fmt::Display for Version {
 /// Where releases come from, and the key they must be signed with.
 #[derive(Debug, Clone)]
 pub struct Source {
-    /// The latest release, as GitHub's API describes it.
+    /// The latest release, as codevault's API describes it (or GitHub's, for
+    /// a mirror in its shape).
     pub latest: String,
     /// Release files: `<downloads>/<tag>/<file>`.
     pub downloads: String,
@@ -136,8 +141,8 @@ pub struct Source {
 }
 
 impl Source {
-    /// GitHub, or a mirror at `RYTER_UPDATE_URL` (`<url>/latest`, and files
-    /// at `<url>/download/<tag>/<file>`). Either way a release must be
+    /// codevault, or a mirror at `RYTER_UPDATE_URL` (`<url>/latest`, and
+    /// files at `<url>/download/<tag>/<file>`). Either way a release must be
     /// signed with the key built into this binary.
     pub fn new() -> Self {
         match std::env::var("RYTER_UPDATE_URL") {
@@ -190,14 +195,22 @@ pub fn check(src: &Source, current: Version) -> Result<Option<Available>> {
     if release["draft"] == true || release["prerelease"] == true {
         return Ok(None);
     }
-    let tag = release["tag_name"].as_str().unwrap_or_default();
+    // codevault names the tag `tag`; GitHub's shape, `tag_name`.
+    let tag = release["tag"]
+        .as_str()
+        .or_else(|| release["tag_name"].as_str())
+        .unwrap_or_default();
     let Some(version) = Version::parse(tag) else {
         return Ok(None);
+    };
+    let notes = match release["html_url"].as_str() {
+        Some(page) => page.to_string(),
+        None => format!("{PAGES}/{tag}"),
     };
     Ok((version > current).then(|| Available {
         version,
         tag: tag.to_string(),
-        notes: release["html_url"].as_str().unwrap_or_default().to_string(),
+        notes,
     }))
 }
 
@@ -232,11 +245,10 @@ fn replaceable(exe: &Path, cargo_bin: Option<&Path>, release_build: bool) -> Res
     }
     let cargo_bin = cargo_bin.map(|b| b.canonicalize().unwrap_or_else(|_| b.to_path_buf()));
     if cargo_bin.is_some_and(|b| exe.starts_with(b)) {
-        return Err(Error::Config(
+        return Err(Error::Config(format!(
             "this Ryter was installed with cargo; update it the same way: cargo install --git \
-             https://github.com/zypher-systems/ryter ryter-cli"
-                .into(),
-        ));
+             {SOURCE} ryter-cli"
+        )));
     }
     Ok(())
 }
@@ -283,7 +295,15 @@ fn install_within(src: &Source, avail: &Available, exe: &Path, limit: Duration) 
         ))
     })?;
     verify(&key, &sums, &sig)?;
-    let want = sum_for(&sums, &asset)?;
+    let want = sum_for(&sums, &asset).map_err(|_| {
+        Error::Config(format!(
+            "{} has no prebuilt Ryter for {} {} (releases are built for Linux on x86_64); \
+             build it from source: cargo install --git {SOURCE} ryter-cli",
+            avail.tag,
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        ))
+    })?;
     let tarball = get(&client, &format!("{base}/{asset}"), 200 << 20)?;
     if hex(&Sha256::digest(&tarball)) != want {
         return Err(Error::Config(format!(
@@ -416,7 +436,7 @@ fn public_key(b64: &str) -> Result<VerifyingKey> {
     let no_key = || {
         Error::Config(
             "this build has no release key to check updates with; install with the script: \
-             curl -fsSL https://raw.githubusercontent.com/zypher-systems/ryter/main/install.sh | sh"
+             curl -fsSL https://codevault.sh/zypher-systems/Ryter/raw/main/install.sh | sh"
                 .into(),
         )
     };
@@ -931,6 +951,21 @@ mod tests {
                 Box::new(move |f| f.retain(|(p, _)| !p.ends_with(".sig"))),
             ),
             (
+                "no prebuilt Ryter for",
+                Box::new(move |f| {
+                    // Signed, but for another machine only.
+                    let sums = format!("{}  ryter-sparc-unknown-plan9.tar.gz\n", "0".repeat(64));
+                    let sig = b64(&signing_key().sign(sums.as_bytes()).to_bytes());
+                    for (p, body) in f.iter_mut() {
+                        if p.ends_with("SHA256SUMS") {
+                            *body = sums.clone().into_bytes();
+                        } else if p.ends_with(".sig") {
+                            *body = sig.clone().into_bytes();
+                        }
+                    }
+                }),
+            ),
+            (
                 "checksum",
                 Box::new(move |f| {
                     let target = target().unwrap();
@@ -994,15 +1029,38 @@ mod tests {
             ("prerelease", "v9.9.9"),
             ("none", "v9.9.9-rc1"),
         ] {
-            let src = release("9.9.9", move |f| {
-                let mut latest = serde_json::json!({"tag_name": tag, "html_url": "x"});
-                if key != "none" {
-                    latest[key] = serde_json::json!(true);
-                }
-                f[0].1 = latest.to_string().into_bytes();
-            });
-            assert_eq!(check(&src, Version(0, 1, 0)).unwrap(), None, "{key}");
+            // GitHub's shape and codevault's.
+            for name in ["tag_name", "tag"] {
+                let src = release("9.9.9", move |f| {
+                    let mut latest = serde_json::json!({ name: tag, "html_url": "x" });
+                    if key != "none" {
+                        latest[key] = serde_json::json!(true);
+                    }
+                    f[0].1 = latest.to_string().into_bytes();
+                });
+                assert_eq!(check(&src, Version(0, 1, 0)).unwrap(), None, "{key} {name}");
+            }
         }
+    }
+
+    /// codevault's latest release names its tag `tag` and has no page link;
+    /// the page is the release's on codevault.
+    #[test]
+    fn a_release_in_codevaults_shape_is_offered() {
+        let src = release("9.9.9", |f| {
+            f[0].1 = serde_json::json!({"id": 7, "tag": "v9.9.9", "title": "Ryter 9.9.9", "draft": false, "prerelease": false, "latest": true, "assets": []})
+                .to_string()
+                .into_bytes();
+        });
+        let avail = check(&src, Version(0, 1, 0)).unwrap().unwrap();
+        assert_eq!(avail.tag, "v9.9.9");
+        assert_eq!(avail.version, Version(9, 9, 9));
+        assert_eq!(
+            avail.notes,
+            "https://codevault.sh/zypher-systems/Ryter/releases/tag/v9.9.9"
+        );
+        let (_dir, exe) = installed();
+        install(&src, &avail, &exe).unwrap();
     }
 
     /// A development build and a cargo install aren't Ryter's to replace.

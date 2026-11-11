@@ -1,0 +1,133 @@
+name: release
+
+# Pushing a tag like v0.2.0 builds the binary and opens a *draft* release on
+# codevault with it attached; a person reviews and publishes it, which offers
+# it to every Ryter and sends it on to the GitHub mirror. Running the workflow
+# by hand, or a pull request that changes packaging, builds the same files
+# without a release: a dry run. Linux on x86_64 only, the runners' own kind.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+  # A change to how releases are built is built on its pull request, so a
+  # packaging break shows up in review, not on release day. No release.
+  pull_request:
+    paths:
+      - .codevault/workflows/release.yml
+      - install.sh
+      - deny.toml
+      - scripts/license_bundle.py
+      - Cargo.toml
+      - Cargo.lock
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      # A static musl binary: it runs on any Linux, whatever its glibc.
+      TARGET: x86_64-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # rustup from rust-lang.org; rust-toolchain.toml picks 1.88.0.
+      - name: Rust and musl
+        run: |
+          set -eu
+          apt-get update -qq
+          apt-get install -y -qq musl-tools > /dev/null
+          curl -fsSL --proto '=https' --tlsv1.2 https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          export PATH="$HOME/.cargo/bin:$PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          cargo --version
+          rustup target add "$TARGET"
+      - name: build
+        # Marks the binaries this workflow publishes: only they replace
+        # themselves with `ryter update`. A cargo build updates the way it was built.
+        env:
+          RYTER_RELEASE_BUILD: "1"
+        run: cargo build --release --locked -p ryter-cli --target "$TARGET"
+      - name: smoke test
+        run: target/$TARGET/release/ryter --version
+      - name: package
+        run: |
+          set -euo pipefail
+          name="ryter-$TARGET"
+          mkdir -p "dist/$name"
+          cp "target/$TARGET/release/ryter" LICENSE README.md "dist/$name/"
+          python3 scripts/license_bundle.py "dist/$name/third-party"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          cd dist
+          sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ryter-x86_64-unknown-linux-musl
+          path: |
+            dist/ryter-x86_64-unknown-linux-musl.tar.gz
+            dist/ryter-x86_64-unknown-linux-musl.tar.gz.sha256
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      # Ryter installs an update only when this signature matches the release
+      # key built into it (release/ryter-release.pub.pem). No key, no release.
+      - name: sign the checksums
+        env:
+          RYTER_SIGNING_KEY: ${{ secrets.RYTER_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          cat dist/*.sha256 > dist/SHA256SUMS
+          rm dist/*.sha256
+          if [ -z "${RYTER_SIGNING_KEY:-}" ]; then
+            echo "::error::the RYTER_SIGNING_KEY secret is not set; releases must be signed"
+            exit 1
+          fi
+          umask 077
+          key="$RUNNER_TEMP/release.pem"
+          printf '%s\n' "$RYTER_SIGNING_KEY" > "$key"
+          openssl pkeyutl -sign -inkey "$key" -rawin -in dist/SHA256SUMS -out "$RUNNER_TEMP/sums.sig"
+          rm -f "$key"
+          # The signature must match the public key every Ryter is built with.
+          openssl pkeyutl -verify -pubin -inkey release/ryter-release.pub.pem -rawin \
+            -in dist/SHA256SUMS -sigfile "$RUNNER_TEMP/sums.sig"
+          base64 -w0 "$RUNNER_TEMP/sums.sig" > dist/SHA256SUMS.sig
+      # With the job's own token, through codevault's API. The notes are
+      # docs/releases/<tag>.md, or what changed since the last release.
+      - name: draft release
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          api="${GITHUB_SERVER_URL}/api/repos/${GITHUB_REPOSITORY/\//\~}/releases"
+          auth=(-H "Authorization: Bearer ${TOKEN}" -H "Content-Type: application/json")
+          if [ -f "docs/releases/${tag}.md" ]; then
+            notes=$(cat "docs/releases/${tag}.md")
+          else
+            notes=$(curl -fsS -X POST "${auth[@]}" --data "$(jq -n --arg tag "$tag" '{tag: $tag}')" "$api/notes" | jq -r .notes)
+          fi
+          body=$(jq -n --arg tag "$tag" --arg title "Ryter ${tag}" --arg notes "$notes" \
+            '{tag: $tag, title: $title, notes: $notes, draft: true}')
+          id=$(curl -fsS -X POST "${auth[@]}" --data "$body" "$api" | jq -r .id)
+          for f in dist/*; do
+            curl -fsS -X POST -H "Authorization: Bearer ${TOKEN}" -H "Content-Type: application/octet-stream" \
+              --data-binary "@$f" "$api/$id/assets?name=$(basename "$f")" > /dev/null
+            echo "attached $(basename "$f")"
+          done
+          echo "draft: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${tag}"

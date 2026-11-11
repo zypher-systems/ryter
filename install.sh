@@ -1,20 +1,22 @@
 #!/bin/sh
-# Install Ryter from its GitHub releases.
+# Install Ryter from its releases on codevault.
 #
-#   curl -fsSL https://raw.githubusercontent.com/zypher-systems/ryter/main/install.sh | sh
+#   curl -fsSL https://codevault.sh/zypher-systems/Ryter/raw/main/install.sh | sh
 #
 # Environment:
 #   RYTER_VERSION      a release tag like v0.22.0 (default: the latest release)
 #   RYTER_INSTALL_DIR  where the binary goes (default: ~/.local/bin)
-#   RYTER_DOWNLOAD_URL where release files are (default: GitHub; for mirrors)
+#   RYTER_DOWNLOAD_URL where release files are (default: codevault; for mirrors)
 #
-# Linux (x86_64, arm64; static, any distro) and macOS (Apple Silicon, Intel).
+# Linux on x86_64 (static, any distro). Releases up to 0.44.3 also have
+# arm64 Linux and macOS builds; anything newer builds from source there.
 # Every download is checked against signed SHA256SUMS using the pinned release key.
 # Requires OpenSSL 3+ with Ed25519 support (RYTER_INSTALL_OPENSSL may name it).
 
 set -eu
 
-REPO="zypher-systems/ryter"
+REPO="zypher-systems/Ryter"
+HOST="https://codevault.sh"
 DIR="${RYTER_INSTALL_DIR:-$HOME/.local/bin}"
 
 say() { printf '%s\n' "$*"; }
@@ -39,22 +41,25 @@ arch=$(uname -m)
 case "$os" in
     Linux) sys="unknown-linux-musl" ;;
     Darwin) sys="apple-darwin" ;;
-    *) die "no prebuilt binary for $os yet; build from source: cargo install --git https://github.com/$REPO ryter-cli" ;;
+    *) die "no prebuilt binary for $os yet; build from source: cargo install --git $HOST/$REPO ryter-cli" ;;
 esac
 case "$arch" in
     x86_64 | amd64) cpu="x86_64" ;;
     arm64 | aarch64) cpu="aarch64" ;;
-    *) die "no prebuilt binary for $arch yet; build from source: cargo install --git https://github.com/$REPO ryter-cli" ;;
+    *) die "no prebuilt binary for $arch yet; build from source: cargo install --git $HOST/$REPO ryter-cli" ;;
 esac
 target="$cpu-$sys"
 asset="ryter-$target.tar.gz"
+if [ "$target" != "x86_64-unknown-linux-musl" ] && [ -z "${RYTER_DOWNLOAD_URL:-}" ] && [ -z "${RYTER_VERSION:-}" ]; then
+    die "releases are built for Linux on x86_64 only; build from source: cargo install --git $HOST/$REPO ryter-cli (or RYTER_VERSION=v0.44.3, the last release with $target)"
+fi
 
 if [ -n "${RYTER_DOWNLOAD_URL:-}" ]; then
     base="$RYTER_DOWNLOAD_URL"
 elif [ -n "${RYTER_VERSION:-}" ]; then
-    base="https://github.com/$REPO/releases/download/$RYTER_VERSION"
+    base="$HOST/$REPO/releases/download/$RYTER_VERSION"
 else
-    base="https://github.com/$REPO/releases/latest/download"
+    base="$HOST/$REPO/releases/latest/download"
 fi
 
 tmp=$(mktemp -d)

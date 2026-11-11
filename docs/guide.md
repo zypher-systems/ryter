@@ -22,7 +22,7 @@ The bootstrap installer authenticates `SHA256SUMS.sig` with the same pinned Ed25
 
 A release installed with `install.sh` keeps itself up to date:
 
-- **At launch,** at most once a day, Ryter asks GitHub for the latest published release. Drafts are never offered. The check runs off the screen's thread, so startup doesn't wait for it.
+- **At launch,** at most once a day, Ryter asks codevault, where its releases are, for the latest published release. Drafts are never offered. Releases since 0.44.5 are built for Linux on x86_64; on arm64 Linux and macOS, an update says the release has no build for that machine and how to build it from source. The check runs off the screen's thread, so startup doesn't wait for it.
 - **If a newer release is out,** Ryter installs it in the background and says so in the chat: "Ryter 0.9.1 is installed. Restart Ryter to use it." The Ryter you're running keeps working until you quit it.
 - **`ryter update`** checks and installs now, and `ryter update --check` only says whether a newer release is out.
 - **`[update] mode`** (or `/settings` → *updates* → *on launch*) sets what happens at launch:
@@ -45,7 +45,7 @@ Ryter won't replace itself in these cases, and says what to do instead:
 - **A build from source** (`cargo build`, `cargo install`): only binaries the release workflow built update themselves. At launch, and from `ryter update --check`, a build from source is told when a newer release is out and how to update it.
 - **A folder you can't write to:** for example, a binary installed under `/usr/local/bin` by another account. The updater never uses `sudo`. Rerun the install script as the account that installed it.
 
-`RYTER_UPDATE_URL` points the check at a mirror (`<url>/latest`, files under `<url>/download/<tag>/`). A mirror's releases must still carry a valid signature from the release key.
+`RYTER_UPDATE_URL` points the check at a mirror (`<url>/latest`, in codevault's shape or GitHub's, and files under `<url>/download/<tag>/`). A mirror's releases must still carry a valid signature from the release key.
 
 ## Keys and connections
 
