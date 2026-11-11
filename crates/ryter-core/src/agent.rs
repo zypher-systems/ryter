@@ -564,21 +564,8 @@ impl Agent {
         let turn = next_turn();
         self.turn = turn;
         self.session_turns += 1;
-        // This message's own count starts here, and the month's is read
-        // once: what other sessions add while it runs is the next one's.
-        self.marks.turn_from = self.session.meta.spend_usd_total.unwrap_or(0.0);
-        self.marks.turn_passed = 0.0;
-        self.marks.month_from = (self.asks_on_budget() && self.spend_cfg().1 > 0.0)
-            .then(|| {
-                let root = self
-                    .project_root
-                    .clone()
-                    .unwrap_or_else(|| self.ctx.workspace.clone());
-                crate::project::project_spend(&self.home, &root)
-                    .ok()
-                    .map(|p| p.this_month())
-            })
-            .flatten();
+        // This message's own count starts here.
+        self.begin_count();
         // What this turn makes, it may delete without asking; the turn's
         // checkpoint holds none of it.
         self.ctx.created.clear();
@@ -3928,7 +3915,7 @@ impl Agent {
     }
 
     /// The user's requests and the model's replies, without tool traffic or
-    /// hat notes, keeping the latest `max` characters.
+    /// the modes' notes, keeping the latest `max` characters.
     pub(crate) fn conversation_digest(&self, max: usize) -> String {
         let mut parts: Vec<String> = Vec::new();
         for m in &self.session.transcript {
@@ -3938,7 +3925,10 @@ impl Agent {
             }
             match m.role.as_str() {
                 "user" => {
-                    let body = match body.strip_prefix("[hat:") {
+                    // The note under either word: `[mode: …]` as this
+                    // release writes it, `[hat: …]` as a saved session
+                    // has it.
+                    let body = match Role::note_rest(body) {
                         Some(rest) => rest.split_once("]\n\n").map_or(rest, |(_, b)| b),
                         None => body,
                     };
@@ -3961,6 +3951,13 @@ impl Agent {
     /// One model call outside a turn: no tools, low reasoning, spend recorded.
     async fn one_shot(&mut self, system: &str, user: &str, max_tokens: u32) -> Result<String> {
         let model = self.model.clone();
+        // Outside a turn (a commit message's draft) this request is a
+        // message of its own: the month is read for it, or a session that
+        // had sent nothing yet would skip the month's budget, and the last
+        // message's spend is not counted against it.
+        if self.turn == 0 {
+            self.begin_count();
+        }
         self.admit_request(&model)?;
         let req = CompletionRequest {
             model: self.model.clone(),
@@ -4814,6 +4811,52 @@ impl Agent {
             }
         }
         Ok(())
+    }
+
+    /// The three budgets as the screen now has them: the session's, one
+    /// message's and the project's month. A figure that changed is a new
+    /// budget, and where an earlier yes had carried spend past the old one
+    /// no longer counts: a budget lowered after a yes went on being
+    /// measured against the old allowance. A figure left as it was keeps
+    /// its yes.
+    pub fn set_budgets(&mut self, session: f64, turn: f64, month: f64) {
+        let changed = |was: f64, is: f64| (was - is).abs() > f64::EPSILON;
+        let (turn_was, month_was) = self.spend_cfg();
+        if changed(self.budget_usd, session) {
+            self.budget_passed = 0.0;
+        }
+        if changed(turn_was, turn) {
+            self.marks.turn_passed = 0.0;
+        }
+        if changed(month_was, month) {
+            self.marks.month_passed = 0.0;
+        }
+        self.budget_usd = session;
+        if let Some(c) = &mut self.cfg {
+            c.spend.session_budget_usd = session;
+            c.spend.turn_usd = turn;
+            c.spend.month_usd = month;
+        }
+    }
+
+    /// Begin a message's own count: what the session had spent when it
+    /// started, and the project's month as it stood, read once (what
+    /// other sessions add while it runs is the next one's to see). A turn
+    /// begins one, and so does a request made outside any turn.
+    fn begin_count(&mut self) {
+        self.marks.turn_from = self.session.meta.spend_usd_total.unwrap_or(0.0);
+        self.marks.turn_passed = 0.0;
+        self.marks.month_from = (self.asks_on_budget() && self.spend_cfg().1 > 0.0)
+            .then(|| {
+                let root = self
+                    .project_root
+                    .clone()
+                    .unwrap_or_else(|| self.ctx.workspace.clone());
+                crate::project::project_spend(&self.home, &root)
+                    .ok()
+                    .map(|p| p.this_month())
+            })
+            .flatten();
     }
 
     /// `[spend] turn_usd` and `month_usd` as they stand now: the screen
@@ -12112,6 +12155,135 @@ mod tests {
             "{asked:?}"
         );
         assert!(asked[1].contains("spent $32.00 this month"), "{asked:?}");
+    }
+
+    /// Review 118, round 1. The commit message's draft is given the
+    /// conversation without the modes' notes. It cut `[hat: …]` and not
+    /// `[mode: …]`, the note this release writes, so the mode's
+    /// instruction went into the draft's prompt as the user's own words
+    /// and used part of its window. A session saved before 0.47 has the
+    /// old note, and that is cut too.
+    #[tokio::test]
+    async fn the_commit_drafts_digest_leaves_the_modes_note_out() {
+        let p = ReplayProvider::scripted(vec![say("done")]);
+        let (_home, _cwd, mut agent) = setup(p);
+        agent.role = Role::Build;
+        agent.ctx.role = Role::Build;
+        agent.turn("add the flag").await.unwrap();
+        let first = agent.session.transcript[0].content.clone();
+        assert!(first.starts_with("[mode: build"), "{first}");
+        let digest = agent.conversation_digest(8_000);
+        assert_eq!(digest, "User: add the flag\n\nRyter: done");
+        // As 0.44.3 saved it.
+        agent.session.transcript[0].content =
+            "[hat: build — you may change files]\n\nadd the flag".into();
+        assert_eq!(
+            agent.conversation_digest(8_000),
+            "User: add the flag\n\nRyter: done"
+        );
+    }
+
+    /// Review 118, round 1. A yes past the month's budget holds until
+    /// that budget is changed: a new figure is a new budget. The mark an
+    /// earlier yes had set outlived a lowered budget, so the next request
+    /// was measured against the old allowance and sent without a word.
+    /// The same for one message's limit and for the session's budget.
+    #[tokio::test]
+    async fn a_changed_budget_drops_the_yes_given_past_the_old_one() {
+        let (home, cwd, mut earlier) = setup(ReplayProvider::scripted(vec![costly("then")]));
+        earlier.turn("an earlier session").await.unwrap();
+        drop(earlier);
+        let p = ReplayProvider::scripted(vec![costly("now"), costly("never sent")]);
+        let mut agent = setup_at(p, home.path(), cwd.path());
+        let mut cfg = crate::config::Config::default();
+        cfg.spend.month_usd = 10.0;
+        agent.cfg = Some(cfg);
+        let cards = answering(&mut agent, crate::user_io::Permission::Allow);
+        agent.turn("go").await.unwrap();
+        assert_eq!(agent.marks.month_passed, 20.0);
+        agent.ctx.user_io = None;
+        assert_eq!(cards.join().unwrap().len(), 1);
+
+        // The user lowers the month's budget on the screen.
+        agent.set_budgets(0.0, 0.0, 5.0);
+        assert_eq!(agent.marks.month_passed, 0.0);
+        let cards = answering(&mut agent, crate::user_io::Permission::Deny);
+        let stopped = agent.turn("more").await.unwrap();
+        assert_eq!(stopped.reason, StopReason::Budget);
+        agent.ctx.user_io = None;
+        let asked = cards.join().unwrap();
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert!(asked[0].contains("its budget is $5.00"), "{asked:?}");
+        assert_eq!(
+            agent.session.spend_log().unwrap().len(),
+            1,
+            "nothing was sent"
+        );
+
+        // A figure left as it was keeps the yes; the other two are told
+        // apart, each from its own figure.
+        agent.budget_passed = 3.0;
+        agent.marks.turn_passed = 2.0;
+        agent.marks.month_passed = 9.0;
+        agent.set_budgets(0.0, 0.0, 5.0);
+        assert_eq!(
+            (
+                agent.budget_passed,
+                agent.marks.turn_passed,
+                agent.marks.month_passed
+            ),
+            (3.0, 2.0, 9.0)
+        );
+        agent.set_budgets(1.0, 0.5, 5.0);
+        assert_eq!(
+            (
+                agent.budget_passed,
+                agent.marks.turn_passed,
+                agent.marks.month_passed
+            ),
+            (0.0, 0.0, 9.0)
+        );
+    }
+
+    /// Review 118, round 1. A commit message's draft is a request made
+    /// outside any turn, and the month's count was only begun by a turn:
+    /// in a session that had sent no message yet, a project already past
+    /// its month had the draft sent and billed without a question. The
+    /// draft is asked about, and counts as a message of its own.
+    #[tokio::test]
+    async fn a_commit_draft_is_asked_about_past_the_months_budget() {
+        let (home, cwd, mut earlier) = repo_setup(ReplayProvider::scripted(vec![costly("then")]));
+        earlier.turn("an earlier session").await.unwrap();
+        drop(earlier);
+        std::fs::write(cwd.path().join("README.md"), "changed").unwrap();
+        let mut agent = setup_at(ReplayProvider::new(vec![]), home.path(), cwd.path());
+        let provider = Arc::new(Asked::default());
+        agent.provider = provider.clone();
+        let mut cfg = crate::config::Config::default();
+        cfg.spend.month_usd = 10.0;
+        cfg.spend.turn_usd = 1.0;
+        agent.cfg = Some(cfg);
+        let cards = answering(&mut agent, crate::user_io::Permission::Deny);
+        let draft = agent.draft_commit(&["README.md".into()]).await;
+        assert!(
+            matches!(&draft, Err(Error::Declined(m)) if m.starts_with("stopped at the month's budget")),
+            "{draft:?}"
+        );
+        assert!(
+            provider.models.lock().unwrap().is_empty(),
+            "nothing was sent"
+        );
+
+        // The last message's spend is not the draft's: a draft after a
+        // costly turn is not asked about under one message's limit.
+        agent.cfg.as_mut().unwrap().spend.month_usd = 0.0;
+        agent.marks.turn_from = 0.0;
+        agent.session.meta.spend_usd_total = Some(16.0);
+        agent.draft_commit(&["README.md".into()]).await.unwrap();
+        assert_eq!(provider.models.lock().unwrap().len(), 1);
+        agent.ctx.user_io = None;
+        let asked = cards.join().unwrap();
+        assert_eq!(asked.len(), 1, "{asked:?}");
     }
 
     /// Esc on a reply cut its usage off, and under a budget the session
