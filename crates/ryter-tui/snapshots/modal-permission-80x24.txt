@@ -2,9 +2,8 @@
   New session                                    ● Waiting for you · asks first
   0.2.0-patch
 
-         ●  dusty  now implement step one                                 ↑ 2
+         ●  dusty  now implement step one                                 ↑ 3
   ‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥
-         ┆  now implement step one
          ┆
          ├─ read   crates/ryter-tui/src/run/mod.rs
          ┆
@@ -12,9 +11,10 @@
          ┆  Reading the loop now. The event loop drains
          ┆  ◲ writing · 0:12 · 59 tokens
    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
-     allow? · run  rm -rf target/ && cargo build --release            build
-     what    run  rm -rf target/ && cargo build --release
+     allow? · run                                                     build
      risk    runs a command that can change things · /undo covers files in t
+       rm -rf target/ && cargo build --release
+     ⏎ allow   n deny   r add rule
    ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
 
   ╭──────────────────────────────────────────────────────────────────────────╮

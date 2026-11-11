@@ -1116,13 +1116,15 @@ fn render_table(
         }
         Line::from(spans)
     };
-    out.push(rule("┌", "┬", "┐"));
+    // Round corners, as the code block's and the prompt's: the table was
+    // the one box on the screen with square ones.
+    out.push(rule("╭", "┬", "╮"));
     out.push(cell_line(header, true));
     out.push(rule("├", "┼", "┤"));
     for r in rows {
         out.push(cell_line(r, false));
     }
-    out.push(rule("└", "┴", "┘"));
+    out.push(rule("╰", "┴", "╯"));
 }
 
 #[cfg(test)]
@@ -1168,7 +1170,7 @@ mod tests {
             ("***", vec!["────"]),
             (
                 "| a | b |\n| --- | --- |\n| 1 | 2 |",
-                vec!["┌", "│ a", "│ 1", "└"],
+                vec!["╭", "│ a", "│ 1", "╰"],
             ),
         ];
         for (md, expect) in cases {

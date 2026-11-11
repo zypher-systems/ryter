@@ -4,23 +4,23 @@
   New session                            ● Waiting for you · asks first ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                           ┊
                                                                         ┊ HATS
-         ·  welcome · /help for keys                                    ┊ ● Plan   grok-4.6     $0
-         ●  summarise the plan                           ✓ answered  ▸  ┊ ┃ Build               $0
-                                                                        ┊   grok-4.6
-         ●  dusty                                                       ┊   asks first
-         ┆  now implement step one                                      ┊ ● Audit  grok-4.6     $0
-         ┆                                                              ┊ ● Scribe follows al…  $0
-         ├─ read   crates/ryter-tui/src/run/mod.rs                      ┊
+         ●  dusty  now implement step one                         ↑ 1   ┊ ● Plan   grok-4.6     $0
+  ‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥  ┊ ┃ Build               $0
+         ●  dusty                                                       ┊   grok-4.6
+         ┆  now implement step one                                      ┊   asks first
+         ┆                                                              ┊ ● Audit  grok-4.6     $0
+         ├─ read   crates/ryter-tui/src/run/mod.rs                      ┊ ● Scribe follows al…  $0
          ┆                                                              ┊
-         ◆  grok-4.6                                                    ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-         ┆  Reading the loop now. The event loop drains                 ┊ Context
-         ┆  ◲ writing · 0:12 · 59 tokens                                ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-                                                                        ┊ 12k of 256k           5%
-                                                                        ┊
-   ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖   ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-     allow? · edit  app/server.js                             build     ┊ Spend · no budget
-     what    edit  app/server.js                                        ┊ $0
-     risk    changes a file in your project · /undo puts it back        ┊ Build  ╌╌╌╌╌╌╌╌       $0
+         ◆  grok-4.6                                                    ┊
+         ┆  Reading the loop now. The event loop drains                 ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+         ┆  ◲ writing · 0:12 · 59 tokens                                ┊ Context
+   ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖   ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+     allow? · edit  app/server.js                             build     ┊ 12k of 256k           5%
+     what    edit  app/server.js                                        ┊
+     risk    changes a file in your project · /undo puts it back        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+     change  app/server.js  +2 −1                                       ┊ Spend · no budget
+     2                                                                  ┊ $0
+     ⏎ allow   n deny   ↑↓ wheel more of the change                     ┊
    ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘   ┊
                                                                         ┊
   ╭──────────────────────────────────────────────────────────────────╮  ┊

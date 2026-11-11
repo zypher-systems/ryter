@@ -10,23 +10,23 @@
                                                                                                                     ┊   grok-4.6
                                                                                                                     ┊   asks first
       What are we building?                                                                                         ┊ ● Audit  grok-4.6                     $0
-                                                                                                                    ┊ ● Scribe follows all hats             $0
-      Describe a change, ask a question, or pick up where you                                                       ┊
-                          ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                        ┊
-                            tool permissions                                                                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                           ›● ask     current                                                                       ┊ Context
-                               what the gate asks about (deleting, publishing, writing                              ┊   ⢀⡴⠒⠒⠒⠒⢦⡀
-                               outside the project, the project's .env) pauses for a y/n.                           ┊  ⢰⠋      ⠙⡆ 12k
-                                                                                                                    ┊  ⢸   5%   ⡧ of 256k
-                            ○ always                                                                                ┊  ⠸⣄      ⣠⠇
-                               a yes to everything inside the project; writes outside it                            ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
-                               and to the project's .env still ask.                                                 ┊
-                                                                                                                    ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                            ○ yolo                                                                                  ┊ Spend · no budget
-                               a yes to every question, outside the project too. Root                               ┊ $0
-                               still asks; what is refused (secrets, the disk) stays                                ┊ Build  ╌╌╌╌╌╌╌╌                       $0
-                            ↑↓ move   enter apply   esc   changes apply immediately                                 ┊
-                          ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘                        ┊
+                    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                  ┊ ● Scribe follows all hats             $0
+                      tool permissions                                                                              ┊
+                     ›● ask     current                                                                             ┊
+                         what the gate asks about (deleting, publishing, writing outside the                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                         project, the project's .env) pauses for a y/n.                                             ┊ Context
+                                                                                                                    ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                      ○ always                                                                                      ┊ 12k of 256k                           5%
+                         a yes to everything inside the project; writes outside it and to the                       ┊
+                         project's .env still ask.                                                                  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                                                                                                                    ┊ Spend · no budget
+                      ○ yolo                                                                                        ┊ $0
+                         a yes to every question, outside the project too. Root still asks; what                    ┊
+                         is refused (secrets, the disk) stays refused.                                              ┊
+                      ↑↓ move   enter apply   esc   changes apply immediately                                       ┊
+                    ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘                  ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
                                                                                                                     ┊
                                                                                                                     ┊
                                                                                                                     ┊
@@ -47,4 +47,4 @@
     │ Build  › what should change?                                                                               │  ┊
     ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  ┊
                                                                                                                     ┊
- tab hat  ⇧tab mode  / commands  f2 instruments
+

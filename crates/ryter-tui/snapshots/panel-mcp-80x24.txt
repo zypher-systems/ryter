@@ -1,6 +1,4 @@
  ●●● RYTER
-  New session                                               ● Idle · asks first
-  0.2.0-patch
     ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
       mcp                                                           0/0 up
      ›○ inbound  let other agents drive this ses…enabled · restart to bind
@@ -17,8 +15,10 @@
 
       enter open/toggle   r reconnect   d remove   esc
     ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
+
+
   ╭──────────────────────────────────────────────────────────────────────────╮
   │ Build  › what should change?                                             │
   ╰──────────────────────────────────────────────────────────────────────────╯
 
- tab hat  ⇧tab mode  / commands  f2 instruments                      Build · $0
+                                                                     Build · $0

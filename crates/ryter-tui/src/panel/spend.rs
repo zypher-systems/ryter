@@ -213,7 +213,7 @@ impl Panel for Spend {
 
     fn size(&self, view: &View) -> (u16, u16) {
         let n = view.spend_rows_role.len() + view.spend_rows_conn.len();
-        (78, (n + 12).min(28) as u16)
+        (super::MEDIUM, (n + 12).min(28) as u16)
     }
 
     fn render(&self, view: &View, width: u16, height: u16, theme: Theme) -> Body {

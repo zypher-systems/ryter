@@ -11,20 +11,20 @@
                                                                                                                     ┊   asks first
       What are we building?                                                                                         ┊ ● Audit  grok-4.6                     $0
                                                                                                                     ┊ ● Scribe follows all hats             $0
-      Describe a change, ask a question, or pick up where you                                                       ┊
-                        ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                      ┊
-                          connections                                                      2                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                         ›● spacexsi  spacexsi · grok-4.6                            key set                        ┊ Context
-                          ○ openrouter  openrouter · claude-sonnet-4.6                no key                        ┊   ⢀⡴⠒⠒⠒⠒⢦⡀
-                                                                                                                    ┊  ⢰⠋      ⠙⡆ 12k
-                          ◇ web search  not set up · enter to choose                                                ┊  ⢸   5%   ⡧ of 256k
-                                                                                                                    ┊  ⠸⣄      ⣠⠇
-                          + add connection                                                                          ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
-                          ⚙ test connection  live GET /models on the highlighted row                                ┊
-                                                                                                                    ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                                                                    ┊ Spend · no budget
-                          enter use   k set key   t test   d remove   esc                                           ┊ $0
-                        ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘                      ┊ Build  ╌╌╌╌╌╌╌╌                       $0
+                    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                  ┊
+                      connections                                                              2                    ┊
+                     ›● spacexsi  spacexsi · grok-4.6                                    key set                    ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                      ○ openrouter  openrouter · claude-sonnet-4.6                        no key                    ┊ Context
+                                                                                                                    ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                      ◇ web search  not set up · enter to choose                                                    ┊ 12k of 256k                           5%
+                                                                                                                    ┊
+                      + add connection                                                                              ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                      ⚙ test connection  live GET /models on the highlighted row                                    ┊ Spend · no budget
+                                                                                                                    ┊ $0
+                                                                                                                    ┊
+                      enter use   k set key   t test   d remove   esc                                               ┊
+                    ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘                  ┊
+                                                                                                                    ┊
                                                                                                                     ┊
                                                                                                                     ┊
                                                                                                                     ┊
@@ -47,4 +47,4 @@
     │ Build  › what should change?                                                                               │  ┊
     ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  ┊
                                                                                                                     ┊
- tab hat  ⇧tab mode  / commands  f2 instruments
+

@@ -804,7 +804,7 @@ fn gated_execute_inner(name: &str, args: &Value, ctx: &ToolContext) -> Result<To
                 let summary = crate::user_io::summary_args(name, args);
                 match io.permission_with(
                     &format!("{name} {OUTSIDE}"),
-                    &summary,
+                    &crate::user_io::card_args(name, args),
                     fs::preview(name, args, ctx),
                     &ctx.cancel,
                 ) {
@@ -836,7 +836,7 @@ fn gated_execute_inner(name: &str, args: &Value, ctx: &ToolContext) -> Result<To
                 let summary = crate::user_io::summary_args(name, args);
                 match io.permission_with(
                     &format!("{name} {SECRET}"),
-                    &summary,
+                    &crate::user_io::card_args(name, args),
                     fs::preview(name, args, ctx),
                     &ctx.cancel,
                 ) {
@@ -993,7 +993,9 @@ fn gated_execute_inner(name: &str, args: &Value, ctx: &ToolContext) -> Result<To
                 let answer = io.ask_tool(
                     crate::user_io::ToolAsk {
                         tool: name.to_string(),
-                        summary: summary.clone(),
+                        // The card gets the command whole; `summary` is
+                        // the short form for what the model is told.
+                        summary: crate::user_io::card_args(name, args),
                         preview: fs::preview(name, args, ctx),
                         strict: strict_prompt(name, args),
                         scope: scope.as_ref().map(|(_, label)| label.clone()),
@@ -1059,7 +1061,7 @@ fn run_as_root(name: &str, args: &Value, ctx: &ToolContext) -> Result<ToolOutput
     let answer = io.ask_tool(
         crate::user_io::ToolAsk {
             tool: format!("{name} {AS_ROOT}"),
-            summary: summary.clone(),
+            summary: crate::user_io::card_args(name, args),
             preview: None,
             strict: true,
             scope: None,

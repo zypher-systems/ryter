@@ -20,7 +20,7 @@
          ┆   first, then The user wants the loop wired. I should read   ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
          ┆   run.rs first, then The user wants the loop wired. I        ┊ Spend · no budget
          ┆   should read run.rs first, then                             ┊ $0
-                                                                        ┊ Build  ╌╌╌╌╌╌╌╌       $0
+                                                                        ┊
                                                                         ┊
                                                                         ┊
   ╭──────────────────────────────────────────────────────────────────╮  ┊

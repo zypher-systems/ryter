@@ -2,9 +2,8 @@
   New session                                    ● Waiting for you · asks first
   0.2.0-patch
 
-         ●  dusty  now implement step one                                 ↑ 4
+         ●  dusty  now implement step one                                 ↑ 5
   ‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥
-         ├─ read   crates/ryter-tui/src/run/mod.rs
          ┆
          ◆  grok-4.6
          ┆  Reading the loop now. The event loop drains reply line 0 reply
@@ -12,9 +11,10 @@
          ┆  line 6 reply line 7
          ┆  ◲ waiting for you · allow? · 0:12 · 85 tokens
    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
-     allow? · run as root  sudo dnf install -y alsa-lib-devel pkgconf · as…
-     what    run as root  sudo dnf install -y alsa-lib-devel pkgconf
+     allow? · run as root · asked every time                          build
      risk    as root · /undo can't reach it · your password is asked next
+       sudo dnf install -y alsa-lib-devel pkgconf
+     ⏎ allow once   n deny
    ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
 
   ╭──────────────────────────────────────────────────────────────────────────╮

@@ -12,13 +12,13 @@
         follows all hats   │
         Scribe             │
         follows all hats   │
-                           │
-                           │
-                           │
-                           │
                            │ spacexsi · grok-4.6 · reasoning auto (medium…
       ↑↓ seat   → models   │ enter set for all hats   ← seats   esc done
     ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
+
+
+  ╭──────────────────────────────────────────────────────────────────────────╮
+  │› typing goes to the search in the panel above                            │
   ╰──────────────────────────────────────────────────────────────────────────╯
 
- tab hat  ⇧tab mode  / commands  f2 instruments                      Build · $0
+                                                                     Build · $0

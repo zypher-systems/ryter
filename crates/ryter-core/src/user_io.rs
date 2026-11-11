@@ -290,9 +290,11 @@ impl UserIo {
     /// Ask about a tool call.
     pub fn ask_tool(&self, ask: ToolAsk, cancel: &Cancel) -> Permission {
         let (reply_tx, reply_rx) = mpsc::channel();
-        // Wrapped in the prompt; the cap keeps a pasted blob from
-        // filling it. An edit's whole change rides in `preview`.
-        let summary: String = ask.summary.chars().take(400).collect();
+        // Wrapped in the prompt, which scrolls; the cap keeps a pasted
+        // blob from filling it. It was 400, and the tail of a longer
+        // command was approved unseen. An edit's whole change rides in
+        // `preview`.
+        let summary: String = ask.summary.chars().take(4000).collect();
         let mut record = Asked {
             tool: ask.tool.clone(),
             what: ask.asks.clone().unwrap_or_else(|| summary.clone()),
@@ -470,6 +472,19 @@ fn wait<T>(rx: &mpsc::Receiver<T>, cancel: &Cancel) -> WaitOutcome<T> {
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return WaitOutcome::Gone,
         }
+    }
+}
+
+/// What a permission card shows of a call: a command whole, anything else
+/// as [`summary_args`] has it. `summary_args` cuts a command at 120
+/// characters, which suits a line of the log or a refusal told to the
+/// model; the card showed the same cut, so a yes was given to a command
+/// whose end had never been on the screen (found 2026-11-11). The card
+/// wraps it and scrolls; [`UserIo::ask_tool`] still caps a pasted blob.
+pub fn card_args(name: &str, args: &Value) -> String {
+    match (name, args.get("command").and_then(Value::as_str)) {
+        ("bash", Some(command)) => command.to_string(),
+        _ => summary_args(name, args),
     }
 }
 

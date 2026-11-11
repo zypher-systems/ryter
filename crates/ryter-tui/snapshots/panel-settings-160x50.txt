@@ -5,38 +5,38 @@
     New session                                                                                 ● Idle · asks first ┊ ryter  ⎇ 0.2.0-patch
     0.2.0-patch                                                                                                     ┊
                                                                                                                     ┊ HATS
-           ·  welcome · /help for keys                                                                              ┊ ● Plan   grok-4.6                     $0
-                                                                                                                    ┊ ┃ Build                               $0
-                       ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                     ┊   grok-4.6
-                         settings                                                             ┃                     ┊   asks first
-                         STARTUP                                                              ┃                     ┊ ● Audit  grok-4.6                     $0
-                        › start in                 ‹ plan ›                           default ┃                     ┊ ● Scribe follows all hats             $0
-                            read and propose first                                            ┃                     ┊
-                                                                                              ┃                     ┊
-                         SPEND                                                                ┃                     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                          budget usd (0 = off)     ‹ 0.00 ›                           default ┃                     ┊ Context
-                          warn usd                 ‹ 1.00 ›                           default ┃                     ┊   ⢀⡴⠒⠒⠒⠒⢦⡀
-                          rounds a turn (0 = off)  ‹ 150 ›                            default ┃                     ┊  ⢰⠋      ⠙⡆ 12k
-                          audit usd (0 = off)      ‹ 0.00 ›                           default ┃                     ┊  ⢸   5%   ⡧ of 256k
-                                                                                              ┃                     ┊  ⠸⣄      ⣠⠇
-                         TOOLS                                                                ┃                     ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
-                          permission mode          ‹ ask ›                            default ┃                     ┊
-                          features.web             [ off ]                            default ┆                     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                                              ┆                     ┊ Spend · no budget
-                         SANDBOX                                                              ┆                     ┊ $0
-                          profile                  ‹ off ›                            default ┆                     ┊ Build  ╌╌╌╌╌╌╌╌                       $0
-                                                                                              ┆                     ┊
-                                         OFF           workspace     read-only                ┆                     ┊
-                         project files   read, write   read, write   read                     ┆                     ┊
-                         rest of home    read, write   no            no                       ┆                     ┊
-                         your tools      yes           yes           yes                      ┆                     ┊
-                         your keys       rule only †   never         never                    ┆                     ┊
-                         /tmp            read, write   read, write   read, write              ┆                     ┊
-                         network         yes           yes           yes                      ┆                     ┊
-                         docker          yes           yes *         yes *                    ┆                     ┊
-                                                                                              ┆                     ┊
-                         ↑↓ move   space/←→ change   enter edit   esc done                    ┆                     ┊
-                       ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘                     ┊
+                    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                  ┊ ● Plan   grok-4.6                     $0
+                      settings                                                                   ┃                  ┊ ┃ Build                               $0
+                      STARTUP                                                                    ┃                  ┊   grok-4.6
+                     › start in                 ‹ plan ›                                 default ┃                  ┊   asks first
+                         read and propose first                                                  ┃                  ┊ ● Audit  grok-4.6                     $0
+                                                                                                 ┃                  ┊ ● Scribe follows all hats             $0
+                      SPEND                                                                      ┃                  ┊
+                       budget usd (0 = off)     ‹ 0.00 ›                                 default ┃                  ┊
+                       warn usd                 ‹ 1.00 ›                                 default ┃                  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                       rounds a turn (0 = off)  ‹ 150 ›                                  default ┃                  ┊ Context
+                       audit usd (0 = off)      ‹ 0.00 ›                                 default ┃                  ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                                                                                                 ┃                  ┊ 12k of 256k                           5%
+                      TOOLS                                                                      ┃                  ┊
+                       permission mode          ‹ ask ›                                  default ┃                  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                       features.web             [ off ]                                  default ┆                  ┊ Spend · no budget
+                                                                                                 ┆                  ┊ $0
+                      SANDBOX                                                                    ┆                  ┊
+                       profile                  ‹ off ›                                  default ┆                  ┊
+                                                                                                 ┆                  ┊
+                                      OFF           workspace     read-only                      ┆                  ┊
+                      project files   read, write   read, write   read                           ┆                  ┊
+                      rest of home    read, write   no            no                             ┆                  ┊
+                      your tools      yes           yes           yes                            ┆                  ┊
+                      your keys       rule only †   never         never                          ┆                  ┊
+                      /tmp            read, write   read, write   read, write                    ┆                  ┊
+                      network         yes           yes           yes                            ┆                  ┊
+                      docker          yes           yes *         yes *                          ┆                  ┊
+                                                                                                 ┆                  ┊
+                      ↑↓ move   space/←→ change   enter edit   esc done                          ┆                  ┊
+                    ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘                  ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
                                                                                                                     ┊
                                                                                                                     ┊
                                                                                                                     ┊
@@ -47,4 +47,4 @@
     │ Build  › what should change?                                                                               │  ┊
     ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  ┊
                                                                                                                     ┊
- tab hat  ⇧tab mode  / commands  f2 instruments
+

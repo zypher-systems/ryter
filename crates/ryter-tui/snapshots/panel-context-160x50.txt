@@ -11,20 +11,20 @@
                                                                                                                     ┊   asks first
       What are we building?                                                                                         ┊ ● Audit  grok-4.6                     $0
                                                                                                                     ┊ ● Scribe follows all hats             $0
-      Describe a change, ask a question, or pick up where you                                                       ┊
-      left off.                                                                                                     ┊
-                           ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                             context                                                   5%                           ┊ Context
-                             used █░░░░░░░░░░░░░░░░░░░░░  5%  12.4k / 256k tokens                                   ┊   ⢀⡴⠒⠒⠒⠒⢦⡀
-                             asking the agent…                                                                      ┊  ⢰⠋      ⠙⡆ 12k
-                                                                                                                    ┊  ⢸   5%   ⡧ of 256k
-                             no breakdown yet · r to refresh                                                        ┊  ⠸⣄      ⣠⠇
-                                                                                                                    ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
-                             c compact · summarizes older turns                                                     ┊
-                                                                                                                    ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                  ┊
+                      context                                                                 5%                    ┊
+                      used ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌  5%  12.4k / 256k tokens                                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                      asking the agent…                                                                             ┊ Context
+                                                                                                                    ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                      no breakdown yet · r to refresh                                                               ┊ 12k of 256k                           5%
+                                                                                                                    ┊
+                      c compact · summarizes older turns                                                            ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                                                                                                                     ┊ Spend · no budget
-                             c compact   r refresh   esc                                                            ┊ $0
-                           ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘                         ┊ Build  ╌╌╌╌╌╌╌╌                       $0
+                                                                                                                    ┊ $0
+                      c compact   r refresh   esc                                                                   ┊
+                    ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘                  ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
                                                                                                                     ┊
                                                                                                                     ┊
                                                                                                                     ┊
@@ -47,4 +47,4 @@
     │ Build  › what should change?                                                                               │  ┊
     ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  ┊
                                                                                                                     ┊
- tab hat  ⇧tab mode  / commands  f2 instruments
+

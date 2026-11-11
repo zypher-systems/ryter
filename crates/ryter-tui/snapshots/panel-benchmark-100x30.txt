@@ -19,12 +19,12 @@
                                                                         ┊
                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                                                                         ┊ Spend · no budget
-                                                                        ┊ $0
-                                                                        ┊ Build  ╌╌╌╌╌╌╌╌       $0
-                                                                        ┊
-                                                                        ┊
-   ↑↓ move   ←→ change   enter pick/start   ⌫ unpick   esc close        ┊
+   ↑↓ move   ←→ change   enter pick/start   ⌫ unpick   esc close        ┊ $0
  ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊
+                                                                        ┊
+                                                                        ┊
+  ╭──────────────────────────────────────────────────────────────────╮  ┊
+  │ Build  › what should change?                                     │  ┊
   ╰──────────────────────────────────────────────────────────────────╯  ┊
                                                                         ┊
- tab hat  ⇧tab mode  / commands  f2 instruments
+

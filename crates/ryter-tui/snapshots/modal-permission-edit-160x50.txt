@@ -15,16 +15,14 @@
            ┆                                                                                                        ┊
            ◆  grok-4.6                                                                                              ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
            ┆  Reading the loop now. The event loop drains                                                           ┊ Context
-           ┆  ◲ writing · 0:12 · 59 tokens                                                                          ┊   ⢀⡴⠒⠒⠒⠒⢦⡀
-                                                                                                                    ┊  ⢰⠋      ⠙⡆ 12k
-                                                                                                                    ┊  ⢸   5%   ⡧ of 256k
-                                                                                                                    ┊  ⠸⣄      ⣠⠇
-                                                                                                                    ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
+           ┆  ◲ writing · 0:12 · 59 tokens                                                                          ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                                                                                                                    ┊ 12k of 256k                           5%
                                                                                                                     ┊
                                                                                                                     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                                                                                                                     ┊ Spend · no budget
                                                                                                                     ┊ $0
-                                                                                                                    ┊ Build  ╌╌╌╌╌╌╌╌                       $0
+                                                                                                                    ┊
+                                                                                                                    ┊
                                                                                                                     ┊
                                                                                                                     ┊
                                                                                                                     ┊
@@ -39,7 +37,9 @@
                    2                                                                                                ┊
                    3   app.get('/search', (req, res) => {                                                           ┊
                    4 -   const q = req.query.q                                                                      ┊
-                    ↓ 4 more rows · ↑↓ wheel · /changes shows it whole once it's made                               ┊
+                   4 +   const q = (req.query.q || '').trim()                                                       ┊
+                   5 +   if (!q) return res.json([])                                                                ┊
+                    ↓ 2 more rows · ↑↓ wheel · /changes shows it whole once it's made                               ┊
                    ⏎ allow   n deny   ↑↓ wheel more of the change                                                   ┊
                  ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘   ┊
                                                                                                                     ┊

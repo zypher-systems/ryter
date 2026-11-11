@@ -1,24 +1,24 @@
  ●●● RYTER
   New session                                               ● Idle · asks first
-  0.2.0-patch
-       ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
-         tool permissions
-        ›● ask     current
-            what the gate asks about (deleting, publishing, writing
-            outside the project, the project's .env) pauses for a y/n.
+    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
+      tool permissions
+     ›● ask     current
+         what the gate asks about (deleting, publishing, writing outside
+         the project, the project's .env) pauses for a y/n.
 
-         ○ always
-            a yes to everything inside the project; writes outside it
-            and to the project's .env still ask.
+      ○ always
+         a yes to everything inside the project; writes outside it and to
+         the project's .env still ask.
 
-         ○ yolo
-            a yes to every question, outside the project too. Root
-            still asks; what is refused (secrets, the disk) stays
-         ↑↓ move   enter apply   esc   changes apply immediately
-       ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
+      ○ yolo
+         a yes to every question, outside the project too. Root still
+         asks; what is refused (secrets, the disk) stays refused.
+      ↑↓ move   enter apply   esc   changes apply immediately
+    ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
+
 
   ╭──────────────────────────────────────────────────────────────────────────╮
   │ Build  › what should change?                                             │
   ╰──────────────────────────────────────────────────────────────────────────╯
 
- tab hat  ⇧tab mode  / commands  f2 instruments                      Build · $0
+                                                                     Build · $0

@@ -781,8 +781,8 @@ impl Panel for Benchmark {
     fn size(&self, _view: &View) -> (u16, u16) {
         match &self.phase {
             // Room for the models' lines and what each did not solve.
-            Phase::Done(c) if c.single().is_none() => (104, 24),
-            _ => (84, 24),
+            Phase::Done(c) if c.single().is_none() => (super::WIDE, 24),
+            _ => (super::WIDE, 24),
         }
     }
 

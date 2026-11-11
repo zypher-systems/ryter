@@ -11,20 +11,20 @@
                                                                                                                     ┊   asks first
       What are we building?                                                                                         ┊ ● Audit  grok-4.6                     $0
                                                                                                                     ┊ ● Scribe follows all hats             $0
-      Describe a change, ask a question, or pick up where you                                                       ┊
-      left off.                                                                                                     ┊
-                    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                      skills & commands                                    0 skills · 0 commands                    ┊ Context
-                     ›+ new skill  SKILL.md with a body the model reads                                             ┊   ⢀⡴⠒⠒⠒⠒⢦⡀
-                      + new command  template with $ARGUMENTS                                                       ┊  ⢰⠋      ⠙⡆ 12k
-                                                                                                                    ┊  ⢸   5%   ⡧ of 256k
-                                                                                                                    ┊  ⠸⣄      ⣠⠇
-                                                                                                                    ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
+                    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                  ┊
+                      skills & commands                                    0 skills · 0 commands                    ┊
+                     ›+ new skill  SKILL.md with a body the model reads                                             ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                      + new command  template with $ARGUMENTS                                                       ┊ Context
+                                                                                                                    ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                                                                                                                    ┊ 12k of 256k                           5%
                                                                                                                     ┊
                                                                                                                     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                                                                                                                     ┊ Spend · no budget
-                      enter run   e edit in $EDITOR   d remove   esc                                                ┊ $0
-                    ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘                  ┊ Build  ╌╌╌╌╌╌╌╌                       $0
+                                                                                                                    ┊ $0
+                      enter run   e edit in $EDITOR   d remove   esc                                                ┊
+                    ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘                  ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
                                                                                                                     ┊
                                                                                                                     ┊
                                                                                                                     ┊
@@ -47,4 +47,4 @@
     │ Build  › what should change?                                                                               │  ┊
     ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  ┊
                                                                                                                     ┊
- tab hat  ⇧tab mode  / commands  f2 instruments
+

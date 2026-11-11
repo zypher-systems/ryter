@@ -6,25 +6,21 @@
     0.2.0-patch                                                                                                     ┊
                                                                                                                     ┊ HATS
            ·  welcome · /help for keys                                                                              ┊ ● Plan   grok-4.6                     $0
-                                                                                                                    ┊ ┃ Build                               $0
-                 ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖               ┊   grok-4.6
-                   benchmark                                                               10 tasks                 ┊   asks first
-                  › connection     ‹ spacexsi ›                                                                     ┊ ● Audit  grok-4.6                     $0
-                    models         grok-4.6                                                                         ┊ ● Scribe follows all hats             $0
-                    tasks          ‹ standard ›                                                                     ┊
-                    budget usd     ‹ 5.00 ›                                                                         ┊
-                    sandbox        ‹ workspace ›                                                                    ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                    start the run                                                                                   ┊ Context
-                                                                                                                    ┊   ⢀⡴⠒⠒⠒⠒⢦⡀
-                   each task runs in a fresh copy under the build hat with its own session cap,                     ┊  ⢰⠋      ⠙⡆ 12k
-                   then its hidden tests score it; the cost is what the model charges. the sandbox                  ┊  ⢸   5%   ⡧ of 256k
-                   is the build hat's (Landlock, Linux only; off where it can't apply). the table                   ┊  ⠸⣄      ⣠⠇
-                   goes to ~/.ryter/bench/.                                                                         ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
-                                                                                                                    ┊
+    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖  ┊ ┃ Build                               $0
+      benchmark                                                                                         10 tasks    ┊   grok-4.6
+     › connection     ‹ spacexsi ›                                                                                  ┊   asks first
+       models         grok-4.6                                                                                      ┊ ● Audit  grok-4.6                     $0
+       tasks          ‹ standard ›                                                                                  ┊ ● Scribe follows all hats             $0
+       budget usd     ‹ 5.00 ›                                                                                      ┊
+       sandbox        ‹ workspace ›                                                                                 ┊
+       start the run                                                                                                ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                                                                                                                    ┊ Context
+      each task runs in a fresh copy under the build hat with its own session cap, then its hidden tests score      ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+      it; the cost is what the model charges. the sandbox is the build hat's (Landlock, Linux only; off where it    ┊ 12k of 256k                           5%
+      can't apply). the table goes to ~/.ryter/bench/.                                                              ┊
                                                                                                                     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                                                                                                                     ┊ Spend · no budget
                                                                                                                     ┊ $0
-                                                                                                                    ┊ Build  ╌╌╌╌╌╌╌╌                       $0
                                                                                                                     ┊
                                                                                                                     ┊
                                                                                                                     ┊
@@ -33,8 +29,12 @@
                                                                                                                     ┊
                                                                                                                     ┊
                                                                                                                     ┊
-                   ↑↓ move   ←→ change   enter pick/start   ⌫ unpick   esc close                                    ┊
-                 ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘               ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+      ↑↓ move   ←→ change   enter pick/start   ⌫ unpick   esc close                                                 ┊
+    ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘  ┊
+                                                                                                                    ┊
                                                                                                                     ┊
                                                                                                                     ┊
                                                                                                                     ┊
@@ -47,4 +47,4 @@
     │ Build  › what should change?                                                                               │  ┊
     ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  ┊
                                                                                                                     ┊
- tab hat  ⇧tab mode  / commands  f2 instruments
+

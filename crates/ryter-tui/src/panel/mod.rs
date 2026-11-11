@@ -556,8 +556,10 @@ pub fn inset(column: Rect) -> Rect {
 
 /// The rows the open question takes between the chat and the strip, so
 /// the chat is laid out above it rather than painted over: its content
-/// plus the frame, never more than a third of the column's height, and
-/// nothing when the top panel is not a docked question.
+/// plus the frame, never more than half of the column's height, and
+/// nothing when the top panel is not a docked question. It was a third:
+/// a command of four wrapped rows was shown one row at a time on a
+/// screen with thirty rows of chat above it.
 pub fn prompt_height(view: &View, column_h: u16, theme: Theme) -> u16 {
     let Some(p) = view
         .panels
@@ -569,7 +571,7 @@ pub fn prompt_height(view: &View, column_h: u16, theme: Theme) -> u16 {
     let (pw, rows) = p.size(view);
     let extra = u16::from(!p.legend(view).is_empty() && !p.keys_in_body())
         + u16::from(p.inline_input() && p.input(view).is_some() && p.input_indent(pw) == 0);
-    let cap = (column_h / 3).max(6);
+    let cap = (column_h / 2).max(6);
     (rows + extra + chrome::frame_rows(theme))
         .clamp(6, cap)
         .min(column_h.saturating_sub(4).max(3))
@@ -587,6 +589,16 @@ fn docked_rect(dock: Rect, content_rows: u16, theme: Theme) -> Rect {
     }
 }
 
+/// The three widths a panel comes in, so two panels opened one after the
+/// other sit in the same place: a question or a short list, a form or a
+/// list, and what needs the room (a table of models, a diff, the keys).
+/// There were twelve widths, one a panel.
+pub const NARROW: u16 = 60;
+/// See [`NARROW`].
+pub const MEDIUM: u16 = 78;
+/// See [`NARROW`].
+pub const WIDE: u16 = 110;
+
 /// What a panel is drawn over: the body it floats in, the dock a docked
 /// panel sits at the foot of, and the rows freed for a question (`slot`).
 #[derive(Debug, Clone, Copy)]
@@ -594,17 +606,6 @@ pub struct Ground {
     pub body: Rect,
     pub dock: Rect,
     pub slot: Option<Rect>,
-}
-
-impl Ground {
-    /// A panel over `body` alone: docked at its foot.
-    pub fn over(body: Rect, slot: Option<Rect>) -> Self {
-        Self {
-            body,
-            dock: body,
-            slot,
-        }
-    }
 }
 
 /// Draw the focused panel (and the ones beneath it, dimmed) over `body`.

@@ -4,27 +4,26 @@
 
   New session                                                       ● Idle · asks first ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                                           ┊
-                                                                                        ┊ HATS
- ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ ● Plan   grok-4.6         $0
-   models                                                                 5 · loading   ┊ ┃ Build                   $0
-   SEATS                │ ⌕ type to filter                                              ┊   grok-4.6
-  ›  All hats           │ model            in/M  out/M  connection                      ┊   asks first
-     grok-4.6           │ grok-4.7           $2     $6  spacexsi                        ┊ ● Audit  grok-4.6         $0
-     Plan               │ grok-4.6           $2     $6  spacexsi                        ┊ ● Scribe follows all ha…  $0
-     follows all hats   │ grok-4.5           $2     $6  spacexsi                        ┊
+ ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ HATS
+   models                                                                 5 · loading   ┊ ● Plan   grok-4.6         $0
+   SEATS                │ ⌕ type to filter                                              ┊ ┃ Build                   $0
+  ›  All hats           │ model            in/M  out/M  connection                      ┊   grok-4.6
+     grok-4.6           │ grok-4.7           $2     $6  spacexsi                        ┊   asks first
+     Plan               │ grok-4.6           $2     $6  spacexsi                        ┊ ● Audit  grok-4.6         $0
+     follows all hats   │ grok-4.5           $2     $6  spacexsi                        ┊ ● Scribe follows all ha…  $0
      Build              │ grok-4.3        $1.25   $2.5  spacexsi                        ┊
-     follows all hats   │ grok-build-0.1     $1     $2  spacexsi                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-     Audit              │                                                               ┊ Context
-     follows all hats   │                                                               ┊   ⢀⡴⠒⠒⠒⠒⢦⡀
-     Scribe             │                                                               ┊  ⢰⠋      ⠙⡆ 12k
-     follows all hats   │                                                               ┊  ⢸   5%   ⡧ of 256k
-                        │                                                               ┊  ⠸⣄      ⣠⠇
-                        │                                                               ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
+     follows all hats   │ grok-build-0.1     $1     $2  spacexsi                        ┊
+     Audit              │                                                               ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+     follows all hats   │                                                               ┊ Context
+     Scribe             │                                                               ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+     follows all hats   │                                                               ┊ 12k of 256k               5%
                         │                                                               ┊
                         │                                                               ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                         │                                                               ┊ Spend · no budget
                         │                                                               ┊ $0
-                        │                                                               ┊ Build  ╌╌╌╌╌╌╌╌           $0
+                        │                                                               ┊
+                        │                                                               ┊
+                        │                                                               ┊
                         │                                                               ┊
                         │                                                               ┊
                         │ spacexsi · grok-4.6 · reasoning auto (medium in build) · 5…   ┊
@@ -33,8 +32,9 @@
                                                                                         ┊
                                                                                         ┊
                                                                                         ┊
+                                                                                        ┊
   ╭──────────────────────────────────────────────────────────────────────────────────╮  ┊
   │› typing goes to the search in the panel above                                    │  ┊
   ╰──────────────────────────────────────────────────────────────────────────────────╯  ┊
                                                                                         ┊
- tab hat  ⇧tab mode  / commands  f2 instruments
+

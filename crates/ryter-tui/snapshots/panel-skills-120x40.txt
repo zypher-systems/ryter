@@ -8,23 +8,23 @@
          ·  welcome · /help for keys                                                    ┊ ● Plan   grok-4.6         $0
                                                                                         ┊ ┃ Build                   $0
                                                                                         ┊   grok-4.6
-                                                                                        ┊   asks first
-     ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖     ┊ ● Audit  grok-4.6         $0
-       skills & commands                                    0 skills · 0 commands       ┊ ● Scribe follows all ha…  $0
-      ›+ new skill  SKILL.md with a body the model reads                                ┊
+     ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖     ┊   asks first
+       skills & commands                                    0 skills · 0 commands       ┊ ● Audit  grok-4.6         $0
+      ›+ new skill  SKILL.md with a body the model reads                                ┊ ● Scribe follows all ha…  $0
        + new command  template with $ARGUMENTS                                          ┊
+                                                                                        ┊
                                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                                                                                         ┊ Context
-                                                                                        ┊   ⢀⡴⠒⠒⠒⠒⢦⡀
-                                                                                        ┊  ⢰⠋      ⠙⡆ 12k
-                                                                                        ┊  ⢸   5%   ⡧ of 256k
-                                                                                        ┊  ⠸⣄      ⣠⠇
-       enter run   e edit in $EDITOR   d remove   esc                                   ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
-     ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘     ┊
-                                                                                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                                        ┊ Spend · no budget
+                                                                                        ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                                                                                        ┊ 12k of 256k               5%
+                                                                                        ┊
+       enter run   e edit in $EDITOR   d remove   esc                                   ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+     ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘     ┊ Spend · no budget
                                                                                         ┊ $0
-                                                                                        ┊ Build  ╌╌╌╌╌╌╌╌           $0
+                                                                                        ┊
+                                                                                        ┊
+                                                                                        ┊
+                                                                                        ┊
                                                                                         ┊
                                                                                         ┊
                                                                                         ┊
@@ -37,4 +37,4 @@
   │ Build  › what should change?                                                     │  ┊
   ╰──────────────────────────────────────────────────────────────────────────────────╯  ┊
                                                                                         ┊
- tab hat  ⇧tab mode  / commands  f2 instruments
+

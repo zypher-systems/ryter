@@ -35,7 +35,10 @@ impl Panel for Context {
 
     fn size(&self, view: &View) -> (u16, u16) {
         let assumed = usize::from(view.ctx_window_assumed);
-        (64, (8 + assumed + view.ctx_breakdown.len()).min(24) as u16)
+        (
+            super::MEDIUM,
+            (8 + assumed + view.ctx_breakdown.len()).min(24) as u16,
+        )
     }
 
     fn render(&self, view: &View, width: u16, _height: u16, theme: Theme) -> Body {

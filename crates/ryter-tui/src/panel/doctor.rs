@@ -85,7 +85,7 @@ impl Panel for Doctor {
     }
 
     fn size(&self, _view: &View) -> (u16, u16) {
-        (72, (self.rows.len().max(4) + 3).min(24) as u16)
+        (super::MEDIUM, (self.rows.len().max(4) + 3).min(24) as u16)
     }
 
     fn render(&self, view: &View, width: u16, height: u16, theme: Theme) -> Body {

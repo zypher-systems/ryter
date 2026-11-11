@@ -872,7 +872,7 @@ impl Panel for Models {
 
     fn size(&self, _view: &View) -> (u16, u16) {
         // Two panes: room for the seats' models and the list's names.
-        (124, 22)
+        (super::WIDE, 22)
     }
 
     fn on_notice(&mut self, n: &Notice, view: &mut View) {

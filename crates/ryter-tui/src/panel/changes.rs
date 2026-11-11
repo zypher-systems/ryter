@@ -387,7 +387,7 @@ impl Panel for Changes {
 
     fn size(&self, _view: &View) -> (u16, u16) {
         if self.files().is_empty() {
-            (90, 5)
+            (super::WIDE, 5)
         } else {
             (120, 60)
         }

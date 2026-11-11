@@ -494,7 +494,7 @@ impl Panel for Settings {
     }
 
     fn size(&self, _view: &View) -> (u16, u16) {
-        (72, 26)
+        (super::MEDIUM, 26)
     }
 
     fn render(&self, _view: &View, width: u16, height: u16, theme: Theme) -> Body {

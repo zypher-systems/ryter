@@ -12,20 +12,20 @@
          ┆    7     res.json(find(q))                                                   ┊ ● Audit  claude-opus-5.5  $0
          ┆    8   })                                                                    ┊ ● Scribe follows all ha…  $0
          ├─ write  test/search.test.js                                   new · 6 lines  ┊
-         ┆    1 + import { test } from 'node:test'                                      ┊ Turns ●○○○○○○○
+         ┆    1 + import { test } from 'node:test'                                      ┊ Turns ●
          ┆    2 + import assert from 'node:assert'                                      ┊
          ┆    3 +                                                                       ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
          ┆    4 + test('an empty query finds nothing', async () => {                    ┊ Context
-         ┆    5 +   assert.deepEqual(await search(''), [])                              ┊   ⢀⡴⠒⠒⠒⠒⢦⡀
-         ┆    6 + })                                                                    ┊  ⢰⠋      ⠙⡆ 12k
-         ╰─ ✓ 2 tools · 2 files (1 new, 1 changed, +8 −1) · 2.1s                        ┊  ⢸   5%   ⡧ of 256k
-         ┆                                                                              ┊  ⠸⣄      ⣠⠇
-         ·  switched to the audit hat (claude-opus-5.5) · Tab to change it again        ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
-         ┆                                                                              ┊
-         ◆  claude-opus-5.5                                                             ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-         ┆  • blocking  app/server.js:6 : an empty query returns early, but  find       ┊ Spend · no budget
-         ┆    still runs on  undefined  when  q  is missing.                            ┊ $0
-         ┆  • note: the test covers  ""  only.                                          ┊ Build  ╌╌╌╌╌╌╌╌           $0
+         ┆    5 +   assert.deepEqual(await search(''), [])                              ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+         ┆    6 + })                                                                    ┊ 12k of 256k               5%
+         ╰─ ✓ 2 tools · 2 files (1 new, 1 changed, +8 −1) · 2.1s                        ┊
+         ┆                                                                              ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+         ·  switched to the audit hat (claude-opus-5.5) · Tab to change it again        ┊ Spend · no budget
+         ┆                                                                              ┊ $0
+         ◆  claude-opus-5.5                                                             ┊
+         ┆  • blocking  app/server.js:6 : an empty query returns early, but  find       ┊
+         ┆    still runs on  undefined  when  q  is missing.                            ┊
+         ┆  • note: the test covers  ""  only.                                          ┊
          ┆                                                                              ┊
          ┆  VERDICT: FAIL                                                               ┊
          ┆                                                                              ┊

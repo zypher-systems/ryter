@@ -15,16 +15,16 @@
            ┆                                                                                                        ┊
            ◆  grok-4.6                                                                                              ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
            ┆  Reading the loop now. The event loop drains reply line 0 reply line 1 reply line 2 reply line 3       ┊ Context
-           ┆  reply line 4 reply line 5 reply line 6 reply line 7                                                   ┊   ⢀⡴⠒⠒⠒⠒⢦⡀
-           ┆  ◲ waiting for you · run? · 0:12 · 85 tokens                                                           ┊  ⢰⠋      ⠙⡆ 12k
-                                                                                                                    ┊  ⢸   5%   ⡧ of 256k
-                                                                                                                    ┊  ⠸⣄      ⣠⠇
-                                                                                                                    ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
+           ┆  reply line 4 reply line 5 reply line 6 reply line 7                                                   ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+           ┆  ◲ waiting for you · run? · 0:12 · 85 tokens                                                           ┊ 12k of 256k                           5%
                                                                                                                     ┊
                                                                                                                     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                                                                                                                     ┊ Spend · no budget
                                                                                                                     ┊ $0
-                                                                                                                    ┊ Build  ╌╌╌╌╌╌╌╌                       $0
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
                                                                                                                     ┊
                                                                                                                     ┊
                                                                                                                     ┊
@@ -47,4 +47,4 @@
     │ Build  › type to queue the next message, / for commands                                                    │  ┊
     ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  ┊
                                                                                                                     ┊
- ⏎ approve  e adjust  n reject  ↑↓ scroll  tab hat  ⇧tab mode  / commands  f2 instruments
+ ⏎ approve  e adjust  n reject  tab hat  ⇧tab mode  / commands  f2 instruments

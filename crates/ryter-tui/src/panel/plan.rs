@@ -18,7 +18,7 @@ use crate::theme::Theme;
 use crate::view::View;
 
 /// The popout's width, where the screen has it.
-const WIDTH: u16 = 96;
+const WIDTH: u16 = super::WIDE;
 
 /// The text of a Markdown heading line, outside a code block.
 fn heading(line: &str) -> Option<&str> {

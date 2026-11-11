@@ -135,7 +135,7 @@ impl Panel for Commit {
 
     fn size(&self, _view: &View) -> (u16, u16) {
         if self.files.is_empty() {
-            (90, 3)
+            (super::WIDE, 3)
         } else {
             (100, 40)
         }

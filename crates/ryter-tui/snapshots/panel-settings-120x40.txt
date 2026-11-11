@@ -2,39 +2,39 @@
  ●●● RYTER
 
 
-  New session                                                       ● Idle · asks first ┊ ryter  ⎇ 0.2.0-patch
-        ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖        ┊
-          settings                                                             ┃        ┊ HATS
-          STARTUP                                                              ┃        ┊ ● Plan   grok-4.6         $0
-         › start in                 ‹ plan ›                           default ┃        ┊ ┃ Build                   $0
-             read and propose first                                            ┃        ┊   grok-4.6
-                                                                               ┃        ┊   asks first
-          SPEND                                                                ┃        ┊ ● Audit  grok-4.6         $0
-           budget usd (0 = off)     ‹ 0.00 ›                           default ┃        ┊ ● Scribe follows all ha…  $0
-           warn usd                 ‹ 1.00 ›                           default ┃        ┊
-           rounds a turn (0 = off)  ‹ 150 ›                            default ┃        ┊
-           audit usd (0 = off)      ‹ 0.00 ›                           default ┃        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                               ┃        ┊ Context
-          TOOLS                                                                ┃        ┊   ⢀⡴⠒⠒⠒⠒⢦⡀
-           permission mode          ‹ ask ›                            default ┃        ┊  ⢰⠋      ⠙⡆ 12k
-           features.web             [ off ]                            default ┆        ┊  ⢸   5%   ⡧ of 256k
-                                                                               ┆        ┊  ⠸⣄      ⣠⠇
-          SANDBOX                                                              ┆        ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
-           profile                  ‹ off ›                            default ┆        ┊
-                                                                               ┆        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                          OFF           workspace     read-only                ┆        ┊ Spend · no budget
-          project files   read, write   read, write   read                     ┆        ┊ $0
-          rest of home    read, write   no            no                       ┆        ┊ Build  ╌╌╌╌╌╌╌╌           $0
-          your tools      yes           yes           yes                      ┆        ┊
-          your keys       rule only †   never         never                    ┆        ┊
-          /tmp            read, write   read, write   read, write              ┆        ┊
-          network         yes           yes           yes                      ┆        ┊
-          docker          yes           yes *         yes *                    ┆        ┊
-                                                                               ┆        ┊
-          ↑↓ move   space/←→ change   enter edit   esc done                    ┆        ┊
-        ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘        ┊
+     ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖     ┊ ryter  ⎇ 0.2.0-patch
+       settings                                                                   ┃     ┊
+       STARTUP                                                                    ┃     ┊ HATS
+      › start in                 ‹ plan ›                                 default ┃     ┊ ● Plan   grok-4.6         $0
+          read and propose first                                                  ┃     ┊ ┃ Build                   $0
+                                                                                  ┃     ┊   grok-4.6
+       SPEND                                                                      ┃     ┊   asks first
+        budget usd (0 = off)     ‹ 0.00 ›                                 default ┃     ┊ ● Audit  grok-4.6         $0
+        warn usd                 ‹ 1.00 ›                                 default ┃     ┊ ● Scribe follows all ha…  $0
+        rounds a turn (0 = off)  ‹ 150 ›                                  default ┃     ┊
+        audit usd (0 = off)      ‹ 0.00 ›                                 default ┃     ┊
+                                                                                  ┃     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+       TOOLS                                                                      ┃     ┊ Context
+        permission mode          ‹ ask ›                                  default ┆     ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+        features.web             [ off ]                                  default ┆     ┊ 12k of 256k               5%
+                                                                                  ┆     ┊
+       SANDBOX                                                                    ┆     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+        profile                  ‹ off ›                                  default ┆     ┊ Spend · no budget
+                                                                                  ┆     ┊ $0
+                       OFF           workspace     read-only                      ┆     ┊
+       project files   read, write   read, write   read                           ┆     ┊
+       rest of home    read, write   no            no                             ┆     ┊
+       your tools      yes           yes           yes                            ┆     ┊
+       your keys       rule only †   never         never                          ┆     ┊
+       /tmp            read, write   read, write   read, write                    ┆     ┊
+       network         yes           yes           yes                            ┆     ┊
+       docker          yes           yes *         yes *                          ┆     ┊
+       ↑↓ move   space/←→ change   enter edit   esc done                          ┆     ┊
+     ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘     ┊
+                                                                                        ┊
+                                                                                        ┊
   ╭──────────────────────────────────────────────────────────────────────────────────╮  ┊
   │ Build  › what should change?                                                     │  ┊
   ╰──────────────────────────────────────────────────────────────────────────────────╯  ┊
                                                                                         ┊
- tab hat  ⇧tab mode  / commands  f2 instruments
+

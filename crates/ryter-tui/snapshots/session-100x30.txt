@@ -11,7 +11,7 @@
          ┆                                                              ┊ ● Audit  claude…  $0.040
          ├─ write  app/server.js                                 +1 −1  ┊ ● Scribe follows al…  $0
          ┆    1   app.get('/search', (req, res) => {                    ┊
-         ┆    2 -   const q = (req.query.q || '').trim()                ┊ Turns ●●●●○○○○
+         ┆    2 -   const q = (req.query.q || '').trim()                ┊ Turns ●●●●
          ┆    2 +   const q = String(req.query.q ?? '').trim()          ┊
          ┆    3     if (!q) return res.json([])                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
          ┆    4     res.json(find(q))                                   ┊ Context
