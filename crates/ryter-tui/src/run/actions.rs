@@ -580,8 +580,7 @@ fn new_session(view: &mut View, cx: &mut Ctx) {
 /// and with no yes past it. The warning level is said as spend passes it,
 /// so a session resumed beyond it is not told again.
 fn start_from_the_saved_budget(view: &mut View, cx: &mut Ctx, spent: Option<f64>) {
-    view.budget_usd = view.budget_default;
-    view.budget_passed = 0.0;
+    view.set_session_budget(view.budget_default);
     view.warned = view.warn_usd > 0.0 && spent.is_some_and(|s| s >= view.warn_usd);
     send_spend_settings(view, cx);
 }
@@ -1408,22 +1407,14 @@ fn save_settings(view: &mut View, cx: &mut Ctx) {
         let name = view.theme_name.clone();
         apply_theme(view, cx, &name);
     }
-    cx.send(Work::SetSettings {
-        budget_usd: view.budget_usd,
-        turn_usd: view.turn_usd,
-        month_usd: view.month_usd,
-        rounds: view.rounds,
-        audit_usd: view.audit_usd,
-        web: view.web,
-        open_pages: view.ui.open_pages,
-    });
+    send_spend_settings(view, cx);
 }
 
 /// `/budget N`, `+N` and `off`: this session's budget, and nothing saved.
 /// It used to become the budget of every later session too, so a figure
 /// typed for one piece of work followed the user everywhere.
 fn set_budget(view: &mut View, cx: &mut Ctx, usd: f64) {
-    hold_session_to(view, usd);
+    view.set_session_budget(usd);
     send_spend_settings(view, cx);
     say_budget(view, " for this session");
 }
@@ -1435,7 +1426,7 @@ fn save_budget(view: &mut View, cx: &mut Ctx, usd: f64, warn: f64, turn: f64, mo
     // was leaves the session's own (`/budget N`) alone: saving another row
     // of the form must not undo it.
     if (usd - view.budget_default).abs() > f64::EPSILON {
-        hold_session_to(view, usd);
+        view.set_session_budget(usd);
     }
     view.budget_default = usd;
     view.warn_usd = warn;
@@ -1452,26 +1443,19 @@ fn save_budget(view: &mut View, cx: &mut Ctx, usd: f64, warn: f64, turn: f64, mo
     say_budget(view, "");
 }
 
-/// A budget set is a new one: where an earlier yes had carried the session
-/// no longer counts.
-fn hold_session_to(view: &mut View, usd: f64) {
-    view.budget_usd = usd;
-    view.budget_passed = 0.0;
-    if usd > 0.0 {
-        view.budget_last = usd;
-    }
-}
-
-fn send_spend_settings(view: &View, cx: &mut Ctx) {
-    cx.send(Work::SetSettings {
+/// Send the worker the settings as the screen has them, with whether the
+/// session's budget was set since the last send.
+fn send_spend_settings(view: &mut View, cx: &mut Ctx) {
+    cx.send(Work::SetSettings(super::worker::LiveSettings {
         budget_usd: view.budget_usd,
+        budget_restated: std::mem::take(&mut view.budget_restated),
         turn_usd: view.turn_usd,
         month_usd: view.month_usd,
         rounds: view.rounds,
         audit_usd: view.audit_usd,
         web: view.web,
         open_pages: view.ui.open_pages,
-    });
+    }));
 }
 
 /// One line for what was just set: the session's budget and what is spent
@@ -1479,16 +1463,21 @@ fn send_spend_settings(view: &View, cx: &mut Ctx) {
 fn say_budget(view: &mut View, whose: &str) {
     use ryter_core::format_usd_fine as usd;
     let mut line = if view.budget_usd > 0.0 {
-        let over = view.spend.is_some_and(|s| s >= view.budget_usd);
+        // Against what the agent holds spend to: the budget, or where a
+        // yes that still stands took the session. The line promised a
+        // question at the budget while a yes past it was in force.
+        let mark = view.budget_mark();
+        let stands = if view.spend.is_some_and(|s| s >= mark) {
+            " · already reached: your next message asks before it goes on".to_string()
+        } else if mark > view.budget_usd {
+            format!(" · you said go on to {}: Ryter asks again there", usd(mark))
+        } else {
+            String::new()
+        };
         format!(
-            "budget {}{whose} · spent {}{}",
+            "budget {}{whose} · spent {}{stands}",
             usd(view.budget_usd),
             view.spend_label(),
-            if over {
-                " · already reached: your next message asks before it goes on"
-            } else {
-                ""
-            }
         )
     } else {
         format!("no budget{whose} · spent {}", view.spend_label())
@@ -1497,10 +1486,9 @@ fn say_budget(view: &mut View, whose: &str) {
         line.push_str(&format!(" · one message asks at {}", usd(view.turn_usd)));
     }
     if view.month_usd > 0.0 {
-        line.push_str(&format!(
-            " · this project asks at {} a month",
-            usd(view.month_usd)
-        ));
+        // The figure, not a promise of the next question: a yes past it
+        // may stand for this session, and the screen does not hold that.
+        line.push_str(&format!(" · this project's month: {}", usd(view.month_usd)));
     }
     view.system(line);
 }
@@ -1621,6 +1609,47 @@ pub fn display_home_path(cwd: &Path) -> String {
         }
     }
     cwd.display().to_string()
+}
+
+/// A context for running real actions in a test: what an action sends the
+/// worker comes back on the receiver.
+#[cfg(test)]
+pub(crate) fn test_ctx(
+    home: &std::path::Path,
+    workspace: &std::path::Path,
+) -> (Ctx, mpsc::Receiver<Work>) {
+    let (work_tx, work_rx) = mpsc::channel();
+    let (notice_tx, _notices) = mpsc::channel();
+    let cx = Ctx {
+        work_tx,
+        notice_tx,
+        cancel: ryter_core::Cancel::new(),
+        bench: None,
+        bench_thread: None,
+        home: home.to_path_buf(),
+        workspace: workspace.to_path_buf(),
+        trusted: false,
+        sandbox: SandboxProfile::Off,
+        cfg: Config::default(),
+        mcp_host: Arc::new(ryter_core::mcp::EchoHost::default()),
+        perm_reply: None,
+        ask_reply: None,
+        plan_reply: None,
+        mouse_grabbed: false,
+        theme: Theme::truecolor_dark(),
+        theme_before_preview: None,
+        color_mode: ColorMode::TrueColor,
+        last_doctor: None,
+        want_redraw: false,
+        want_quit: false,
+        quit_after_turn: false,
+        stop_reply: None,
+        want_edit: None,
+        bells: 0,
+        frame: None,
+        clip: None,
+    };
+    (cx, work_rx)
 }
 
 #[cfg(test)]

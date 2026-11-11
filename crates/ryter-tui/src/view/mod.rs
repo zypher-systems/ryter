@@ -338,6 +338,10 @@ pub struct View {
     pub month_usd: f64,
     /// The warning level has been said in this session.
     pub warned: bool,
+    /// The session's budget was set on the screen and its mark dropped,
+    /// and the agent has not been told yet: the next settings sent carry
+    /// it, so the agent drops its mark too.
+    pub budget_restated: bool,
     /// Where a yes at the budget's question took this session: what spend
     /// is measured against from then on (0 = not asked yet).
     pub budget_passed: f64,
@@ -607,6 +611,7 @@ impl View {
             turn_usd: 0.0,
             month_usd: 0.0,
             warned: false,
+            budget_restated: false,
             budget_passed: 0.0,
             budget_last: 5.0,
             audit_usd: 0.0,
@@ -1006,6 +1011,20 @@ impl View {
         match self.spend {
             None if !self.spend_unknown => Some(0.0),
             spend => spend,
+        }
+    }
+
+    /// Set this session's budget. A budget set is a new one, the same
+    /// figure or another: where an earlier yes had carried the session no
+    /// longer counts, here or (once the settings are sent) in the agent.
+    /// Every place the screen sets the budget goes through this, so the
+    /// two cannot come to hold spend against different figures.
+    pub fn set_session_budget(&mut self, usd: f64) {
+        self.budget_usd = usd;
+        self.budget_passed = 0.0;
+        self.budget_restated = true;
+        if usd > 0.0 {
+            self.budget_last = usd;
         }
     }
 

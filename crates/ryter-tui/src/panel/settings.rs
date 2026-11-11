@@ -251,8 +251,7 @@ impl Settings {
         if let Some(v) = number("budget") {
             if (v - view.budget_default).abs() > f64::EPSILON {
                 view.budget_default = v;
-                view.budget_usd = v;
-                view.budget_passed = 0.0;
+                view.set_session_budget(v);
             }
         }
         if let Some(v) = number("warn") {

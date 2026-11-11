@@ -4818,12 +4818,18 @@ impl Agent {
     /// budget, and where an earlier yes had carried spend past the old one
     /// no longer counts: a budget lowered after a yes went on being
     /// measured against the old allowance. A figure left as it was keeps
-    /// its yes.
-    pub fn set_budgets(&mut self, session: f64, turn: f64, month: f64) {
+    /// its yes, unless the screen says the session's budget was set again
+    /// (`restated`): the screen has dropped its own mark then, the same
+    /// figure or not, and the two must hold spend against one figure.
+    /// When the session's mark goes, the agent says so, and the screen
+    /// takes the agent's word: a yes given in a turn still running when
+    /// the budget was set is dropped on both sides.
+    pub fn set_budgets(&mut self, session: f64, turn: f64, month: f64, restated: bool) {
         let changed = |was: f64, is: f64| (was - is).abs() > f64::EPSILON;
         let (turn_was, month_was) = self.spend_cfg();
-        if changed(self.budget_usd, session) {
+        if (restated || changed(self.budget_usd, session)) && self.budget_passed != 0.0 {
             self.budget_passed = 0.0;
+            let _ = self.emit(AgentEvent::BudgetPassed { mark: 0.0 });
         }
         if changed(turn_was, turn) {
             self.marks.turn_passed = 0.0;
@@ -12205,7 +12211,7 @@ mod tests {
         assert_eq!(cards.join().unwrap().len(), 1);
 
         // The user lowers the month's budget on the screen.
-        agent.set_budgets(0.0, 0.0, 5.0);
+        agent.set_budgets(0.0, 0.0, 5.0, false);
         assert_eq!(agent.marks.month_passed, 0.0);
         let cards = answering(&mut agent, crate::user_io::Permission::Deny);
         let stopped = agent.turn("more").await.unwrap();
@@ -12225,7 +12231,7 @@ mod tests {
         agent.budget_passed = 3.0;
         agent.marks.turn_passed = 2.0;
         agent.marks.month_passed = 9.0;
-        agent.set_budgets(0.0, 0.0, 5.0);
+        agent.set_budgets(0.0, 0.0, 5.0, false);
         assert_eq!(
             (
                 agent.budget_passed,
@@ -12234,7 +12240,7 @@ mod tests {
             ),
             (3.0, 2.0, 9.0)
         );
-        agent.set_budgets(1.0, 0.5, 5.0);
+        agent.set_budgets(1.0, 0.5, 5.0, false);
         assert_eq!(
             (
                 agent.budget_passed,
@@ -12243,6 +12249,22 @@ mod tests {
             ),
             (0.0, 0.0, 9.0)
         );
+        // Round 2: the session's budget set again at the same figure. The
+        // screen drops its mark for that, so the agent does too, and says
+        // what it now holds.
+        agent.budget_passed = 3.0;
+        let (tx, events) = std::sync::mpsc::channel();
+        agent.sink = Some(tx);
+        agent.set_budgets(1.0, 0.5, 5.0, false);
+        assert_eq!(agent.budget_passed, 3.0, "an unrelated save keeps the yes");
+        agent.set_budgets(1.0, 0.5, 5.0, true);
+        assert_eq!(agent.budget_passed, 0.0);
+        assert_eq!(
+            agent.marks.month_passed, 9.0,
+            "the month's was not set again"
+        );
+        let said: Vec<AgentEvent> = events.try_iter().collect();
+        assert_eq!(said, [AgentEvent::BudgetPassed { mark: 0.0 }]);
     }
 
     /// Review 118, round 1. A commit message's draft is a request made
