@@ -1,5 +1,5 @@
  ●●● RYTER
-  New session                                               ● Idle · asks first
+  New session                                          ● Idle · asks when risky
   0.2.0-patch
     ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
       skills & commands                              0 skills · 0 commands

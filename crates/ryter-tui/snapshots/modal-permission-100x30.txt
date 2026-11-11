@@ -1,13 +1,13 @@
 
  ●●● RYTER
 
-  New session                            ● Waiting for you · asks first ┊ ryter  ⎇ 0.2.0-patch
+  New session                       ● Waiting for you · asks when risky ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                           ┊
                                                                         ┊ HATS
          ·  welcome · /help for keys                                    ┊ ● Plan   grok-4.6     $0
          ●  summarise the plan                           ✓ answered  ▸  ┊ ┃ Build               $0
                                                                         ┊   grok-4.6
-         ●  dusty                                                       ┊   asks first
+         ●  dusty                                                       ┊   asks when risky
          ┆  now implement step one                                      ┊ ● Audit  grok-4.6     $0
          ┆                                                              ┊ ● Scribe follows al…  $0
          ├─ read   crates/ryter-tui/src/run/mod.rs                      ┊
@@ -18,7 +18,7 @@
                                                                         ┊ 12k of 256k           5%
    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖   ┊
      allow? · run                                             build     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-     risk    runs a command that can change things · /undo covers fi    ┊ Spend · no budget
+     risk    can change things · /undo covers the project's files       ┊ Spend · no budget
        rm -rf target/ && cargo build --release                          ┊ $0
      ⏎ allow   n deny   r add rule                                      ┊
    ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘   ┊
@@ -27,4 +27,4 @@
   │ Build  › type to queue the next message, / for commands          │  ┊
   ╰──────────────────────────────────────────────────────────────────╯  ┊
                                                                         ┊
- ⏎ allow  n deny  r add rule  tab hat  ⇧tab mode  / commands  f2 instruments
+ ⏎ allow  n deny  r add rule  tab hat  ⇧tab mode  / commands  f2 rail

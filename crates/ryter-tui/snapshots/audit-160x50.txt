@@ -2,13 +2,13 @@
  ●●● RYTER
 
 
-    New session                                                                                 ● Done · asks first ┊ ryter  ⎇ 0.2.0-patch
+    New session                                                                            ● Done · asks when risky ┊ ryter  ⎇ 0.2.0-patch
     0.2.0-patch                                                                                                     ┊
                                                                                                                     ┊ HATS
            ·  welcome · /help for keys                                                                              ┊ ● Plan   grok-4.6                     $0
                                                                                                                     ┊ ┃ Build                               $0
            ●  dusty                                                                                                 ┊   grok-4.6
-           ┆  trim the query                                                                                        ┊   asks first
+           ┆  trim the query                                                                                        ┊   asks when risky
            ┆                                                                                                        ┊ ● Audit  claude-opus-5.5              $0
            ├─ edit   app/server.js                                                                           +2 −1  ┊ ● Scribe follows all hats             $0
            ┆    3                                                                                                   ┊
@@ -47,4 +47,4 @@
     │ Build  › what should change?                                                                               │  ┊
     ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  ┊
                                                                                                                     ┊
- tab hat  ⇧tab mode  / commands  f2 instruments
+ tab hat  ⇧tab mode  / commands  f2 rail

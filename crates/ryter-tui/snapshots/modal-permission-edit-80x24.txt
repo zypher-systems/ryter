@@ -1,5 +1,5 @@
  ●●● RYTER
-  New session                                    ● Waiting for you · asks first
+  New session                               ● Waiting for you · asks when risky
   0.2.0-patch
 
          ●  dusty  now implement step one                                 ↑ 3
@@ -21,4 +21,4 @@
   │ Build  › type to queue the next message, / for commands                  │
   ╰──────────────────────────────────────────────────────────────────────────╯
 
- ⏎ allow  n deny  tab hat  ⇧tab mode  / commands  f2 instruments     Build · $0
+ ⏎ allow  n deny  tab hat  ⇧tab mode  / commands  f2 rail            Build · $0

@@ -1,5 +1,5 @@
  ●●● RYTER
-  New session                                    ● Waiting for you · asks first
+  New session                               ● Waiting for you · asks when risky
   0.2.0-patch
 
          ●  dusty  trim the query                                        ↑ 13
@@ -21,4 +21,4 @@
   │ Build  › what should change?                                             │
   ╰──────────────────────────────────────────────────────────────────────────╯
 
- ⏎ audit  n not now  tab hat  ⇧tab mode  / commands  f2 instruments  Build · $0
+ ⏎ audit  n not now  tab hat  ⇧tab mode  / commands  f2 rail         Build · $0

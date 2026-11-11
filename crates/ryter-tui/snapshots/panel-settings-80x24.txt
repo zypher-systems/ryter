@@ -6,10 +6,10 @@
          read and propose first                                            ┆
                                                                            ┆
       SPEND                                                                ┆
-       budget usd (0 = off)     ‹ 0.00 ›                           default ┆
-       warn usd                 ‹ 1.00 ›                           default ┆
+       budget $ (0 = off)       ‹ 0.00 ›                           default ┆
+       warn at $                ‹ 1.00 ›                           default ┆
        rounds a turn (0 = off)  ‹ 150 ›                            default ┆
-       audit usd (0 = off)      ‹ 0.00 ›                           default ┆
+       audit $ (0 = off)        ‹ 0.00 ›                           default ┆
                                                                            ┆
       TOOLS                                                                ┆
        permission mode          ‹ ask ›                            default ┆

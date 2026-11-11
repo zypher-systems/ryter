@@ -1,5 +1,5 @@
  ●●● RYTER
-  New session                                               ● Done · asks first
+  New session                                          ● Done · asks when risky
   0.2.0-patch
 
          ●  dusty  trim the query                                         ↑ 6
@@ -21,4 +21,4 @@
   │ Build  › what should change?                                             │
   ╰──────────────────────────────────────────────────────────────────────────╯
 
- tab hat  ⇧tab mode  / commands  f2 instruments                      Build · $0
+ tab hat  ⇧tab mode  / commands  f2 rail                             Build · $0

@@ -4,7 +4,7 @@
       total  $0
       no budget · /budget <amount> sets one: Ryter asks when spend reaches
 
-      by role
+      by hat
         nothing spent yet
 
       by connection

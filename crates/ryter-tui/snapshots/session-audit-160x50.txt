@@ -2,7 +2,7 @@
  ●●● RYTER
 
 
-    empty-query fix                                                                             ● Done · asks first ┊ shop  ⎇ search-patch
+    empty-query fix                                                                        ● Done · asks when risky ┊ shop  ⎇ search-patch
     search-patch  ·  2 files uncommitted                                                                            ┊
                                                                                                                     ┊ HATS
            ●  search returns everything for an empty query                                           ✓ answered  ▸  ┊ ● Plan   grok-4.6                 $0.004
@@ -47,4 +47,4 @@
     │ Audit  › ask about the audit                                                                               │  ┊
     ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  ┊
                                                                                                                     ┊
- tab hat  ⇧tab mode  / commands  f2 instruments
+ tab hat  ⇧tab mode  / commands  f2 rail

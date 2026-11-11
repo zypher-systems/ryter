@@ -1,7 +1,7 @@
 
  ●●● RYTER
 
-  empty-query fix                                   ● Done · asks first ┊ shop  ⎇ search-patch
+  empty-query fix                              ● Done · asks when risky ┊ shop  ⎇ search-patch
   search-patch  ·  2 files uncommitted                                  ┊
                                                                         ┊ HATS
          ●  dusty  fix the blocking finding                       ↑ 8   ┊ ● Plan   grok-4…  $0.004
@@ -27,4 +27,4 @@
   │ Scribe  › what should be documented?                             │  ┊ Scribe ╌╌╌╌╌╌╌╌       $0
   ╰──────────────────────────────────────────────────────────────────╯  ┊
                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
- tab hat  ⇧tab mode  / commands  f2 instruments
+ tab hat  ⇧tab mode  / commands  f2 rail

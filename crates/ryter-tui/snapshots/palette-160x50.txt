@@ -2,13 +2,13 @@
  ●●● RYTER
 
 
-    New session                                                                                 ● Idle · asks first ┊ ryter  ⎇ 0.2.0-patch
+    New session                                                                            ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
     0.2.0-patch                                                                                                     ┊
                                                                                                                     ┊ HATS
            ·  welcome · /help for keys                                                                              ┊ ● Plan   grok-4.6                     $0
                      ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                   ┊ ┃ Build                               $0
                        Commands                                                         5 of 33                     ┊   grok-4.6
-                       mo                                                                                           ┊   asks first
+                       mo                                                                                           ┊   asks when risky
       What are we bui ›/models         Choose models: one for every hat, or one each for pl… ▸                      ┊ ● Audit  grok-4.6                     $0
                        /permissions    Durable allow/ask/deny bash rules from the TUI        ▸                      ┊ ● Scribe follows all hats             $0
       Describe a chan  /benchmark      Run the bench's tasks on a model and see tasks solve… ▸                      ┊

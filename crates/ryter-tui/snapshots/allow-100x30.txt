@@ -1,13 +1,13 @@
 
  ●●● RYTER
 
-  New session                            ● Waiting for you · asks first ┊ ryter  ⎇ 0.2.0-patch
+  New session                       ● Waiting for you · asks when risky ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                           ┊
                                                                         ┊ HATS
          ●  dusty  now implement step one                         ↑ 3   ┊ ● Plan   grok-4.6     $0
   ‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥  ┊ ┃ Build               $0
          ┆                                                              ┊   grok-4.6
-         ├─ read   crates/ryter-tui/src/run/mod.rs                      ┊   asks first
+         ├─ read   crates/ryter-tui/src/run/mod.rs                      ┊   asks when risky
          ┆                                                              ┊ ● Audit  grok-4.6     $0
          ◆  grok-4.6                                                    ┊ ● Scribe follows al…  $0
          ┆  Reading the loop now. The event loop drains reply line 0    ┊
@@ -27,4 +27,4 @@
   │ Build  › type to queue the next message, / for commands          │  ┊
   ╰──────────────────────────────────────────────────────────────────╯  ┊
                                                                         ┊
- ⏎ allow  ⇧⏎ allow edits this session  n deny  tab hat  ⇧tab mode  / commands  f2 instruments
+ ⏎ allow  ⇧⏎ allow edits this session  n deny  tab hat  ⇧tab mode  / commands  f2 rail

@@ -2,13 +2,13 @@
  ●●● RYTER
 
 
-  New session                                            ● Waiting for you · asks first ┊ ryter  ⎇ 0.2.0-patch
+  New session                                       ● Waiting for you · asks when risky ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                                           ┊
                                                                                         ┊ HATS
          ●  dusty  trim the query                                                 ↑ 1   ┊ ● Plan   grok-4.6         $0
   ‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥  ┊ ┃ Build                   $0
          ┆  trim the query                                                              ┊   grok-4.6
-         ┆                                                                              ┊   asks first
+         ┆                                                                              ┊   asks when risky
          ├─ edit   app/server.js                                                 +2 −1  ┊ ● Audit  grok-4.6         $0
          ┆    3                                                                         ┊ ● Scribe follows all ha…  $0
          ┆    4   app.get('/search', (req, res) => {                                    ┊
@@ -37,4 +37,4 @@
   │ Build  › what should change?                                                     │  ┊
   ╰──────────────────────────────────────────────────────────────────────────────────╯  ┊
                                                                                         ┊
- ⏎ audit  n not now  tab hat  ⇧tab mode  / commands  f2 instruments
+ ⏎ audit  n not now  tab hat  ⇧tab mode  / commands  f2 rail

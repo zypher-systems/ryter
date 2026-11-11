@@ -4,15 +4,15 @@
       spent $0 · no budget
 
       EVERY SESSION
-     › budget                [ off ]                                config
-       budget usd            ‹ 5.00 ›                              default
-       warn at usd           ‹ 1.00 ›                              default
+     › budget              [ off ]                                 default
+       budget $            ‹ 5.00 ›                                default
+       warn at $           ‹ 1.00 ›                                default
 
       ONE MESSAGE
-       ask at usd (0 = off)  ‹ 0.00 ›                              default
+       ask at $ (0 = off)  ‹ 0.00 ›                                default
 
       THIS PROJECT, A MONTH
-       ask at usd (0 = off)  ‹ 0.00 ›                              default
+       ask at $ (0 = off)  ‹ 0.00 ›                                default
       ↑↓ move   space/←→ change   enter edit   esc done
     ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
 

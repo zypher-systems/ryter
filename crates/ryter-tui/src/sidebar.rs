@@ -42,7 +42,7 @@ pub fn hat_may(hat: Role) -> &'static str {
         // What the audit changes, a checkpoint puts back.
         Role::Audit => "checkpoint",
         Role::Scribe => "docs only",
-        Role::Build | Role::Crew => "asks first",
+        Role::Build | Role::Crew => "asks when risky",
     }
 }
 

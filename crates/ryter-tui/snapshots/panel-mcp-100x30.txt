@@ -1,13 +1,13 @@
 
  ●●● RYTER
 
-  New session                                       ● Idle · asks first ┊ ryter  ⎇ 0.2.0-patch
+  New session                                  ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                           ┊
  ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ HATS
    mcp                                                         0/0 up   ┊ ● Plan   grok-4.6     $0
   ›○ inbound  let other agents drive this s…enabled · restart to bind   ┊ ┃ Build               $0
                                                                         ┊   grok-4.6
-   outbound servers                                                     ┊   asks first
+   outbound servers                                                     ┊   asks when risky
      none configured                                                    ┊ ● Audit  grok-4.6     $0
    + add server  stdio command → ~/.ryter/mcp.toml                      ┊ ● Scribe follows al…  $0
                                                                         ┊

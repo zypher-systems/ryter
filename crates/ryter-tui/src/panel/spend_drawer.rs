@@ -177,7 +177,7 @@ impl Panel for SpendDrawer {
             ]
         };
         lines.push(Line::from(
-            [half("this session, by role"), half("project, by role")].concat(),
+            [half("this session, by hat"), half("project, by hat")].concat(),
         ));
         let left = bars(session);
         let right = bars(project_roles);

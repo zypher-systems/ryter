@@ -2,13 +2,13 @@
  ●●● RYTER
 
 
-    empty-query fix                                                                             ● Done · asks first ┊ shop  ⎇ search-patch
+    empty-query fix                                                                        ● Done · asks when risky ┊ shop  ⎇ search-patch
     search-patch  ·  2 files uncommitted                                                                            ┊
                                                                                                                     ┊ HATS
            ●  search returns everything for an empty query                                           ✓ answered  ▸  ┊ ● Plan   grok-4.6                 $0.004
            ●  build the plan                                     ✓ answered · 2 files (1 new, 1 changed, +8 −1)  ▸  ┊ ┃ Build                           $0.021
            ●  review it                                                                              ✓ answered  ▸  ┊   deepseek-pro-latest
-                                                                                                                    ┊   asks first                     2 turns
+                                                                                                                    ┊   asks when risky                2 turns
            ●  dusty                                                                                                 ┊ ● Audit  claude-opus-5.5          $0.040
            ┆  fix the blocking finding                                                                              ┊ ● Scribe follows all hats             $0
            ┆                                                                                                        ┊
@@ -47,4 +47,4 @@
     │ Build  › what should change?                                                                               │  ┊
     ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  ┊
                                                                                                                     ┊
- tab hat  ⇧tab mode  / commands  f2 instruments
+ tab hat  ⇧tab mode  / commands  f2 rail

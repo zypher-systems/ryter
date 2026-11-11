@@ -41,7 +41,7 @@ fn num(id: &'static str, label: &str, value: f64, min: f64, default: f64) -> Fie
     .origin(if (value - default).abs() < f64::EPSILON {
         "default"
     } else {
-        "config"
+        "set"
     })
 }
 
@@ -58,17 +58,15 @@ impl Budget {
         };
         let fields = vec![
             Field::new("g_session", "every session", Kind::Header),
-            Field::new("on", "budget", Kind::Toggle(on)).origin(if on {
-                "default"
-            } else {
-                "config"
-            }),
-            num("amount", "budget usd", amount, 0.5, 5.0),
-            num("warn", "warn at usd", view.warn_usd, 0.0, 1.0),
+            // Off is how it comes. The column had the two the wrong way
+            // round: a budget switched on read `default`.
+            Field::new("on", "budget", Kind::Toggle(on)).origin(if on { "set" } else { "default" }),
+            num("amount", "budget $", amount, 0.5, 5.0),
+            num("warn", "warn at $", view.warn_usd, 0.0, 1.0),
             Field::new("g_turn", "one message", Kind::Header),
-            num("turn", "ask at usd (0 = off)", view.turn_usd, 0.0, 0.0),
+            num("turn", "ask at $ (0 = off)", view.turn_usd, 0.0, 0.0),
             Field::new("g_month", "this project, a month", Kind::Header),
-            num("month", "ask at usd (0 = off)", view.month_usd, 0.0, 0.0),
+            num("month", "ask at $ (0 = off)", view.month_usd, 0.0, 0.0),
         ];
         Self {
             form: Form::new(fields),

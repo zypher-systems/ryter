@@ -2,7 +2,7 @@
  ●●● RYTER
 
 
-    New session                                                                                     ● Done · asks first
+    New session                                                                                ● Done · asks when risky
     main
 
            ·  welcome · /help for keys
@@ -28,7 +28,7 @@
      $0.004                               $0.018                               $2.29
      2 tools                              0 model calls                        6 sessions
 
-     this session, by role                                   project, by role
+     this session, by hat                                    project, by hat
      nothing yet                                             builder   ▰▰▰▰▰▰▰▰▰▰▰▰    $0.83
                                                              auditor   ▰▰▰▰▰▰▰▰▰▰▰▱    $0.73
                                                              lead      ▰▰▰▰▰▰▰▱▱▱▱▱    $0.46
