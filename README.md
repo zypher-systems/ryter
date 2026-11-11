@@ -6,7 +6,7 @@ One model works in your project, with you, and `Tab` switches between its two wo
 
 ![Ryter in build mode: the conversation holds the request, the diff of app/server.js and the new test file, and the reply with its cost; the rail at the right has the four modes with their models and spend, the plan on record, the context ring, the spend per mode and the two uncommitted files.](docs/screenshots/build.png)
 
-Linux first. The current release is 0.44.3. Apache-2.0.
+Linux first. The current release is 0.47.0. Apache-2.0.
 
 ## Install
 
