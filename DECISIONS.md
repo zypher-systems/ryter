@@ -2,6 +2,19 @@
 
 Why, not what. Non-obvious choices are recorded here, newest first.
 
+### 2026-11-11 — Review 118, round 2: the screen and the agent hold spend against one mark
+
+**What the reviews found.** One approved `84339e3`; the other rejected it on one defect. The screen and the agent each keep the mark a yes past the budget sets. `/budget 10` on a $10 budget, with $16 spent and a yes to $20, dropped the screen's mark (the rail read `of $10.00` and the chat said the next message would ask) and left the agent's, because the agent drops its mark only when the figure changes. The next request went out unasked. This was in 0.45.0's first version of the budget's question and round 1 kept it; it is not a regression of round 1's fix.
+
+**Decision.** The two cannot be left to agree by each applying its own rule.
+
+- Every place the screen sets the session's budget goes through `View::set_session_budget`, which drops the screen's mark and notes that the budget was set. The settings sent to the worker carry that (`LiveSettings::budget_restated`), and `Agent::set_budgets` drops its mark for a budget set again as it does for one that changed. A save that leaves the session's budget alone sets nothing, and the yes stands on both sides.
+- When the agent drops its mark it says so (`BudgetPassed` with a mark of 0), and the screen takes the agent's word. That closes the order the two can disagree in: a yes given in a turn still running after the budget was set on the screen is dropped by the set when it arrives, and the screen follows.
+- The line the chat prints after a budget is set is held against the same mark: it says the next message asks only when spend has reached what the agent holds it to, and says "you said go on to $20.00" when a yes stands. It had promised a question at the budget while a yes past it was in force. The month's figure is given as the figure, since the screen does not hold the month's mark.
+- The worker's handling of the settings is a function (`apply_settings`), so the test runs the real action, what the worker does with what it sent, and what the screen does with what the agent said back.
+
+Looked for in the same mechanism: a provider or model switch keeps the agent and its marks; a new or resumed session drops them on both sides; nothing else on the screen sets the budget.
+
 ### 2026-11-11 — Review 118, round 1: a changed budget is a new one, a draft is a message, and the note under either word
 
 **What the reviews found.** Both rejected `545c179`. Each finding was reproduced by a test before it was fixed.
