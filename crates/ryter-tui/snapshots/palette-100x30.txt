@@ -1,30 +1,30 @@
 
  ●●● RYTER
 
-  New session                                       ● Idle · asks first ┊ ryter  ⎇ 0.2.0-patch
+  New session                                  ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                           ┊
-   ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖   ┊ HATS
-     Commands                                               5 of 33     ┊ ● Plan   grok-4.6     $0
+   ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖   ┊ MODES
+     Commands                                              10 of 33     ┊ ● Plan   grok-4.6     $0
      mo                                                                 ┊ ┃ Build               $0
-    ›/models         Choose models: one for every hat, or one e… ▸      ┊   grok-4.6
-     /permissions    Durable allow/ask/deny bash rules from the… ▸      ┊   asks first
-     /benchmark      Run the bench's tasks on a model and see t… ▸      ┊ ● Audit  grok-4.6     $0
-     /tools          Tool permission mode for this session       ▸      ┊ ● Scribe follows al…  $0
-     ↑↓ move  enter run  esc close                                      ┊
-   ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘   ┊
-    / commands                                                          ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                        ┊ Context
-                                                                        ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-                                                                        ┊ 12k of 256k           5%
+     MODEL & PROVIDERS                                                  ┊   grok-4.6
+    ›/models         Choose models: one for every mode, or one … ▸      ┊   asks when risky
+                                                                        ┊ ● Audit  grok-4.6     $0
+     CONFIGURATION                                                      ┊ ● Scribe follows al…  $0
+     /permissions    Durable allow/ask/deny bash rules from the… ▸      ┊
                                                                         ┊
+     MODES                                                              ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+     /audit          The audit mode audits your uncommitted chan…       ┊ Context
+     /build          Build mode: make changes in your files             ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+     /plan           Plan mode: read and propose, change nothing        ┊ 12k of 256k           5%
+     /scribe         Scribe mode: write documentation only, chan…       ┊
                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                        ┊ Spend · no cap
-                                                                        ┊ $0
-                                                                        ┊ Build  ╌╌╌╌╌╌╌╌       $0
+     MODEL & PROVIDERS                                                  ┊ Spend · no budget
+     /benchmark      Run the bench's tasks on a model and see t… ▸      ┊ $0
                                                                         ┊
-                                                                        ┊
-  ╭──────────────────────────────────────────────────────────────────╮  ┊
-  │ Build  › /mo█                                                    │  ┊
+     CONTEXT                                                            ┊
+     /spend          Spend by mode, connection, and turn         ▸      ┊
+  ╭  ↑↓ move  enter run  esc close                                   ╮  ┊
+  │▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘│  ┊
   ╰──────────────────────────────────────────────────────────────────╯  ┊
                                                                         ┊
  ↑↓ move  enter run  esc close

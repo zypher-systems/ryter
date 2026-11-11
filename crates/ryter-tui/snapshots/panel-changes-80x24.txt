@@ -1,8 +1,7 @@
  ●●● RYTER
-  New session                                               ● Idle · asks first
+  New session                                          ● Idle · asks when risky
   0.2.0-patch
 
-         ·  welcome · /help for keys
     ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
       changes
        uncommitted   last turn
@@ -17,8 +16,9 @@
 
 
 
+
   ╭──────────────────────────────────────────────────────────────────────────╮
   │ Build  › what should change?                                             │
   ╰──────────────────────────────────────────────────────────────────────────╯
 
- tab hat  ⇧tab mode  / commands  f2 instruments                   Build · $?.??
+                                                                     Build · $0

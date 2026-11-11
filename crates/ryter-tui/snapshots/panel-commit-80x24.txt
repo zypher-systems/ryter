@@ -1,8 +1,7 @@
  ●●● RYTER
-  New session                                               ● Idle · asks first
+  New session                                          ● Idle · asks when risky
   0.2.0-patch
 
-         ·  welcome · /help for keys
     ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
       commit                                                  0 of 0 files
       not a git repository
@@ -11,6 +10,7 @@
 
       t receipt on/off   esc
     ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
+    / commands
 
 
 
@@ -21,4 +21,4 @@
   │ Build  › what should change?                                             │
   ╰──────────────────────────────────────────────────────────────────────────╯
 
- tab hat  ⇧tab mode  / commands  f2 instruments                   Build · $?.??
+                                                                     Build · $0

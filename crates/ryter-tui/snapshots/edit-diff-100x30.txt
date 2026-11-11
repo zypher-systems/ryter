@@ -1,13 +1,13 @@
 
  ●●● RYTER
 
-  New session                                       ● Done · asks first ┊ ryter  ⎇ 0.2.0-patch
+  New session                                  ● Done · asks when risky ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                           ┊
-                                                                        ┊ HATS
+                                                                        ┊ MODES
          ●  dusty  trim the query                                 ↑ 2   ┊ ● Plan   grok-4.6     $0
   ‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥  ┊ ┃ Build               $0
          ┆                                                              ┊   grok-4.6
-         ├─ edit   app/server.js                                 +2 −1  ┊   asks first
+         ├─ edit   app/server.js                                 +2 −1  ┊   asks when risky
          ┆    3                                                         ┊ ● Audit  grok-4.6     $0
          ┆    4   app.get('/search', (req, res) => {                    ┊ ● Scribe follows al…  $0
          ┆    5 -   const q = req.query.q                               ┊
@@ -18,13 +18,13 @@
          ├─ write  test/search.test.js                   new · 6 lines  ┊ 12k of 256k           5%
          ┆    1 + import { test } from 'node:test'                      ┊
          ┆    2 + import assert from 'node:assert'                      ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-         ┆    3 +                                                       ┊ Spend · no cap
+         ┆    3 +                                                       ┊ Spend · no budget
          ┆    4 + test('an empty query finds nothing', async () => {    ┊ $0
-         ┆    5 +   assert.deepEqual(await search(''), [])              ┊ Build  ╌╌╌╌╌╌╌╌       $0
+         ┆    5 +   assert.deepEqual(await search(''), [])              ┊
          ┆    6 + })                                                    ┊
          ╰─ ✓ 2 tools · 2 files (1 new, 1 changed, +8 −1) · 2.1s        ┊
   ╭──────────────────────────────────────────────────────────────────╮  ┊
   │ Build  › what should change?                                     │  ┊
   ╰──────────────────────────────────────────────────────────────────╯  ┊
                                                                         ┊
- tab hat  ⇧tab mode  / commands  f2 instruments
+ tab mode  ⇧tab specialists  / commands  f2 rail

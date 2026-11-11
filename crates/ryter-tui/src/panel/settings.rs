@@ -23,7 +23,7 @@ pub struct Settings {
 }
 
 fn origin<T: PartialEq>(cur: &T, default: &T) -> &'static str {
-    if cur == default { "default" } else { "config" }
+    if cur == default { "default" } else { "set" }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -69,7 +69,7 @@ fn start_hat_note(value: &str) -> &'static str {
     match value {
         "build" => "straight to work",
         "audit" | "review" => "open on an audit",
-        "last" => "the hat this project closed in",
+        "last" => "the mode this project closed in",
         _ => "read and propose first",
     }
 }
@@ -94,8 +94,8 @@ impl Settings {
             Field::new("g_spend", "spend", Kind::Header),
             num(
                 "budget",
-                "budget usd (0 = off)",
-                view.budget_usd,
+                "budget $ (0 = off)",
+                view.budget_default,
                 0.0,
                 10_000.0,
                 0.5,
@@ -104,7 +104,7 @@ impl Settings {
             ),
             num(
                 "warn",
-                "warn usd",
+                "warn at $",
                 view.warn_usd,
                 0.0,
                 10_000.0,
@@ -124,7 +124,7 @@ impl Settings {
             ),
             num(
                 "review",
-                "audit usd (0 = off)",
+                "audit $ (0 = off)",
                 view.audit_usd,
                 0.0,
                 1_000.0,
@@ -140,7 +140,7 @@ impl Settings {
                 &view.perm_mode,
                 "ask",
             ),
-            Field::new("web", "features.web", Kind::Toggle(view.web))
+            Field::new("web", "web tools", Kind::Toggle(view.web))
                 .origin(origin(&view.web, &false)),
             Field::new("g_sandbox", "sandbox", Kind::Header),
             select(
@@ -245,8 +245,14 @@ impl Settings {
             }
         };
         let sel = |id: &str| -> Option<String> { f.get(id).map(Field::value_text) };
+        // The budget every session starts with. Changed here, this
+        // session takes it too; left alone, what `/budget N` set for this
+        // session stays.
         if let Some(v) = number("budget") {
-            view.budget_usd = v;
+            if (v - view.budget_default).abs() > f64::EPSILON {
+                view.budget_default = v;
+                view.set_session_budget(v);
+            }
         }
         if let Some(v) = number("warn") {
             view.warn_usd = v;
@@ -487,7 +493,7 @@ impl Panel for Settings {
     }
 
     fn size(&self, _view: &View) -> (u16, u16) {
-        (72, 26)
+        (super::MEDIUM, 26)
     }
 
     fn render(&self, _view: &View, width: u16, height: u16, theme: Theme) -> Body {
@@ -681,7 +687,7 @@ mod tests {
         v.audit_usd = 2.0;
         let mut s = Settings::new(&v);
         let field = s.form.get("review").unwrap();
-        assert_eq!(field.label, "audit usd (0 = off)");
+        assert_eq!(field.label, "audit $ (0 = off)");
         assert!(field.label.chars().count() <= 25);
         assert_eq!(field.value_text(), "2.00");
         s.apply(&mut v);

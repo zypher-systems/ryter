@@ -1,30 +1,30 @@
 
  ●●● RYTER
 
-  New session                                       ● Idle · asks first ┊ ryter  ⎇ 0.2.0-patch
+  New session                                  ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                           ┊
-                                                                        ┊ HATS
- ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ ● Plan   grok-4.6     $0
-   permissions                                   edit default (allow)   ┊ ┃ Build               $0
-   durable allows without yolo · ~/.ryter/permissions.toml · can't ope  ┊   grok-4.6
-                                                                        ┊   asks first
-  › edit of project files          default (allow)                      ┊ ● Audit  grok-4.6     $0
-                                                                        ┊ ● Scribe follows al…  $0
-    No bash rules yet. a adds one (e.g. rm -rf target, or git push*     ┊
+ ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ MODES
+   permissions                                   edit default (allow)   ┊ ● Plan   grok-4.6     $0
+   durable allows without yolo · ~/.ryter/permissions.toml · can't ope  ┊ ┃ Build               $0
+                                                                        ┊   grok-4.6
+  › edit of project files          default (allow)                      ┊   asks when risky
+                                                                        ┊ ● Audit  grok-4.6     $0
+    No bash rules yet. a adds one (e.g. rm -rf target, or git push*     ┊ ● Scribe follows al…  $0
     = allow). The most specific pattern wins.                           ┊
+                                                                        ┊
                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                                                                         ┊ Context
                                                                         ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
                                                                         ┊ 12k of 256k           5%
                                                                         ┊
-                                                                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-   ↑↓ move   ←→/space answer   a add   d remove   esc close             ┊ Spend · no cap
- ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊ $0
-                                                                        ┊ Build  ╌╌╌╌╌╌╌╌       $0
+   ↑↓ move   ←→/space answer   a add   d remove   esc close             ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊ Spend · no budget
+                                                                        ┊ $0
+                                                                        ┊
                                                                         ┊
                                                                         ┊
   ╭──────────────────────────────────────────────────────────────────╮  ┊
   │ Build  › what should change?                                     │  ┊
   ╰──────────────────────────────────────────────────────────────────╯  ┊
                                                                         ┊
- tab hat  ⇧tab mode  / commands  f2 instruments
+

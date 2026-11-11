@@ -167,7 +167,7 @@ impl Panel for Permissions {
 
     fn size(&self, view: &View) -> (u16, u16) {
         let n = Self::rows(&view.permissions);
-        (78, (n + 8).clamp(12, 22) as u16)
+        (super::MEDIUM, (n + 8).clamp(12, 22) as u16)
     }
 
     fn render(&self, view: &View, width: u16, height: u16, theme: Theme) -> Body {

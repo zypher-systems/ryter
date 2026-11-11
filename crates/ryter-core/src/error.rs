@@ -34,6 +34,12 @@ pub enum Error {
         incomplete: bool,
     },
 
+    /// The user's no at a budget's question (the session's, one message's,
+    /// the project's month), in the words the chat shows. Their stop, not
+    /// a failure: the turn that hears it closes stopped.
+    #[error("{0}")]
+    Declined(String),
+
     /// An outbound MCP server failed, timed out, or went away.
     #[error("{0}")]
     Mcp(String),
@@ -45,24 +51,29 @@ pub enum Error {
 
 fn budget_message(spent: f64, cap: f64, unpriced: Option<&str>, incomplete: bool) -> String {
     // Same voice as the round-cap stop: say what stopped, how to raise or
-    // lift it, and that "continue" carries on.
+    // lift it, and that "continue" carries on. Money is written one way:
+    // `$0.045`, `$0.71`, as the rail writes it.
+    let (spent, cap) = (
+        crate::spend::format_usd_fine(spent),
+        crate::spend::format_usd_fine(cap),
+    );
     if incomplete {
         return format!(
-            "stopped: the ${cap:.2} budget cannot account for an earlier request — \
-             its usage record is incomplete (known spend is at least ${spent:.4}). \
+            "stopped: the {cap} budget cannot account for an earlier request — \
+             its usage record is incomplete (known spend is at least {spent}). \
              Start a new session, or `/budget off` to go on with unknown spend."
         );
     }
     match unpriced {
         Some(model) => format!(
-            "stopped: the ${cap:.2} budget can't see what {model} costs — it has no \
+            "stopped: the {cap} budget can't see what {model} costs — it has no \
              price, so the budget would never stop it. Give it one under [pricing] \
              in config.toml, or `/budget off` to go on without one. Say \"continue\" \
              once it has a price or the budget is off."
         ),
         None => format!(
-            "stopped: session spend ${spent:.4} reached the ${cap:.2} budget \
-             (/budget +N raises it, /budget N sets a new cap, /budget off lifts \
+            "stopped: session spend {spent} reached the {cap} budget \
+             (/budget +N raises it, /budget N sets a new one, /budget off lifts \
              it). Say \"continue\" to carry on."
         ),
     }

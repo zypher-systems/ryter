@@ -1,5 +1,5 @@
  ●●● RYTER
-  empty-query fix                                           ● Done · asks first
+  empty-query fix                                      ● Done · asks when risky
   search-patch  ·  2 files uncommitted
 
          ●  dusty  fix the blocking finding                               ↑ 6
@@ -21,4 +21,4 @@
   │ Build  › what should change?                                             │
   ╰──────────────────────────────────────────────────────────────────────────╯
 
- tab hat  ⇧tab mode  / commands  f2 instruments                  Build · $0.065
+ tab mode  ⇧tab specialists  / commands  f2 rail                 Build · $0.065

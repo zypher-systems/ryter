@@ -52,7 +52,7 @@ impl Panel for ThemePicker {
     }
 
     fn size(&self, view: &View) -> (u16, u16) {
-        (56, (view.theme_names.len() + 3).min(20) as u16)
+        (super::NARROW, (view.theme_names.len() + 3).min(20) as u16)
     }
 
     fn render(&self, view: &View, width: u16, height: u16, theme: Theme) -> Body {

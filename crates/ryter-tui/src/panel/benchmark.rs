@@ -781,8 +781,8 @@ impl Panel for Benchmark {
     fn size(&self, _view: &View) -> (u16, u16) {
         match &self.phase {
             // Room for the models' lines and what each did not solve.
-            Phase::Done(c) if c.single().is_none() => (104, 24),
-            _ => (84, 24),
+            Phase::Done(c) if c.single().is_none() => (super::WIDE, 24),
+            _ => (super::WIDE, 24),
         }
     }
 
@@ -818,9 +818,9 @@ impl Panel for Benchmark {
                 }
                 lines.extend(self.form.render(w, theme, true));
                 lines.push(widgets::blank(theme));
-                let prose = "each task runs in a fresh copy under the build hat with its own session \
+                let prose = "each task runs in a fresh copy under the build mode with its own session \
                              cap, then its hidden tests score it; the cost is what the model charges. \
-                             the sandbox is the build hat's (Landlock, Linux only; off where it \
+                             the sandbox is the build mode's (Landlock, Linux only; off where it \
                              can't apply). the table goes to ~/.ryter/bench/.";
                 for row in wrap::wrap_plain(prose, w.saturating_sub(2)) {
                     lines.push(widgets::note(&row, theme));

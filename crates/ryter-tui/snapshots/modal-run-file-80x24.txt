@@ -1,10 +1,9 @@
  ●●● RYTER
-  New session                                    ● Waiting for you · asks first
+  New session                               ● Waiting for you · asks when risky
   0.2.0-patch
 
-         ●  dusty  now implement step one                                 ↑ 4
+         ●  dusty  now implement step one                                 ↑ 5
   ‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥
-         ├─ read   crates/ryter-tui/src/run/mod.rs
          ┆
          ◆  grok-4.6
          ┆  Reading the loop now. The event loop drains reply line 0 reply
@@ -15,10 +14,11 @@
      how this project runs                                                  ┃
      start  docker compose up -d --wait                                     ┆
      ready  http://localhost:8000/healthz                                   ┆
+     ⏎ approve   e adjust   n reject   ↑↓ scroll                            ┆
    ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
 
   ╭──────────────────────────────────────────────────────────────────────────╮
   │ Build  › type to queue the next message, / for commands                  │
   ╰──────────────────────────────────────────────────────────────────────────╯
 
- ⏎ approve  e adjust  n reject  tab hat  ⇧tab mode  / commands    Build · $?.??
+ ⏎ approve  e adjust  n reject  tab mode  ⇧tab specialists           Build · $0

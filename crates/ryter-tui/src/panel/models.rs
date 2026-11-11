@@ -172,7 +172,7 @@ impl Models {
                 // `default` stays unless the filter rules it out: typing a
                 // model's name and pressing enter picked `default` above it.
                 if m.id.is_empty() {
-                    return f.is_empty() || "default follows all hats".contains(&f);
+                    return f.is_empty() || "default follows all modes".contains(&f);
                 }
                 if f.is_empty() {
                     return true;
@@ -308,7 +308,7 @@ impl Models {
 
     /// The seats: the model the rest follow ("All hats"), then each hat.
     fn seats(view: &View) -> Vec<(Option<&'static str>, String)> {
-        let mut v = vec![(None, "All hats".to_string())];
+        let mut v = vec![(None, "All modes".to_string())];
         for r in view.seat_roles() {
             let mut label = r.to_string();
             label[..1].make_ascii_uppercase();
@@ -346,7 +346,7 @@ impl Models {
                 .and_then(|r| r.model.as_deref())
             {
                 Some(m) => (short_model(m).to_string(), false),
-                None => ("follows all hats".into(), true),
+                None => ("follows all modes".into(), true),
             },
         }
     }
@@ -545,7 +545,7 @@ impl Panel for Models {
             Focus::Seats => "↑↓ seat · → models · esc done".into(),
             // On the first seat the choice is every hat's.
             Focus::Models if self.assign_role.is_none() => {
-                "↑↓ move · enter set for all hats · ← seats · tab reasoning · s sort · esc done"
+                "↑↓ move · enter set for all modes · ← seats · tab reasoning · s sort · esc done"
                     .into()
             }
             Focus::Models => {
@@ -587,7 +587,7 @@ impl Panel for Models {
         let cells = |m: &ModelInfo| -> Vec<String> {
             if m.id.is_empty() {
                 return vec![
-                    "default (follows all hats)".into(),
+                    "default (follows all modes)".into(),
                     String::new(),
                     String::new(),
                     String::new(),
@@ -700,7 +700,7 @@ impl Panel for Models {
         // however long the model's id.
         let facts = list.get(sel).map(|m| {
             if m.id.is_empty() {
-                format!("{} · follows all hats: {}", view.connection, view.model)
+                format!("{} · follows all modes: {}", view.connection, view.model)
             } else {
                 let rates = match (m.input_per_million, m.output_per_million) {
                     // A router's price varies by where it routes (listed as
@@ -733,7 +733,7 @@ impl Panel for Models {
         });
         // On the first seat the choice is every hat's.
         let set = if self.assign_role.is_none() {
-            "set for all hats"
+            "set for all modes"
         } else {
             "set"
         };
@@ -872,7 +872,7 @@ impl Panel for Models {
 
     fn size(&self, _view: &View) -> (u16, u16) {
         // Two panes: room for the seats' models and the list's names.
-        (124, 22)
+        (super::WIDE, 22)
     }
 
     fn on_notice(&mut self, n: &Notice, view: &mut View) {
@@ -971,7 +971,7 @@ mod tests {
         let p = Models::new(&mut v, Some("plan".into()));
         let row = |t: String| {
             t.lines()
-                .find(|l| l.contains("default (follows all hats)"))
+                .find(|l| l.contains("default (follows all modes)"))
                 .map(str::to_string)
                 .unwrap_or_default()
         };
@@ -1029,10 +1029,10 @@ mod tests {
         let mut p = Models::new(&mut v, None);
         p.set_models(&v, &catalog(), &[], &[]);
         let t = text(&p, &v);
-        assert!(t.contains("›  All hats  grok-4.7"), "{t}");
+        assert!(t.contains("›  All modes grok-4.7"), "{t}");
         for hat in ["Plan", "Build", "Audit"] {
             assert!(
-                t.contains(&format!("{hat:<9} follows all hats")),
+                t.contains(&format!("{hat:<9} follows all modes")),
                 "{hat}:\n{t}"
             );
         }
@@ -1055,7 +1055,7 @@ mod tests {
                 ),
                 "{set:?}"
             ),
-            _ => panic!("set the plan hat's model"),
+            _ => panic!("set the plan mode's model"),
         }
         assert_eq!((p.focus, p.seat()), (Focus::Seats, 2));
         // As the loop applies it, the seat shows it, and the hat it is on
@@ -1069,8 +1069,8 @@ mod tests {
         );
         let t = text(&p, &v);
         assert!(t.contains("Plan      qwen3.7-max"), "{t}");
-        assert!(t.contains("Build     follows all hats"), "{t}");
-        assert_eq!(v.hat_model(), "x-ai/grok-4.7", "the build hat follows");
+        assert!(t.contains("Build     follows all modes"), "{t}");
+        assert_eq!(v.hat_model(), "x-ai/grok-4.7", "the build mode follows");
         v.mode = ryter_core::Role::Plan;
         assert_eq!(v.hat_model(), "qwen/qwen3.7-max");
     }
@@ -1125,11 +1125,11 @@ mod tests {
         p.set_models(&v, &catalog(), &[], &[]);
         let t = text(&p, &v);
         assert!(
-            t.contains("SEATS") && t.contains("›  All hats  grok-4.7"),
+            t.contains("SEATS") && t.contains("›  All modes grok-4.7"),
             "{t}"
         );
         assert!(
-            t.contains("Plan      follows all hats") && t.contains("Audit     qwen3.7-max"),
+            t.contains("Plan      follows all modes") && t.contains("Audit     qwen3.7-max"),
             "{t}"
         );
         assert_eq!(p.focus, Focus::Seats);
@@ -1140,7 +1140,7 @@ mod tests {
         assert!(matches!(key(&mut p, &mut v, KeyCode::Right), Outcome::Stay));
         assert_eq!(p.focus, Focus::Models);
         // On this seat the choice is every hat's, and the keys say so.
-        assert!(p.legend(&v).contains("enter set for all hats"));
+        assert!(p.legend(&v).contains("enter set for all modes"));
         v.composer.set_text("grok-4.7");
         assert!(matches!(
             key(&mut p, &mut v, KeyCode::Enter),
@@ -1203,7 +1203,7 @@ mod tests {
 
         // Each seat set is ticked; esc closes, keeping them.
         let t = text(&p, &v);
-        for seat in ["✓ All hats", "✓ Plan", "✓ Build", "✓ Audit", "✓ Scribe"] {
+        for seat in ["✓ All modes", "✓ Plan", "✓ Build", "✓ Audit", "✓ Scribe"] {
             assert!(t.contains(seat), "{seat}: {t}");
         }
         assert!(matches!(key(&mut p, &mut v, KeyCode::Esc), Outcome::Close));
@@ -1292,7 +1292,7 @@ mod tests {
         assert_eq!(
             p.filtered(&v)[p.selected].id,
             "",
-            "no model of its own yet: the list opens on the row that follows all hats"
+            "no model of its own yet: the list opens on the row that follows all modes"
         );
         v.composer.set_text("minimax");
         assert!(matches!(

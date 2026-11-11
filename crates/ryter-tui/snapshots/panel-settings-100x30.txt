@@ -3,28 +3,28 @@
 
  ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ ryter  ⎇ 0.2.0-patch
    settings                                                           ┃ ┊
-   STARTUP                                                            ┃ ┊ HATS
+   STARTUP                                                            ┃ ┊ MODES
   › start in                 ‹ plan ›                         default ┃ ┊ ● Plan   grok-4.6     $0
       read and propose first                                          ┃ ┊ ┃ Build               $0
                                                                       ┃ ┊   grok-4.6
-   SPEND                                                              ┃ ┊   asks first
-    budget usd (0 = off)     ‹ 0.00 ›                         default ┃ ┊ ● Audit  grok-4.6     $0
-    warn usd                 ‹ 1.00 ›                         default ┆ ┊ ● Scribe follows al…  $0
+   SPEND                                                              ┆ ┊   asks when risky
+    budget $ (0 = off)       ‹ 0.00 ›                         default ┆ ┊ ● Audit  grok-4.6     $0
+    warn at $                ‹ 1.00 ›                         default ┆ ┊ ● Scribe follows al…  $0
     rounds a turn (0 = off)  ‹ 150 ›                          default ┆ ┊
-    audit usd (0 = off)      ‹ 0.00 ›                         default ┆ ┊
+    audit $ (0 = off)        ‹ 0.00 ›                         default ┆ ┊
                                                                       ┆ ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
    TOOLS                                                              ┆ ┊ Context
     permission mode          ‹ ask ›                          default ┆ ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-    features.web             [ off ]                          default ┆ ┊ 12k of 256k           5%
+    web tools                [ off ]                          default ┆ ┊ 12k of 256k           5%
                                                                       ┆ ┊
    SANDBOX                                                            ┆ ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-    profile                  ‹ off ›                          default ┆ ┊ Spend · no cap
-                                                                      ┆ ┊ $0
-                   OFF           workspace     read-only              ┆ ┊ Build  ╌╌╌╌╌╌╌╌       $0
-   project files   read, write   read, write   read                   ┆ ┊
-   rest of home    read, write   no            no                     ┆ ┊
-   ↑↓ move   space/←→ change   enter edit   esc done                  ┆ ┊
+    profile                  ‹ off ›                          default ┆ ┊ Spend · no budget
+   ↑↓ move   space/←→ change   enter edit   esc done                  ┆ ┊ $0
  ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊
+                                                                        ┊
+                                                                        ┊
+  ╭──────────────────────────────────────────────────────────────────╮  ┊
+  │ Build  › what should change?                                     │  ┊
   ╰──────────────────────────────────────────────────────────────────╯  ┊
                                                                         ┊
- tab hat  ⇧tab mode  / commands  f2 instruments
+

@@ -4,13 +4,13 @@ members = ["crates/ryter-core", "crates/ryter-bench", "crates/ryter-tui", "crate
 default-members = ["crates/ryter-cli"]
 
 [workspace.package]
-version = "0.44.3"
+version = "0.47.0"
 edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0"
 authors = ["Zypher Systems"]
-repository = "https://github.com/zypher-systems/ryter"
-homepage = "https://github.com/zypher-systems/ryter"
+repository = "https://codevault.sh/zypher-systems/Ryter"
+homepage = "https://codevault.sh/zypher-systems/Ryter"
 
 [workspace.dependencies]
 ryter-core = { path = "crates/ryter-core" }

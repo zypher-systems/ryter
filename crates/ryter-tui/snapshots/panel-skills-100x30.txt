@@ -1,30 +1,30 @@
 
  ●●● RYTER
 
-  New session                                       ● Idle · asks first ┊ ryter  ⎇ 0.2.0-patch
+  New session                                  ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                           ┊
-                                                                        ┊ HATS
-         ·  welcome · /help for keys                                    ┊ ● Plan   grok-4.6     $0
- ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ ┃ Build               $0
-   skills & commands                            0 skills · 0 commands   ┊   grok-4.6
-  ›+ new skill  SKILL.md with a body the model reads                    ┊   asks first
-   + new command  template with $ARGUMENTS                              ┊ ● Audit  grok-4.6     $0
+                                                                        ┊ MODES
+ ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ ● Plan   grok-4.6     $0
+   skills & commands                            0 skills · 0 commands   ┊ ┃ Build               $0
+  ›+ new skill  SKILL.md with a body the model reads                    ┊   grok-4.6
+   + new command  template with $ARGUMENTS                              ┊   asks when risky
+                                                                        ┊ ● Audit  grok-4.6     $0
                                                                         ┊ ● Scribe follows al…  $0
                                                                         ┊
                                                                         ┊
                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                                                                         ┊ Context
-                                                                        ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-   enter run   e edit in $EDITOR   d remove   esc                       ┊ 12k of 256k           5%
- ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊
+   enter run   e edit in $EDITOR   d remove   esc                       ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊ 12k of 256k           5%
+                                                                        ┊
                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                        ┊ Spend · no cap
+                                                                        ┊ Spend · no budget
                                                                         ┊ $0
-                                                                        ┊ Build  ╌╌╌╌╌╌╌╌       $0
+                                                                        ┊
                                                                         ┊
                                                                         ┊
   ╭──────────────────────────────────────────────────────────────────╮  ┊
   │ Build  › what should change?                                     │  ┊
   ╰──────────────────────────────────────────────────────────────────╯  ┊
                                                                         ┊
- tab hat  ⇧tab mode  / commands  f2 instruments
+

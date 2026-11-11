@@ -489,7 +489,7 @@ impl Entry {
 
     /// One user message: the hat's note in front is named, not copied.
     fn user(content: &str) -> Self {
-        if let Some(rest) = content.strip_prefix("[hat: ") {
+        if let Some(rest) = crate::role::Role::note_rest(content) {
             let hat = rest.split([' ', ']']).next().unwrap_or_default();
             // Only a hat's name goes in a label: a message that merely starts
             // so must not write a line break into one.
@@ -497,7 +497,7 @@ impl Entry {
             if let Some((_, said)) = content.split_once("\n\n").filter(|_| named) {
                 return Self {
                     who: Who::User,
-                    label: format!("user ({hat} hat)"),
+                    label: format!("user ({hat} mode)"),
                     text: said.trim().to_string(),
                 };
             }
@@ -523,7 +523,10 @@ impl Entry {
         match label {
             "user" => Some((Who::User, label.into())),
             "assistant" | "ryter" => Some((Who::Note, label.into())),
-            l if l.starts_with("user (") && l.ends_with(" hat)") => Some((Who::User, l.into())),
+            // `user (build hat)` is how an extract made before 0.47 says it.
+            l if l.starts_with("user (") && (l.ends_with(" mode)") || l.ends_with(" hat)")) => {
+                Some((Who::User, l.into()))
+            }
             _ => None,
         }
     }
@@ -699,8 +702,9 @@ impl Extract {
             blank = line.trim().is_empty();
         }
         for e in entries.into_iter().map(Self::tidy) {
-            let a_turn =
-                e.label != "user" || e.text.starts_with(RYTER_MARK) || e.text.starts_with("[hat: ");
+            let a_turn = e.label != "user"
+                || e.text.starts_with(RYTER_MARK)
+                || crate::role::Role::note_rest(&e.text).is_some();
             match self.entries.last_mut() {
                 Some(prev) if !a_turn => {
                     prev.text.push_str(&format!("\n\nuser:\n{}", e.text));
@@ -723,7 +727,7 @@ impl Extract {
             if e.text.starts_with(RYTER_MARK) {
                 return Entry::note("ryter", &e.text);
             }
-            if e.text.starts_with("[hat: ") {
+            if crate::role::Role::note_rest(&e.text).is_some() {
                 return Entry::user(&e.text);
             }
         }
@@ -1199,10 +1203,13 @@ mod tests {
         let x = extract_of(&next);
         assert!(x.len() <= 8_000, "{}", x.len());
         assert!(
-            x.contains("user (build hat):\n  Never touch the public API."),
+            x.contains("user (build mode):\n  Never touch the public API."),
             "{x}"
         );
-        assert!(!x.contains("[hat: build"), "the hat's note was copied: {x}");
+        assert!(
+            !x.contains("[hat: build"),
+            "the mode's note was copied: {x}"
+        );
         for i in 0..40 {
             let said = format!("\n  request {i}\n");
             assert!(x.contains(&said), "request {i} went: {x}");
@@ -1248,7 +1255,7 @@ mod tests {
         let x = extract_of(&next);
         assert!(x.len() <= 8_000, "{}", x.len());
         assert!(
-            x.contains("user (plan hat):\n  Keep the CSV format."),
+            x.contains("user (plan mode):\n  Keep the CSV format."),
             "{x}"
         );
         assert!(x.contains("Tools used: read_file"), "{x}");
@@ -1377,7 +1384,7 @@ mod tests {
         let e = Entry::user("[hat: plan — nothing may change]\n\nKeep it.");
         assert_eq!(
             (e.label.as_str(), e.text.as_str()),
-            ("user (plan hat)", "Keep it.")
+            ("user (plan mode)", "Keep it.")
         );
     }
 
@@ -1443,7 +1450,7 @@ mod tests {
         let x = extract_of(&next);
         assert_eq!(x.matches("The plan the user approved").count(), 1, "{x}");
         assert!(x.contains("\nassistant:\n  Done.\n"), "{x}");
-        assert!(x.contains("user (build hat):\n  Ship the flag.\n"), "{x}");
+        assert!(x.contains("user (build mode):\n  Ship the flag.\n"), "{x}");
     }
 
     /// In the older format a quoted `user:` inside a note can't be told
@@ -1462,7 +1469,7 @@ mod tests {
             transcript.push(msg("tool", &"t".repeat(8_000)));
         }
         let x = extract_of(&compact(&transcript, "", 1, BUDGET)).to_string();
-        assert!(x.contains("user (plan hat):\n  Keep it small.\n"), "{x}");
+        assert!(x.contains("user (plan mode):\n  Keep it small.\n"), "{x}");
         assert!(
             x.contains("\nassistant:\n  The template reads\n  \n  user:\n  not the user\n"),
             "{x}"

@@ -1,30 +1,30 @@
 
  ●●● RYTER
 
-  New session                                       ● Idle · asks first ┊ ryter  ⎇ 0.2.0-patch
- ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊
-   budget                                                         off   ┊ HATS
-   spent $?.?? · no cap                                                 ┊ ● Plan   grok-4.6     $0
-                                                                        ┊ ┃ Build               $0
-   SESSION                                                              ┊   grok-4.6
-  › cap spend    [ off ]                                       config   ┊   asks first
-    cap usd      ‹ 5.00 ›                                     default   ┊ ● Audit  grok-4.6     $0
-    warn at usd  ‹ 1.00 ›                                     default   ┊ ● Scribe follows al…  $0
-                                                                        ┊
-   nothing stops on cost. the spend card keeps count; watch it          ┊
-   yourself.                                                            ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                        ┊ Context
-                                                                        ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-                                                                        ┊ 12k of 256k           5%
-                                                                        ┊
+ ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ ryter  ⎇ 0.2.0-patch
+   budget                                                         off   ┊
+   spent $0 · no budget                                                 ┊ MODES
+                                                                        ┊ ● Plan   grok-4.6     $0
+   EVERY SESSION                                                        ┊ ┃ Build               $0
+  › budget              [ off ]                               default   ┊   grok-4.6
+    budget $            ‹ 5.00 ›                              default   ┊   asks when risky
+    warn at $           ‹ 1.00 ›                              default   ┊ ● Audit  grok-4.6     $0
+                                                                        ┊ ● Scribe follows al…  $0
+   ONE MESSAGE                                                          ┊
+    ask at $ (0 = off)  ‹ 0.00 ›                              default   ┊
                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                        ┊ Spend · no cap
-                                                                        ┊ $0
-                                                                        ┊ Build  ╌╌╌╌╌╌╌╌       $0
-   ↑↓ move   space/←→ change   enter edit   esc done                    ┊
+   THIS PROJECT, A MONTH                                                ┊ Context
+    ask at $ (0 = off)  ‹ 0.00 ›                              default   ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                                                                        ┊ 12k of 256k           5%
+   nothing set: nothing asks about cost. the spend card keeps count.    ┊
+                                                                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                                                                        ┊ Spend · no budget
+   ↑↓ move   space/←→ change   enter edit   esc done                    ┊ $0
  ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊
+                                                                        ┊
+                                                                        ┊
   ╭──────────────────────────────────────────────────────────────────╮  ┊
   │ Build  › what should change?                                     │  ┊
   ╰──────────────────────────────────────────────────────────────────╯  ┊
                                                                         ┊
- tab hat  ⇧tab mode  / commands  f2 instruments
+

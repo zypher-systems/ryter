@@ -9,7 +9,7 @@ use ryter_core::config::{self, resolve_secret};
 use ryter_core::ids::ConnectionId;
 use ryter_core::sandbox::SandboxProfile;
 use ryter_core::session::Session;
-use ryter_core::{Config, HookSet, InboundHost, Permission, Provider, format_usd, load_catalog};
+use ryter_core::{Config, HookSet, InboundHost, Permission, Provider, load_catalog};
 
 use super::worker::Work;
 use crate::action::{Action, PanelId};
@@ -213,7 +213,12 @@ pub fn perform(view: &mut View, cx: &mut Ctx, action: Action) {
             cx.notice(Notice::SessionsChanged);
         }
         Action::SetBudget(usd) => set_budget(view, cx, usd),
-        Action::SaveBudget { usd, warn } => save_budget(view, cx, usd, warn),
+        Action::SaveBudget {
+            usd,
+            warn,
+            turn,
+            month,
+        } => save_budget(view, cx, usd, warn, turn, month),
         Action::SetMode(role) => set_mode(view, cx, role),
         Action::SetModelReasoning { model, level } => {
             match &level {
@@ -565,8 +570,19 @@ fn new_session(view: &mut View, cx: &mut Ctx) {
     view.ctx_messages = None;
     view.ctx_breakdown.clear();
     view.session_title.clear();
+    start_from_the_saved_budget(view, cx, None);
     cx.send(Work::New);
     view.system("new session");
+}
+
+/// Another session in this window, new or resumed, starts as any does:
+/// with the saved budget, not the one `/budget N` gave the last session,
+/// and with no yes past it. The warning level is said as spend passes it,
+/// so a session resumed beyond it is not told again.
+fn start_from_the_saved_budget(view: &mut View, cx: &mut Ctx, spent: Option<f64>) {
+    view.set_session_budget(view.budget_default);
+    view.warned = view.warn_usd > 0.0 && spent.is_some_and(|s| s >= view.warn_usd);
+    send_spend_settings(view, cx);
 }
 
 fn resume(view: &mut View, cx: &mut Ctx, id: &str) {
@@ -579,6 +595,7 @@ fn resume(view: &mut View, cx: &mut Ctx, id: &str) {
             view.panels.clear();
             panel::sync_composer(view);
             fill_view_from_session(view, &s);
+            start_from_the_saved_budget(view, cx, s.meta.spend_usd_total);
             cx.send(Work::Resume(view.session_id.clone()));
             view.system(format!(
                 "resumed {} · {}",
@@ -639,7 +656,7 @@ fn clean_storage(view: &mut View, cx: &mut Ctx, plan: &ryter_core::storage::Plan
 /// The hat note Ryter puts in front of a solo message is for the model; the
 /// chat shows what the user typed.
 fn strip_hat_note(content: &str) -> String {
-    match content.strip_prefix("[hat: ") {
+    match ryter_core::Role::note_rest(content) {
         Some(rest) => match rest.split_once("]\n\n") {
             Some((_, typed)) => typed.to_string(),
             None => content.to_string(),
@@ -650,8 +667,7 @@ fn strip_hat_note(content: &str) -> String {
 
 /// The hat a saved message's note names: `[hat: review — …]`.
 fn hat_of_note(content: &str) -> Option<ryter_core::Role> {
-    content
-        .strip_prefix("[hat: ")?
+    ryter_core::Role::note_rest(content)?
         .split([' ', ']'])
         .next()?
         .parse()
@@ -983,7 +999,7 @@ fn set_model(view: &mut View, cx: &mut Ctx, connection: Option<String>, model: S
                 "model · {model}{on}{}",
                 crate::view::followed(&own)
             ));
-            check_model(cx, connection.clone(), model.clone(), "all hats".into());
+            check_model(cx, connection.clone(), model.clone(), "all modes".into());
             cx.send(Work::Reconnect {
                 name: connection,
                 model,
@@ -1206,7 +1222,7 @@ fn set_search(view: &mut View, cx: &mut Ctx, provider: String, url: Option<Strin
         _ => view.system(format!("web search · {provider}")),
     }
     if !view.web {
-        view.system("web is off in /settings; turn it on for the plan and audit hats to search");
+        view.system("web is off in /settings; turn it on for the plan and audit modes to search");
     }
     if !has_key {
         perform(view, cx, Action::BeginSetKey(provider));
@@ -1347,7 +1363,11 @@ fn save_permissions(view: &mut View, cx: &mut Ctx) {
 // -- settings / theme -----------------------------------------------------------
 
 fn save_settings(view: &mut View, cx: &mut Ctx) {
-    cx.cfg.spend.session_budget_usd = view.budget_usd;
+    // What is saved is the budget every session starts with, not what
+    // `/budget N` set for this one.
+    cx.cfg.spend.session_budget_usd = view.budget_default;
+    cx.cfg.spend.turn_usd = view.turn_usd;
+    cx.cfg.spend.month_usd = view.month_usd;
     cx.cfg.spend.warn_usd = view.warn_usd;
     cx.cfg.spend.audit_usd = view.audit_usd;
     if !view.rounds_from_flag {
@@ -1387,57 +1407,90 @@ fn save_settings(view: &mut View, cx: &mut Ctx) {
         let name = view.theme_name.clone();
         apply_theme(view, cx, &name);
     }
-    cx.send(Work::SetSettings {
-        budget_usd: view.budget_usd,
-        rounds: view.rounds,
-        audit_usd: view.audit_usd,
-        web: view.web,
-        open_pages: view.ui.open_pages,
-    });
+    send_spend_settings(view, cx);
 }
 
+/// `/budget N`, `+N` and `off`: this session's budget, and nothing saved.
+/// It used to become the budget of every later session too, so a figure
+/// typed for one piece of work followed the user everywhere.
 fn set_budget(view: &mut View, cx: &mut Ctx, usd: f64) {
-    let warn = view.warn_usd;
-    save_budget(view, cx, usd, warn);
+    view.set_session_budget(usd);
+    send_spend_settings(view, cx);
+    say_budget(view, " for this session");
 }
 
-/// Apply spend limits to the running session and save them as the default.
-fn save_budget(view: &mut View, cx: &mut Ctx, usd: f64, warn: f64) {
-    view.budget_usd = usd;
-    if usd > 0.0 {
-        view.budget_last = usd;
+/// The `/budget` panel: saved as what every session starts with, and
+/// applied to this one now.
+fn save_budget(view: &mut View, cx: &mut Ctx, usd: f64, warn: f64, turn: f64, month: f64) {
+    // A saved budget that changed is this session's too. One left as it
+    // was leaves the session's own (`/budget N`) alone: saving another row
+    // of the form must not undo it.
+    if (usd - view.budget_default).abs() > f64::EPSILON {
+        view.set_session_budget(usd);
     }
+    view.budget_default = usd;
     view.warn_usd = warn;
+    view.turn_usd = turn;
+    view.month_usd = month;
     cx.cfg.spend.session_budget_usd = usd;
     cx.cfg.spend.warn_usd = warn;
+    cx.cfg.spend.turn_usd = turn;
+    cx.cfg.spend.month_usd = month;
     if let Err(e) = config::save_settings(&cx.home, &cx.cfg) {
         view.error(e.to_string());
     }
-    cx.send(Work::SetSettings {
-        budget_usd: usd,
+    send_spend_settings(view, cx);
+    say_budget(view, "");
+}
+
+/// Send the worker the settings as the screen has them, with whether the
+/// session's budget was set since the last send.
+fn send_spend_settings(view: &mut View, cx: &mut Ctx) {
+    cx.send(Work::SetSettings(super::worker::LiveSettings {
+        budget_usd: view.budget_usd,
+        budget_restated: std::mem::take(&mut view.budget_restated),
+        turn_usd: view.turn_usd,
+        month_usd: view.month_usd,
         rounds: view.rounds,
         audit_usd: view.audit_usd,
         web: view.web,
         open_pages: view.ui.open_pages,
-    });
-    if usd > 0.0 {
-        let over = view.spend.is_some_and(|s| s >= usd);
-        view.system(format!(
-            "budget {} · spent {}{}",
-            format_usd(Some(usd)),
-            format_usd(view.spend),
-            if over {
-                " · already reached: raise it to keep working"
-            } else {
-                ""
-            }
-        ));
+    }));
+}
+
+/// One line for what was just set: the session's budget and what is spent
+/// against it, and the other two figures where they are on.
+fn say_budget(view: &mut View, whose: &str) {
+    use ryter_core::format_usd_fine as usd;
+    let mut line = if view.budget_usd > 0.0 {
+        // Against what the agent holds spend to: the budget, or where a
+        // yes that still stands took the session. The line promised a
+        // question at the budget while a yes past it was in force.
+        let mark = view.budget_mark();
+        let stands = if view.spend.is_some_and(|s| s >= mark) {
+            " · already reached: your next message asks before it goes on".to_string()
+        } else if mark > view.budget_usd {
+            format!(" · you said go on to {}: Ryter asks again there", usd(mark))
+        } else {
+            String::new()
+        };
+        format!(
+            "budget {}{whose} · spent {}{stands}",
+            usd(view.budget_usd),
+            view.spend_label(),
+        )
     } else {
-        view.system(format!(
-            "budget off · spent {} · nothing stops on cost now",
-            format_usd(view.spend)
-        ));
+        format!("no budget{whose} · spent {}", view.spend_label())
+    };
+    if view.turn_usd > 0.0 {
+        line.push_str(&format!(" · one message asks at {}", usd(view.turn_usd)));
     }
+    if view.month_usd > 0.0 {
+        // The figure, not a promise of the next question: a yes past it
+        // may stand for this session, and the screen does not hold that.
+        line.push_str(&format!(" · this project's month: {}", usd(view.month_usd)));
+    }
+    view.system(line);
 }
 
 /// Load and degrade a theme; bump the render generation. Returns success.
@@ -1556,6 +1609,47 @@ pub fn display_home_path(cwd: &Path) -> String {
         }
     }
     cwd.display().to_string()
+}
+
+/// A context for running real actions in a test: what an action sends the
+/// worker comes back on the receiver.
+#[cfg(test)]
+pub(crate) fn test_ctx(
+    home: &std::path::Path,
+    workspace: &std::path::Path,
+) -> (Ctx, mpsc::Receiver<Work>) {
+    let (work_tx, work_rx) = mpsc::channel();
+    let (notice_tx, _notices) = mpsc::channel();
+    let cx = Ctx {
+        work_tx,
+        notice_tx,
+        cancel: ryter_core::Cancel::new(),
+        bench: None,
+        bench_thread: None,
+        home: home.to_path_buf(),
+        workspace: workspace.to_path_buf(),
+        trusted: false,
+        sandbox: SandboxProfile::Off,
+        cfg: Config::default(),
+        mcp_host: Arc::new(ryter_core::mcp::EchoHost::default()),
+        perm_reply: None,
+        ask_reply: None,
+        plan_reply: None,
+        mouse_grabbed: false,
+        theme: Theme::truecolor_dark(),
+        theme_before_preview: None,
+        color_mode: ColorMode::TrueColor,
+        last_doctor: None,
+        want_redraw: false,
+        want_quit: false,
+        quit_after_turn: false,
+        stop_reply: None,
+        want_edit: None,
+        bells: 0,
+        frame: None,
+        clip: None,
+    };
+    (cx, work_rx)
 }
 
 #[cfg(test)]

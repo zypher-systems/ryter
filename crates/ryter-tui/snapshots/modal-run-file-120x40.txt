@@ -2,39 +2,39 @@
  ●●● RYTER
 
 
-  New session                                            ● Waiting for you · asks first ┊ ryter  ⎇ 0.2.0-patch
+  New session                                       ● Waiting for you · asks when risky ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                                           ┊
-                                                                                        ┊ HATS
+                                                                                        ┊ MODES
          ·  welcome · /help for keys                                                    ┊ ● Plan   grok-4.6         $0
          ●  summarise the plan                                           ✓ answered  ▸  ┊ ┃ Build                   $0
                                                                                         ┊   grok-4.6
-         ●  dusty                                                                       ┊   asks first
+         ●  dusty                                                                       ┊   asks when risky
          ┆  now implement step one                                                      ┊ ● Audit  grok-4.6         $0
-         ┆                                                                              ┊ ● Scribe follows all ha…  $0
+         ┆                                                                              ┊ ● Scribe follows all mo…  $0
          ├─ read   crates/ryter-tui/src/run/mod.rs                                      ┊
          ┆                                                                              ┊
          ◆  grok-4.6                                                                    ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
          ┆  Reading the loop now. The event loop drains reply line 0 reply line 1       ┊ Context
-         ┆  reply line 2 reply line 3 reply line 4 reply line 5 reply line 6 reply      ┊   ⢀⡴⠒⠒⠒⠒⢦⡀
-         ┆  line 7                                                                      ┊  ⢰⠋      ⠙⡆ 12k
-         ┆  ◲ waiting for you · run? · 0:12 · 85 tokens                                 ┊  ⢸   5%   ⡧ of 256k
-                                                                                        ┊  ⠸⣄      ⣠⠇
-                                                                                        ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
-                                                                                        ┊
+         ┆  reply line 2 reply line 3 reply line 4 reply line 5 reply line 6 reply      ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+         ┆  line 7                                                                      ┊ 12k of 256k               5%
+         ┆  ◲ waiting for you · run? · 0:12 · 85 tokens                                 ┊
                                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                                        ┊ Spend · no cap
+                                                                                        ┊ Spend · no budget
                                                                                         ┊ $0
-   ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖   ┊ Build  ╌╌╌╌╌╌╌╌           $0
-     how this project runs                                                          ┃   ┊
-     start  docker compose up -d --wait                                             ┃   ┊
-     ready  http://localhost:8000/healthz                                           ┃   ┊
-     test   docker compose run --rm web pytest -q                                   ┃   ┊
-     stop   docker compose down                                                     ┆   ┊
-     ⏎ approve   e adjust   n reject   ↑↓ scroll                                    ┆   ┊
+   ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖   ┊
+     how this project runs                                                              ┊
+     start  docker compose up -d --wait                                                 ┊
+     ready  http://localhost:8000/healthz                                               ┊
+     test   docker compose run --rm web pytest -q                                       ┊
+     stop   docker compose down                                                         ┊
+                                                                                        ┊
+     saved to .ryter/run.toml                                                           ┊
+     ryter runs these without asking                                                    ┊
+     ⏎ approve   e adjust   n reject                                                    ┊
    ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘   ┊
                                                                                         ┊
   ╭──────────────────────────────────────────────────────────────────────────────────╮  ┊
   │ Build  › type to queue the next message, / for commands                          │  ┊
   ╰──────────────────────────────────────────────────────────────────────────────────╯  ┊
                                                                                         ┊
- ⏎ approve  e adjust  n reject  ↑↓ scroll  tab hat  ⇧tab mode  / commands  f2 instruments
+ ⏎ approve  e adjust  n reject  ↑↓ scroll  tab mode  ⇧tab specialists  / commands  f2 rail

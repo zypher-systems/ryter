@@ -1103,7 +1103,7 @@ fn snapshot_workspace_be() {
     assert!(!top.contains('☀') && !top.contains('☾'), "{top}");
     assert!(!top.contains(" dusty"), "{top}");
     assert!(
-        text.contains("this month") && text.contains("unpriced"),
+        text.contains("this month") && text.contains("not in the total"),
         "{text}"
     );
     assert!(
@@ -1421,7 +1421,7 @@ fn settings_pick_the_hat_a_session_starts_in() {
     for (want, note) in [
         ("build", "straight to work"),
         ("audit", "open on an audit"),
-        ("last", "the hat this project closed in"),
+        ("last", "the mode this project closed in"),
         ("plan", "read and propose first"),
     ] {
         let _ = crate::run_keys_handle(&mut v, KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
@@ -1985,7 +1985,7 @@ fn snapshot_review() {
     let mut v = edited();
     v.panels.push(Box::new(PermissionModal::new(
         "audit".into(),
-        "x-ai/grok-4.7 on openrouter (the audit hat's model)\naudits 2 files, +8 −1, read-only\nabout $0.02–$0.31 of your $5.00 limit\nyour last 4 audits with it cost $0.03–$0.19".into(),
+        "x-ai/grok-4.7 on openrouter (the audit mode's model)\naudits 2 files, +8 −1, read-only\nabout $0.02–$0.31 of your $5.00 limit\nyour last 4 audits with it cost $0.03–$0.19".into(),
     )));
     all_sizes("modal-review", &v);
     all_sizes("audit", &reviewed(Some(false)));
@@ -3196,8 +3196,16 @@ fn snapshot_root_permission_card() {
         .with_answers(true, None),
     ));
     let drawn = render_to_string(&v, 176, 50);
+    // The title says what it is; the command is in the body, once, whole.
     assert!(
-        drawn.contains("run as root  sudo dnf install -y alsa-lib-devel pkgconf"),
+        drawn.contains("allow? · run as root · asked every time"),
+        "{drawn}"
+    );
+    assert_eq!(
+        drawn
+            .matches("sudo dnf install -y alsa-lib-devel pkgconf")
+            .count(),
+        1,
         "{drawn}"
     );
     assert!(drawn.contains("your password is asked next"), "{drawn}");
@@ -4758,18 +4766,18 @@ fn a_model_for_all_hats_is_every_hats() {
     // The hats that had their own, in the seats' order.
     assert_eq!(v.hats_follow(), ["plan", "audit", "scribe"]);
     assert!(v.hats.is_empty());
-    assert_eq!(v.hat_model(), v.model, "the audit hat follows all hats");
+    assert_eq!(v.hat_model(), v.model, "the audit mode follows all modes");
     assert!(v.hats_follow().is_empty(), "nothing left to put back");
 
     let said = crate::view::followed;
     assert_eq!(said(&[]), "");
     assert_eq!(
         said(&["audit"]),
-        " · all hats follow it (audit had a model of its own)"
+        " · all modes follow it (audit had a model of its own)"
     );
     assert_eq!(
         said(&["plan", "audit", "scribe"]),
-        " · all hats follow it (plan, audit and scribe had models of their own)"
+        " · all modes follow it (plan, audit and scribe had models of their own)"
     );
 }
 
@@ -5042,8 +5050,13 @@ fn the_spend_label_is_never_a_fake_zero() {
     assert_eq!(v.spend_label(), "$0.004");
     v.spend = Some(0.0);
     assert_eq!(v.spend_label(), "$0");
+    // No call yet: nothing spent. Calls made and none priced: unknown.
     v.spend = None;
+    assert_eq!(v.spend_label(), "$0");
+    assert_eq!(v.spent(), Some(0.0));
+    v.spend_unknown = true;
     assert_eq!(v.spend_label(), "$?.??");
+    assert_eq!(v.spent(), None);
 }
 
 /// The hats have a heading of their own in the slash menu, and the

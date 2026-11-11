@@ -74,7 +74,7 @@ impl Panel for Toggles {
     }
 
     fn size(&self, _view: &View) -> (u16, u16) {
-        (66, 11)
+        (super::MEDIUM, 11)
     }
 
     fn render(&self, view: &View, width: u16, _height: u16, theme: Theme) -> Body {

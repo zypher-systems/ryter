@@ -2,43 +2,43 @@
  ●●● RYTER
 
 
-    New session                                                                                 ● Idle · asks first ┊ ryter  ⎇ 0.2.0-patch
+    New session                                                                            ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
     0.2.0-patch                                                                                                     ┊
-                                                                                                                    ┊ HATS
-           ·  welcome · /help for keys                                                                              ┊ ● Plan   grok-4.6                     $0
-                 ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖               ┊ ┃ Build                               $0
-                   help                                                             [keys] commands ┃               ┊   grok-4.6
-                   ⌕ type to filter                                                                 ┃               ┊   asks first
-                   GLOBAL                                                                           ┃               ┊ ● Audit  grok-4.6                     $0
-                    ^c         clear composer → cancel turn → quit (double-press)                   ┃               ┊ ● Scribe follows all hats             $0
-                    ^d         quit when the composer is empty                                      ┃               ┊
-                    ^r         toggle the reasoning pane                                            ┃               ┊
-                    ^b         show or hide the instruments beside the conversation                 ┃               ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                    ^o         show every edit, audit, and folded turn whole, or folded             ┃               ┊ Context
-                    ^l         redraw                                                               ┃               ┊   ⢀⡴⠒⠒⠒⠒⢦⡀
-                    ^g         release/grab the mouse (release it to select and copy text)          ┃               ┊  ⢰⠋      ⠙⡆ 12k
-                    f1         open /help                                                           ┃               ┊  ⢸   5%   ⡧ of 256k
-                    esc        back one level                                                       ┃               ┊  ⠸⣄      ⣠⠇
-                                                                                                    ┃               ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
-                   CHAT SCROLL                                                                      ┆               ┊
-                    pgup       scroll one viewport up                                               ┆               ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                    pgdn       scroll one viewport down                                             ┆               ┊ Spend · no cap
-                    ⇧↑         scroll one row up                                                    ┆               ┊ $0
-                    ⇧↓         scroll one row down                                                  ┆               ┊ Build  ╌╌╌╌╌╌╌╌                       $0
-                    ^home      top of the transcript                                                ┆               ┊
-                    ^end       bottom (re-engages follow)                                           ┆               ┊
-                    ^↑         previous turn / jump to the sticky message                           ┆               ┊
-                    ^↓         next turn                                                            ┆               ┊
-                    ⌥pgup      reasoning pane up                                                    ┆               ┊
-                    ⌥pgdn      reasoning pane down                                                  ┆               ┊
-                                                                                                    ┆               ┊
-                   COMPOSER                                                                         ┆               ┊
-                    enter      send                                                                 ┆               ┊
-                    ⇧enter     newline                                                              ┆               ┊
-                    ⌥enter     newline                                                              ┆               ┊
-                    ←          move left                                                            ┆               ┊
-                   ←→ section   ↑↓ scroll   pgup pgdn page   esc close                              ┆               ┊
-                 ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘               ┊
+    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖  ┊ MODES
+      help                                                                                       [keys] commands ┃  ┊ ● Plan   grok-4.6                     $0
+      ⌕ type to filter                                                                                           ┃  ┊ ┃ Build                               $0
+      GLOBAL                                                                                                     ┃  ┊   grok-4.6
+       ^c         clear composer → cancel turn → quit (double-press)                                             ┃  ┊   asks when risky
+       ^d         quit when the composer is empty                                                                ┃  ┊ ● Audit  grok-4.6                     $0
+       ^r         toggle the reasoning pane                                                                      ┃  ┊ ● Scribe follows all modes            $0
+       ^b         show or hide the rail beside the conversation                                                  ┃  ┊
+       ^o         show every edit, audit, and folded turn whole, or folded                                       ┃  ┊
+       ^l         redraw                                                                                         ┃  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+       ^g         release/grab the mouse (release it to select and copy text)                                    ┃  ┊ Context
+       f1         open /help                                                                                     ┃  ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+       esc        back one level                                                                                 ┃  ┊ 12k of 256k                           5%
+                                                                                                                 ┃  ┊
+      CHAT SCROLL                                                                                                ┆  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+       pgup       scroll one viewport up                                                                         ┆  ┊ Spend · no budget
+       pgdn       scroll one viewport down                                                                       ┆  ┊ $0
+       ⇧↑         scroll one row up                                                                              ┆  ┊
+       ⇧↓         scroll one row down                                                                            ┆  ┊
+       ^home      top of the transcript                                                                          ┆  ┊
+       ^end       bottom (re-engages follow)                                                                     ┆  ┊
+       ^↑         previous turn / jump to the sticky message                                                     ┆  ┊
+       ^↓         next turn                                                                                      ┆  ┊
+       ⌥pgup      reasoning pane up                                                                              ┆  ┊
+       ⌥pgdn      reasoning pane down                                                                            ┆  ┊
+                                                                                                                 ┆  ┊
+      COMPOSER                                                                                                   ┆  ┊
+       enter      send                                                                                           ┆  ┊
+       ⇧enter     newline                                                                                        ┆  ┊
+       ⌥enter     newline                                                                                        ┆  ┊
+       ←          move left                                                                                      ┆  ┊
+      ←→ section   ↑↓ scroll   pgup pgdn page   esc close                                                        ┆  ┊
+    ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘  ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
                                                                                                                     ┊
                                                                                                                     ┊
                                                                                                                     ┊
@@ -47,4 +47,4 @@
     │› typing goes to the search in the panel above                                                              │  ┊
     ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  ┊
                                                                                                                     ┊
- tab hat  ⇧tab mode  / commands  f2 instruments
+

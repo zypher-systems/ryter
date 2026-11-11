@@ -34,6 +34,44 @@ pub enum StopReason {
     Stuck,
 }
 
+/// What a budget is counted over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Over {
+    /// One message: what this turn has spent.
+    Message,
+    /// The session.
+    Session,
+    /// The project, this calendar month, across its sessions.
+    Month,
+}
+
+/// A budget that spend has reached: what was spent against which figure.
+#[derive(Debug, Clone, Copy)]
+struct Reached {
+    over: Over,
+    spent: f64,
+    /// The budget as set: the step a yes moves the mark by.
+    budget: f64,
+    /// What spend was held against: the budget, or where an earlier yes
+    /// took it.
+    mark: f64,
+}
+
+/// Where the per-message and per-month budgets stand for an agent. Both
+/// are questions for a person, so a headless run leaves these alone.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Marks {
+    /// The session's spend when this message began.
+    pub turn_from: f64,
+    /// Where a yes took this message's spend. `0`: not asked.
+    pub turn_passed: f64,
+    /// The project's spend this month when this message began, where a
+    /// monthly budget is set and the total could be read.
+    pub month_from: Option<f64>,
+    /// Where a yes took the month's spend, for this session. `0`: not asked.
+    pub month_passed: f64,
+}
+
 /// One user turn (may include many model/tool rounds).
 #[derive(Debug, Clone, PartialEq)]
 pub struct TurnResult {
@@ -90,7 +128,7 @@ fn audit_tree_notice(restored: &[String], kept: &[String], before: &str) -> Stri
     if !restored.is_empty() {
         let them = if restored.len() == 1 { "it" } else { "them" };
         s.push_str(&format!(
-            "the audit hat changed {} file{}; put back from the checkpoint: {}. `/redo` brings \
+            "the audit mode changed {} file{}; put back from the checkpoint: {}. `/redo` brings \
              {them} back as the audit left {them}, until the next build turn.",
             restored.len(),
             if restored.len() == 1 { "" } else { "s" },
@@ -129,8 +167,18 @@ pub struct Agent {
     pub role: Role,
     /// Max model rounds per user message.
     pub max_turns: u32,
-    /// USD cap; `0` means none.
+    /// The session's budget in USD; `0` means none. Headless, the session
+    /// stops at it. At the screen Ryter asks before the first call past it.
     pub budget_usd: f64,
+    /// Where the user's yes at the budget's question took this session: the
+    /// figure spend is held against from then on. `0`: not asked yet. A new
+    /// budget clears it.
+    pub budget_passed: f64,
+    /// Where the per-message and per-month budgets stand.
+    pub marks: Marks,
+    /// The model-and-host pairs the user has been told cost well over the
+    /// list price: said once each a session.
+    pub told_dearer: Vec<String>,
     /// Optional live event subscriber (TUI / `--json`).
     pub sink: Option<Sender<AgentEvent>>,
     /// `~/.ryter` (or `RYTER_HOME`) for prompt overrides.
@@ -516,6 +564,8 @@ impl Agent {
         let turn = next_turn();
         self.turn = turn;
         self.session_turns += 1;
+        // This message's own count starts here.
+        self.begin_count();
         // What this turn makes, it may delete without asking; the turn's
         // checkpoint holds none of it.
         self.ctx.created.clear();
@@ -569,6 +619,18 @@ impl Agent {
         if let Err(e) = self.finish_turn_record() {
             crate::trace::log(&self.home, &format!("undo record: {e}"));
         }
+        // The user's no at the budget's question is their stop, not a
+        // failure: the turn closes stopped, and says where.
+        let out = match out {
+            Err(Error::Declined(message)) => {
+                let _ = self.emit(AgentEvent::Stopped { message });
+                Ok(TurnResult {
+                    reason: StopReason::Budget,
+                    text: String::new(),
+                })
+            }
+            out => out,
+        };
         // The screen marks a turn failed only if it hears of the failure
         // before the turn closes. The caller used to report it after, so
         // every failed turn closed "✓ answered".
@@ -726,6 +788,7 @@ impl Agent {
             let mut edited: Vec<String> = Vec::new();
             let (provider, model, connection) = self.hat_stack();
             self.admit_request(&model)?;
+            let was_unpriced = self.session.meta.is_unpriced(&model);
             self.maybe_compact(&mut system, &model, &connection)?;
             let window = self.model_window(&model, &connection);
             let output = Self::output_allowance(window);
@@ -883,20 +946,34 @@ impl Agent {
                 return Err(error);
             }
 
-            if let Some(e) = self.over_budget() {
+            if let Some(e) = self.stop_on_budget() {
                 return Err(e);
             }
-            // A budget can't stop what it can't price. This round's reply is
-            // kept; the next call stops before it is sent (`unpriced_stop`).
+            // A budget can't count what it can't price. Headless, this
+            // round's reply is kept and the next call stops before it is
+            // sent (`admit_request`). At the screen the person is told
+            // once, and decides.
             if total_usd.is_none() && self.budget_usd > 0.0 && !self.session.meta.spend_incomplete {
-                self.emit(AgentEvent::Notice {
-                    message: format!(
-                        "{} has no price, so the ${:.2} budget can't see what it \
-                         costs. Ryter won't call it again until it has one \
-                         ([pricing] in config.toml) or the budget is off.",
-                        model, self.budget_usd
-                    ),
-                })?;
+                if !self.asks_on_budget() {
+                    self.emit(AgentEvent::Notice {
+                        message: format!(
+                            "{} has no price, so the {} budget can't see what it \
+                             costs. Ryter won't call it again until it has one \
+                             ([pricing] in config.toml) or the budget is off.",
+                            model,
+                            crate::spend::format_usd_fine(self.budget_usd)
+                        ),
+                    })?;
+                } else if !was_unpriced {
+                    self.emit(AgentEvent::Notice {
+                        message: format!(
+                            "{model} has no price, so the {} budget can't count what it \
+                             costs. Give it one under [pricing] in config.toml, or watch \
+                             what your provider charges.",
+                            crate::spend::format_usd_fine(self.budget_usd)
+                        ),
+                    })?;
+                }
             }
 
             last_text = text.clone();
@@ -1540,27 +1617,27 @@ impl Agent {
             .trim();
         let Ok(to) = hat.parse::<Role>() else {
             return Ok(ToolOutput::err(format!(
-                "unknown hat {hat:?}: build, plan, audit, or scribe"
+                "unknown mode {hat:?}: build, plan, audit, or scribe"
             )));
         };
         if to == self.role {
             return Ok(ToolOutput {
-                text: format!("already in the {to} hat"),
+                text: format!("already in {to} mode"),
                 is_error: false,
                 diff: None,
             });
         }
         let Some(io) = self.ctx.user_io.clone() else {
             return Ok(ToolOutput::err(format!(
-                "nobody can answer here (headless). Tell the user to run again with --hat {to}"
+                "nobody can answer here (headless). Tell the user to run again with --mode {to}"
             )));
         };
         let summary = if reason.is_empty() {
-            format!("switch to the {to} hat")
+            format!("switch to {to} mode")
         } else {
-            format!("switch to the {to} hat: {reason}")
+            format!("switch to {to} mode: {reason}")
         };
-        let answer = io.permission("switch hat", &summary, &self.ctx.cancel);
+        let answer = io.permission("switch mode", &summary, &self.ctx.cancel);
         if self.ctx.cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
@@ -1587,7 +1664,7 @@ impl Agent {
                 };
                 Ok(ToolOutput {
                     text: format!(
-                        "the user said yes: you are in the {to} hat now (was {from}); {now}. \
+                        "the user said yes: you are in {to} mode now (was {from}); {now}. \
                          Carry on in this turn."
                     ),
                     is_error: false,
@@ -1595,10 +1672,10 @@ impl Agent {
                 })
             }
             crate::user_io::Permission::TimedOut => Ok(ToolOutput::err(
-                crate::user_io::timed_out_waiting("switch hat", &summary),
+                crate::user_io::timed_out_waiting("switch mode", &summary),
             )),
             crate::user_io::Permission::Deny => Ok(ToolOutput::err(format!(
-                "the user said no: stay in the {} hat, and ask what they want instead",
+                "the user said no: stay in {} mode, and ask what they want instead",
                 self.role
             ))),
         }
@@ -1628,7 +1705,7 @@ impl Agent {
         };
         if !self.role.is_hat() {
             return Ok(ToolOutput::err(
-                "plans are presented from the plan and build hats",
+                "plans are presented from the plan and build modes",
             ));
         }
         if plan.len() > crate::plan::MAX_BYTES {
@@ -1643,8 +1720,8 @@ impl Agent {
             // Headless: the plan hat answers with the plan; the build hat was
             // asked for the change itself, and a plan nobody approves is not it.
             return Ok(ToolOutput::err(if self.role == Role::Build {
-                "nobody can approve a plan here (headless), so nothing was saved. You wear \
-                 the build hat and were asked for the change: make it now, then say what \
+                "nobody can approve a plan here (headless), so nothing was saved. You are in \
+                 build mode and were asked for the change: make it now, then say what \
                  you did."
             } else {
                 "nobody can approve a plan here (headless), so nothing was saved. Give the \
@@ -1699,7 +1776,7 @@ impl Agent {
                 }
                 Ok(ToolOutput::ok(format!(
                     "The user approved the plan. It is saved at `{shown}`, and you are in the \
-                     build hat{}: you may change files and run commands. Carry the plan out \
+                     build mode{}: you may change files and run commands. Carry the plan out \
                      now, in this turn, a step at a time, and check each step the way the \
                      plan says. Where the work has to differ from the plan and still meets \
                      its goal, record the difference with record_decision before you build \
@@ -1721,7 +1798,7 @@ impl Agent {
                 self.emit(AgentEvent::Planned { approved: false })?;
                 Ok(ToolOutput::err(format!(
                     "the user rejected the plan: nothing was saved, and you are still in the \
-                     {} hat. Ask what they would like instead; don't present the same plan \
+                     {} mode. Ask what they would like instead; don't present the same plan \
                      again",
                     self.role
                 )))
@@ -1767,7 +1844,7 @@ impl Agent {
                 // The model this hat runs on, which may be its own.
                 let (_, model, _) = self.hat_stack();
                 format!(
-                    "{} hat ({})",
+                    "{} mode ({})",
                     self.role,
                     model.rsplit('/').next().unwrap_or(&model)
                 )
@@ -1783,7 +1860,7 @@ impl Agent {
         // it was asked to find.
         if !matches!(self.role, Role::Plan | Role::Build) {
             return Ok(ToolOutput::err(format!(
-                "decisions are recorded from the plan and build hats, not the {} hat. Say \
+                "decisions are recorded from the plan and build modes, not the {} mode. Say \
                  in your answer what differs from the plan.",
                 self.role
             )));
@@ -1814,7 +1891,7 @@ impl Agent {
                     ),
                 })?;
                 return Ok(ToolOutput::ok(format!(
-                    "Recorded in `{}` under `{}`. Every hat reads it at the start of a \
+                    "Recorded in `{}` under `{}`. Every mode reads it at the start of a \
                      session, and an audit reads it.",
                     crate::decisions::FILE,
                     crate::decisions::WORK
@@ -2172,7 +2249,7 @@ impl Agent {
         }
         if verb == "format" && self.role == Role::Audit {
             return Ok(ToolOutput::err(
-                "format changes files: the audit hat changes nothing. What is unformatted \
+                "format changes files: the audit mode changes nothing. What is unformatted \
                  is a finding.",
             ));
         }
@@ -2440,7 +2517,7 @@ impl Agent {
         use crate::tools::ToolOutput;
         if self.role != Role::Audit {
             return ToolOutput::err(format!(
-                "an audit is filed from the audit hat, not the {} hat",
+                "an audit is filed from audit mode, not the {} mode",
                 self.role
             ));
         }
@@ -2933,8 +3010,8 @@ impl Agent {
     fn not_the_plan_hat(&self, tool: &str) -> Option<crate::tools::ToolOutput> {
         matches!(self.role, Role::Plan | Role::Scribe).then(|| {
             crate::tools::ToolOutput::err(format!(
-                "{tool} is the build and audit hats': the {} hat changes and starts \
-                 nothing. Tell the user to press {} to the build hat.",
+                "{tool} is the build and audit modes': the {} mode changes and starts \
+                 nothing. Tell the user to press {} to build mode.",
                 self.role,
                 if self.role == Role::Plan {
                     "Tab"
@@ -2955,8 +3032,8 @@ impl Agent {
             match crate::tools::decide("bash", &args, &self.ctx) {
                 crate::tools::Decision::Allow | crate::tools::Decision::Ask => None,
                 _ => Some(format!(
-                    "`{cmd}` is more than --always-approve covers in the {} hat (it reaches \
-                     outside the project, or changes what this hat may not). Nothing ran. \
+                    "`{cmd}` is more than --always-approve covers in {} mode (it reaches \
+                     outside the project, or changes what this mode may not). Nothing ran. \
                      The user can approve the run file in the TUI.",
                     self.role
                 )),
@@ -3300,7 +3377,7 @@ impl Agent {
                     if crate::run::compose_up(&run, &root, &self.ctx.cancel) {
                         return Ok(ToolOutput::ok(format!(
                             "It is already running: the project's compose stack is up{}, \
-                             started earlier in this project (by the build hat, or by the \
+                             started earlier in this project (by the build mode, or by the \
                              user), and this session won't start it a second time. Go on to \
                              its tests, against the running stack.",
                             run.ready
@@ -3838,7 +3915,7 @@ impl Agent {
     }
 
     /// The user's requests and the model's replies, without tool traffic or
-    /// hat notes, keeping the latest `max` characters.
+    /// the modes' notes, keeping the latest `max` characters.
     pub(crate) fn conversation_digest(&self, max: usize) -> String {
         let mut parts: Vec<String> = Vec::new();
         for m in &self.session.transcript {
@@ -3848,7 +3925,10 @@ impl Agent {
             }
             match m.role.as_str() {
                 "user" => {
-                    let body = match body.strip_prefix("[hat:") {
+                    // The note under either word: `[mode: …]` as this
+                    // release writes it, `[hat: …]` as a saved session
+                    // has it.
+                    let body = match Role::note_rest(body) {
                         Some(rest) => rest.split_once("]\n\n").map_or(rest, |(_, b)| b),
                         None => body,
                     };
@@ -3870,7 +3950,15 @@ impl Agent {
 
     /// One model call outside a turn: no tools, low reasoning, spend recorded.
     async fn one_shot(&mut self, system: &str, user: &str, max_tokens: u32) -> Result<String> {
-        self.admit_request(&self.model)?;
+        let model = self.model.clone();
+        // Outside a turn (a commit message's draft) this request is a
+        // message of its own: the month is read for it, or a session that
+        // had sent nothing yet would skip the month's budget, and the last
+        // message's spend is not counted against it.
+        if self.turn == 0 {
+            self.begin_count();
+        }
+        self.admit_request(&model)?;
         let req = CompletionRequest {
             model: self.model.clone(),
             system: Some(system.to_string()),
@@ -3934,7 +4022,7 @@ impl Agent {
             false,
         )?;
         received?;
-        if let Some(error) = self.over_budget() {
+        if let Some(error) = self.stop_on_budget() {
             return Err(error);
         }
 
@@ -4107,6 +4195,11 @@ impl Agent {
         self.session_edits.clear();
         self.last_check = None;
         self.session_turns = 0;
+        // A yes past a budget was for the session it was given in, and
+        // what that session was told about its hosts is not this one's.
+        self.budget_passed = 0.0;
+        self.marks = Marks::default();
+        self.told_dearer.clear();
         // What the old session read is not what this one has seen: a
         // rewrite here needs its own read, as the refusal says.
         self.ctx
@@ -4217,14 +4310,14 @@ impl Agent {
         Some(match cost {
             // "about $0.00" reads as free.
             Some(usd) if usd < 0.005 => format!(
-                "{} hat · {short} re-reads {size} tokens, under a cent",
+                "{} mode · {short} re-reads {size} tokens, under a cent",
                 self.role
             ),
             Some(usd) => format!(
-                "{} hat · {short} re-reads {size} tokens, about ${usd:.2}",
+                "{} mode · {short} re-reads {size} tokens, about ${usd:.2}",
                 self.role
             ),
-            None => format!("{} hat · {short} re-reads {size} tokens", self.role),
+            None => format!("{} mode · {short} re-reads {size} tokens", self.role),
         })
     }
 
@@ -4302,7 +4395,7 @@ impl Agent {
         use crate::tools::ToolOutput;
         if !matches!(self.role, Role::Plan | Role::Audit) {
             return Ok(ToolOutput::err(format!(
-                "denied: scout is the plan and audit hats' tool; the {} hat reads for itself. \
+                "denied: scout is the plan and audit modes' tool; the {} mode reads for itself. \
                  Tell the user, who can switch to plan or audit.",
                 self.role
             )));
@@ -4360,7 +4453,9 @@ impl Agent {
         });
         let failed = match self.scout_rounds(id, &call, &mut run).await {
             Ok(()) => None,
-            Err(e @ (Error::Cancelled | Error::Budget { .. })) => return Err(e),
+            Err(e @ (Error::Cancelled | Error::Budget { .. } | Error::Declined(_))) => {
+                return Err(e);
+            }
             // A stream that broke before its usage arrived left the bill
             // a lower bound. Under a budget the session admits no further
             // request on one (`admit_request`), so the turn ends here, on
@@ -4368,7 +4463,11 @@ impl Agent {
             // next admission, after a tool result was written. The flag
             // is this call's: an older one would have refused the scout's
             // first request.
-            Err(e) if self.budget_usd > 0.0 && self.session.meta.spend_incomplete => {
+            Err(e)
+                if self.budget_usd > 0.0
+                    && self.session.meta.spend_incomplete
+                    && !self.asks_on_budget() =>
+            {
                 return Err(e);
             }
             Err(e) => Some(e.to_string()),
@@ -4502,7 +4601,7 @@ impl Agent {
                 None => run.unpriced = true,
             }
             received?;
-            if let Some(e) = self.over_budget() {
+            if let Some(e) = self.stop_on_budget() {
                 return Err(e);
             }
             let call_list = calls.finish();
@@ -4652,13 +4751,54 @@ impl Agent {
         })
     }
 
+    /// The figure spend is held against: the budget, or where the user's
+    /// yes took the session past it. `0`: no budget.
+    pub fn budget_mark(&self) -> f64 {
+        if self.budget_usd > 0.0 {
+            self.budget_usd.max(self.budget_passed)
+        } else {
+            0.0
+        }
+    }
+
     fn over_budget(&self) -> Option<Error> {
         let spent = self.session.meta.spend_usd_total?;
-        (self.budget_usd > 0.0 && spent >= self.budget_usd).then(|| self.budget_error(None))
+        let mark = self.budget_mark();
+        (mark > 0.0 && spent >= mark).then(|| self.budget_error(None))
+    }
+
+    /// Somebody is at the screen to answer: the budget asks them instead
+    /// of stopping. Headless there is nobody, and it stops.
+    fn asks_on_budget(&self) -> bool {
+        self.ctx.user_io.is_some()
+    }
+
+    /// The budget's stop after a reply has come back, where nobody can be
+    /// asked. At the screen a reply that was paid for is kept, its calls
+    /// run, and the question comes before the next request.
+    fn stop_on_budget(&self) -> Option<Error> {
+        if self.asks_on_budget() {
+            None
+        } else {
+            self.over_budget()
+        }
     }
 
     /// Every inference path uses the same admission check before sending.
-    fn admit_request(&self, model: &str) -> Result<()> {
+    /// Headless, a session at its budget sends nothing more, and neither
+    /// does one whose bill it cannot trust: a request cut off before its
+    /// usage arrived, a model with no price. At the screen none of those
+    /// refuse: past a budget the person is asked, and the rest they were
+    /// told when it happened.
+    fn admit_request(&mut self, model: &str) -> Result<()> {
+        if self.asks_on_budget() {
+            for over in [Over::Message, Over::Session, Over::Month] {
+                if let Some(reached) = self.reached(over) {
+                    self.ask_past(reached)?;
+                }
+            }
+            return Ok(());
+        }
         if let Some(error) = self.over_budget() {
             return Err(error);
         }
@@ -4671,6 +4811,178 @@ impl Agent {
             }
         }
         Ok(())
+    }
+
+    /// The three budgets as the screen now has them: the session's, one
+    /// message's and the project's month. A figure that changed is a new
+    /// budget, and where an earlier yes had carried spend past the old one
+    /// no longer counts: a budget lowered after a yes went on being
+    /// measured against the old allowance. A figure left as it was keeps
+    /// its yes, unless the screen says the session's budget was set again
+    /// (`restated`): the screen has dropped its own mark then, the same
+    /// figure or not, and the two must hold spend against one figure.
+    /// When the session's mark goes, the agent says so, and the screen
+    /// takes the agent's word: a yes given in a turn still running when
+    /// the budget was set is dropped on both sides.
+    pub fn set_budgets(&mut self, session: f64, turn: f64, month: f64, restated: bool) {
+        let changed = |was: f64, is: f64| (was - is).abs() > f64::EPSILON;
+        let (turn_was, month_was) = self.spend_cfg();
+        if (restated || changed(self.budget_usd, session)) && self.budget_passed != 0.0 {
+            self.budget_passed = 0.0;
+            let _ = self.emit(AgentEvent::BudgetPassed { mark: 0.0 });
+        }
+        if changed(turn_was, turn) {
+            self.marks.turn_passed = 0.0;
+        }
+        if changed(month_was, month) {
+            self.marks.month_passed = 0.0;
+        }
+        self.budget_usd = session;
+        if let Some(c) = &mut self.cfg {
+            c.spend.session_budget_usd = session;
+            c.spend.turn_usd = turn;
+            c.spend.month_usd = month;
+        }
+    }
+
+    /// Begin a message's own count: what the session had spent when it
+    /// started, and the project's month as it stood, read once (what
+    /// other sessions add while it runs is the next one's to see). A turn
+    /// begins one, and so does a request made outside any turn.
+    fn begin_count(&mut self) {
+        self.marks.turn_from = self.session.meta.spend_usd_total.unwrap_or(0.0);
+        self.marks.turn_passed = 0.0;
+        self.marks.month_from = (self.asks_on_budget() && self.spend_cfg().1 > 0.0)
+            .then(|| {
+                let root = self
+                    .project_root
+                    .clone()
+                    .unwrap_or_else(|| self.ctx.workspace.clone());
+                crate::project::project_spend(&self.home, &root)
+                    .ok()
+                    .map(|p| p.this_month())
+            })
+            .flatten();
+    }
+
+    /// `[spend] turn_usd` and `month_usd` as they stand now: the screen
+    /// changes them while a session runs.
+    fn spend_cfg(&self) -> (f64, f64) {
+        self.cfg
+            .as_ref()
+            .map_or((0.0, 0.0), |c| (c.spend.turn_usd, c.spend.month_usd))
+    }
+
+    /// What this message has spent so far.
+    fn turn_spent(&self) -> f64 {
+        (self.session.meta.spend_usd_total.unwrap_or(0.0) - self.marks.turn_from).max(0.0)
+    }
+
+    /// Whether spend has reached the budget counted over `over`.
+    fn reached(&self, over: Over) -> Option<Reached> {
+        let (turn_usd, month_usd) = self.spend_cfg();
+        let (spent, budget, passed) = match over {
+            Over::Message => (self.turn_spent(), turn_usd, self.marks.turn_passed),
+            Over::Session => (
+                self.session.meta.spend_usd_total?,
+                self.budget_usd,
+                self.budget_passed,
+            ),
+            Over::Month => (
+                self.marks.month_from? + self.turn_spent(),
+                month_usd,
+                self.marks.month_passed,
+            ),
+        };
+        let mark = budget.max(passed);
+        (budget > 0.0 && spent >= mark).then_some(Reached {
+            over,
+            spent,
+            budget,
+            mark,
+        })
+    }
+
+    /// Spend has reached a budget and somebody is there: ask whether to
+    /// go on. A yes moves that budget's mark on by its own size, as many
+    /// times as it takes to clear what is spent, for this session (this
+    /// message, for a message's). A no ends the turn where it is, with
+    /// nothing lost: every reply so far was shown and its calls were run.
+    fn ask_past(&mut self, reached: Reached) -> Result<()> {
+        use crate::spend::format_usd_fine as usd;
+        let Reached {
+            over,
+            spent,
+            budget,
+            mark,
+        } = reached;
+        let Some(io) = self.ctx.user_io.clone() else {
+            return Err(self.budget_error(None));
+        };
+        let mut next = mark;
+        while next <= spent {
+            next += budget;
+        }
+        // A total that leaves a call out is a floor, and says so.
+        let floor = if self.session.meta.spend_unknown {
+            "at least "
+        } else {
+            ""
+        };
+        let (spent, mark, again) = (usd(spent), usd(mark), usd(next));
+        let asks = match over {
+            Over::Message => {
+                format!("This message has spent {floor}{spent}. Its limit is {mark}.")
+            }
+            Over::Session => {
+                format!("This session has spent {floor}{spent} and its budget is {mark}.")
+            }
+            Over::Month => {
+                format!("This project has spent {floor}{spent} this month; its budget is {mark}.")
+            }
+        };
+        let summary = format!("{asks}\nGo on, and ask again at {again}?");
+        let answer = io.permission("budget", &summary, &self.ctx.cancel);
+        if self.ctx.cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        match answer {
+            crate::user_io::Permission::Allow | crate::user_io::Permission::Always => match over {
+                Over::Message => {
+                    self.marks.turn_passed = next;
+                    Ok(())
+                }
+                Over::Session => {
+                    self.budget_passed = next;
+                    self.emit(AgentEvent::BudgetPassed { mark: next })
+                }
+                Over::Month => {
+                    self.marks.month_passed = next;
+                    Ok(())
+                }
+            },
+            no => {
+                let why = if matches!(no, crate::user_io::Permission::TimedOut) {
+                    " · no answer (5m)"
+                } else {
+                    ""
+                };
+                Err(Error::Declined(match over {
+                    Over::Message => format!(
+                        "stopped at one message's limit: {floor}{spent} spent of {mark}{why} · \
+                         your next message starts a new count, /budget sets the limit"
+                    ),
+                    Over::Session => format!(
+                        "stopped at the budget: {floor}{spent} spent of {mark}{why} · your \
+                         next message asks again, /budget sets a new one"
+                    ),
+                    Over::Month => format!(
+                        "stopped at the month's budget: {floor}{spent} spent of {mark} in this \
+                         project{why} · your next message asks again, /budget sets a new one"
+                    ),
+                }))
+            }
+        }
     }
 
     /// Finalize accounting before propagating stream errors or cancellation.
@@ -4697,6 +5009,18 @@ impl Agent {
         } else {
             reported_cost.or_else(|| saw_usage.then(|| self.book.cost(model, usage)).flatten())
         };
+        // OpenRouter lists a model at its cheapest host's price and picks
+        // the host itself: the bill can be many times the figure the model
+        // list showed. Say so the first time a host's is, with where the
+        // choice is made.
+        let dearer = match (reported_cost, host.as_deref(), saw_usage) {
+            (Some(charged), Some(host), true) => self
+                .book
+                .cost(model, usage)
+                .filter(|listed| charged > listed * 2.0 && charged - listed >= 0.001)
+                .map(|listed| (charged, listed, format!("{model} on {host}"))),
+            _ => None,
+        };
         let mut record = spend_record(connection.into(), model.into(), self.role, usage, total_usd);
         record.incomplete = !local && reported_cost.is_none() && (!complete || !saw_usage);
         record.scout = scout;
@@ -4720,8 +5044,35 @@ impl Agent {
             scout,
             host,
         })?;
+        if let Some((charged, listed, who)) = dearer {
+            if !self.told_dearer.contains(&who) {
+                let times = (charged / listed.max(1e-9)).round().min(999.0);
+                self.emit(AgentEvent::Notice {
+                    message: format!(
+                        "{who} costs about {times}× its listed price: {} for this call, {} by \
+                         the list. OpenRouter lists a model at its cheapest host and picks the \
+                         host itself; r on the OpenRouter row in /provider sets who may serve \
+                         you. The spend shown is what was charged.",
+                        crate::spend::format_usd_fine(charged),
+                        crate::spend::format_usd_fine(listed),
+                    ),
+                })?;
+                self.told_dearer.push(who);
+            }
+        }
         if incomplete && (self.budget_usd > 0.0 || !complete) {
-            self.emit(AgentEvent::Notice { message: "This request's accounting is incomplete. Reported tokens and known cost have been saved as a lower bound; a configured budget will stop further requests in this session.".into() })?;
+            let message = if self.asks_on_budget() {
+                // Somebody is watching: say what the total now is, and go on.
+                "This request ended before its usage arrived, so its cost is not in the \
+                 total: the session's spend is a floor from here (≥)."
+            } else {
+                "This request's accounting is incomplete. Reported tokens and known cost \
+                 have been saved as a lower bound; a configured budget will stop further \
+                 requests in this session."
+            };
+            self.emit(AgentEvent::Notice {
+                message: message.into(),
+            })?;
         }
         Ok(total_usd)
     }
@@ -4729,7 +5080,7 @@ impl Agent {
     fn budget_error(&self, unpriced: Option<String>) -> Error {
         Error::Budget {
             spent: self.session.meta.spend_usd_total.unwrap_or(0.0),
-            cap: self.budget_usd,
+            cap: self.budget_mark(),
             unpriced,
             incomplete: self.session.meta.spend_incomplete,
         }
@@ -4965,6 +5316,9 @@ mod tests {
             role: Role::Build,
             max_turns: 8,
             budget_usd: 0.0,
+            budget_passed: 0.0,
+            marks: Default::default(),
+            told_dearer: Vec::new(),
             sink: None,
             home: home.to_path_buf(),
             project_root: Some(cwd.to_path_buf()),
@@ -5114,7 +5468,7 @@ mod tests {
         assert_eq!(agent.ctx.role, Role::Build);
         assert_eq!(agent.session.meta.mode, Some(Role::Build));
         let first = &agent.session.transcript[0].content;
-        assert!(first.starts_with("[hat: build"), "{first}");
+        assert!(first.starts_with("[mode: build"), "{first}");
         assert!(
             asked.tools.lock().unwrap()[0] > 0,
             "the model was offered tools"
@@ -5461,7 +5815,7 @@ mod tests {
         assert!(
             result
                 .content
-                .starts_with("denied: scout is the plan and audit hats' tool"),
+                .starts_with("denied: scout is the plan and audit modes' tool"),
             "{}",
             result.content
         );
@@ -5818,6 +6172,50 @@ mod tests {
             }
             asked
         })
+    }
+
+    /// The card is given the command whole. It was given its first 120
+    /// characters (`summary_args`), so the end of a long command, the
+    /// part a `&&` chain does its damage in, was approved without ever
+    /// having been on the screen. What the model is told after a no
+    /// stays short.
+    #[tokio::test]
+    async fn the_card_is_given_a_long_command_whole() {
+        let command = format!(
+            "echo {} && rm -rf src && echo the-very-end",
+            "padding ".repeat(30)
+        );
+        assert!(command.len() > 240);
+        let p = ReplayProvider::scripted(vec![
+            call("bash", serde_json::json!({"command": command})),
+            say("left it"),
+        ]);
+        let (_home, cwd, mut agent) = repo_setup(p);
+        std::fs::create_dir_all(cwd.path().join("src")).unwrap();
+        std::fs::write(cwd.path().join("src/a.rs"), "x\n").unwrap();
+        agent.role = Role::Build;
+        agent.ctx.role = Role::Build;
+        let answerer = answering(&mut agent, crate::user_io::Permission::Deny);
+        let (tx, events) = std::sync::mpsc::channel();
+        agent.sink = Some(tx);
+        agent.turn("clean up").await.unwrap();
+        agent.ctx.user_io = None;
+        let asked = answerer.join().unwrap();
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert_eq!(asked[0], format!("bash: {command}"));
+        assert!(cwd.path().join("src/a.rs").exists());
+        // The model's refusal names it in short.
+        let events: Vec<AgentEvent> = events.try_iter().collect();
+        let told = events
+            .iter()
+            .find_map(|e| match e {
+                AgentEvent::ToolResult { output, .. } if output.contains("denied by user") => {
+                    Some(output.clone())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{events:?}"));
+        assert!(!told.contains("the-very-end"), "{told}");
     }
 
     /// A permission card is in the session's log, beside the call that put
@@ -6375,7 +6773,7 @@ mod tests {
         let out = agent.test_verb(&serde_json::json!({})).unwrap();
         assert!(out.is_error);
         assert!(
-            out.text.starts_with("test is the build and audit hats'"),
+            out.text.starts_with("test is the build and audit modes'"),
             "{}",
             out.text
         );
@@ -6487,7 +6885,7 @@ mod tests {
         assert!(out.is_error);
         assert!(
             out.text
-                .starts_with("format changes files: the audit hat changes nothing"),
+                .starts_with("format changes files: the audit mode changes nothing"),
             "{}",
             out.text
         );
@@ -6495,7 +6893,7 @@ mod tests {
         agent.ctx.role = Role::Plan;
         let out = agent.run_verb("build").unwrap();
         assert!(
-            out.text.starts_with("build is the build and audit hats'"),
+            out.text.starts_with("build is the build and audit modes'"),
             "{}",
             out.text
         );
@@ -7244,7 +7642,7 @@ mod tests {
         std::fs::write(&file, "test = \"echo x > /opt/ryter-not-here.txt\"\n").unwrap();
         let out = headless(&mut agent, Role::Build, true).await;
         assert!(
-            out.contains("more than --always-approve covers in the build hat"),
+            out.contains("more than --always-approve covers in build mode"),
             "{out}"
         );
         std::fs::write(&file, "test = \"rm hello.txt\"\n").unwrap();
@@ -7258,7 +7656,7 @@ mod tests {
         assert_eq!(out, "$ echo ok\nok\n");
         let out = headless(&mut agent, Role::Plan, true).await;
         assert!(
-            out.contains("run_project is the build and audit hats'"),
+            out.contains("run_project is the build and audit modes'"),
             "{out}"
         );
     }
@@ -7331,13 +7729,13 @@ mod tests {
             .collect();
         assert_eq!(said.len(), 2, "{said:?}");
         assert!(
-            said[0].starts_with("audit hat · reviewer-model re-reads ")
+            said[0].starts_with("audit mode · reviewer-model re-reads ")
                 && said[0].contains("k tokens"),
             "{said:?}"
         );
         let short = main.rsplit('/').next().unwrap();
         assert!(
-            said[1].starts_with(&format!("build hat · {short} re-reads ")),
+            said[1].starts_with(&format!("build mode · {short} re-reads ")),
             "{said:?}"
         );
         // Where the model has a price, the line says what the re-read costs.
@@ -7475,7 +7873,7 @@ mod tests {
         assert!(
             result.contains("The user approved the plan")
                 && result.contains(&saved)
-                && result.contains("build hat now (was plan)"),
+                && result.contains("build mode now (was plan)"),
             "{result}"
         );
         // It went on to build, in the same turn.
@@ -7692,7 +8090,7 @@ mod tests {
         let (file, _, _) = decision_recorded(Role::Build, Some(CMS_PLAN), "model").await;
         let file = file.expect("the decisions file");
         assert!(
-            file.contains("- Decided by: build hat (grok-4.6) · 20"),
+            file.contains("- Decided by: build mode (grok-4.6) · 20"),
             "{file}"
         );
     }
@@ -7709,13 +8107,13 @@ mod tests {
         let (file, result, notices) = decision_recorded(Role::Audit, Some(CMS_PLAN), "user").await;
         assert_eq!(file, None);
         assert!(
-            result.contains("recorded from the plan and build hats, not the audit hat"),
+            result.contains("recorded from the plan and build modes, not the audit mode"),
             "{result}"
         );
         // The hat's own line, what an audit should cost, and nothing of a
         // decision.
         assert!(
-            matches!(&notices[..], [one] if one.starts_with("audit hat · an audit with ")),
+            matches!(&notices[..], [one] if one.starts_with("audit mode · an audit with ")),
             "{notices:?}"
         );
         // The plan hat may: the user can change their mind while planning
@@ -7770,7 +8168,7 @@ mod tests {
                  ### SQLite through better-sqlite3\n\
                  - Chose: better-sqlite3 over an ORM\n\
                  - Why: one file, synchronous, nothing to configure\n\
-                 - Decided by: build hat (grok-4.6) · 20"
+                 - Decided by: build mode (grok-4.6) · 20"
             ),
             "{file}"
         );
@@ -7890,7 +8288,7 @@ mod tests {
             plan_then_offer_build(crate::user_io::Permission::Allow).await;
         assert_eq!(
             asked,
-            "switch hat: switch to the build hat: carry out the plan"
+            "switch mode: switch to build mode: carry out the plan"
         );
         assert_eq!(agent.role, Role::Build);
         assert_eq!(agent.session.meta.mode, Some(Role::Build));
@@ -8142,7 +8540,7 @@ mod tests {
             .find(|m| m.role == "user")
             .unwrap();
         assert!(
-            first.content.starts_with("[hat: build"),
+            first.content.starts_with("[mode: build"),
             "{}",
             first.content
         );
@@ -9259,7 +9657,7 @@ mod tests {
         agent.ctx.user_io = None;
         assert_eq!(asked.join().unwrap().len(), 1);
         let evs: Vec<AgentEvent> = events.try_iter().collect();
-        assert!(!noticed(&evs, "audit hat · an audit with"), "{evs:?}");
+        assert!(!noticed(&evs, "audit mode · an audit with"), "{evs:?}");
         assert!(matches!(
             audited(&evs)[..],
             [AgentEvent::Audited { filed: true, .. }]
@@ -9275,7 +9673,7 @@ mod tests {
         let evs: Vec<AgentEvent> = events.try_iter().collect();
         let line = evs.iter().position(|e| {
             matches!(e, AgentEvent::Notice { message }
-                if message.starts_with("audit hat · an audit with ") && message.contains(": about $"))
+                if message.starts_with("audit mode · an audit with ") && message.contains(": about $"))
         });
         let spent = evs
             .iter()
@@ -9464,7 +9862,7 @@ mod tests {
         let switched = at(&|e| matches!(e, AgentEvent::ModeChanged { role: Role::Build }));
         assert!(
             filed < switched,
-            "the audit closes before the hat changes: {evs:?}"
+            "the audit closes before the mode changes: {evs:?}"
         );
     }
 
@@ -10239,7 +10637,7 @@ mod tests {
             .find(|m| m.role == "tool")
             .unwrap();
         assert!(
-            refused.content.contains("filed from the audit hat"),
+            refused.content.contains("filed from audit mode"),
             "{}",
             refused.content
         );
@@ -10361,7 +10759,7 @@ mod tests {
             .collect();
         assert_eq!(said.len(), 2, "{said:?}");
         assert_eq!(said[0].0, "user");
-        assert!(said[0].1.starts_with("[hat: audit"), "{said:?}");
+        assert!(said[0].1.starts_with("[mode: audit"), "{said:?}");
         assert!(
             said[0].1.contains(
                 "[Ryter] Audit the uncommitted changes before they are committed: 1 file, +2 −1."
@@ -10378,7 +10776,10 @@ mod tests {
         assert_eq!(reviewed(&events), [Some(true)]);
         // The card said what it should cost; the hat's line doesn't repeat it.
         assert!(asked[0].contains("\nabout $"), "{asked:?}");
-        assert!(!noticed(&events, "audit hat · an audit with"), "{events:?}");
+        assert!(
+            !noticed(&events, "audit mode · an audit with"),
+            "{events:?}"
+        );
         // A review leaves nothing in the project.
         for f in ["ROADMAP.md", "DECISIONS.md", "notes"] {
             assert!(!cwd.path().join(f).exists(), "{f} was created");
@@ -11552,6 +11953,466 @@ mod tests {
         assert!(msg.starts_with("stopped:"), "{msg}");
         assert!(msg.contains("/budget +N"), "{msg}");
         assert!(msg.contains("Say \"continue\""), "{msg}");
+    }
+
+    /// A reply that costs real money: grok-4.6 at a million tokens each way.
+    fn costly(text: &str) -> Vec<StreamDelta> {
+        vec![
+            StreamDelta::Text(text.into()),
+            StreamDelta::Usage(Usage {
+                input_tokens: 1_000_000,
+                output_tokens: 1_000_000,
+                cached_tokens: 0,
+                cache_write_tokens: 0,
+            }),
+            StreamDelta::Done,
+        ]
+    }
+
+    /// With somebody at the screen the budget does not stop: the reply
+    /// that reaches it is kept and shown, and the next request is asked
+    /// about first. A yes moves the mark on for the session, by the
+    /// budget's own size, past what is spent. Reported 2026-11-11: the
+    /// stop threw away the call that crossed it and drew the turn failed.
+    #[tokio::test]
+    async fn at_the_screen_the_budget_asks_and_a_yes_goes_on() {
+        let p = ReplayProvider::scripted(vec![costly("one"), costly("two")]);
+        let (_home, _cwd, mut agent) = setup(p);
+        agent.budget_usd = 10.0;
+        let cards = answering(&mut agent, crate::user_io::Permission::Allow);
+        let (tx, events) = std::sync::mpsc::channel();
+        agent.sink = Some(tx);
+        let first = agent.turn("go").await.unwrap();
+        assert_eq!(first.reason, StopReason::Completed);
+        assert_eq!(first.text, "one");
+        let spent = agent.session.meta.spend_usd_total.unwrap();
+        assert!(spent > 10.0, "the fixture should pass the budget: {spent}");
+        assert_eq!(agent.budget_passed, 0.0, "nothing is asked until a request");
+
+        let second = agent.turn("again").await.unwrap();
+        assert_eq!(second.text, "two");
+        // $10 at a time until it clears what was spent.
+        assert_eq!(agent.budget_passed, 20.0);
+        assert_eq!(agent.budget_mark(), 20.0);
+        assert_eq!(agent.budget_usd, 10.0, "the budget itself is the user's");
+        agent.ctx.user_io = None;
+        let asked = cards.join().unwrap();
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert!(
+            asked[0].starts_with("budget: This session has spent $16"),
+            "{asked:?}"
+        );
+        assert!(asked[0].contains("ask again at $20.00"), "{asked:?}");
+        let events: Vec<AgentEvent> = events.try_iter().collect();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, AgentEvent::BudgetPassed { mark } if *mark == 20.0)),
+            "{events:?}"
+        );
+        assert!(
+            !events.iter().any(|e| matches!(e, AgentEvent::Error { .. })),
+            "{events:?}"
+        );
+    }
+
+    /// A no at the budget's question is the user's stop: the turn ends
+    /// stopped, says where, and is not an error. Nothing was sent, and the
+    /// next message asks again.
+    #[tokio::test]
+    async fn a_no_at_the_budget_stops_the_turn_and_is_not_a_failure() {
+        let p = ReplayProvider::scripted(vec![costly("one"), costly("never sent")]);
+        let (_home, _cwd, mut agent) = setup(p);
+        agent.budget_usd = 10.0;
+        let cards = answering(&mut agent, crate::user_io::Permission::Deny);
+        agent.turn("go").await.unwrap();
+        let (tx, events) = std::sync::mpsc::channel();
+        agent.sink = Some(tx);
+        for _ in 0..2 {
+            let stopped = agent.turn("again").await.unwrap();
+            assert_eq!(stopped.reason, StopReason::Budget);
+        }
+        assert_eq!(
+            agent.session.spend_log().unwrap().len(),
+            1,
+            "no request was sent"
+        );
+        assert_eq!(agent.budget_passed, 0.0);
+        agent.ctx.user_io = None;
+        assert_eq!(cards.join().unwrap().len(), 2, "each message asks again");
+        let events: Vec<AgentEvent> = events.try_iter().collect();
+        let said: Vec<&String> = events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::Stopped { message } => Some(message),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(said.len(), 2, "{events:?}");
+        assert!(
+            said[0].starts_with("stopped at the budget: $16"),
+            "{said:?}"
+        );
+        assert!(
+            !events.iter().any(|e| matches!(e, AgentEvent::Error { .. })),
+            "{events:?}"
+        );
+    }
+
+    /// One message has a limit of its own (`[spend] turn_usd`): past it
+    /// Ryter asks, as at the session's budget, and the count starts again
+    /// with the next message. A no ends the turn stopped. Headless nobody
+    /// can be asked, and the session budget is the only stop there is.
+    #[tokio::test]
+    async fn one_message_asks_at_its_own_limit_and_the_next_starts_again() {
+        let script = || ReplayProvider::scripted(vec![costly("a"), costly("b"), costly("c")]);
+        let with_limit = |agent: &mut Agent| {
+            let mut cfg = crate::config::Config::default();
+            cfg.spend.turn_usd = 10.0;
+            agent.cfg = Some(cfg);
+        };
+        let (_home, _cwd, mut agent) = setup(script());
+        with_limit(&mut agent);
+        let cards = answering(&mut agent, crate::user_io::Permission::Deny);
+        // Each message spends $16: past the limit, but with no further
+        // request in the turn there is nothing to ask about.
+        assert_eq!(agent.turn("one").await.unwrap().text, "a");
+        assert_eq!(agent.turn("two").await.unwrap().text, "b");
+        assert_eq!(agent.reached(Over::Message).map(|r| r.spent), Some(16.0));
+        // A new message starts its own count.
+        let third = agent.turn("three").await.unwrap();
+        assert_eq!(third.text, "c");
+        agent.ctx.user_io = None;
+        assert!(cards.join().unwrap().is_empty());
+
+        // A turn of two requests: the second is asked about.
+        let p = ReplayProvider::scripted(vec![
+            vec![
+                StreamDelta::ToolCall {
+                    stream_key: None,
+                    id: "r".into(),
+                    name: "list_dir".into(),
+                    arguments: serde_json::json!({"path": "."}).to_string(),
+                },
+                StreamDelta::Usage(Usage {
+                    input_tokens: 1_000_000,
+                    output_tokens: 1_000_000,
+                    cached_tokens: 0,
+                    cache_write_tokens: 0,
+                }),
+                StreamDelta::Done,
+            ],
+            costly("never sent"),
+        ]);
+        let (_home, _cwd, mut agent) = setup(p);
+        with_limit(&mut agent);
+        let cards = answering(&mut agent, crate::user_io::Permission::Deny);
+        let (tx, events) = std::sync::mpsc::channel();
+        agent.sink = Some(tx);
+        let stopped = agent.turn("look around").await.unwrap();
+        assert_eq!(stopped.reason, StopReason::Budget);
+        agent.ctx.user_io = None;
+        let asked = cards.join().unwrap();
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert!(
+            asked[0].starts_with("budget: This message has spent $16.00. Its limit is $10.00."),
+            "{asked:?}"
+        );
+        assert!(asked[0].contains("ask again at $20.00"), "{asked:?}");
+        let events: Vec<AgentEvent> = events.try_iter().collect();
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                AgentEvent::Stopped { message } if message.starts_with("stopped at one message's limit")
+            )),
+            "{events:?}"
+        );
+        assert_eq!(agent.session.spend_log().unwrap().len(), 1);
+    }
+
+    /// A project has a budget for the month (`[spend] month_usd`), counted
+    /// over every session in it: a session that starts with the month
+    /// already past it is asked before its first request. A yes holds for
+    /// that session.
+    #[tokio::test]
+    async fn a_project_past_its_month_asks_before_the_first_request() {
+        let (home, cwd, mut earlier) = setup(ReplayProvider::scripted(vec![costly("then")]));
+        earlier.turn("an earlier session").await.unwrap();
+        drop(earlier);
+
+        let p = ReplayProvider::scripted(vec![costly("now"), costly("and again")]);
+        let mut agent = setup_at(p, home.path(), cwd.path());
+        let mut cfg = crate::config::Config::default();
+        cfg.spend.month_usd = 10.0;
+        agent.cfg = Some(cfg);
+        let cards = answering(&mut agent, crate::user_io::Permission::Allow);
+        assert_eq!(agent.turn("go").await.unwrap().text, "now");
+        assert_eq!(agent.marks.month_passed, 20.0);
+        // $32 by now: past where the yes took it, so the next asks again.
+        assert_eq!(agent.turn("more").await.unwrap().text, "and again");
+        assert_eq!(agent.marks.month_passed, 40.0);
+        agent.ctx.user_io = None;
+        let asked = cards.join().unwrap();
+        assert_eq!(asked.len(), 2, "{asked:?}");
+        assert!(
+            asked[0].starts_with(
+                "budget: This project has spent $16.00 this month; its budget is $10.00."
+            ),
+            "{asked:?}"
+        );
+        assert!(asked[1].contains("spent $32.00 this month"), "{asked:?}");
+    }
+
+    /// Review 118, round 1. The commit message's draft is given the
+    /// conversation without the modes' notes. It cut `[hat: …]` and not
+    /// `[mode: …]`, the note this release writes, so the mode's
+    /// instruction went into the draft's prompt as the user's own words
+    /// and used part of its window. A session saved before 0.47 has the
+    /// old note, and that is cut too.
+    #[tokio::test]
+    async fn the_commit_drafts_digest_leaves_the_modes_note_out() {
+        let p = ReplayProvider::scripted(vec![say("done")]);
+        let (_home, _cwd, mut agent) = setup(p);
+        agent.role = Role::Build;
+        agent.ctx.role = Role::Build;
+        agent.turn("add the flag").await.unwrap();
+        let first = agent.session.transcript[0].content.clone();
+        assert!(first.starts_with("[mode: build"), "{first}");
+        let digest = agent.conversation_digest(8_000);
+        assert_eq!(digest, "User: add the flag\n\nRyter: done");
+        // As 0.44.3 saved it.
+        agent.session.transcript[0].content =
+            "[hat: build — you may change files]\n\nadd the flag".into();
+        assert_eq!(
+            agent.conversation_digest(8_000),
+            "User: add the flag\n\nRyter: done"
+        );
+    }
+
+    /// Review 118, round 1. A yes past the month's budget holds until
+    /// that budget is changed: a new figure is a new budget. The mark an
+    /// earlier yes had set outlived a lowered budget, so the next request
+    /// was measured against the old allowance and sent without a word.
+    /// The same for one message's limit and for the session's budget.
+    #[tokio::test]
+    async fn a_changed_budget_drops_the_yes_given_past_the_old_one() {
+        let (home, cwd, mut earlier) = setup(ReplayProvider::scripted(vec![costly("then")]));
+        earlier.turn("an earlier session").await.unwrap();
+        drop(earlier);
+        let p = ReplayProvider::scripted(vec![costly("now"), costly("never sent")]);
+        let mut agent = setup_at(p, home.path(), cwd.path());
+        let mut cfg = crate::config::Config::default();
+        cfg.spend.month_usd = 10.0;
+        agent.cfg = Some(cfg);
+        let cards = answering(&mut agent, crate::user_io::Permission::Allow);
+        agent.turn("go").await.unwrap();
+        assert_eq!(agent.marks.month_passed, 20.0);
+        agent.ctx.user_io = None;
+        assert_eq!(cards.join().unwrap().len(), 1);
+
+        // The user lowers the month's budget on the screen.
+        agent.set_budgets(0.0, 0.0, 5.0, false);
+        assert_eq!(agent.marks.month_passed, 0.0);
+        let cards = answering(&mut agent, crate::user_io::Permission::Deny);
+        let stopped = agent.turn("more").await.unwrap();
+        assert_eq!(stopped.reason, StopReason::Budget);
+        agent.ctx.user_io = None;
+        let asked = cards.join().unwrap();
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert!(asked[0].contains("its budget is $5.00"), "{asked:?}");
+        assert_eq!(
+            agent.session.spend_log().unwrap().len(),
+            1,
+            "nothing was sent"
+        );
+
+        // A figure left as it was keeps the yes; the other two are told
+        // apart, each from its own figure.
+        agent.budget_passed = 3.0;
+        agent.marks.turn_passed = 2.0;
+        agent.marks.month_passed = 9.0;
+        agent.set_budgets(0.0, 0.0, 5.0, false);
+        assert_eq!(
+            (
+                agent.budget_passed,
+                agent.marks.turn_passed,
+                agent.marks.month_passed
+            ),
+            (3.0, 2.0, 9.0)
+        );
+        agent.set_budgets(1.0, 0.5, 5.0, false);
+        assert_eq!(
+            (
+                agent.budget_passed,
+                agent.marks.turn_passed,
+                agent.marks.month_passed
+            ),
+            (0.0, 0.0, 9.0)
+        );
+        // Round 2: the session's budget set again at the same figure. The
+        // screen drops its mark for that, so the agent does too, and says
+        // what it now holds.
+        agent.budget_passed = 3.0;
+        let (tx, events) = std::sync::mpsc::channel();
+        agent.sink = Some(tx);
+        agent.set_budgets(1.0, 0.5, 5.0, false);
+        assert_eq!(agent.budget_passed, 3.0, "an unrelated save keeps the yes");
+        agent.set_budgets(1.0, 0.5, 5.0, true);
+        assert_eq!(agent.budget_passed, 0.0);
+        assert_eq!(
+            agent.marks.month_passed, 9.0,
+            "the month's was not set again"
+        );
+        let said: Vec<AgentEvent> = events.try_iter().collect();
+        assert_eq!(said, [AgentEvent::BudgetPassed { mark: 0.0 }]);
+    }
+
+    /// Review 118, round 1. A commit message's draft is a request made
+    /// outside any turn, and the month's count was only begun by a turn:
+    /// in a session that had sent no message yet, a project already past
+    /// its month had the draft sent and billed without a question. The
+    /// draft is asked about, and counts as a message of its own.
+    #[tokio::test]
+    async fn a_commit_draft_is_asked_about_past_the_months_budget() {
+        let (home, cwd, mut earlier) = repo_setup(ReplayProvider::scripted(vec![costly("then")]));
+        earlier.turn("an earlier session").await.unwrap();
+        drop(earlier);
+        std::fs::write(cwd.path().join("README.md"), "changed").unwrap();
+        let mut agent = setup_at(ReplayProvider::new(vec![]), home.path(), cwd.path());
+        let provider = Arc::new(Asked::default());
+        agent.provider = provider.clone();
+        let mut cfg = crate::config::Config::default();
+        cfg.spend.month_usd = 10.0;
+        cfg.spend.turn_usd = 1.0;
+        agent.cfg = Some(cfg);
+        let cards = answering(&mut agent, crate::user_io::Permission::Deny);
+        let draft = agent.draft_commit(&["README.md".into()]).await;
+        assert!(
+            matches!(&draft, Err(Error::Declined(m)) if m.starts_with("stopped at the month's budget")),
+            "{draft:?}"
+        );
+        assert!(
+            provider.models.lock().unwrap().is_empty(),
+            "nothing was sent"
+        );
+
+        // The last message's spend is not the draft's: a draft after a
+        // costly turn is not asked about under one message's limit.
+        agent.cfg.as_mut().unwrap().spend.month_usd = 0.0;
+        agent.marks.turn_from = 0.0;
+        agent.session.meta.spend_usd_total = Some(16.0);
+        agent.draft_commit(&["README.md".into()]).await.unwrap();
+        assert_eq!(provider.models.lock().unwrap().len(), 1);
+        agent.ctx.user_io = None;
+        let asked = cards.join().unwrap();
+        assert_eq!(asked.len(), 1, "{asked:?}");
+    }
+
+    /// Esc on a reply cut its usage off, and under a budget the session
+    /// then refused every message: "start a new session, or /budget off".
+    /// Reproduced live on 2026-11-11 at 9.6% of the budget. At the screen
+    /// the total becomes a floor, the person is told, and the session goes
+    /// on. Headless nothing changes: nobody is there to tell.
+    #[tokio::test]
+    async fn a_cut_off_reply_does_not_lock_a_budgeted_session_at_the_screen() {
+        for at_screen in [true, false] {
+            let (_home, _cwd, mut agent) = setup(ReplayProvider::new(vec![]));
+            agent.budget_usd = 1.0;
+            let cards = at_screen.then(|| answering(&mut agent, crate::user_io::Permission::Deny));
+            agent.provider = Arc::new(InterruptedUsage {
+                cancel: Some(agent.ctx.cancel.clone()),
+            });
+            let (tx, events) = std::sync::mpsc::channel();
+            agent.sink = Some(tx);
+            let cut = agent.turn("fixture").await.unwrap();
+            assert_eq!(cut.reason, StopReason::Cancelled);
+            assert!(agent.session.meta.spend_incomplete);
+            agent.ctx.cancel = crate::Cancel::new();
+            agent
+                .ctx
+                .user_io
+                .iter()
+                .for_each(|io| drop(io.take_asked()));
+            let provider = Arc::new(Asked::default());
+            agent.provider = provider.clone();
+            let next = agent.turn("and now").await;
+            let events: Vec<AgentEvent> = events.try_iter().collect();
+            let notices: Vec<&String> = events
+                .iter()
+                .filter_map(|e| match e {
+                    AgentEvent::Notice { message } => Some(message),
+                    _ => None,
+                })
+                .collect();
+            if at_screen {
+                next.unwrap();
+                assert_eq!(provider.models.lock().unwrap().len(), 1, "it was sent");
+                assert!(
+                    notices.iter().any(|m| m.contains("is a floor")),
+                    "{notices:?}"
+                );
+            } else {
+                assert!(
+                    matches!(
+                        next,
+                        Err(Error::Budget {
+                            incomplete: true,
+                            ..
+                        })
+                    ),
+                    "{next:?}"
+                );
+                assert!(provider.models.lock().unwrap().is_empty());
+            }
+            agent.ctx.user_io = None;
+            if let Some(cards) = cards {
+                assert!(
+                    cards.join().unwrap().is_empty(),
+                    "under the budget: no card"
+                );
+            }
+        }
+    }
+
+    /// OpenRouter lists a model at its cheapest host and may serve it from
+    /// one charging many times that: on 2026-11-11 a model listed at
+    /// $0.006 a million in was billed at $0.30 by the host that answered.
+    /// The first such call says so, once for that model and host, and the
+    /// spend is what was charged.
+    #[tokio::test]
+    async fn a_host_charging_well_over_the_list_price_is_said_once() {
+        let reply = |text: &str| {
+            vec![
+                StreamDelta::Text(text.into()),
+                StreamDelta::Usage(Usage {
+                    input_tokens: 10_000,
+                    output_tokens: 100,
+                    cached_tokens: 0,
+                    cache_write_tokens: 0,
+                }),
+                StreamDelta::ReportedCost(0.5),
+                StreamDelta::Host("DearHost".into()),
+                StreamDelta::Done,
+            ]
+        };
+        let p = ReplayProvider::scripted(vec![reply("one"), reply("two")]);
+        let (_home, _cwd, mut agent) = setup(p);
+        let (tx, events) = std::sync::mpsc::channel();
+        agent.sink = Some(tx);
+        agent.turn("go").await.unwrap();
+        agent.turn("again").await.unwrap();
+        assert_eq!(agent.session.meta.spend_usd_total, Some(1.0));
+        let events: Vec<AgentEvent> = events.try_iter().collect();
+        let said: Vec<&String> = events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::Notice { message } if message.contains("listed price") => Some(message),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(said.len(), 1, "{events:?}");
+        assert!(said[0].contains("on DearHost costs about"), "{said:?}");
+        assert!(said[0].contains("$0.50 for this call"), "{said:?}");
     }
 
     /// The context gauge prefers the provider's `input_tokens` over bytes/4.

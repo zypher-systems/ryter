@@ -19,8 +19,6 @@ use crate::view::View;
 pub const HATS: [Role; 4] = [Role::Plan, Role::Build, Role::Audit, Role::Scribe];
 /// Dots the `turns` row shows: the newest turns, oldest first.
 pub const TURN_DOTS: usize = 15;
-/// Dots the Turns row shows from the start, hollow until a turn fills one.
-pub const TURN_ROW: usize = 8;
 /// A hat's name as the screen says it: lowercase everywhere.
 pub fn hat_name(hat: Role) -> &'static str {
     hat.hat().as_str()
@@ -44,7 +42,7 @@ pub fn hat_may(hat: Role) -> &'static str {
         // What the audit changes, a checkpoint puts back.
         Role::Audit => "checkpoint",
         Role::Scribe => "docs only",
-        Role::Build | Role::Crew => "asks first",
+        Role::Build | Role::Crew => "asks when risky",
     }
 }
 
@@ -67,19 +65,19 @@ pub fn session_spend(view: &View, theme: Theme) -> (String, Color) {
         _ => view.spend_label(),
     };
     let color = match view.spend {
-        Some(s) if view.budget_usd > 0.0 && s >= view.budget_usd => theme.error,
+        Some(s) if view.budget_mark() > 0.0 && s >= view.budget_mark() => theme.error,
         Some(s) if view.warn_usd > 0.0 && s >= view.warn_usd => theme.warn,
         _ => theme.fg,
     };
     (text, color)
 }
 
-/// `no cap`, or `of $N`: what the session's spend is measured against.
+/// `no budget`, or `of $N`: what the session's spend is measured against.
 pub fn cap(view: &View) -> String {
-    if view.budget_usd > 0.0 {
-        format!("of ${:.2}", view.budget_usd)
+    if view.budget_mark() > 0.0 {
+        format!("of {}", ryter_core::format_usd_fine(view.budget_mark()))
     } else {
-        "no cap".into()
+        "no budget".into()
     }
 }
 

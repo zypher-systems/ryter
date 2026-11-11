@@ -2,7 +2,7 @@
  ●●● RYTER
 
 
-    New session                                                                                     ● Done · asks first
+    New session                                                                                ● Done · asks when risky
     main
 
            ·  welcome · /help for keys
@@ -57,4 +57,4 @@
     │ Build  › what should change?                                                                                   │
     ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 
- tab hat  ⇧tab mode  / commands  f2 instruments                                                          Build · $0.018
+ tab mode  ⇧tab specialists  / commands  f2 rail                                                         Build · $0.018

@@ -17,7 +17,11 @@ use tempfile::TempDir;
 
 /// A field renamed since a release, as `(kept name, name written now)`: the
 /// reader must take both, and an entry here is how a rename says it did.
-const RENAMED: &[(&str, &str)] = &[];
+const RENAMED: &[(&str, &str)] = &[
+    // 0.47: a hat is a mode. `[ui] start_hat` is written `start_mode`
+    // and read under both names.
+    (".ui.start_hat", ".ui.start_mode"),
+];
 
 const CWD: &str = "/work/fixture";
 

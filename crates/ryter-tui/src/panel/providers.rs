@@ -233,7 +233,7 @@ impl Panel for Providers {
     }
 
     fn size(&self, view: &View) -> (u16, u16) {
-        (70, (self.len(view) + 4).clamp(8, 18) as u16)
+        (super::MEDIUM, (self.len(view) + 4).clamp(8, 18) as u16)
     }
 
     fn render(&self, view: &View, width: u16, _height: u16, theme: Theme) -> Body {
@@ -366,7 +366,7 @@ impl Panel for Providers {
             }
             Mode::PickSearch { idx } => {
                 lines.push(widgets::text(
-                    "where web_search looks, for the plan and audit hats",
+                    "where web_search looks, for the plan and audit modes",
                     theme,
                 ));
                 lines.push(widgets::blank(theme));

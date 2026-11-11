@@ -290,9 +290,20 @@ impl UserIo {
     /// Ask about a tool call.
     pub fn ask_tool(&self, ask: ToolAsk, cancel: &Cancel) -> Permission {
         let (reply_tx, reply_rx) = mpsc::channel();
-        // Wrapped in the prompt; the cap keeps a pasted blob from
-        // filling it. An edit's whole change rides in `preview`.
-        let summary: String = ask.summary.chars().take(400).collect();
+        // Wrapped in the prompt, which scrolls; the cap keeps a pasted
+        // blob from filling it. It was 400, and the tail of a longer
+        // command was approved unseen. What the cap still cuts is said
+        // on the card, at the cut. An edit's whole change rides in
+        // `preview`.
+        let total = ask.summary.chars().count();
+        let mut summary: String = ask.summary.chars().take(CARD_CHARS).collect();
+        if total > CARD_CHARS {
+            summary.push_str(&format!(
+                "\n… cut here: {} more characters are not shown. What you answer is the \
+                 whole of it.",
+                total - CARD_CHARS
+            ));
+        }
         let mut record = Asked {
             tool: ask.tool.clone(),
             what: ask.asks.clone().unwrap_or_else(|| summary.clone()),
@@ -473,6 +484,24 @@ fn wait<T>(rx: &mpsc::Receiver<T>, cancel: &Cancel) -> WaitOutcome<T> {
     }
 }
 
+/// The most of a call's text a permission card is given: room for any
+/// command a person would read, and a bound on a pasted blob. A call
+/// longer than this is cut, and the card says where and by how much.
+pub const CARD_CHARS: usize = 20_000;
+
+/// What a permission card shows of a call: a command whole, anything else
+/// as [`summary_args`] has it. `summary_args` cuts a command at 120
+/// characters, which suits a line of the log or a refusal told to the
+/// model; the card showed the same cut, so a yes was given to a command
+/// whose end had never been on the screen (found 2026-11-11). The card
+/// wraps it and scrolls; [`UserIo::ask_tool`] still caps a pasted blob.
+pub fn card_args(name: &str, args: &Value) -> String {
+    match (name, args.get("command").and_then(Value::as_str)) {
+        ("bash", Some(command)) => command.to_string(),
+        _ => summary_args(name, args),
+    }
+}
+
 /// Compact args for a permission line (never dump file bodies).
 pub fn summary_args(name: &str, args: &Value) -> String {
     match name {
@@ -592,6 +621,34 @@ mod tests {
         assert!(words.contains("timed out waiting for user"));
         assert!(words.contains("not a denial"));
         assert!(!words.contains("denied by user"));
+    }
+
+    /// Review 118, round 1. The card holds a long command up to a cap,
+    /// and one past the cap says where it was cut and by how much: the
+    /// tail was dropped without a word, on a card whose point is that the
+    /// whole command is on it.
+    #[test]
+    fn a_command_past_the_cards_cap_says_where_it_was_cut() {
+        let (io, rx) = UserIo::pair();
+        let answer = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            while let Ok(UserRequest::Permission { summary, reply, .. }) = rx.recv() {
+                seen.push(summary);
+                let _ = reply.send(Permission::Deny);
+            }
+            seen
+        });
+        let short = "echo ".to_string() + &"a".repeat(300);
+        let long = "echo ".to_string() + &"b".repeat(CARD_CHARS + 37);
+        io.permission("bash", &short, &Cancel::new());
+        io.permission("bash", &long, &Cancel::new());
+        drop(io);
+        let seen = answer.join().unwrap();
+        assert_eq!(seen[0], short, "under the cap: as written");
+        let (shown, said) = seen[1].split_once('\n').expect("a line saying it was cut");
+        assert_eq!(shown.chars().count(), CARD_CHARS);
+        assert!(long.starts_with(shown));
+        assert!(said.contains("42 more characters are not shown"), "{said}");
     }
 
     /// Esc while a prompt is open: the tool thread stops waiting at once.

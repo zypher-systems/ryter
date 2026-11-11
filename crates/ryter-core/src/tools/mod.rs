@@ -423,12 +423,12 @@ fn spec(name: &str) -> Option<ToolSpec> {
             },"required":["rules"]}),
         ),
         "file_audit" => (
-            "File the audit, once, as your last call in the audit hat. `verdict` is pass or \
+            "File the audit, once, as your last call in audit mode. `verdict` is pass or \
              fail, and is fail when any finding failed. `summary` is one line. `findings` are what you checked, worst first, each \
              with `result` (pass, fail, not_reached), `title`, and for a failure `where` \
              (path:line), `detail` (what is wrong) and `saw` (what you ran and what came back). \
              `ran` lists the commands and tools you used. Ryter writes .ryter/audit.md and a \
-             dated copy, shows the user the audit, and hands it to the build hat if they say \
+             dated copy, shows the user the audit, and hands it to build mode if they say \
              so. Don't write the audit into the chat instead.",
             json!({"type":"object","properties":{
                 "verdict":{"type":"string","enum":["pass","fail"]},
@@ -449,7 +449,7 @@ fn spec(name: &str) -> Option<ToolSpec> {
              Write the plan in Markdown under these headings: Goal, Steps (numbered, each \
              small enough to check), Files, Risks, How to verify. The user reads it in a \
              panel and answers. Approve: the plan is saved in the project and you carry it \
-             out in the build hat, in this same turn. Adjust: they say what to change; \
+             out in build mode, in this same turn. Adjust: they say what to change; \
              revise the plan and present it again. Reject: nothing is saved. Never ask in \
              plain text whether a plan is acceptable: present it.",
             json!({"type":"object","properties":{
@@ -458,14 +458,14 @@ fn spec(name: &str) -> Option<ToolSpec> {
             },"required":["title","plan"]}),
         ),
         "record_decision" => (
-            "Record a decision in `.ryter/decisions.md`, so that no later session or hat \
+            "Record a decision in `.ryter/decisions.md`, so that no later session or mode \
              redoes it. Two kinds. A difference from the plan the user approved (`plan_said`, \
              `built_instead`): when the user tells you to leave out, add or change something \
              the plan says, and when the plan can't be followed as written and you take \
              another way to the same goal. A choice made in the work (`chose`): a library, a \
              data model, a structure, a workaround, picked among others, and anything the \
              user decided when you asked. One call per decision, when it is decided, before \
-             you build on it. Every hat reads the file at the start of a session, and an \
+             you build on it. Every mode reads the file at the start of a session, and an \
              audit reads it: a difference or a choice recorded there is not held against the \
              work. Don't record work that follows the plan, or routine steps nobody would \
              decide otherwise.",
@@ -510,7 +510,7 @@ fn spec(name: &str) -> Option<ToolSpec> {
              name or to files). `stop` stops what was started \
              (the user usually does this, with /stop: leave the product running when you \
              finish). `status` says whether it is up. With no run file yet, propose one \
-             with propose_run. The build and audit hats run these; the plan hat starts \
+             with propose_run. The build and audit modes run these; the plan mode starts \
              nothing.",
             json!({"type":"object","properties":{
                 "action":{"type":"string","enum":["start","test","check","stop","status"]}
@@ -534,8 +534,8 @@ fn spec(name: &str) -> Option<ToolSpec> {
              the project's manifests (Cargo.toml, package.json, pyproject.toml, go.mod, \
              Makefile), at the top and in the folders under it, and asks the user to approve \
              what it found; only when that finds nothing, propose one with propose_run. The \
-             build and audit hats run \
-             tests; the plan hat starts nothing.",
+             build and audit modes run \
+             tests; the plan mode starts nothing.",
             json!({"type":"object","properties":{
                 "filter":{"type":"string","description":"a test name or pattern, as the runner matches it, without its flag"},
                 "files":{"type":"array","items":{"type":"string"},"description":"paths under the project whose tests should run, e.g. the files you edited"}
@@ -545,33 +545,33 @@ fn spec(name: &str) -> Option<ToolSpec> {
             "Build the product with the project's own build command from the approved \
              `.ryter/run.toml` (with no run file yet, Ryter reads the manifest and asks the \
              user to approve what it found), and get back the compiler's errors, capped, or \
-             that it built. For the build and audit hats.",
+             that it built. For the build and audit modes.",
             json!({"type":"object","properties":{}}),
         ),
         "check" => (
             "Run the project's fast check (`cargo check`, `tsc --noEmit`, `pyright`, `go \
              vet`) from the approved `.ryter/run.toml` and get back its errors, capped. In \
-             the build hat Ryter runs it by itself after each round that edited files and \
+             the build mode Ryter runs it by itself after each round that edited files and \
              hands you the errors, so call it only when you want it now. For the build and \
-             audit hats.",
+             audit modes.",
             json!({"type":"object","properties":{}}),
         ),
         "lint" => (
             "Run the project's linter from the approved `.ryter/run.toml` and get back what \
-             it found, capped, or that it is clean. For the build and audit hats.",
+             it found, capped, or that it is clean. For the build and audit modes.",
             json!({"type":"object","properties":{}}),
         ),
         "format" => (
             "Run the project's formatter from the approved `.ryter/run.toml` over the \
              project and get back the files it changed. Read a file again before editing \
-             it after a format changed it. For the build hat; the audit hat changes \
+             it after a format changed it. For the build mode; the audit mode changes \
              nothing.",
             json!({"type":"object","properties":{}}),
         ),
         "request_hat" => (
-            "Ask the user to switch your hat, e.g. to build once a plan is ready or once a \
+            "Ask the user to switch your mode, e.g. to build once a plan is ready or once a \
              review found things to fix. They answer yes or no; on yes you continue in the \
-             new hat in this same turn. Never ask in plain text whether to switch: the user \
+             new mode in this same turn. Never ask in plain text whether to switch: the user \
              can't answer that from here.",
             json!({"type":"object","properties":{
                 "hat":{"type":"string","enum":["build","plan","audit","scribe"]},
@@ -585,7 +585,7 @@ fn spec(name: &str) -> Option<ToolSpec> {
         "check_package" => (
             "A dependency's latest release and its known security advisories, from its registry \
              (crates.io, npm, PyPI, the Go module proxy) and OSV.dev. Give the ecosystem, the \
-             package name, and the version in use when you know it. For the plan and audit hats.",
+             package name, and the version in use when you know it. For the plan and audit modes.",
             json!({"type":"object","properties":{
                 "ecosystem":{"type":"string","enum":["crates","npm","pypi","go"]},
                 "name":{"type":"string","description":"the package as its registry names it (`serde`, `@fastify/cookie`, `fastapi`, `github.com/gin-gonic/gin`)"},
@@ -598,20 +598,20 @@ fn spec(name: &str) -> Option<ToolSpec> {
              with its conclusion and the file paths and lines it rests on. Its reading stays \
              out of this conversation, so use it for a question that takes reading several \
              files (where something is defined and used, how a flow works, what a module \
-             does). Say what the answer is for. For the plan and audit hats.",
+             does). Say what the answer is for. For the plan and audit modes.",
             json!({"type":"object","properties":{
                 "question":{"type":"string","description":"one question, with what the answer is for"},
                 "hint":{"type":"string","description":"where to start: paths, names, a symbol"}
             },"required":["question"]}),
         ),
         "web_fetch" => (
-            "HTTP GET a public URL and return its text. For the plan and audit hats. No localhost \
+            "HTTP GET a public URL and return its text. For the plan and audit modes. No localhost \
              or private addresses.",
             json!({"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}),
         ),
         "web_search" => (
             "Search the web through the user's configured provider ([search] in config: tavily or \
-             searxng) and return titles, addresses and snippets. For the plan and audit hats. For \
+             searxng) and return titles, addresses and snippets. For the plan and audit modes. For \
              a dependency's version or advisories use check_package instead.",
             json!({"type":"object","properties":{"query":{"type":"string"},"max_results":{"type":"integer","description":"1 to 10; the configured number by default"}},"required":["query"]}),
         ),
@@ -804,7 +804,7 @@ fn gated_execute_inner(name: &str, args: &Value, ctx: &ToolContext) -> Result<To
                 let summary = crate::user_io::summary_args(name, args);
                 match io.permission_with(
                     &format!("{name} {OUTSIDE}"),
-                    &summary,
+                    &crate::user_io::card_args(name, args),
                     fs::preview(name, args, ctx),
                     &ctx.cancel,
                 ) {
@@ -836,7 +836,7 @@ fn gated_execute_inner(name: &str, args: &Value, ctx: &ToolContext) -> Result<To
                 let summary = crate::user_io::summary_args(name, args);
                 match io.permission_with(
                     &format!("{name} {SECRET}"),
-                    &summary,
+                    &crate::user_io::card_args(name, args),
                     fs::preview(name, args, ctx),
                     &ctx.cancel,
                 ) {
@@ -885,12 +885,12 @@ fn gated_execute_inner(name: &str, args: &Value, ctx: &ToolContext) -> Result<To
                     if matches!(ctx.role, Role::Plan | Role::Audit) {
                         ""
                     } else {
-                        ", and it is the plan and audit hats' tool"
+                        ", and it is the plan and audit modes' tool"
                     }
                 )
             } else {
                 format!(
-                    "denied: {name} is the plan and audit hats' tool; the {} hat does not use \
+                    "denied: {name} is the plan and audit modes' tool; the {} mode does not use \
                      it. Tell the user, who can switch to plan or audit.",
                     ctx.role
                 )
@@ -900,14 +900,14 @@ fn gated_execute_inner(name: &str, args: &Value, ctx: &ToolContext) -> Result<To
         // document do not, and are told who does.
         Decision::Deny if name == "check_package" => Ok(ToolOutput::err(format!(
             "denied: check_package (a dependency's latest release and known advisories) is the \
-             plan and audit hats' question; the {} hat does not ask it. Tell the user, who can \
+             plan and audit modes' question; the {} mode does not ask it. Tell the user, who can \
              switch to plan or audit.",
             ctx.role
         ))),
         // The looking hats send a scout; the hats that build and document
         // read for themselves.
         Decision::Deny if name == "scout" => Ok(ToolOutput::err(format!(
-            "denied: scout is the plan and audit hats' tool; the {} hat reads for itself. \
+            "denied: scout is the plan and audit modes' tool; the {} mode reads for itself. \
              Tell the user, who can switch to plan or audit.",
             ctx.role
         ))),
@@ -931,14 +931,14 @@ fn gated_execute_inner(name: &str, args: &Value, ctx: &ToolContext) -> Result<To
                     "denied: the audit's only file is audit.md (file_audit); its findings go \
                      there. A probe or a fixture it needs goes through bash (`cat > probe.sh`), \
                      in the project or /tmp: the checkpoint puts the tree back when the turn \
-                     ends. A lasting change is the build hat's: tell the user, who can press \
+                     ends. A lasting change is the build mode's: tell the user, who can press \
                      Shift+Tab for it.",
                 ));
             }
             if ctx.role == Role::Scribe && name != "bash" {
                 return Ok(ToolOutput::err(
                     "denied: the scribe writes documentation (.md, .txt and their kind), \
-                     not this file. Tell the user: Shift+Tab to the build hat for code.",
+                     not this file. Tell the user: Shift+Tab to build mode for code.",
                 ));
             }
             let key = if matches!(ctx.role, Role::Audit | Role::Scribe) {
@@ -951,14 +951,14 @@ fn gated_execute_inner(name: &str, args: &Value, ctx: &ToolContext) -> Result<To
             // was once refused as one that did.
             if name == "bash" && matches!(ctx.role, Role::Plan | Role::Scribe) {
                 return Ok(ToolOutput::err(format!(
-                    "denied: the {} hat only looks — it runs read-only commands, curl GET/HEAD \
+                    "denied: the {} mode only looks — it runs read-only commands, curl GET/HEAD \
                      to this project's own address, and a project program's --help or \
                      --version; tell the user, who can press {key} for build.",
                     ctx.role
                 )));
             }
             Ok(ToolOutput::err(format!(
-                "denied: the {} hat can't {} — tell the user; they can press {key} to switch to \
+                "denied: the {} mode can't {} — tell the user; they can press {key} to switch to \
                  build.{}",
                 ctx.role,
                 if name == "bash" {
@@ -993,7 +993,9 @@ fn gated_execute_inner(name: &str, args: &Value, ctx: &ToolContext) -> Result<To
                 let answer = io.ask_tool(
                     crate::user_io::ToolAsk {
                         tool: name.to_string(),
-                        summary: summary.clone(),
+                        // The card gets the command whole; `summary` is
+                        // the short form for what the model is told.
+                        summary: crate::user_io::card_args(name, args),
                         preview: fs::preview(name, args, ctx),
                         strict: strict_prompt(name, args),
                         scope: scope.as_ref().map(|(_, label)| label.clone()),
@@ -1059,7 +1061,7 @@ fn run_as_root(name: &str, args: &Value, ctx: &ToolContext) -> Result<ToolOutput
     let answer = io.ask_tool(
         crate::user_io::ToolAsk {
             tool: format!("{name} {AS_ROOT}"),
-            summary: summary.clone(),
+            summary: crate::user_io::card_args(name, args),
             preview: None,
             strict: true,
             scope: None,
@@ -1868,7 +1870,7 @@ mod tests {
         let r = ctx(Role::Audit, dir.path());
         let out =
             gated_execute("bash", &json!({ "command": "python3 -c 'print(1)'" }), &r).unwrap();
-        assert!(out.is_error && out.text.contains("build hat"), "{out:?}");
+        assert!(out.is_error && out.text.contains("build mode"), "{out:?}");
         // Other refusals keep the general wording.
         let out = gated_execute("bash", &json!({ "command": "chown root x" }), &c).unwrap();
         assert!(out.text.contains("outside policy"), "{out:?}");
@@ -1883,7 +1885,7 @@ mod tests {
         c.web = true;
         let out = gated_execute("web_search", &json!({"query": "x"}), &c).unwrap();
         assert!(
-            out.is_error && out.text.contains("plan and audit hats' tool"),
+            out.is_error && out.text.contains("plan and audit modes' tool"),
             "{out:?}"
         );
         let mut c = ctx(Role::Plan, dir.path());
@@ -1900,7 +1902,7 @@ mod tests {
         c.web = false;
         let out = gated_execute("web_search", &json!({"query": "x"}), &c).unwrap();
         assert!(
-            out.text.contains("/settings") && out.text.contains("plan and audit hats' tool"),
+            out.text.contains("/settings") && out.text.contains("plan and audit modes' tool"),
             "{out:?}"
         );
     }
@@ -1919,7 +1921,7 @@ mod tests {
             )
             .unwrap();
             assert!(
-                out.is_error && out.text.contains("plan and audit hats' question"),
+                out.is_error && out.text.contains("plan and audit modes' question"),
                 "{role:?}: {out:?}"
             );
         }
@@ -1992,7 +1994,7 @@ mod tests {
             )
             .unwrap();
             assert!(out.is_error, "{out:?}");
-            assert!(out.text.contains("hat only looks"), "{out:?}");
+            assert!(out.text.contains("mode only looks"), "{out:?}");
             assert!(out.text.contains("curl GET/HEAD"), "{out:?}");
             assert!(out.text.contains(key), "{out:?}");
             assert!(!out.text.contains("change things"), "{out:?}");
@@ -2014,7 +2016,7 @@ mod tests {
             let out = gated_execute("bash", &json!({ "command": cmd }), &reviewer).unwrap();
             assert!(out.is_error, "{cmd}: {out:?}");
             assert!(
-                out.text.contains("the audit hat can't run commands"),
+                out.text.contains("the audit mode can't run commands"),
                 "{out:?}"
             );
             assert_eq!(

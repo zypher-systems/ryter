@@ -177,7 +177,7 @@ pub const KEYMAP: &[Binding] = &[
         Ctx::Global,
         "Ctrl+B",
         KeyAction::TogglePanel,
-        "show or hide the instruments beside the conversation",
+        "show or hide the rail beside the conversation",
     ),
     b(
         Ctx::Global,

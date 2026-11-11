@@ -3,28 +3,28 @@
 
  ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ ryter  ⎇ 0.2.0-patch
    models                                                 5 · loading   ┊
-   SEATS                │ ⌕ type to filter                              ┊ HATS
-  ›  All hats           │ model            in/M  out/M                  ┊ ● Plan   grok-4.6     $0
+   SEATS                │ ⌕ type to filter                              ┊ MODES
+  ›  All modes          │ model            in/M  out/M                  ┊ ● Plan   grok-4.6     $0
      grok-4.6           │ grok-4.7           $2     $6                  ┊ ┃ Build               $0
      Plan               │ grok-4.6           $2     $6                  ┊   grok-4.6
-     follows all hats   │ grok-4.5           $2     $6                  ┊   asks first
+     follows all modes  │ grok-4.5           $2     $6                  ┊   asks when risky
      Build              │ grok-4.3        $1.25   $2.5                  ┊ ● Audit  grok-4.6     $0
-     follows all hats   │ grok-build-0.1     $1     $2                  ┊ ● Scribe follows al…  $0
+     follows all modes  │ grok-build-0.1     $1     $2                  ┊ ● Scribe follows al…  $0
      Audit              │                                               ┊
-     follows all hats   │                                               ┊
+     follows all modes  │                                               ┊
      Scribe             │                                               ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-     follows all hats   │                                               ┊ Context
+     follows all modes  │                                               ┊ Context
                         │                                               ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
                         │                                               ┊ 12k of 256k           5%
                         │                                               ┊
                         │                                               ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                        │                                               ┊ Spend · no cap
-                        │                                               ┊ $0
-                        │                                               ┊ Build  ╌╌╌╌╌╌╌╌       $0
-                        │                                               ┊
-                        │ spacexsi · grok-4.6 · reasoning auto (medi…   ┊
-   ↑↓ seat   → models   │ enter set for all hats   ← seats   esc done   ┊
+                        │ spacexsi · grok-4.6 · reasoning auto (medi…   ┊ Spend · no budget
+   ↑↓ seat   → models   │ enter set for all modes   ← seats   esc done  ┊ $0
  ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊
+                                                                        ┊
+                                                                        ┊
+  ╭──────────────────────────────────────────────────────────────────╮  ┊
+  │› typing goes to the search in the panel above                    │  ┊
   ╰──────────────────────────────────────────────────────────────────╯  ┊
                                                                         ┊
- tab hat  ⇧tab mode  / commands  f2 instruments
+

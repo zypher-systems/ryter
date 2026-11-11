@@ -192,7 +192,7 @@ fn inbound_tools() -> Value {
     json!([
         {
             "name": "ryter_prompt",
-            "description": "Send a user message to Ryter. It is worked on in the build hat, in the project Ryter was started in.",
+            "description": "Send a user message to Ryter. It is worked on in build mode, in the project Ryter was started in.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

@@ -356,7 +356,7 @@ impl Agent {
             return self
                 .say(format!(
                     "no audit: no price is known for {model}, so your ${limit:.2} review \
-                     limit can't be held to. Give the audit hat another model in /models, \
+                     limit can't be held to. Give the audit mode another model in /models, \
                      set its price ([pricing] in config.toml), or turn the limit off in \
                      /settings."
                 ))
@@ -382,10 +382,10 @@ impl Agent {
         let who = if same_model(&model, &builder) {
             format!(
                 "{model} on {connection}, the model that built it\n\
-                 (give the audit hat its own in /models for a second opinion)"
+                 (give the audit mode its own in /models for a second opinion)"
             )
         } else {
-            format!("{model} on {connection} (the audit hat's model)")
+            format!("{model} on {connection} (the audit mode's model)")
         };
         let reads = match job {
             Some(job) => format!(
@@ -562,7 +562,7 @@ impl Agent {
         let (range, past) = self.audit_cost(model, local, self.conversation_tokens(system));
         let short = model.rsplit('/').next().unwrap_or(model);
         let past = past.map(|p| format!(" · {p}")).unwrap_or_default();
-        Some(format!("audit hat · an audit with {short}: {range}{past}"))
+        Some(format!("audit mode · an audit with {short}: {range}{past}"))
     }
 
     /// Before a step in the review hat: whether it fits the user's limit

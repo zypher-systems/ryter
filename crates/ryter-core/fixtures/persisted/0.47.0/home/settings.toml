@@ -1,0 +1,29 @@
+schema = 1
+session_budget_usd = 5.0
+tools = "ask"
+warn_usd = 1.0
+turn_usd = 0.0
+month_usd = 0.0
+audit_usd = 0.0
+rounds = 40
+sandbox = "workspace"
+inbound = true
+web = false
+search_provider = ""
+update = "install"
+
+[ui]
+username = ""
+theme = "dark"
+reasoning = "collapsed"
+mouse = true
+panel = true
+colors = "auto"
+timestamps = true
+line_numbers = true
+receipts = true
+open_pages = true
+start_mode = "plan"
+bell = false
+nerd_font = false
+caps = "auto"

@@ -2,6 +2,104 @@
 
 Why, not what. Non-obvious choices are recorded here, newest first.
 
+### 2026-11-11 — Review 118, round 2: the screen and the agent hold spend against one mark
+
+**What the reviews found.** One approved `84339e3`; the other rejected it on one defect. The screen and the agent each keep the mark a yes past the budget sets. `/budget 10` on a $10 budget, with $16 spent and a yes to $20, dropped the screen's mark (the rail read `of $10.00` and the chat said the next message would ask) and left the agent's, because the agent drops its mark only when the figure changes. The next request went out unasked. This was in 0.45.0's first version of the budget's question and round 1 kept it; it is not a regression of round 1's fix.
+
+**Decision.** The two cannot be left to agree by each applying its own rule.
+
+- Every place the screen sets the session's budget goes through `View::set_session_budget`, which drops the screen's mark and notes that the budget was set. The settings sent to the worker carry that (`LiveSettings::budget_restated`), and `Agent::set_budgets` drops its mark for a budget set again as it does for one that changed. A save that leaves the session's budget alone sets nothing, and the yes stands on both sides.
+- When the agent drops its mark it says so (`BudgetPassed` with a mark of 0), and the screen takes the agent's word. That closes the order the two can disagree in: a yes given in a turn still running after the budget was set on the screen is dropped by the set when it arrives, and the screen follows.
+- The line the chat prints after a budget is set is held against the same mark: it says the next message asks only when spend has reached what the agent holds it to, and says "you said go on to $20.00" when a yes stands. It had promised a question at the budget while a yes past it was in force. The month's figure is given as the figure, since the screen does not hold the month's mark.
+- The worker's handling of the settings is a function (`apply_settings`), so the test runs the real action, what the worker does with what it sent, and what the screen does with what the agent said back.
+
+Looked for in the same mechanism: a provider or model switch keeps the agent and its marks; a new or resumed session drops them on both sides; nothing else on the screen sets the budget.
+
+### 2026-11-11 — Review 118, round 1: a changed budget is a new one, a draft is a message, and the note under either word
+
+**What the reviews found.** Both rejected `545c179`. Each finding was reproduced by a test before it was fixed.
+
+- The commit message's draft is given the conversation without the modes' notes, and `conversation_digest` cut `[hat:` only. This release writes `[mode: …]`, so the mode's instruction went into the draft's prompt as the user's words. The rename had found the other three readers of the note and missed this one, which spelled the prefix without its space.
+- A yes past the month's budget set a mark that a later change to that budget did not clear: with $16 spent, a $10 budget and a yes to $20, lowering the budget to $5 left the next request measured against $20 and sent without a question. The session's budget cleared its mark on a change; the month's and one message's did not.
+- The month's count was begun only by a turn. A commit message's draft is a request outside any turn, so in a session that had sent no message a project past its month had the draft sent and billed unasked, and after a turn the draft was counted against the last message's limit.
+- (Note.) `start_mode` beside `start_hat` in one `[ui]` table was a duplicate field: it refused the whole of `config.toml`, and `settings.toml` was dropped whole without a word.
+- (Note.) The card's text was cut at 4,000 characters with nothing said, on a card whose point is that the command is all there, and the release notes said it was.
+
+**Decision.**
+
+- The digest reads the note through `Role::note_rest`, as compaction and the screen do. No reader of the note spells the prefix for itself any more.
+- `Agent::set_budgets` is the one place the three budgets are set while a session runs. A figure that changed drops the yes given past the old one; a figure left as it was keeps it. The worker calls it in place of setting the session's budget itself.
+- `Agent::begin_count` starts a message's count, and a request made outside a turn begins one of its own: the month is read for it and the last message's spend is not held against it.
+- `start_hat` is a field of its own in the `[ui]` a file is read into, never written, and `start_mode` wins when both are there.
+- The card's cap is 20,000 characters, and a call past it ends with a line saying where it was cut and by how many characters. The yes is still to the whole command: refusing to ask about one that long would be a different gate, and nobody asked for that.
+
+No version bump: review fixes to a release that has not shipped ride with it.
+
+### 2026-11-11 — A hat is a mode
+
+**What was ruled.** The review of 2026-11-11 gave the hat vocabulary as part of why Ryter read as a toy, and the wording pass left it alone on the ruling of 2026-10-10 ("hat" stays). The user expected it changed, and on being asked chose: **mode** for a hat, **specialists** for what `Shift+Tab` reaches, the old names kept as aliases. This reverses the 2026-10-10 ruling on the word.
+
+**Decision.** The word changes wherever a person or the model reads it, and nowhere that something saved depends on it.
+
+- Changed: every string on the screen and in a message (`MODES` on the rail, `All modes`, `switch mode?`, `asks when risky` stays), what the model is told (the prompt, the tools' descriptions, the gate's refusals), the note in front of each message (`[mode: build — …]`), the CLI's flag and help, the guide, the README, the example config, the bench's commands. `in the build hat` reads `in build mode`. The last row is `tab mode  ⇧tab specialists`: `mode` there used to mean the row.
+- Kept loading, never written: `--hat`; `[hats.*]` (after `[specialists.*]`, before `[modes.*]`, which wins); `~/.ryter/hats.toml`, read when there is no `modes.toml`, and left where it is so an older Ryter beside this one still finds it; `[ui] start_hat`; `[hat: …]` at the head of a saved message; `user (build hat)` in a saved extract.
+- Left as they are: the tool the model calls (`request_hat`, argument `hat`), since saved transcripts hold calls to it and a provider is sent them back; the event kinds in `events.jsonl` and `--json` (`hat_set`); the hook's `hat` field, which now has `mode` beside it; the code's own names (`Role`, `hats`, `hat_note`) and its comments. `seats` in `/models` was not part of the ruling.
+- `mode` already meant other things on the screen (`permission mode`, `yolo`, `crew mode (removed)`). They are left: each has its own noun in front of it.
+
+Not done: renaming the archive documents (`docs/hats.md`, `hat-rack-design.md`, `sidebar-design.md`), which are records of what was decided then.
+
+### 2026-11-11 — A wording pass: the words say what the program does
+
+**What was found.** Words on the screen that were left from an earlier design or said something untrue. `asks first` beside the build hat and on the status chip, for a gate that runs an edit in the project and an ordinary command without a word (seen on the 2026-11-11 drive: an edit and a command ran under it), and the same two words under yolo. `by role` in `/spend` and the spend drawer where every other surface says hat. `instruments` on the last row and in `/help` for what the guide and the code call the rail. `features.web`, a config key, as a row's label in `/settings`. `usd` in every amount's label. `config` in the column that says whether a setting is the default, and in `/budget` that column the wrong way round (a budget switched on read `default`). `N unpriced` on the rail for calls that were priced and cut off. Three risk lines longer than the card that shows them.
+
+**Decision.** The words change and nothing else does: `asks when risky` and `yes to every ask`; `by hat`; `rail`; `web tools`; `$`; `set`; `N not in the total`; the three risk lines under 66 characters. `/budget`'s and `/settings`' lines in the slash menu say what they now do. The headless stop names `/budget N` as setting a new one, not a new cap. The hats keep their names: the user's ruling of 2026-10-10 stands, and the review's opinion of the vocabulary is recorded there, not acted on here.
+
+Not done: a pass over the guide's prose, whose paragraphs run to a screen each, and over the model's own prompts. Neither is the screen.
+
+### 2026-11-11 — One pass for consistency: the card's command whole, one gauge, a figure once, three widths
+
+**What was found.** The review of 2026-11-11 counted, on real screens of 0.44.3: the command on an allow card four times (the transcript's row, the title, a `what` row, the body), cut short each time; nine dollar figures on the rail for a four-cent session, three of them the same number (session, project total, this month); the plan's file named twice; a ring of braille dots six rows high for one percentage beside line gauges and block gauges elsewhere; `Turns ●○○○○○○○`, which reads as one of eight; twelve panel widths; `/help` drawn over the prompt's top rows with the prompt's bottom border showing under it; and a status chip reading `Ls -a` for a command. Building the card's fix found the cause was not the screen's alone: `summary_args` gives the gate's question a command's first 120 characters, so the rest was never sent to the card. A yes was a yes to text that had not been shown.
+
+**Decision.** The layout stays as ruled (one rail at the right, the hats on top). Inside it:
+
+- The gate's question carries the command whole (`card_args`; `summary_args` stays for the log's line and what the model is told). The card wraps it, scrolls it, and on a short card drops the model's reason before a row of the command. The title says `run` and the `what` row is gone for a command; a script still has the command that asked named in the title. An edit's card keeps its rows: its checks on having read a change whole are counted from them.
+- One gauge, `widgets::bar`: the rail's line. The context's ring (chosen 2026-10-20 with the softer screen) and the panels' block gauge are replaced by it. This reverses a choice of the user's on the review's recommendation, which they accepted; it is one function to put back.
+- A figure is on the rail once: a hat's spend row only when two hats have spent, the project's block only when it holds calls that are not this session's, its month only when that is not its total. The per-hat rows the user had restored (2026-10-20) are kept wherever they tell two hats apart.
+- The turns' row shows the turns taken and no hollow dots for turns to come.
+- Panels are 60, 78 or 110 wide and float in the rows above the prompt. The foot is quiet under a panel, whose own last row names its keys.
+- A table has round corners, as the code block and the prompt have. Three kinds of edge remain and each means one thing: a filled slab is something over the conversation, a round line box is something in it, a dotted line divides.
+- The status chip says `Running ls -a`, as the status row does.
+
+Not done: the edit card's `what` row beside its `change` row, three risk lines too long for a card 78 wide (the wording pass), the literal `##` before a heading. And one finding of the review is withdrawn: the light theme's title read as nearly invisible in a capture, but the frame Ryter draws has the theme's own text color there, so it was the capture.
+
+### 2026-11-11 — A budget is counted over a message, a session, or the project's month
+
+**What was open.** The session was the only thing a budget could be counted over, and it is the unit people think in least: what they said they wanted was to stop one task running away, and to know what a project costs them a month. The warning level changed the color of a number and said nothing. And `/budget N` typed in the chat saved itself as the budget of every later session (0.45.0's entry left all three open for a ruling; the user's word on 2026-11-11 was to build what the review recommended).
+
+**Decision.**
+
+- Two more figures, `[spend] turn_usd` and `month_usd`, each off at 0, each asking through the same card and the same admission check as the session's budget: one message's spend (counted from the session's total when the message began), and the project's spend this UTC month over all its sessions (`project::project_spend`, read once when a message begins and carried forward by what the message spends, so the running total is not rewritten at every request and another session's spend in the meantime is the next message's to see). A yes moves that figure's mark by its own size: for the message, for the session, and for the month within this session.
+- The user's no is `Error::Declined` with the chat's words, in place of a flag beside `Error::Budget`: a commit draft that is declined says the right thing, and the scout passes it up as it does a cancel.
+- Both new figures are questions for a person. A headless run does not have them, because it cannot answer and an unattended stop on a figure set for interactive use would break scripts that ran yesterday; headless keeps the session budget and exit 3.
+- `/budget N`, `+N` and `off` set the running session's budget and save nothing. The panel (and *budget usd* in `/settings`) is the saved budget, the one every session starts with; saving it moves the running session only when the saved figure changed. A new or resumed session in the same window starts from the saved budget, and the agent's marks are cleared when it takes another session: 0.45.0 had left a yes past the budget standing across `/new`.
+- The warning level is said once as spend passes it, by the screen, which is where the level lives. Under a budget at or below it the budget's question is what speaks. A session resumed already past it is not told again.
+
+Not done: a monthly figure per project set from the screen (the saved one applies to every project, and a project's own `.ryter/config.toml` can carry its own), a forecast before a turn, and a day's budget. None was asked for.
+
+### 2026-11-11 — At the screen the budget asks; headless it still stops
+
+**What was found.** Outside feedback on the budget was bad, and a drive of 0.44.3 on 2026-11-11 (offline, then live on DeepSeek 4.1 Flash) showed why. With a budget set, `Esc` on a reply cut its usage off, the session was marked incomplete, and every later message was refused ("start a new session, or `/budget off`"): reproduced live at 9.6% of the budget. Reaching the budget ended the turn as `✕ failed`, threw away the reply that crossed it though it was paid for, and a "continue" before the budget was raised made another failed turn. A $0.50 budget reached $0.71 in one call with nothing said on the way. A session that had made no call read `spent $?.??` and `unpriced`. And a model listed at $0.006 a million in was billed at $0.30: `/models` shows OpenRouter's list price, which is the cheapest host's, and OpenRouter chose others.
+
+**Decision.** The user's ruling, 2026-11-11: fix the budget where a person is watching by taking the wall out, and keep the wall where nobody is. This reverses, for the TUI, "a budget admits no further request on a bill it cannot trust" (0.37.0, and G07's wording of 2026-10-30).
+
+- Whether somebody can be asked is whether the agent has a screen (`ctx.user_io`), the same test the gate's asks use. With one, the checks after a reply are skipped: the reply is kept, its calls run, and the question comes at the next admission, so no paid reply is lost and the transcript is whole when a no ends the turn.
+- The question is a card like the audit's: `Enter` goes on, `n` stops. A yes moves the mark by the budget's own size until it clears what is spent, in the agent and on the rail, for the session; the saved budget is not touched, and setting a budget clears the mark. A no ends the turn as `Stopped`, a new event, and never as an error. `/yolo` does not answer it: yolo answers the gate, and this is money.
+- An incomplete bill and a model with no price no longer refuse at the screen. The total is a floor and is shown as one, the person is told when it happens (once per unpriced model), and the budget's question comes late by what was not counted. No estimate is booked for a cut-off call: with cache reads at a tenth of the input rate a guess can be ten times out either way, and a floor that says it is a floor is true.
+- Headless runs and the bench are unchanged: stop, exit 3. Nobody is there, and the bench's per-task cap depends on it.
+- A host charging more than twice the list price for a call is said once per model and host, from the agent, where both figures are known. The list price itself is left as OpenRouter gives it.
+
+Not done here, and still open: what the budget should be counted over (a task, a project's month), a warning that speaks before the budget, and `/budget N` saving itself as the default for every later session. Those need the user's ruling on the unit.
+
 ### 2026-11-07 — A new plan file takes its name with a rename that refuses a taken one
 
 **What was found.** `plan::tests::two_savers_never_take_the_same_name` failed once on macOS CI (push run on `7d90dac`): eight threads saved 200 plans, each was given its own name, and the folder held 201 files. It did not come back in 760 rounds of the same race on GitHub's macOS runner, 400 alone and 360 inside six passes of the whole core suite, so the extra file was never seen. Reading `place` for how one could be there: a new file was given its name as a second hard link and then lost its temporary name, with a failed removal ignored, so for a moment the file had two names and a first that stayed was a file in `.ryter/plans/` that nobody saved. A link that failed for any reason but a taken name also removed the temporary name a second time, after another save could have made a new file under it.

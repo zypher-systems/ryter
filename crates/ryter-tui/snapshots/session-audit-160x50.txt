@@ -2,33 +2,30 @@
  ●●● RYTER
 
 
-    empty-query fix                                                                             ● Done · asks first ┊ shop  ⎇ search-patch
+    empty-query fix                                                                        ● Done · asks when risky ┊ shop  ⎇ search-patch
     search-patch  ·  2 files uncommitted                                                                            ┊
-                                                                                                                    ┊ HATS
+                                                                                                                    ┊ MODES
            ●  search returns everything for an empty query                                           ✓ answered  ▸  ┊ ● Plan   grok-4.6                 $0.004
            ●  build the plan                                     ✓ answered · 2 files (1 new, 1 changed, +8 −1)  ▸  ┊ ● Build  deepseek-pro-latest      $0.021
            ●  review it                                                                              ✓ answered  ▸  ┊ ┃ Audit ✗                         $0.040
                                                                                                                     ┊   claude-opus-5.5
            ●  dusty                                                                                                 ┊   checkpoint                      1 turn
-           ┆  fix the blocking finding                                                                              ┊ ● Scribe follows all hats             $0
+           ┆  fix the blocking finding                                                                              ┊ ● Scribe follows all modes            $0
            ┆                                                                                                        ┊
-           ├─ write  app/server.js                                                                           +1 −1  ┊ Turns ●●●●○○○○
+           ├─ write  app/server.js                                                                           +1 −1  ┊ Turns ●●●●
            ┆    1   app.get('/search', (req, res) => {                                                              ┊
            ┆    2 -   const q = (req.query.q || '').trim()                                                          ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
            ┆    2 +   const q = String(req.query.q ?? '').trim()                                                    ┊ Context
-           ┆    3     if (!q) return res.json([])                                                                   ┊   ⢀⡴⠒⠒⠒⠒⢦⡀
-           ┆    4     res.json(find(q))                                                                             ┊  ⢰⠋      ⠙⡆ 97k
-           ├─ write  test/search.test.js                                                                     +4 −0  ┊  ⢸  38%   ⡧ of 256k
-           ┆     5     assert.deepEqual(await search(''), [])                                                       ┊  ⠸⣄      ⣠⠇
-           ┆     6   })                                                                                             ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
-           ┆     7 +                                                                                                ┊
-           ┆     8 + test('a missing query finds nothing', async () => {                                            ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-           ┆     9 +   assert.deepEqual(await search(), [])                                                         ┊ Spend · no cap
-           ┆    10 + })                                                                                             ┊ $0.065
-           ╰─ ✓ answered · 2 files (2 changed, +5 −1) · 1.2s · $0.009                                               ┊ Plan   ╸╌╌╌╌╌╌╌                   $0.004
-                                                                                                                    ┊ Build  ━━━━╌╌╌╌                   $0.021
-                                                                                                                    ┊ Audit  ━━━━━━━━                   $0.040
-                                                                                                                    ┊
+           ┆    3     if (!q) return res.json([])                                                                   ┊ ━━━━━━━━━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+           ┆    4     res.json(find(q))                                                                             ┊ 97k of 256k                          38%
+           ├─ write  test/search.test.js                                                                     +4 −0  ┊
+           ┆     5     assert.deepEqual(await search(''), [])                                                       ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+           ┆     6   })                                                                                             ┊ Spend · no budget
+           ┆     7 +                                                                                                ┊ $0.065
+           ┆     8 + test('a missing query finds nothing', async () => {                                            ┊ Plan   ╸╌╌╌╌╌╌╌                   $0.004
+           ┆     9 +   assert.deepEqual(await search(), [])                                                         ┊ Build  ━━━━╌╌╌╌                   $0.021
+           ┆    10 + })                                                                                             ┊ Audit  ━━━━━━━━                   $0.040
+           ╰─ ✓ answered · 2 files (2 changed, +5 −1) · 1.2s · $0.009                                               ┊
                                                                                                                     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                                                                                                                     ┊ Changes · 2
                                                                                                                     ┊ app/server.js                      +2 −1
@@ -43,8 +40,11 @@
                                                                                                                     ┊
                                                                                                                     ┊
                                                                                                                     ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
     ╭────────────────────────────────────────────────────────────────────────────────────────────────────────────╮  ┊
     │ Audit  › ask about the audit                                                                               │  ┊
     ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  ┊
                                                                                                                     ┊
- tab hat  ⇧tab mode  / commands  f2 instruments
+ tab mode  ⇧tab specialists  / commands  f2 rail

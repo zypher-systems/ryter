@@ -161,7 +161,10 @@ impl Panel for Skills {
     }
 
     fn size(&self, view: &View) -> (u16, u16) {
-        (78, (Self::home_len(view) + 4).clamp(8, 22) as u16)
+        (
+            super::MEDIUM,
+            (Self::home_len(view) + 4).clamp(8, 22) as u16,
+        )
     }
 
     fn render(&self, view: &View, width: u16, height: u16, theme: Theme) -> Body {

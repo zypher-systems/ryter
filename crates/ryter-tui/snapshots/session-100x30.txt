@@ -1,17 +1,17 @@
 
  ●●● RYTER
 
-  empty-query fix                                   ● Done · asks first ┊ shop  ⎇ search-patch
+  empty-query fix                              ● Done · asks when risky ┊ shop  ⎇ search-patch
   search-patch  ·  2 files uncommitted                                  ┊
-                                                                        ┊ HATS
+                                                                        ┊ MODES
          ●  dusty  fix the blocking finding                       ↑ 2   ┊ ● Plan   grok-4…  $0.004
   ‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥  ┊ ┃ Build           $0.021
          ●  dusty                                                       ┊   deepseek-pro-latest
-         ┆  fix the blocking finding                                    ┊   asks first     2 turns
+         ┆  fix the blocking finding                                    ┊   asks when risky2 turns
          ┆                                                              ┊ ● Audit  claude…  $0.040
          ├─ write  app/server.js                                 +1 −1  ┊ ● Scribe follows al…  $0
          ┆    1   app.get('/search', (req, res) => {                    ┊
-         ┆    2 -   const q = (req.query.q || '').trim()                ┊ Turns ●●●●○○○○
+         ┆    2 -   const q = (req.query.q || '').trim()                ┊ Turns ●●●●
          ┆    2 +   const q = String(req.query.q ?? '').trim()          ┊
          ┆    3     if (!q) return res.json([])                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
          ┆    4     res.json(find(q))                                   ┊ Context
@@ -19,7 +19,7 @@
          ┆     5     assert.deepEqual(await search(''), [])             ┊ 97k of 256k          38%
          ┆     6   })                                                   ┊
          ┆     7 +                                                      ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-         ┆     8 + test('a missing query finds nothing', async () => {  ┊ Spend · no cap
+         ┆     8 + test('a missing query finds nothing', async () => {  ┊ Spend · no budget
          ┆     9 +   assert.deepEqual(await search(), [])               ┊ $0.065
          ┆    10 + })                                                   ┊ Plan   ╸╌╌╌╌╌╌╌   $0.004
          ╰─ ✓ answered · 2 files (2 changed, +5 −1) · 1.2s · $0.009     ┊ Build  ━━━━╌╌╌╌   $0.021
@@ -27,4 +27,4 @@
   │ Build  › what should change?                                     │  ┊
   ╰──────────────────────────────────────────────────────────────────╯  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                                                                         ┊ Changes · 2
- tab hat  ⇧tab mode  / commands  f2 instruments
+ tab mode  ⇧tab specialists  / commands  f2 rail

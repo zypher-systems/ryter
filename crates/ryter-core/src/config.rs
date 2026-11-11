@@ -120,7 +120,7 @@ fn apply_old_review_file(cfg: &mut Config, home: &Path) {
     else {
         return;
     };
-    if !hats_path(home).exists()
+    if !hats_file(home).exists()
         && cfg.connections.contains_key(&old.connection)
         && !cfg.hats.get("audit").is_some_and(RoleModel::is_override)
     {
@@ -200,7 +200,9 @@ pub struct UiConfig {
     /// chat gives its link only.
     pub open_pages: bool,
     /// The hat a new session opens in: `plan` | `build` | `review` | `last`
-    /// (the hat this project's latest session ended in).
+    /// (the hat this project's latest session ended in). `start_mode` on
+    /// disk; `start_hat`, its name until 0.47, still loads.
+    #[serde(rename = "start_mode", alias = "start_hat")]
     pub start_hat: String,
     /// Ring the terminal's bell when a question opens (a permission, a
     /// plan, an `ask_user`, the trust prompt). Off: the screen says it.
@@ -267,6 +269,7 @@ pub const UI_KEYS: &[&str] = &[
     // screen): a settings file that still names a layout loads.
     "layout",
     "open_pages",
+    "start_mode",
     "start_hat",
     // Retired with the sidebar screen: the fedora behind the
     // conversation. A settings file that still sets it loads.
@@ -606,10 +609,22 @@ pub struct SpendConfig {
     /// Display currency.
     #[serde(default = "usd")]
     pub currency: String,
-    /// Stop the loop at this USD total. `0` means no cap.
+    /// The session's budget in USD: at the screen Ryter asks before going
+    /// past it, a headless run stops at it. `0` means none.
     #[serde(default)]
     pub session_budget_usd: f64,
-    /// Status-line warning threshold.
+    /// The most one message may spend before Ryter asks whether to go on,
+    /// in USD (`0` = never asks). A question for a person: a headless run
+    /// has the session budget alone.
+    #[serde(default)]
+    pub turn_usd: f64,
+    /// The most this project may spend in a calendar month (UTC) before
+    /// Ryter asks whether to go on, in USD (`0` = never asks). Counted
+    /// over every session in the project. A question for a person, too.
+    #[serde(default)]
+    pub month_usd: f64,
+    /// The session spend at which the chat says so, once, and the total
+    /// changes color (`0` = never).
     #[serde(default)]
     pub warn_usd: f64,
     /// Most one turn in the audit hat may spend, in USD (`0` = no limit).
@@ -870,6 +885,8 @@ impl Default for SpendConfig {
             currency: usd(),
             // Off: a budget is the user's choice (`/budget`).
             session_budget_usd: 0.0,
+            turn_usd: 0.0,
+            month_usd: 0.0,
             warn_usd: 1.0,
             audit_usd: 0.0,
             catalog: true,
@@ -1140,7 +1157,7 @@ pub fn load_at(home: &Path, project_root: Option<&Path>, trusted: bool) -> Resul
             }
         }
     }
-    apply_hats_file(&mut cfg, &hats_path(home));
+    apply_hats_file(&mut cfg, &hats_file(home));
     apply_mcp_file(&mut cfg, &home.join("mcp.toml"));
     apply_hooks_file(&mut cfg, &home.join("hooks.toml"));
     apply_connections_file(&mut cfg, &home.join("connections.toml"));
@@ -1181,9 +1198,28 @@ pub fn hat_seat_name(name: &str) -> &str {
     }
 }
 
-/// `~/.ryter/hats.toml`: the model each hat runs on, where it has its own.
+/// `~/.ryter/modes.toml`: the model each mode runs on, where it has its
+/// own. What Ryter writes.
 pub fn hats_path(home: &Path) -> PathBuf {
+    home.join("modes.toml")
+}
+
+/// `~/.ryter/hats.toml`, the file's name until 0.47. It is read when there
+/// is no `modes.toml` yet and never written or removed: an older Ryter
+/// beside this one still finds it.
+pub fn old_hats_path(home: &Path) -> PathBuf {
     home.join("hats.toml")
+}
+
+/// The modes' file to read: `modes.toml`, or the old `hats.toml` when
+/// that is all there is.
+pub fn hats_file(home: &Path) -> PathBuf {
+    let now = hats_path(home);
+    if now.exists() {
+        now
+    } else {
+        old_hats_path(home)
+    }
 }
 
 fn apply_hats_file(cfg: &mut Config, path: &Path) {
@@ -1555,6 +1591,10 @@ struct SettingsFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tools: Option<String>,
     warn_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turn_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    month_usd: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none", alias = "review_usd")]
     audit_usd: Option<f64>,
     /// Rounds one message may use (`[limits] rounds`); `0` lifts the cap.
@@ -1590,6 +1630,12 @@ fn apply_settings_file(cfg: &mut Config, path: &Path) {
     }
     if let Some(v) = file.warn_usd {
         cfg.spend.warn_usd = v;
+    }
+    if let Some(v) = file.turn_usd {
+        cfg.spend.turn_usd = v.max(0.0);
+    }
+    if let Some(v) = file.month_usd {
+        cfg.spend.month_usd = v.max(0.0);
     }
     if let Some(v) = file.audit_usd {
         cfg.spend.audit_usd = v.max(0.0);
@@ -1629,6 +1675,8 @@ pub fn save_settings(home: &Path, cfg: &Config) -> Result<()> {
         schema: Some(crate::schema::SCHEMA),
         session_budget_usd: Some(cfg.spend.session_budget_usd),
         warn_usd: Some(cfg.spend.warn_usd),
+        turn_usd: Some(cfg.spend.turn_usd),
+        month_usd: Some(cfg.spend.month_usd),
         audit_usd: Some(cfg.spend.audit_usd),
         rounds: Some(cfg.limits.rounds),
         sandbox: Some(cfg.sandbox.profile.clone()),
@@ -1700,7 +1748,7 @@ fn merge_file(cfg: &mut Config, path: &Path) -> Result<()> {
     };
     if !crate::role::START_HATS.contains(&start.as_str()) {
         cfg.warnings.push(format!(
-            "{}: [ui] start_hat = {:?} is not plan, build, audit or last; starting in plan",
+            "{}: [ui] start_mode = {:?} is not plan, build, audit or last; starting in plan",
             path.display(),
             cfg.ui.start_hat
         ));
@@ -1748,7 +1796,10 @@ struct ConfigFile {
     /// Legacy `[orchestrator]`; used when `[model]` is absent.
     #[serde(default)]
     orchestrator: Option<RoleModel>,
-    /// `[hats.*]` — a hat's own model in config.toml.
+    /// `[modes.*]` — a mode's own model in config.toml.
+    #[serde(default)]
+    modes: BTreeMap<String, RoleModel>,
+    /// `[hats.*]`, the name the table had until 0.47: it still loads.
     #[serde(default)]
     hats: BTreeMap<String, RoleModel>,
     /// Legacy `[specialists.*]`; merged under [`Self::hats`] when applying.
@@ -1801,6 +1852,12 @@ struct UiFile {
     #[serde(skip_serializing_if = "Option::is_none")]
     open_pages: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    start_mode: Option<String>,
+    /// `start_hat`, the key's name until 0.47: read, never written. Its
+    /// own field and not an alias, so a file with both keys loads and
+    /// `start_mode` is the one that counts; as an alias the pair was a
+    /// duplicate field, which refused the whole file.
+    #[serde(default, skip_serializing)]
     start_hat: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     bell: Option<bool>,
@@ -1823,7 +1880,8 @@ impl From<&UiConfig> for UiFile {
             line_numbers: Some(ui.line_numbers),
             receipts: Some(ui.receipts),
             open_pages: Some(ui.open_pages),
-            start_hat: Some(ui.start_hat.clone()),
+            start_mode: Some(ui.start_hat.clone()),
+            start_hat: None,
             bell: Some(ui.bell),
             nerd_font: Some(ui.nerd_font),
             caps: Some(ui.caps.clone()),
@@ -1863,7 +1921,7 @@ impl UiFile {
         if let Some(v) = self.open_pages {
             ui.open_pages = v;
         }
-        if let Some(v) = self.start_hat {
+        if let Some(v) = self.start_mode.or(self.start_hat) {
             ui.start_hat = v;
         }
         if let Some(v) = self.bell {
@@ -1891,8 +1949,14 @@ impl ConfigFile {
         }
         // Only the hats: a row for a crew role (`[specialists.builder]` /
         // `[hats.builder]`, from before crew mode was removed) is left behind.
-        // Old `[specialists.*]` loads first; `[hats.*]` wins on the same seat.
-        for (k, v) in self.specialists.into_iter().chain(self.hats) {
+        // Old `[specialists.*]` loads first, then `[hats.*]`; `[modes.*]`,
+        // the name now, wins on the same seat.
+        for (k, v) in self
+            .specialists
+            .into_iter()
+            .chain(self.hats)
+            .chain(self.modes)
+        {
             let k = hat_seat_name(&k).to_string();
             if HAT_ROLES.contains(&k.as_str()) {
                 cfg.hats.insert(k, v);
@@ -2806,16 +2870,18 @@ mod tests {
         assert!(cfg.warnings.is_empty(), "{:?}", cfg.warnings);
         // `watermark` was retired with the sidebar screen: a file that
         // still sets it, either way, loads without a word.
-        for (hat, mark) in [
-            ("build", "true"),
-            ("audit", "false"),
-            ("review", "true"),
-            ("last", "false"),
-            ("plan", "true"),
+        // `start_mode` is the key; `start_hat`, its name until 0.47, loads
+        // the same.
+        for (key, hat, mark) in [
+            ("start_mode", "build", "true"),
+            ("start_mode", "audit", "false"),
+            ("start_hat", "build", "true"),
+            ("start_hat", "audit", "false"),
+            ("start_hat", "review", "true"),
+            ("start_mode", "last", "false"),
+            ("start_mode", "plan", "true"),
         ] {
-            let cfg = load(&format!(
-                "[ui]\nstart_hat = \"{hat}\"\nwatermark = {mark}\n"
-            ));
+            let cfg = load(&format!("[ui]\n{key} = \"{hat}\"\nwatermark = {mark}\n"));
             // The audit hat's old name loads as its new one.
             let want = if hat == "review" { "audit" } else { hat };
             assert_eq!(cfg.ui.start_hat, want);
@@ -2826,12 +2892,12 @@ mod tests {
             let cfg = load(&format!("[ui]\nstart_hat = \"{bad}\"\n"));
             assert_eq!(cfg.ui.start_hat, "plan", "{bad}");
             assert_eq!(cfg.warnings.len(), 1, "{bad}: {:?}", cfg.warnings);
-            assert!(cfg.warnings[0].contains("start_hat"), "{:?}", cfg.warnings);
+            assert!(cfg.warnings[0].contains("start_mode"), "{:?}", cfg.warnings);
         }
         // The shipped example names both keys, so neither is a stranger.
         let example = include_str!("../../../config.example.toml");
         assert!(unknown_ui_keys(example).is_empty());
-        assert!(example.contains("start_hat = \"plan\""));
+        assert!(example.contains("start_mode = \"plan\""));
         assert!(!example.contains("watermark"), "the setting was retired");
     }
 
@@ -2851,7 +2917,7 @@ mod tests {
         assert_eq!(cfg.default_connection, "spacexsi");
         assert!(
             cfg.hats.is_empty(),
-            "every hat follows one model until the user says otherwise"
+            "every mode follows one model until the user says otherwise"
         );
     }
 
@@ -3009,7 +3075,7 @@ mod tests {
         assert_eq!(
             cfg.hats.keys().collect::<Vec<_>>(),
             ["audit"],
-            "only the hats"
+            "only the modes"
         );
         assert_eq!(cfg.spend.session_budget_usd, 4.0);
         // A role that is gone runs on nothing of its own.
@@ -3967,6 +4033,91 @@ mod tests {
         assert_eq!(cfg.spend.audit_usd, 0.0);
     }
 
+    /// Review 118, round 1. `start_mode` beside `start_hat` in one `[ui]`
+    /// table is what a person gets by adding the new key and leaving the
+    /// old one: it loads, and the new key is the one that counts. As an
+    /// alias of one field the pair was a duplicate, which refused the
+    /// whole of `config.toml` and silently dropped all of `settings.toml`.
+    #[test]
+    fn the_old_start_key_beside_the_new_one_loads() {
+        let home = TempDir::new().unwrap();
+        fs::write(
+            home.path().join("config.toml"),
+            "[ui]\nstart_hat = \"build\"\nstart_mode = \"audit\"\ntheme = \"light\"\n",
+        )
+        .unwrap();
+        let cfg = load_at(home.path(), None, false).unwrap();
+        assert_eq!(cfg.ui.start_hat, "audit");
+        assert_eq!(cfg.ui.theme, "light");
+
+        let home = TempDir::new().unwrap();
+        fs::write(
+            home.path().join("settings.toml"),
+            "session_budget_usd = 3.0\n[ui]\nstart_mode = \"build\"\nstart_hat = \"plan\"\n",
+        )
+        .unwrap();
+        let cfg = load_at(home.path(), None, false).unwrap();
+        assert_eq!(cfg.ui.start_hat, "build");
+        assert_eq!(
+            cfg.spend.session_budget_usd, 3.0,
+            "the rest of the file loaded"
+        );
+        // Saved again, only the new key is written.
+        save_settings(home.path(), &cfg).unwrap();
+        let saved = fs::read_to_string(home.path().join("settings.toml")).unwrap();
+        assert!(saved.contains("start_mode = \"build\""), "{saved}");
+        assert!(!saved.contains("start_hat"), "{saved}");
+    }
+
+    /// A hat is a mode from 0.47, and what was written or saved under the
+    /// old word still loads. `[hats.*]` in `config.toml` loads beside
+    /// `[modes.*]`, which wins on the same seat. `hats.toml` is read while
+    /// there is no `modes.toml`; a save writes `modes.toml` and leaves the
+    /// old file as it was, for an older Ryter beside this one; and from
+    /// then on `modes.toml` is the one read.
+    #[test]
+    fn the_old_names_for_a_modes_model_still_load() {
+        let model = |cfg: &Config, seat: &str| cfg.hats.get(seat).and_then(|rm| rm.model.clone());
+        let dir = TempDir::new().unwrap();
+        fs::write(
+            dir.path().join("config.toml"),
+            "[hats.audit]\nconnection = \"openrouter\"\nmodel = \"old/auditor\"\n\
+             [hats.scribe]\nconnection = \"openrouter\"\nmodel = \"old/writer\"\n\
+             [modes.scribe]\nconnection = \"openrouter\"\nmodel = \"new/writer\"\n",
+        )
+        .unwrap();
+        let cfg = load_at(dir.path(), None, false).unwrap();
+        assert_eq!(model(&cfg, "audit").as_deref(), Some("old/auditor"));
+        assert_eq!(model(&cfg, "scribe").as_deref(), Some("new/writer"));
+
+        let dir = TempDir::new().unwrap();
+        let old = "[build]\nconnection = \"openrouter\"\nmodel = \"old/builder\"\n";
+        fs::write(old_hats_path(dir.path()), old).unwrap();
+        let mut cfg = load_at(dir.path(), None, false).unwrap();
+        assert_eq!(model(&cfg, "build").as_deref(), Some("old/builder"));
+        assert!(!hats_path(dir.path()).exists());
+        cfg.hats.insert(
+            "plan".into(),
+            RoleModel {
+                connection: Some("openrouter".into()),
+                model: Some("new/planner".into()),
+            },
+        );
+        save_hats(dir.path(), &cfg.hats).unwrap();
+        assert_eq!(hats_path(dir.path()).file_name().unwrap(), "modes.toml");
+        assert_eq!(fs::read_to_string(old_hats_path(dir.path())).unwrap(), old);
+        // What the old file held was carried into the new one, which is
+        // read from now on: a change to the old file is no longer seen.
+        fs::write(
+            old_hats_path(dir.path()),
+            "[build]\nconnection = \"openrouter\"\nmodel = \"stale\"\n",
+        )
+        .unwrap();
+        let again = load_at(dir.path(), None, false).unwrap();
+        assert_eq!(model(&again, "build").as_deref(), Some("old/builder"));
+        assert_eq!(model(&again, "plan").as_deref(), Some("new/planner"));
+    }
+
     /// A hat runs on its own model when it has one, and on the one every hat
     /// uses when it doesn't. The choice is kept in `hats.toml`.
     #[test]
@@ -4092,18 +4243,26 @@ mod tests {
         let proj = TempDir::new().unwrap();
         let mut saved = Config::default();
         saved.spend.session_budget_usd = 9.0;
+        saved.spend.turn_usd = 0.5;
+        saved.spend.month_usd = 40.0;
         save_settings(home.path(), &saved).unwrap();
         fs::create_dir_all(proj.path().join(".ryter")).unwrap();
         fs::write(
             proj.path().join(".ryter/config.toml"),
-            "[spend]\nsession_budget_usd = 2.0\n",
+            "[spend]\nsession_budget_usd = 2.0\nmonth_usd = 15.0\n",
         )
         .unwrap();
         let cfg = load_at(home.path(), Some(proj.path()), true).unwrap();
         assert_eq!(cfg.spend.session_budget_usd, 2.0);
+        // The project's own month; one message's limit it did not set is
+        // the saved one.
+        assert_eq!(cfg.spend.month_usd, 15.0);
+        assert_eq!(cfg.spend.turn_usd, 0.5);
         // Elsewhere, the saved default holds.
         let cfg = load_at(home.path(), None, false).unwrap();
         assert_eq!(cfg.spend.session_budget_usd, 9.0);
+        assert_eq!(cfg.spend.month_usd, 40.0);
+        assert_eq!(cfg.spend.turn_usd, 0.5);
     }
 
     /// Planning reasons hard; acting reasons enough; "default" sends

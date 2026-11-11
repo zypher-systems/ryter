@@ -2,39 +2,39 @@
  ●●● RYTER
 
 
-  New session                                            ● Waiting for you · asks first ┊ ryter  ⎇ 0.2.0-patch
+  New session                                       ● Waiting for you · asks when risky ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                                           ┊
-                                                                                        ┊ HATS
+                                                                                        ┊ MODES
          ·  welcome · /help for keys                                                    ┊ ● Plan   grok-4.6         $0
          ●  summarise the plan                                           ✓ answered  ▸  ┊ ┃ Build                   $0
                                                                                         ┊   grok-4.6
-         ●  dusty                                                                       ┊   asks first
+         ●  dusty                                                                       ┊   asks when risky
          ┆  now implement step one                                                      ┊ ● Audit  grok-4.6         $0
-         ┆                                                                              ┊ ● Scribe follows all ha…  $0
+         ┆                                                                              ┊ ● Scribe follows all mo…  $0
          ├─ read   crates/ryter-tui/src/run/mod.rs                                      ┊
          ┆                                                                              ┊
          ◆  grok-4.6                                                                    ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
          ┆  Reading the loop now. The event loop drains reply line 0 reply line 1       ┊ Context
-         ┆  reply line 2 reply line 3 reply line 4 reply line 5 reply line 6 reply      ┊   ⢀⡴⠒⠒⠒⠒⢦⡀
-         ┆  line 7                                                                      ┊  ⢰⠋      ⠙⡆ 12k
-         ┆  ◲ waiting for you · allow? · 0:12 · 85 tokens                               ┊  ⢸   5%   ⡧ of 256k
-                                                                                        ┊  ⠸⣄      ⣠⠇
-                                                                                        ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
-                                                                                        ┊
+         ┆  reply line 2 reply line 3 reply line 4 reply line 5 reply line 6 reply      ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+         ┆  line 7                                                                      ┊ 12k of 256k               5%
+         ┆  ◲ waiting for you · allow? · 0:12 · 85 tokens                               ┊
                                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                                        ┊ Spend · no cap
-                                                                                        ┊ $0
-   ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖   ┊ Build  ╌╌╌╌╌╌╌╌           $0
-     allow? · edit  app/server.js                                             build     ┊
+   ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖   ┊ Spend · no budget
+     allow? · edit  app/server.js                                             build     ┊ $0
      what    edit  app/server.js                                                        ┊
      why     Next the form text                                                         ┊
      risk    changes a file in your project · /undo puts it back                        ┊
      change  app/server.js  +1 −1                                                       ┊
-     ⏎ allow   ⇧⏎ allow edits this session   n deny                                     ┊
+     29   row 28                                                                        ┊
+     30   row 29                                                                        ┊
+     31 - row 30                                                                        ┊
+     31 + row thirty                                                                    ┊
+      ↓ 2 more rows · ↑↓ wheel · /changes shows it whole once it's made                 ┊
+     ⏎ allow   ⇧⏎ allow edits this session   n deny   ↑↓ wheel more of the change       ┊
    ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘   ┊
                                                                                         ┊
   ╭──────────────────────────────────────────────────────────────────────────────────╮  ┊
   │ Build  › type to queue the next message, / for commands                          │  ┊
   ╰──────────────────────────────────────────────────────────────────────────────────╯  ┊
                                                                                         ┊
- ⏎ allow  ⇧⏎ allow edits this session  n deny  tab hat  ⇧tab mode  / commands  f2 instruments
+ ⏎ allow  ⇧⏎ allow edits this session  n deny  tab mode  ⇧tab specialists  / commands  f2 rail

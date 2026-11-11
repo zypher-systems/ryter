@@ -2,29 +2,29 @@
  ●●● RYTER
 
 
-  New session                                                       ● Done · asks first ┊ ryter  ⎇ 0.2.0-patch
+  New session                                                  ● Done · asks when risky ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                                           ┊
-                                                                                        ┊ HATS
+                                                                                        ┊ MODES
          ·  welcome · /help for keys                                                    ┊ ● Plan   grok-4.6         $0
                                                                                         ┊ ┃ Build                   $0
          ●  dusty                                                                       ┊   grok-4.6
-         ┆  trim the query                                                              ┊   asks first
+         ┆  trim the query                                                              ┊   asks when risky
          ┆                                                                              ┊ ● Audit  grok-4.6         $0
-         ├─ edit   app/server.js                                                 +2 −1  ┊ ● Scribe follows all ha…  $0
+         ├─ edit   app/server.js                                                 +2 −1  ┊ ● Scribe follows all mo…  $0
          ┆    3                                                                         ┊
          ┆    4   app.get('/search', (req, res) => {                                    ┊
          ┆    5 -   const q = req.query.q                                               ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
          ┆    5 +   const q = (req.query.q || '').trim()                                ┊ Context
-         ┆    6 +   if (!q) return res.json([])                                         ┊   ⢀⡴⠒⠒⠒⠒⢦⡀
-         ┆    7     res.json(find(q))                                                   ┊  ⢰⠋      ⠙⡆ 12k
-         ┆    8   })                                                                    ┊  ⢸   5%   ⡧ of 256k
-         ├─ write  test/search.test.js                                   new · 6 lines  ┊  ⠸⣄      ⣠⠇
-         ┆    1 + import { test } from 'node:test'                                      ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
-         ┆    2 + import assert from 'node:assert'                                      ┊
-         ┆    3 +                                                                       ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-         ┆    4 + test('an empty query finds nothing', async () => {                    ┊ Spend · no cap
-         ┆    5 +   assert.deepEqual(await search(''), [])                              ┊ $0
-         ┆    6 + })                                                                    ┊ Build  ╌╌╌╌╌╌╌╌           $0
+         ┆    6 +   if (!q) return res.json([])                                         ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+         ┆    7     res.json(find(q))                                                   ┊ 12k of 256k               5%
+         ┆    8   })                                                                    ┊
+         ├─ write  test/search.test.js                                   new · 6 lines  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+         ┆    1 + import { test } from 'node:test'                                      ┊ Spend · no budget
+         ┆    2 + import assert from 'node:assert'                                      ┊ $0
+         ┆    3 +                                                                       ┊
+         ┆    4 + test('an empty query finds nothing', async () => {                    ┊
+         ┆    5 +   assert.deepEqual(await search(''), [])                              ┊
+         ┆    6 + })                                                                    ┊
          ╰─ ✓ 2 tools · 2 files (1 new, 1 changed, +8 −1) · 2.1s                        ┊
                                                                                         ┊
                                                                                         ┊
@@ -37,4 +37,4 @@
   │ Build  › what should change?                                                     │  ┊
   ╰──────────────────────────────────────────────────────────────────────────────────╯  ┊
                                                                                         ┊
- tab hat  ⇧tab mode  / commands  f2 instruments
+ tab mode  ⇧tab specialists  / commands  f2 rail

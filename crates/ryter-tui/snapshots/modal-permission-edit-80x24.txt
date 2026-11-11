@@ -1,10 +1,9 @@
  ●●● RYTER
-  New session                                    ● Waiting for you · asks first
+  New session                               ● Waiting for you · asks when risky
   0.2.0-patch
 
-         ●  dusty  now implement step one                                 ↑ 2
+         ●  dusty  now implement step one                                 ↑ 3
   ‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥
-         ┆  now implement step one
          ┆
          ├─ read   crates/ryter-tui/src/run/mod.rs
          ┆
@@ -15,10 +14,11 @@
      allow? · edit  app/server.js                                     build
      what    edit  app/server.js
      risk    changes a file in your project · /undo puts it back
+     ⏎ allow   n deny
    ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
 
   ╭──────────────────────────────────────────────────────────────────────────╮
   │ Build  › type to queue the next message, / for commands                  │
   ╰──────────────────────────────────────────────────────────────────────────╯
 
- ⏎ allow  n deny  tab hat  ⇧tab mode  / commands  f2 instruments  Build · $?.??
+ ⏎ allow  n deny  tab mode  ⇧tab specialists  / commands  f2 rail    Build · $0

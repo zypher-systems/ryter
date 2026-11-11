@@ -42,7 +42,7 @@ impl Category {
     pub fn title(self) -> &'static str {
         match self {
             Category::Session => "SESSION",
-            Category::Hats => "HATS",
+            Category::Hats => "MODES",
             Category::Model => "MODEL & PROVIDERS",
             Category::Context => "CONTEXT",
             Category::Config => "CONFIGURATION",
@@ -180,7 +180,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         "models",
         &["model"],
         Category::Model,
-        "Choose models: one for every hat, or one each for plan, build, audit and scribe",
+        "Choose models: one for every mode, or one each for plan, build, audit and scribe",
         Some("[id]"),
         true,
         None,
@@ -202,7 +202,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         "build",
         &[],
         Category::Hats,
-        "Build hat: make changes in your files",
+        "Build mode: make changes in your files",
         None,
         false,
         None,
@@ -213,7 +213,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         "plan",
         &[],
         Category::Hats,
-        "Plan hat: read and propose, change nothing",
+        "Plan mode: read and propose, change nothing",
         None,
         false,
         None,
@@ -224,7 +224,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         "scribe",
         &["docs"],
         Category::Hats,
-        "Scribe hat: write documentation only, change no code",
+        "Scribe mode: write documentation only, change no code",
         None,
         false,
         None,
@@ -235,13 +235,13 @@ pub const COMMANDS: &[CommandSpec] = &[
         "review",
         &[],
         Category::Session,
-        "/review is /audit now: the audit hat audits your uncommitted changes",
+        "/review is /audit now: the audit mode audits your uncommitted changes",
         None,
         false,
         None,
         true,
         |view, _| {
-            view.system("/review is /audit now · the audit hat audits the uncommitted changes");
+            view.system("/review is /audit now · the audit mode audits the uncommitted changes");
             Action::ReviewNow
         },
     ),
@@ -286,7 +286,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         "audit",
         &["second", "second-opinion"],
         Category::Hats,
-        "The audit hat audits your uncommitted changes now, against the approved plan",
+        "The audit mode audits your uncommitted changes now, against the approved plan",
         None,
         false,
         None,
@@ -364,7 +364,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         "spend",
         &[],
         Category::Context,
-        "Spend by role, connection, and turn",
+        "Spend by mode, connection, and turn",
         None,
         true,
         None,
@@ -375,7 +375,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         "budget",
         &[],
         Category::Context,
-        "Cap this session's spend, raise the cap, or turn it off",
+        "A budget for this session: Ryter asks when spend reaches it",
         Some("[amount|+amount|off]"),
         true,
         None,
@@ -387,7 +387,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         "settings",
         &[],
         Category::Config,
-        "Budget, review limit, sandbox, inbound MCP, web, updates, the screen",
+        "Budget, audit limit, sandbox, inbound MCP, web, updates, the screen",
         None,
         true,
         None,
@@ -584,7 +584,7 @@ pub fn run_command(view: &mut View, raw: &str) -> Action {
     // The test hat's command, for someone who had it in their hands.
     if cmd == "test" {
         view.warn(
-            "/test went with the test hat · the build hat starts the product (run_project) \
+            "/test went with the test mode · the build mode starts the product (run_project) \
              and runs its tests, build, check, lint and format, /audit checks the work",
         );
         return Action::None;
@@ -592,8 +592,8 @@ pub fn run_command(view: &mut View, raw: &str) -> Action {
     // Crew mode's commands, for someone who had them in their hands.
     if matches!(cmd, "crew" | "crews" | "solo" | "agents" | "auditor") {
         view.warn(format!(
-            "/{cmd} was part of crew mode, which was removed · the plan, build and audit hats \
-             do the work now (Tab) · /models gives each hat its model"
+            "/{cmd} was part of crew mode, which was removed · the plan, build and audit modes \
+             do the work now (Tab) · /models gives each mode its model"
         ));
         return Action::None;
     }

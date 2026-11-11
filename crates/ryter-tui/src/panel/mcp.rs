@@ -178,7 +178,7 @@ impl Panel for Mcp {
 
     fn size(&self, view: &View) -> (u16, u16) {
         (
-            74,
+            super::MEDIUM,
             (Self::home_len(view).max(Self::INBOUND_LEN) + 6).clamp(10, 22) as u16,
         )
     }

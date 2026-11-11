@@ -31,7 +31,7 @@ pub fn followed(own: &[&str]) -> String {
     } else {
         "had models of their own"
     };
-    format!(" · all hats follow it ({names} {had})")
+    format!(" · all modes follow it ({names} {had})")
 }
 
 /// How long a word on the last row stays (`copied 3 lines`).
@@ -325,8 +325,26 @@ pub struct View {
     pub spend_rows_conn: BTreeMap<String, SpendRow>,
     /// Calls with unknown price (`R-POP-45`).
     pub unpriced_calls: u32,
-    /// Session budget cap (0 = none).
+    /// This session's budget (0 = none): the saved one, a project's own,
+    /// or what `/budget N` set for this session alone.
     pub budget_usd: f64,
+    /// The budget every session starts with, as saved (0 = none).
+    pub budget_default: f64,
+    /// `[spend] turn_usd`: what one message may spend before Ryter asks
+    /// (0 = never asks).
+    pub turn_usd: f64,
+    /// `[spend] month_usd`: what this project may spend in a month before
+    /// Ryter asks (0 = never asks).
+    pub month_usd: f64,
+    /// The warning level has been said in this session.
+    pub warned: bool,
+    /// The session's budget was set on the screen and its mark dropped,
+    /// and the agent has not been told yet: the next settings sent carry
+    /// it, so the agent drops its mark too.
+    pub budget_restated: bool,
+    /// Where a yes at the budget's question took this session: what spend
+    /// is measured against from then on (0 = not asked yet).
+    pub budget_passed: f64,
     /// The cap to restore when the budget is switched back on.
     pub budget_last: f64,
     /// `[spend] audit_usd`: the most one review may spend (0 = no limit).
@@ -589,6 +607,12 @@ impl View {
             spend_rows_conn: BTreeMap::new(),
             unpriced_calls: 0,
             budget_usd: 0.0,
+            budget_default: 0.0,
+            turn_usd: 0.0,
+            month_usd: 0.0,
+            warned: false,
+            budget_restated: false,
+            budget_passed: 0.0,
             budget_last: 5.0,
             audit_usd: 0.0,
             rounds: 150,
@@ -980,11 +1004,46 @@ impl View {
         self.recent_commands.truncate(10);
     }
 
+    /// What the session has cost, where that can be said: `0` before its
+    /// first call, and `None` only when calls were made and none had a
+    /// price. A new session used to read as one whose price was unknown.
+    pub fn spent(&self) -> Option<f64> {
+        match self.spend {
+            None if !self.spend_unknown => Some(0.0),
+            spend => spend,
+        }
+    }
+
+    /// Set this session's budget. A budget set is a new one, the same
+    /// figure or another: where an earlier yes had carried the session no
+    /// longer counts, here or (once the settings are sent) in the agent.
+    /// Every place the screen sets the budget goes through this, so the
+    /// two cannot come to hold spend against different figures.
+    pub fn set_session_budget(&mut self, usd: f64) {
+        self.budget_usd = usd;
+        self.budget_passed = 0.0;
+        self.budget_restated = true;
+        if usd > 0.0 {
+            self.budget_last = usd;
+        }
+    }
+
+    /// What spend is measured against: the budget, or where the user's yes
+    /// took the session past it. `0`: no budget.
+    pub fn budget_mark(&self) -> f64 {
+        if self.budget_usd > 0.0 {
+            self.budget_usd.max(self.budget_passed)
+        } else {
+            0.0
+        }
+    }
+
     /// Spend label for the header / cards (`$?.??` when any turn was unpriced).
     pub fn spend_label(&self) -> String {
         match self.spend {
             None if self.spend_unknown => format_usd(None),
-            None => format_usd(None),
+            // No call yet: nothing spent, and nothing unknown about it.
+            None => "$0".into(),
             // Three places under a dime, as every row that names a cost
             // says it: a session that cost $0.004 is never `$0.00`.
             Some(usd) => crate::chat::turn_usd(usd),

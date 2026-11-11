@@ -1,0 +1,67 @@
+name: ci
+
+# Linux only: there is no macOS runner, and releases build no Mac binaries
+# until there is one.
+on:
+  push:
+    branches: [main, dev, "*-patch", "*-hotfix"]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    # As on a machine: --init reaps what a test leaves behind when its parent
+    # is gone (a job container's first process otherwise keeps it a zombie,
+    # and a zombie still answers kill -0), and the checks run as an ordinary
+    # account with sudo, not as root, as GitHub's runner user did.
+    container:
+      image: codevault.sh/zypher-systems/runner-images:ubuntu-24.04-0.3.0
+      options: --init
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # rustup from rust-lang.org; rust-toolchain.toml picks 1.88.0 with
+      # rustfmt and clippy on the first cargo call. as-ci runs a command as
+      # the account, in the checkout.
+      - name: Account and Rust
+        run: |
+          set -eu
+          useradd --create-home --shell /bin/bash ci
+          echo 'ci ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/ci
+          chmod 0440 /etc/sudoers.d/ci
+          chown -R ci: "$GITHUB_WORKSPACE"
+          cat > /usr/local/bin/as-ci <<'SH'
+          #!/bin/sh
+          exec runuser -u ci -- env HOME=/home/ci PATH="/home/ci/.cargo/bin:$PATH" CARGO_TERM_COLOR=always "$@"
+          SH
+          chmod 0755 /usr/local/bin/as-ci
+          as-ci sh -c "curl -fsSL --proto '=https' --tlsv1.2 https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none"
+      - name: fmt
+        run: as-ci cargo fmt --all -- --check
+      - name: clippy
+        run: as-ci cargo clippy --workspace --all-targets -- -D warnings
+      - name: test
+        run: as-ci cargo test --workspace
+      - name: version
+        run: as-ci cargo run -p ryter-cli -- --version
+      - name: Benchmark scoring fixtures
+        run: as-ci python3 -m unittest discover -s bench -p 'test_*.py'
+      - name: Offline CLI acceptance
+        run: as-ci python3 scripts/acceptance.py
+      - name: Simulated hats benchmark
+        run: as-ci python3 bench/run.py --mode simulated
+      - name: False-pass negative control
+        run: as-ci python3 bench/run.py --mode simulated --simulate-broken-build --task pager-off-by-one
+      - name: Installer signature fixtures
+        run: as-ci python3 scripts/test_install.py
+      - name: Dependency advisories, licenses and sources
+        run: |
+          as-ci cargo install cargo-deny --version 0.20.2 --locked
+          as-ci cargo deny --locked check advisories licenses sources
+      - name: Dependency notice bundle
+        run: as-ci python3 scripts/license_bundle.py target/dependency-notices

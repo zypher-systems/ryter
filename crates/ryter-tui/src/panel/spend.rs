@@ -67,7 +67,7 @@ fn project_lines(view: &View, w: usize, theme: Theme) -> Vec<Line<'static>> {
     lines.push(widgets::note(
         &if crew > 0.005 {
             format!(
-                "this month {} · hats {} · crew mode (removed) {}",
+                "this month {} · modes {} · crew mode (removed) {}",
                 turn_usd(p.this_month()),
                 turn_usd(p.solo_usd()),
                 turn_usd(crew)
@@ -88,7 +88,7 @@ fn project_lines(view: &View, w: usize, theme: Theme) -> Vec<Line<'static>> {
         ));
     }
     for (title, map, n) in [
-        ("by role", &p.by_role, 8),
+        ("by mode", &p.by_role, 8),
         ("by model", &p.by_model, 8),
         ("by month", &p.by_month, 12),
     ] {
@@ -213,7 +213,7 @@ impl Panel for Spend {
 
     fn size(&self, view: &View) -> (u16, u16) {
         let n = view.spend_rows_role.len() + view.spend_rows_conn.len();
-        (78, (n + 12).min(28) as u16)
+        (super::MEDIUM, (n + 12).min(28) as u16)
     }
 
     fn render(&self, view: &View, width: u16, height: u16, theme: Theme) -> Body {
@@ -238,13 +238,15 @@ impl Panel for Spend {
                 theme.panel().add_modifier(ratatui::style::Modifier::BOLD),
             ),
         ]));
-        if view.budget_usd > 0.0 {
-            // Same rule as the sidebar card: with no priced turn yet there is
-            // no honest percentage, and `$0.00` would claim one (`RYTER.md`).
-            let (frac, color, label) = match view.spend {
+        let mark = view.budget_mark();
+        if mark > 0.0 {
+            // Same rule as the sidebar card: when calls were made and none
+            // had a price there is no honest percentage, and `$0.00` would
+            // claim one (`RYTER.md`). Before any call, nothing is spent.
+            let (frac, color, label) = match view.spent() {
                 Some(spent) => {
-                    let frac = spent / view.budget_usd;
-                    let color = if spent >= view.budget_usd {
+                    let frac = spent / mark;
+                    let color = if spent >= mark {
                         theme.error
                     } else if spent >= view.warn_usd {
                         theme.warn
@@ -257,8 +259,8 @@ impl Panel for Spend {
                         format!(
                             "{}%  {} of {}",
                             (frac * 100.0).round().min(999.0) as u32,
-                            format_usd(Some(spent)),
-                            format_usd(Some(view.budget_usd))
+                            ryter_core::format_usd_fine(spent),
+                            ryter_core::format_usd_fine(mark)
                         ),
                     )
                 }
@@ -268,7 +270,7 @@ impl Panel for Spend {
                     format!(
                         "?%  {} of {}",
                         format_usd(None),
-                        format_usd(Some(view.budget_usd))
+                        ryter_core::format_usd_fine(mark)
                     ),
                 ),
             };
@@ -284,7 +286,7 @@ impl Panel for Spend {
         }
         if view.budget_usd <= 0.0 {
             lines.push(widgets::colored(
-                "budget off · nothing stops on cost · /budget <amount> sets a cap",
+                "no budget · /budget <amount> sets one: Ryter asks when spend reaches it",
                 theme.dim,
                 theme,
             ));
@@ -300,7 +302,7 @@ impl Panel for Spend {
             ));
         }
         lines.push(widgets::blank(theme));
-        lines.push(widgets::note("by role", theme));
+        lines.push(widgets::note("by mode", theme));
         if view.spend_rows_role.is_empty() {
             lines.push(widgets::note("  nothing spent yet", theme));
         } else {
@@ -424,7 +426,7 @@ mod tests {
         }
         let t = text(panel.render(&v, 78, 26, theme));
         assert!(
-            t.contains("hats $1.00") && t.contains("crew mode (removed) $2.00"),
+            t.contains("modes $1.00") && t.contains("crew mode (removed) $2.00"),
             "{t}"
         );
     }

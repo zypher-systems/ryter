@@ -1,17 +1,17 @@
 
  ●●● RYTER
 
-  empty-query fix                                   ● Done · asks first ┊ shop  ⎇ search-patch
+  empty-query fix                              ● Done · asks when risky ┊ shop  ⎇ search-patch
   search-patch  ·  2 files uncommitted                                  ┊
-                                                                        ┊ HATS
+                                                                        ┊ MODES
          ●  dusty  fix the blocking finding                       ↑ 8   ┊ ● Plan   grok-4…  $0.004
   ‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥  ┊ ● Build  deepse…  $0.021
          ┆    2 +   const q = String(req.query.q ?? '').trim()          ┊ ● Audit  claude…  $0.040
          ┆    3     if (!q) return res.json([])                         ┊ ┃ Scribe              $0
-         ┆    4     res.json(find(q))                                   ┊   follows all hats
+         ┆    4     res.json(find(q))                                   ┊   follows all modes
          ├─ write  test/search.test.js                           +4 −0  ┊   docs only       1 turn
          ┆     5     assert.deepEqual(await search(''), [])             ┊
-         ┆     6   })                                                   ┊ Turns ●●●●●○○○
+         ┆     6   })                                                   ┊ Turns ●●●●●
          ┆     7 +                                                      ┊
          ┆     8 + test('a missing query finds nothing', async () => {  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
          ┆     9 +   assert.deepEqual(await search(), [])               ┊ Context
@@ -19,7 +19,7 @@
          ╰─ ✓ answered · 2 files (2 changed, +5 −1) · 1.2s · $0.009     ┊ 97k of 256k          38%
          ┆                                                              ┊
          ├─ write  docs/install.md                      new · 20 lines  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-         ┆    too large to show here · /changes has the diff            ┊ Spend · no cap
+         ┆    too large to show here · /changes has the diff            ┊ Spend · no budget
          ├─ edit   README.md                                     +3 −1  ┊ $0.065
          ┆    too large to show here · /changes has the diff            ┊ Plan   ╸╌╌╌╌╌╌╌   $0.004
          ╰─ ✓ 2 tools · 2 files (1 new, 1 changed, +23 −1) · 0.9s · $0  ┊ Build  ━━━━╌╌╌╌   $0.021
@@ -27,4 +27,4 @@
   │ Scribe  › what should be documented?                             │  ┊ Scribe ╌╌╌╌╌╌╌╌       $0
   ╰──────────────────────────────────────────────────────────────────╯  ┊
                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
- tab hat  ⇧tab mode  / commands  f2 instruments
+ tab mode  ⇧tab specialists  / commands  f2 rail

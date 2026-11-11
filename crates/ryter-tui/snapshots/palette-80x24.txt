@@ -1,24 +1,24 @@
  ●●● RYTER
-  New session                                               ● Idle · asks first
+  New session                                          ● Idle · asks when risky
   0.2.0-patch
    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
-     Commands                                                       5 of 33
+     Commands                                                      10 of 33
      mo
-    ›/models         Choose models: one for every hat, or one each for … ▸
+     MODEL & PROVIDERS
+    ›/models         Choose models: one for every mode, or one each for… ▸
+
+     CONFIGURATION
      /permissions    Durable allow/ask/deny bash rules from the TUI      ▸
-     /benchmark      Run the bench's tasks on a model and see tasks sol… ▸
-     /tools          Tool permission mode for this session               ▸
-     ↑↓ move  enter run  esc close
-   ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
-    / commands
 
+     MODES
+     /audit          The audit mode audits your uncommitted changes now,…
+     /build          Build mode: make changes in your files
+     /plan           Plan mode: read and propose, change nothing
+     /scribe         Scribe mode: write documentation only, change no co…
 
+     MODEL & PROVIDERS
+  ╭  /benchmark      Run the bench's tasks on a model and see tasks sol… ▸   ╮
+  │  ↑↓ move  enter run  esc close                                           │
+  ╰▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘╯
 
-
-
-
-  ╭──────────────────────────────────────────────────────────────────────────╮
-  │ Build  › /mo█                                                            │
-  ╰──────────────────────────────────────────────────────────────────────────╯
-
- ↑↓ move  enter run  esc close                                    Build · $?.??
+ ↑↓ move  enter run  esc close                                       Build · $0

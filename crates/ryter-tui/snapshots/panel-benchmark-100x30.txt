@@ -3,28 +3,28 @@
 
  ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ ryter  ⎇ 0.2.0-patch
    benchmark                                                 10 tasks   ┊
-  › connection     ‹ spacexsi ›                                         ┊ HATS
+  › connection     ‹ spacexsi ›                                         ┊ MODES
     models         grok-4.6                                             ┊ ● Plan   grok-4.6     $0
     tasks          ‹ standard ›                                         ┊ ┃ Build               $0
     budget usd     ‹ 5.00 ›                                             ┊   grok-4.6
-    sandbox        ‹ workspace ›                                        ┊   asks first
+    sandbox        ‹ workspace ›                                        ┊   asks when risky
     start the run                                                       ┊ ● Audit  grok-4.6     $0
                                                                         ┊ ● Scribe follows al…  $0
-   each task runs in a fresh copy under the build hat with its own      ┊
+   each task runs in a fresh copy under the build mode with its own     ┊
    session cap, then its hidden tests score it; the cost is what the    ┊
-   model charges. the sandbox is the build hat's (Landlock, Linux       ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+   model charges. the sandbox is the build mode's (Landlock, Linux      ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
    only; off where it can't apply). the table goes to                   ┊ Context
    ~/.ryter/bench/.                                                     ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
                                                                         ┊ 12k of 256k           5%
                                                                         ┊
                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                        ┊ Spend · no cap
-                                                                        ┊ $0
-                                                                        ┊ Build  ╌╌╌╌╌╌╌╌       $0
-                                                                        ┊
-                                                                        ┊
-   ↑↓ move   ←→ change   enter pick/start   ⌫ unpick   esc close        ┊
+                                                                        ┊ Spend · no budget
+   ↑↓ move   ←→ change   enter pick/start   ⌫ unpick   esc close        ┊ $0
  ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊
+                                                                        ┊
+                                                                        ┊
+  ╭──────────────────────────────────────────────────────────────────╮  ┊
+  │ Build  › what should change?                                     │  ┊
   ╰──────────────────────────────────────────────────────────────────╯  ┊
                                                                         ┊
- tab hat  ⇧tab mode  / commands  f2 instruments
+

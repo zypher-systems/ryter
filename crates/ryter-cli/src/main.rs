@@ -36,8 +36,9 @@ struct Cli {
     resume: bool,
 
     /// build | plan | audit | scribe. With `-p` the default is build, or the
-    /// hat a continued session was left in; the TUI opens in `[ui] start_hat`.
-    #[arg(long)]
+    /// mode a continued session was left in; the TUI opens in `[ui]
+    /// start_mode`. `--hat`, the flag's name until 0.47, still works.
+    #[arg(long = "mode", alias = "hat", value_name = "MODE")]
     hat: Option<String>,
 
     /// Treat Ask as Allow. Deny still wins.
@@ -119,7 +120,7 @@ enum Command {
     /// Trust this directory's `.ryter/` overlay (skills, hooks, project config).
     Trust,
     /// Run the bench's tasks on a model and report tasks solved per dollar.
-    /// Each task runs in a fresh copy under the build hat, is scored by its
+    /// Each task runs in a fresh copy in build mode, is scored by its
     /// hidden tests, and costs what the model charges; the table goes to
     /// `~/.ryter/bench/`.
     Bench {
@@ -143,7 +144,7 @@ enum Command {
         /// Seconds per task.
         #[arg(long, default_value_t = 600)]
         timeout: u64,
-        /// The build hat's sandbox: off, workspace (default on Linux), read-only.
+        /// The build mode's sandbox: off, workspace (default on Linux), read-only.
         #[arg(long)]
         sandbox: Option<String>,
         /// Where to write the run (default: a dated folder under `~/.ryter/bench/`).
@@ -153,9 +154,9 @@ enum Command {
         #[arg(long)]
         list: bool,
     },
-    /// The process a bench task's build hat runs under; `ryter bench` starts
-    /// it with the hat's command line. It ends the hat's whole tree when
-    /// the hat ends or its stdin closes, and exits with the hat's code.
+    /// The process a bench task's build mode runs under; `ryter bench` starts
+    /// it with the mode's command line. It ends the mode's whole tree when
+    /// the mode ends or its stdin closes, and exits with the mode's code.
     #[command(hide = true, name = "bench-lead")]
     BenchLead {
         #[arg(
@@ -242,7 +243,7 @@ fn headless_hat(asked: Option<Role>, left_in: Option<Role>) -> Role {
 fn tui_hat(hat: Option<&str>) -> Result<Option<Role>, Error> {
     match hat {
         Some("crew" | "lead") => Err(Error::Config(
-            "crew mode was removed: --hat takes build, plan, audit, or scribe".into(),
+            "crew mode was removed: --mode takes build, plan, audit, or scribe".into(),
         )),
         Some(h) => Ok(Some(h.parse::<Role>()?)),
         None => Ok(None),
@@ -524,7 +525,7 @@ async fn run_prompt(
     let hat = match cli.hat.as_deref() {
         Some("crew" | "lead") => {
             return Err(Error::Config(
-                "crew mode was removed: --hat takes build, plan, audit, or scribe".into(),
+                "crew mode was removed: --mode takes build, plan, audit, or scribe".into(),
             ));
         }
         Some(h) => Some(h.parse::<Role>()?),
@@ -611,6 +612,9 @@ async fn run_prompt(
         role,
         max_turns: ryter_core::config::rounds_cap(cfg.limits.rounds),
         budget_usd: cfg.spend.session_budget_usd,
+        budget_passed: 0.0,
+        marks: Default::default(),
+        told_dearer: Vec::new(),
         sink: Some(tx),
         home,
         project_root: Some(cwd),
@@ -1209,6 +1213,9 @@ fn mcp_serve() -> ryter_core::Result<()> {
         role: Role::Build,
         max_turns: ryter_core::config::rounds_cap(cfg.limits.rounds),
         budget_usd: cfg.spend.session_budget_usd,
+        budget_passed: 0.0,
+        marks: Default::default(),
+        told_dearer: Vec::new(),
         sink: None,
         home,
         project_root: Some(cwd),
@@ -1353,6 +1360,9 @@ fn serve_host_from_config(
         role: Role::Build,
         max_turns: ryter_core::config::rounds_cap(cfg.limits.rounds),
         budget_usd: cfg.spend.session_budget_usd,
+        budget_passed: 0.0,
+        marks: Default::default(),
+        told_dearer: Vec::new(),
         sink: None,
         home,
         project_root: Some(cwd.to_path_buf()),
@@ -1402,7 +1412,7 @@ fn project_spend_cmd() -> ryter_core::Result<()> {
     let crew = p.crew_usd();
     if crew > 0.005 {
         println!(
-            "this month {}  hats {}  crew mode (removed) {}",
+            "this month {}  modes {}  crew mode (removed) {}",
             format_usd(Some(p.this_month())),
             format_usd(Some(p.solo_usd())),
             format_usd(Some(crew))

@@ -432,7 +432,7 @@ fn client() -> Result<reqwest::blocking::Client> {
         .timeout(TIMEOUT)
         .redirect(reqwest::redirect::Policy::limited(3))
         .user_agent(format!(
-            "ryter/{} (https://github.com/zypher-systems/ryter)",
+            "ryter/{} (https://codevault.sh/zypher-systems/Ryter)",
             crate::VERSION
         ))
         .build()

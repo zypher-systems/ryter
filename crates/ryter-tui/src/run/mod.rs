@@ -515,6 +515,9 @@ pub(crate) fn populate_view(
     view.has_key = has_key;
     view.hats = cfg.hats.clone();
     view.budget_usd = cfg.spend.session_budget_usd;
+    view.budget_default = cfg.spend.session_budget_usd;
+    view.turn_usd = cfg.spend.turn_usd;
+    view.month_usd = cfg.spend.month_usd;
     if view.budget_usd > 0.0 {
         view.budget_last = view.budget_usd;
     }
@@ -1193,6 +1196,7 @@ fn drain_user_prompts(
 pub fn ask_for(req: &UserRequest) -> &'static str {
     match req {
         UserRequest::Permission { tool, .. } if tool == "audit" => "audit?",
+        UserRequest::Permission { tool, .. } if tool == "budget" => "go on?",
         UserRequest::Permission { .. } => "allow?",
         UserRequest::Plan { .. } => "plan?",
         UserRequest::Run { .. } => "run?",

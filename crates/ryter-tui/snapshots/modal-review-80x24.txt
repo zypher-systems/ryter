@@ -1,10 +1,9 @@
  ●●● RYTER
-  New session                                    ● Waiting for you · asks first
+  New session                               ● Waiting for you · asks when risky
   0.2.0-patch
 
-         ●  dusty  trim the query                                        ↑ 12
+         ●  dusty  trim the query                                        ↑ 13
   ‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥
-         ┆    1 + import { test } from 'node:test'
          ┆    2 + import assert from 'node:assert'
          ┆    3 +
          ┆    4 + test('an empty query finds nothing', async () => {
@@ -13,12 +12,13 @@
          ╰─ ✓ 2 tools · 2 files (1 new, 1 changed, +8 −1) · 2.1s
    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
      audit?                                                           audit
-     x-ai/grok-4.7 on openrouter (the audit hat's model)
+     x-ai/grok-4.7 on openrouter (the audit mode's model)
      audits 2 files, +8 −1, read-only
+     ⏎ audit   n not now
    ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
 
   ╭──────────────────────────────────────────────────────────────────────────╮
   │ Build  › what should change?                                             │
   ╰──────────────────────────────────────────────────────────────────────────╯
 
- ⏎ audit  n not now  tab hat  ⇧tab mode  / commands               Build · $?.??
+ ⏎ audit  n not now  tab mode  ⇧tab specialists  / commands          Build · $0

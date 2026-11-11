@@ -2,23 +2,23 @@
     ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
       help                                                 [keys] commands ┃
       ⌕ type to filter                                                     ┃
-      GLOBAL                                                               ┃
-       ^c         clear composer → cancel turn → quit (double-press)       ┃
+      GLOBAL                                                               ┆
+       ^c         clear composer → cancel turn → quit (double-press)       ┆
        ^d         quit when the composer is empty                          ┆
        ^r         toggle the reasoning pane                                ┆
-       ^b         show or hide the instruments beside the conversation     ┆
+       ^b         show or hide the rail beside the conversation            ┆
        ^o         show every edit, audit, and folded turn whole, or folded ┆
        ^l         redraw                                                   ┆
        ^g         release/grab the mouse (release it to select and copy t… ┆
        f1         open /help                                               ┆
        esc        back one level                                           ┆
                                                                            ┆
-      CHAT SCROLL                                                          ┆
-       pgup       scroll one viewport up                                   ┆
-       pgdn       scroll one viewport down                                 ┆
-       ⇧↑         scroll one row up                                        ┆
       ←→ section   ↑↓ scroll   pgup pgdn page   esc close                  ┆
     ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
+
+
+  ╭──────────────────────────────────────────────────────────────────────────╮
+  │› typing goes to the search in the panel above                            │
   ╰──────────────────────────────────────────────────────────────────────────╯
 
- tab hat  ⇧tab mode  / commands  f2 instruments                   Build · $?.??
+                                                                     Build · $0

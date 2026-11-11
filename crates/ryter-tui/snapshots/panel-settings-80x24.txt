@@ -3,22 +3,22 @@
       settings                                                             ┃
       STARTUP                                                              ┃
      › start in                 ‹ plan ›                           default ┃
-         read and propose first                                            ┃
-                                                                           ┃
+         read and propose first                                            ┆
+                                                                           ┆
       SPEND                                                                ┆
-       budget usd (0 = off)     ‹ 0.00 ›                           default ┆
-       warn usd                 ‹ 1.00 ›                           default ┆
+       budget $ (0 = off)       ‹ 0.00 ›                           default ┆
+       warn at $                ‹ 1.00 ›                           default ┆
        rounds a turn (0 = off)  ‹ 150 ›                            default ┆
-       audit usd (0 = off)      ‹ 0.00 ›                           default ┆
+       audit $ (0 = off)        ‹ 0.00 ›                           default ┆
                                                                            ┆
       TOOLS                                                                ┆
        permission mode          ‹ ask ›                            default ┆
-       features.web             [ off ]                            default ┆
-                                                                           ┆
-      SANDBOX                                                              ┆
-       profile                  ‹ off ›                            default ┆
       ↑↓ move   space/←→ change   enter edit   esc done                    ┆
     ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
+
+
+  ╭──────────────────────────────────────────────────────────────────────────╮
+  │ Build  › what should change?                                             │
   ╰──────────────────────────────────────────────────────────────────────────╯
 
- tab hat  ⇧tab mode  / commands  f2 instruments                   Build · $?.??
+                                                                     Build · $0
