@@ -1,13 +1,13 @@
 
  ●●● RYTER
 
-  New session                            ● Waiting for you · asks first ┊ ryter  ⎇ 0.2.0-patch
+  New session                       ● Waiting for you · asks when risky ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                           ┊
                                                                         ┊ HATS
          ●  dusty  trim the query                                ↑ 10   ┊ ● Plan   grok-4.6     $0
   ‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥  ┊ ┃ Build               $0
          ┆    8   })                                                    ┊   grok-4.6
-         ├─ write  test/search.test.js                   new · 6 lines  ┊   asks first
+         ├─ write  test/search.test.js                   new · 6 lines  ┊   asks when risky
          ┆    1 + import { test } from 'node:test'                      ┊ ● Audit  grok-4.6     $0
          ┆    2 + import assert from 'node:assert'                      ┊ ● Scribe follows al…  $0
          ┆    3 +                                                       ┊
@@ -27,4 +27,4 @@
   │ Build  › what should change?                                     │  ┊
   ╰──────────────────────────────────────────────────────────────────╯  ┊
                                                                         ┊
- ⏎ audit  n not now  tab hat  ⇧tab mode  / commands  f2 instruments
+ ⏎ audit  n not now  tab hat  ⇧tab mode  / commands  f2 rail

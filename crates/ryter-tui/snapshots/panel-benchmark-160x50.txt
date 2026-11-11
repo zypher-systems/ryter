@@ -2,13 +2,13 @@
  ●●● RYTER
 
 
-    New session                                                                                 ● Idle · asks first ┊ ryter  ⎇ 0.2.0-patch
+    New session                                                                            ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
     0.2.0-patch                                                                                                     ┊
                                                                                                                     ┊ HATS
            ·  welcome · /help for keys                                                                              ┊ ● Plan   grok-4.6                     $0
     ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖  ┊ ┃ Build                               $0
       benchmark                                                                                         10 tasks    ┊   grok-4.6
-     › connection     ‹ spacexsi ›                                                                                  ┊   asks first
+     › connection     ‹ spacexsi ›                                                                                  ┊   asks when risky
        models         grok-4.6                                                                                      ┊ ● Audit  grok-4.6                     $0
        tasks          ‹ standard ›                                                                                  ┊ ● Scribe follows all hats             $0
        budget usd     ‹ 5.00 ›                                                                                      ┊

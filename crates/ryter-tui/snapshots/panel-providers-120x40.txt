@@ -2,13 +2,13 @@
  ●●● RYTER
 
 
-  New session                                                       ● Idle · asks first ┊ ryter  ⎇ 0.2.0-patch
+  New session                                                  ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                                           ┊
                                                                                         ┊ HATS
          ·  welcome · /help for keys                                                    ┊ ● Plan   grok-4.6         $0
                                                                                         ┊ ┃ Build                   $0
                                                                                         ┊   grok-4.6
-     ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖     ┊   asks first
+     ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖     ┊   asks when risky
        connections                                                              2       ┊ ● Audit  grok-4.6         $0
       ›● spacexsi  spacexsi · grok-4.6                                    key set       ┊ ● Scribe follows all ha…  $0
        ○ openrouter  openrouter · claude-sonnet-4.6                        no key       ┊

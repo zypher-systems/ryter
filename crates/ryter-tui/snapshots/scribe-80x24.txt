@@ -1,5 +1,5 @@
  ●●● RYTER
-  empty-query fix                                           ● Done · asks first
+  empty-query fix                                      ● Done · asks when risky
   search-patch  ·  2 files uncommitted
 
          ●  dusty  fix the blocking finding                              ↑ 12
@@ -21,4 +21,4 @@
   │ Scribe  › what should be documented?                                     │
   ╰──────────────────────────────────────────────────────────────────────────╯
 
- tab hat  ⇧tab mode  / commands  f2 instruments                 Scribe · $0.065
+ tab hat  ⇧tab mode  / commands  f2 rail                        Scribe · $0.065

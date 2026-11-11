@@ -1,5 +1,5 @@
  ●●● RYTER
-  New session                                               ● Idle · asks first
+  New session                                          ● Idle · asks when risky
     ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
       tool permissions
      ›● ask     current

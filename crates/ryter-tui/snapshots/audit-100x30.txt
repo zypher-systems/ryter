@@ -1,13 +1,13 @@
 
  ●●● RYTER
 
-  New session                                       ● Done · asks first ┊ ryter  ⎇ 0.2.0-patch
+  New session                                  ● Done · asks when risky ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                           ┊
                                                                         ┊ HATS
          ●  dusty  trim the query                                ↑ 18   ┊ ● Plan   grok-4.6     $0
   ‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥  ┊ ┃ Build               $0
          ╰─ ✓ 2 tools · 2 files (1 new, 1 changed, +8 −1) · 2.1s        ┊   grok-4.6
-         ┆                                                              ┊   asks first
+         ┆                                                              ┊   asks when risky
          ·  switched to the audit hat (claude-opus-5.5) · Tab to        ┊ ● Audit  claude-opu…  $0
          ┆  change it again                                             ┊ ● Scribe follows al…  $0
          ┆                                                              ┊
@@ -27,4 +27,4 @@
   │ Build  › what should change?                                     │  ┊
   ╰──────────────────────────────────────────────────────────────────╯  ┊
                                                                         ┊
- tab hat  ⇧tab mode  / commands  f2 instruments
+ tab hat  ⇧tab mode  / commands  f2 rail

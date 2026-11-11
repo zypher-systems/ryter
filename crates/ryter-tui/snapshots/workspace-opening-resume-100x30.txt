@@ -1,13 +1,13 @@
 
  ●●● RYTER
 
-  New session                                       ● Idle · asks first ┊ ryter  ⎇ 0.2.0-patch
+  New session                                  ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                           ┊
                                                                         ┊ HATS
                                                                         ┊ ● Plan   grok-4.6     $0
                                                                         ┊ ┃ Build               $0
                                                                         ┊   grok-4.6
-    What are we building?                                               ┊   asks first
+    What are we building?                                               ┊   asks when risky
                                                                         ┊ ● Audit  grok-4.6     $0
     Describe a change, ask a question, or pick up where you             ┊ ● Scribe follows al…  $0
     left off.                                                           ┊
@@ -27,4 +27,4 @@
   │ Build  › what should change?                                     │  ┊
   ╰──────────────────────────────────────────────────────────────────╯  ┊
                                                                         ┊
- tab hat  ⇧tab mode  / commands  f2 instruments
+ tab hat  ⇧tab mode  / commands  f2 rail

@@ -1103,7 +1103,7 @@ fn snapshot_workspace_be() {
     assert!(!top.contains('☀') && !top.contains('☾'), "{top}");
     assert!(!top.contains(" dusty"), "{top}");
     assert!(
-        text.contains("this month") && text.contains("unpriced"),
+        text.contains("this month") && text.contains("not in the total"),
         "{text}"
     );
     assert!(

@@ -2,13 +2,13 @@
  ●●● RYTER
 
 
-    New session                                                                      ● Waiting for you · asks first ┊ ryter  ⎇ 0.2.0-patch
+    New session                                                                 ● Waiting for you · asks when risky ┊ ryter  ⎇ 0.2.0-patch
     0.2.0-patch                                                                                                     ┊
                                                                                                                     ┊ HATS
            ·  welcome · /help for keys                                                                              ┊ ● Plan   grok-4.6                     $0
                                                                                                                     ┊ ┃ Build                               $0
            ●  dusty                                                                                                 ┊   grok-4.6
-           ┆  trim the query                                                                                        ┊   asks first
+           ┆  trim the query                                                                                        ┊   asks when risky
            ┆                                                                                                        ┊ ● Audit  grok-4.6                     $0
            ├─ edit   app/server.js                                                                           +2 −1  ┊ ● Scribe follows all hats             $0
            ┆    3                                                                                                   ┊
@@ -47,4 +47,4 @@
     │ Build  › what should change?                                                                               │  ┊
     ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  ┊
                                                                                                                     ┊
- ⏎ audit  n not now  tab hat  ⇧tab mode  / commands  f2 instruments
+ ⏎ audit  n not now  tab hat  ⇧tab mode  / commands  f2 rail

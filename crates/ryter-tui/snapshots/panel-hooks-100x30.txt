@@ -1,13 +1,13 @@
 
  ●●● RYTER
 
-  New session                                       ● Idle · asks first ┊ ryter  ⎇ 0.2.0-patch
+  New session                                  ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                           ┊
                                                                         ┊ HATS
  ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ ● Plan   grok-4.6     $0
    hooks                                                            0   ┊ ┃ Build               $0
    no hooks configured                                                  ┊   grok-4.6
-                                                                        ┊   asks first
+                                                                        ┊   asks when risky
   ›+ add hook  a add · appended to ~/.ryter/hooks.toml                  ┊ ● Audit  grok-4.6     $0
                                                                         ┊ ● Scribe follows al…  $0
                                                                         ┊

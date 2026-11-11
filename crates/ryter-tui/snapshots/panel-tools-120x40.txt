@@ -2,13 +2,13 @@
  ●●● RYTER
 
 
-  New session                                                       ● Idle · asks first ┊ ryter  ⎇ 0.2.0-patch
+  New session                                                  ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                                           ┊
                                                                                         ┊ HATS
          ·  welcome · /help for keys                                                    ┊ ● Plan   grok-4.6         $0
                                                                                         ┊ ┃ Build                   $0
      ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖     ┊   grok-4.6
-       tool permissions                                                                 ┊   asks first
+       tool permissions                                                                 ┊   asks when risky
       ›● ask     current                                                                ┊ ● Audit  grok-4.6         $0
           what the gate asks about (deleting, publishing, writing outside the           ┊ ● Scribe follows all ha…  $0
           project, the project's .env) pauses for a y/n.                                ┊

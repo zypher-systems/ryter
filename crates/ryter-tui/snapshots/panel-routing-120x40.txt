@@ -8,7 +8,7 @@
       › sort hosts by           ‹ price ›                                     set ┃     ┊ ● Plan   grok-4.6         $0
           price: the cheapest host; throughput: the fastest; latency: the soonest ┃     ┊ ┃ Build                   $0
           to answer. A sort turns OpenRouter's load balancing off                 ┃     ┊   grok-4.6
-        sort within             ‹ default ›                               default ┃     ┊   asks first
+        sort within             ‹ default ›                               default ┃     ┊   asks when risky
         try first                                                         default ┃     ┊ ● Audit  grok-4.6         $0
         fallbacks past them     ‹ default ›                               default ┃     ┊ ● Scribe follows all ha…  $0
         only these hosts                                                  default ┃     ┊

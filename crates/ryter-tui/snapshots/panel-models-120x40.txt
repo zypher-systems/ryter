@@ -2,13 +2,13 @@
  ●●● RYTER
 
 
-  New session                                                       ● Idle · asks first ┊ ryter  ⎇ 0.2.0-patch
+  New session                                                  ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                                           ┊
  ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ HATS
    models                                                                 5 · loading   ┊ ● Plan   grok-4.6         $0
    SEATS                │ ⌕ type to filter                                              ┊ ┃ Build                   $0
   ›  All hats           │ model            in/M  out/M  connection                      ┊   grok-4.6
-     grok-4.6           │ grok-4.7           $2     $6  spacexsi                        ┊   asks first
+     grok-4.6           │ grok-4.7           $2     $6  spacexsi                        ┊   asks when risky
      Plan               │ grok-4.6           $2     $6  spacexsi                        ┊ ● Audit  grok-4.6         $0
      follows all hats   │ grok-4.5           $2     $6  spacexsi                        ┊ ● Scribe follows all ha…  $0
      Build              │ grok-4.3        $1.25   $2.5  spacexsi                        ┊

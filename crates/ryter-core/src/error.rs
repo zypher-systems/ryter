@@ -73,7 +73,7 @@ fn budget_message(spent: f64, cap: f64, unpriced: Option<&str>, incomplete: bool
         ),
         None => format!(
             "stopped: session spend {spent} reached the {cap} budget \
-             (/budget +N raises it, /budget N sets a new cap, /budget off lifts \
+             (/budget +N raises it, /budget N sets a new one, /budget off lifts \
              it). Say \"continue\" to carry on."
         ),
     }

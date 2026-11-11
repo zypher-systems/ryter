@@ -2,6 +2,14 @@
 
 Why, not what. Non-obvious choices are recorded here, newest first.
 
+### 2026-11-11 — A wording pass: the words say what the program does
+
+**What was found.** Words on the screen that were left from an earlier design or said something untrue. `asks first` beside the build hat and on the status chip, for a gate that runs an edit in the project and an ordinary command without a word (seen on the 2026-11-11 drive: an edit and a command ran under it), and the same two words under yolo. `by role` in `/spend` and the spend drawer where every other surface says hat. `instruments` on the last row and in `/help` for what the guide and the code call the rail. `features.web`, a config key, as a row's label in `/settings`. `usd` in every amount's label. `config` in the column that says whether a setting is the default, and in `/budget` that column the wrong way round (a budget switched on read `default`). `N unpriced` on the rail for calls that were priced and cut off. Three risk lines longer than the card that shows them.
+
+**Decision.** The words change and nothing else does: `asks when risky` and `yes to every ask`; `by hat`; `rail`; `web tools`; `$`; `set`; `N not in the total`; the three risk lines under 66 characters. `/budget`'s and `/settings`' lines in the slash menu say what they now do. The headless stop names `/budget N` as setting a new one, not a new cap. The hats keep their names: the user's ruling of 2026-10-10 stands, and the review's opinion of the vocabulary is recorded there, not acted on here.
+
+Not done: a pass over the guide's prose, whose paragraphs run to a screen each, and over the model's own prompts. Neither is the screen.
+
 ### 2026-11-11 — One pass for consistency: the card's command whole, one gauge, a figure once, three widths
 
 **What was found.** The review of 2026-11-11 counted, on real screens of 0.44.3: the command on an allow card four times (the transcript's row, the title, a `what` row, the body), cut short each time; nine dollar figures on the rail for a four-cent session, three of them the same number (session, project total, this month); the plan's file named twice; a ring of braille dots six rows high for one percentage beside line gauges and block gauges elsewhere; `Turns ●○○○○○○○`, which reads as one of eight; twelve panel widths; `/help` drawn over the prompt's top rows with the prompt's bottom border showing under it; and a status chip reading `Ls -a` for a command. Building the card's fix found the cause was not the screen's alone: `summary_args` gives the gate's question a command's first 120 characters, so the rest was never sent to the card. A yes was a yes to text that had not been shown.

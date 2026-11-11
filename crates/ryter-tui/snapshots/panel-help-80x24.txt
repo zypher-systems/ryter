@@ -6,7 +6,7 @@
        ^c         clear composer → cancel turn → quit (double-press)       ┆
        ^d         quit when the composer is empty                          ┆
        ^r         toggle the reasoning pane                                ┆
-       ^b         show or hide the instruments beside the conversation     ┆
+       ^b         show or hide the rail beside the conversation            ┆
        ^o         show every edit, audit, and folded turn whole, or folded ┆
        ^l         redraw                                                   ┆
        ^g         release/grab the mouse (release it to select and copy t… ┆

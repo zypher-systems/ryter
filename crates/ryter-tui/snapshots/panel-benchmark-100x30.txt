@@ -7,7 +7,7 @@
     models         grok-4.6                                             ┊ ● Plan   grok-4.6     $0
     tasks          ‹ standard ›                                         ┊ ┃ Build               $0
     budget usd     ‹ 5.00 ›                                             ┊   grok-4.6
-    sandbox        ‹ workspace ›                                        ┊   asks first
+    sandbox        ‹ workspace ›                                        ┊   asks when risky
     start the run                                                       ┊ ● Audit  grok-4.6     $0
                                                                         ┊ ● Scribe follows al…  $0
    each task runs in a fresh copy under the build hat with its own      ┊

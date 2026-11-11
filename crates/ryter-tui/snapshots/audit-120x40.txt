@@ -2,13 +2,13 @@
  ●●● RYTER
 
 
-  New session                                                       ● Done · asks first ┊ ryter  ⎇ 0.2.0-patch
+  New session                                                  ● Done · asks when risky ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                                           ┊
                                                                                         ┊ HATS
          ●  dusty  trim the query                                                 ↑ 7   ┊ ● Plan   grok-4.6         $0
   ‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥  ┊ ┃ Build                   $0
          ┆    5 +   const q = (req.query.q || '').trim()                                ┊   grok-4.6
-         ┆    6 +   if (!q) return res.json([])                                         ┊   asks first
+         ┆    6 +   if (!q) return res.json([])                                         ┊   asks when risky
          ┆    7     res.json(find(q))                                                   ┊ ● Audit  claude-opus-5.5  $0
          ┆    8   })                                                                    ┊ ● Scribe follows all ha…  $0
          ├─ write  test/search.test.js                                   new · 6 lines  ┊
@@ -37,4 +37,4 @@
   │ Build  › what should change?                                                     │  ┊
   ╰──────────────────────────────────────────────────────────────────────────────────╯  ┊
                                                                                         ┊
- tab hat  ⇧tab mode  / commands  f2 instruments
+ tab hat  ⇧tab mode  / commands  f2 rail

@@ -1,5 +1,5 @@
  ●●● RYTER
-  New session                                               ● Idle · asks first
+  New session                                          ● Idle · asks when risky
     ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
       connections                                                        2
      ›● spacexsi  spacexsi · grok-4.6                              key set

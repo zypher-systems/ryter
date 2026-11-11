@@ -933,14 +933,14 @@ fn draw_hint(frame: &mut Frame, area: Rect, view: &View, theme: Theme) {
             ("tab", "hat"),
             ("⇧tab", "mode"),
             ("/", "commands"),
-            ("f2", "instruments"),
+            ("f2", "rail"),
         ]);
     } else {
         items.extend([
             ("tab", "hat"),
             ("⇧tab", "mode"),
             ("/", "commands"),
-            ("f2", "instruments"),
+            ("f2", "rail"),
         ]);
     }
     // With the rail folded away, the hat and the spend sit at the right;
@@ -1036,10 +1036,13 @@ fn file_label(path: &str, width: usize, nerd: bool) -> String {
 }
 
 fn perm_word(view: &View) -> &'static str {
-    if view.perm_mode == "always" {
-        "allows edits"
-    } else {
-        "asks first"
+    // What the gate does, in a few words. `asks first` stood for a mode
+    // that runs an edit in the project and an ordinary command without a
+    // word, and for yolo, which asks nothing.
+    match view.perm_mode.as_str() {
+        "always" => "allows edits",
+        "yolo" => "yes to every ask",
+        _ => "asks when risky",
     }
 }
 
@@ -1188,7 +1191,7 @@ fn draw_project_spend_glance(
             area,
             y,
             Line::from(Span::styled(
-                format!(" {} unpriced", p.unpriced_calls),
+                format!(" {} not in the total", p.unpriced_calls),
                 sty(theme.warn, bg),
             )),
         );
@@ -1518,7 +1521,7 @@ mod tests {
             squashed.contains("$1.24") && squashed.contains("this month"),
             "{text}"
         );
-        assert!(squashed.contains("3 unpriced"), "{text}");
+        assert!(squashed.contains("3 not in the total"), "{text}");
         assert!(squashed.contains("12 sessions"), "{text}");
         // Session spend remains.
         assert!(squashed.contains("$0.065"), "{text}");
@@ -1530,7 +1533,7 @@ mod tests {
         v.project_spend = Some(ryter_core::project::ProjectSpend::default());
         let text = crate::draw::render_to_string(&v, 160, 50);
         assert!(!text.contains("this month"), "{text}");
-        assert!(!text.contains("unpriced"), "{text}");
+        assert!(!text.contains("not in the total"), "{text}");
         assert!(!text.contains("sessions"), "{text}");
         // No fake project $0.00.
         let insp = text
@@ -1554,7 +1557,7 @@ mod tests {
         v.project_spend = Some(p);
         let text = crate::draw::render_to_string(&v, 160, 50);
         assert!(text.contains("$?.??"), "{text}");
-        assert!(text.contains("2 unpriced"), "{text}");
+        assert!(text.contains("2 not in the total"), "{text}");
         // Total is unknown — never a priced $0.00 on the total row.
         assert!(
             !text

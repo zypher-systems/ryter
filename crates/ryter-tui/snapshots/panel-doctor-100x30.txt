@@ -1,13 +1,13 @@
 
  ●●● RYTER
 
-  New session                                       ● Idle · asks first ┊ ryter  ⎇ 0.2.0-patch
+  New session                                  ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                           ┊
                                                                         ┊ HATS
  ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ ● Plan   grok-4.6     $0
    doctor                            running… · trusted · sandbox off   ┊ ┃ Build               $0
    ⠋ running checks…                                                    ┊   grok-4.6
-                                                                        ┊   asks first
+                                                                        ┊   asks when risky
                                                                         ┊ ● Audit  grok-4.6     $0
                                                                         ┊ ● Scribe follows al…  $0
                                                                         ┊

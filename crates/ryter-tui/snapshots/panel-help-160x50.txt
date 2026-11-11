@@ -2,16 +2,16 @@
  ●●● RYTER
 
 
-    New session                                                                                 ● Idle · asks first ┊ ryter  ⎇ 0.2.0-patch
+    New session                                                                            ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
     0.2.0-patch                                                                                                     ┊
     ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖  ┊ HATS
       help                                                                                       [keys] commands ┃  ┊ ● Plan   grok-4.6                     $0
       ⌕ type to filter                                                                                           ┃  ┊ ┃ Build                               $0
       GLOBAL                                                                                                     ┃  ┊   grok-4.6
-       ^c         clear composer → cancel turn → quit (double-press)                                             ┃  ┊   asks first
+       ^c         clear composer → cancel turn → quit (double-press)                                             ┃  ┊   asks when risky
        ^d         quit when the composer is empty                                                                ┃  ┊ ● Audit  grok-4.6                     $0
        ^r         toggle the reasoning pane                                                                      ┃  ┊ ● Scribe follows all hats             $0
-       ^b         show or hide the instruments beside the conversation                                           ┃  ┊
+       ^b         show or hide the rail beside the conversation                                                  ┃  ┊
        ^o         show every edit, audit, and folded turn whole, or folded                                       ┃  ┊
        ^l         redraw                                                                                         ┃  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
        ^g         release/grab the mouse (release it to select and copy text)                                    ┃  ┊ Context

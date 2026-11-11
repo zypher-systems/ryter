@@ -2,24 +2,24 @@
  ●●● RYTER
 
 
-    New session                                                                                 ● Idle · asks first ┊ ryter  ⎇ 0.2.0-patch
+    New session                                                                            ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
     0.2.0-patch                                                                                                     ┊
                                                                                                                     ┊ HATS
                     ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                  ┊ ● Plan   grok-4.6                     $0
                       settings                                                                   ┃                  ┊ ┃ Build                               $0
                       STARTUP                                                                    ┃                  ┊   grok-4.6
-                     › start in                 ‹ plan ›                                 default ┃                  ┊   asks first
+                     › start in                 ‹ plan ›                                 default ┃                  ┊   asks when risky
                          read and propose first                                                  ┃                  ┊ ● Audit  grok-4.6                     $0
                                                                                                  ┃                  ┊ ● Scribe follows all hats             $0
                       SPEND                                                                      ┃                  ┊
-                       budget usd (0 = off)     ‹ 0.00 ›                                 default ┃                  ┊
-                       warn usd                 ‹ 1.00 ›                                 default ┃                  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                       budget $ (0 = off)       ‹ 0.00 ›                                 default ┃                  ┊
+                       warn at $                ‹ 1.00 ›                                 default ┃                  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                        rounds a turn (0 = off)  ‹ 150 ›                                  default ┃                  ┊ Context
-                       audit usd (0 = off)      ‹ 0.00 ›                                 default ┃                  ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                       audit $ (0 = off)        ‹ 0.00 ›                                 default ┃                  ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
                                                                                                  ┃                  ┊ 12k of 256k                           5%
                       TOOLS                                                                      ┃                  ┊
                        permission mode          ‹ ask ›                                  default ┃                  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                       features.web             [ off ]                                  default ┆                  ┊ Spend · no budget
+                       web tools                [ off ]                                  default ┆                  ┊ Spend · no budget
                                                                                                  ┆                  ┊ $0
                       SANDBOX                                                                    ┆                  ┊
                        profile                  ‹ off ›                                  default ┆                  ┊

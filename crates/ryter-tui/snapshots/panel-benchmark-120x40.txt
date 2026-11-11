@@ -2,13 +2,13 @@
  ●●● RYTER
 
 
-  New session                                                       ● Idle · asks first ┊ ryter  ⎇ 0.2.0-patch
+  New session                                                  ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
  ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊
    benchmark                                                                 10 tasks   ┊ HATS
   › connection     ‹ spacexsi ›                                                         ┊ ● Plan   grok-4.6         $0
     models         grok-4.6                                                             ┊ ┃ Build                   $0
     tasks          ‹ standard ›                                                         ┊   grok-4.6
-    budget usd     ‹ 5.00 ›                                                             ┊   asks first
+    budget usd     ‹ 5.00 ›                                                             ┊   asks when risky
     sandbox        ‹ workspace ›                                                        ┊ ● Audit  grok-4.6         $0
     start the run                                                                       ┊ ● Scribe follows all ha…  $0
                                                                                         ┊

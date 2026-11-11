@@ -211,7 +211,7 @@ If nobody answers for five minutes, the call ends with **timed out waiting for u
 | `^c` | clear composer → cancel turn → quit (press twice within 2 s) |
 | `^d` | quit when the composer is empty |
 | `^r` | toggle the reasoning pane |
-| `^b` | show or hide the instruments (`F2` does the same) |
+| `^b` | show or hide the rail (`F2` does the same) |
 | `^o` | show every edit and finished turn whole, or folded |
 | `$` | the spend drawer, when the composer is empty |
 | `^l` | redraw |
@@ -568,7 +568,7 @@ The last two are questions for a person, so a headless run does not have them: t
 
 The **spend** block on the right shows the session's spend against the budget, or `no budget`; click it to open the panel. What the panel saves applies at once and is kept in `~/.ryter/settings.toml` (the budget is the same value as *budget usd* in `/settings`). A trusted project's `[spend]` table in its `.ryter/config.toml` overrides yours in that project: `session_budget_usd`, `turn_usd`, `month_usd`. A new or resumed session in the same window starts with the saved budget again. There is no budget of any kind until you set one. `[spend] enabled = false` still counts in memory and prints a warning.
 
-**Project cost.** A project is its git repository (the folder, outside one), so sessions started in any subfolder count toward it. The instruments show `project` under the session total. When the project is a repository around the folder you started in, the `$` drawer names its project column for that folder. `p` in `/spend` switches to the project view: the total across sessions, this month, and breakdowns by hat, model, and month. A project that was worked on in crew mode, before it was removed, also shows what that cost. `ryter spend --project` prints the same. Nothing extra is recorded: every call is already in its session's `spend.jsonl`, and a running total in `~/.ryter/projects/` means only new lines are read. Calls with no known price are counted and shown (`$14.20+`), never added as $0.
+**Project cost.** A project is its git repository (the folder, outside one), so sessions started in any subfolder count toward it. The rail shows the project's cost under the session's, once the project holds calls that are not this session's. When the project is a repository around the folder you started in, the `$` drawer names its project column for that folder. `p` in `/spend` switches to the project view: the total across sessions, this month, and breakdowns by hat, model, and month. A project that was worked on in crew mode, before it was removed, also shows what that cost. `ryter spend --project` prints the same. Nothing extra is recorded: every call is already in its session's `spend.jsonl`, and a running total in `~/.ryter/projects/` means only new lines are read. Calls with no known price are counted and shown (`$14.20+`), never added as $0.
 
 `/spend` is a panel: session total, a budget gauge, and tables by hat and by connection; `p` switches to the project; `e` exports CSV. The info panel’s spend card shows the total, and the budget card below it shows the cap. `ryter spend` prints the roll-up on the CLI.
 

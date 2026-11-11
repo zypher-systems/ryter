@@ -88,7 +88,7 @@ fn project_lines(view: &View, w: usize, theme: Theme) -> Vec<Line<'static>> {
         ));
     }
     for (title, map, n) in [
-        ("by role", &p.by_role, 8),
+        ("by hat", &p.by_role, 8),
         ("by model", &p.by_model, 8),
         ("by month", &p.by_month, 12),
     ] {
@@ -302,7 +302,7 @@ impl Panel for Spend {
             ));
         }
         lines.push(widgets::blank(theme));
-        lines.push(widgets::note("by role", theme));
+        lines.push(widgets::note("by hat", theme));
         if view.spend_rows_role.is_empty() {
             lines.push(widgets::note("  nothing spent yet", theme));
         } else {

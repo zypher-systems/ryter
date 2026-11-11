@@ -1,13 +1,13 @@
 
  ●●● RYTER
 
-  New session                                       ● Idle · asks first ┊ ryter  ⎇ 0.2.0-patch
+  New session                                  ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                           ┊
                                                                         ┊ HATS
          ·  welcome · /help for keys                                    ┊ ● Plan   grok-4.6     $0
       ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖      ┊ ┃ Build               $0
         theme                                                  3        ┊   grok-4.6
-       ›◆ dark  built-in                                 current        ┊   asks first
+       ›◆ dark  built-in                                 current        ┊   asks when risky
         ◆ light  built-in                                               ┊ ● Audit  grok-4.6     $0
         ◆ default-16  built-in                                          ┊ ● Scribe follows al…  $0
                                                                         ┊

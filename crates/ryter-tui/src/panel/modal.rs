@@ -295,8 +295,7 @@ impl PermissionModal {
         }
         if self.is_secret() {
             return (
-                "writes a secret file: shown to you here, never read by the model · asked every time"
-                    .into(),
+                "a secret file: shown here, never to the model · asked every time".into(),
                 true,
             );
         }
@@ -312,13 +311,11 @@ impl PermissionModal {
             ),
             "bash" if self.reads_only => ("only reads · changes nothing".into(), false),
             "bash" if self.no_undo => (
-                "runs a command that can change things · no checkpoint here: /undo can't put \
-                 files back"
-                    .into(),
+                "can change things · no checkpoint here, so /undo can't put files back".into(),
                 true,
             ),
             "bash" => (
-                "runs a command that can change things · /undo covers files in the project".into(),
+                "can change things · /undo covers the project's files".into(),
                 false,
             ),
             "write" | "search_replace" if self.no_undo => (
@@ -1405,7 +1402,11 @@ mod tests {
             "{said}"
         );
         assert!(warn);
-        assert!(card("bash", false, false).0.contains("/undo covers files"));
+        assert!(
+            card("bash", false, false)
+                .0
+                .contains("/undo covers the project's files")
+        );
         let (said, warn) = card("search_replace", false, true);
         assert!(said.contains("/undo can't put it back") && warn, "{said}");
         assert!(
