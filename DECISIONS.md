@@ -2,6 +2,20 @@
 
 Why, not what. Non-obvious choices are recorded here, newest first.
 
+### 2026-11-11 — A budget is counted over a message, a session, or the project's month
+
+**What was open.** The session was the only thing a budget could be counted over, and it is the unit people think in least: what they said they wanted was to stop one task running away, and to know what a project costs them a month. The warning level changed the color of a number and said nothing. And `/budget N` typed in the chat saved itself as the budget of every later session (0.45.0's entry left all three open for a ruling; the user's word on 2026-11-11 was to build what the review recommended).
+
+**Decision.**
+
+- Two more figures, `[spend] turn_usd` and `month_usd`, each off at 0, each asking through the same card and the same admission check as the session's budget: one message's spend (counted from the session's total when the message began), and the project's spend this UTC month over all its sessions (`project::project_spend`, read once when a message begins and carried forward by what the message spends, so the running total is not rewritten at every request and another session's spend in the meantime is the next message's to see). A yes moves that figure's mark by its own size: for the message, for the session, and for the month within this session.
+- The user's no is `Error::Declined` with the chat's words, in place of a flag beside `Error::Budget`: a commit draft that is declined says the right thing, and the scout passes it up as it does a cancel.
+- Both new figures are questions for a person. A headless run does not have them, because it cannot answer and an unattended stop on a figure set for interactive use would break scripts that ran yesterday; headless keeps the session budget and exit 3.
+- `/budget N`, `+N` and `off` set the running session's budget and save nothing. The panel (and *budget usd* in `/settings`) is the saved budget, the one every session starts with; saving it moves the running session only when the saved figure changed. A new or resumed session in the same window starts from the saved budget, and the agent's marks are cleared when it takes another session: 0.45.0 had left a yes past the budget standing across `/new`.
+- The warning level is said once as spend passes it, by the screen, which is where the level lives. Under a budget at or below it the budget's question is what speaks. A session resumed already past it is not told again.
+
+Not done: a monthly figure per project set from the screen (the saved one applies to every project, and a project's own `.ryter/config.toml` can carry its own), a forecast before a turn, and a day's budget. None was asked for.
+
 ### 2026-11-11 — At the screen the budget asks; headless it still stops
 
 **What was found.** Outside feedback on the budget was bad, and a drive of 0.44.3 on 2026-11-11 (offline, then live on DeepSeek 4.1 Flash) showed why. With a budget set, `Esc` on a reply cut its usage off, the session was marked incomplete, and every later message was refused ("start a new session, or `/budget off`"): reproduced live at 9.6% of the budget. Reaching the budget ended the turn as `✕ failed`, threw away the reply that crossed it though it was paid for, and a "continue" before the budget was raised made another failed turn. A $0.50 budget reached $0.71 in one call with nothing said on the way. A session that had made no call read `spent $?.??` and `unpriced`. And a model listed at $0.006 a million in was billed at $0.30: `/models` shows OpenRouter's list price, which is the cheapest host's, and OpenRouter chose others.

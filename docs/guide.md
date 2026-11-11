@@ -549,14 +549,24 @@ In the TUI, Ryter then asks before the next request: the card says what the sess
 
 A headless run (`ryter -p`, the bench) has nobody to ask. It stops at the first check after spend reaches the budget, says what stopped, and exits `3`. Without a budget, nothing asks or stops on cost.
 
+**Three things a budget can be counted over.** Each is off until you set it, each asks with the same card, and all three are in the `/budget` panel:
+
+- **The session.** The one above. The panel's figure is the budget every session starts with; `/budget 5` typed in the chat is for the session you are in and is not saved, so a figure meant for one piece of work does not follow you into the next.
+- **One message.** *One message · ask at usd* (`[spend] turn_usd`): what a single message may spend before Ryter asks, for the task that runs away while the session's total still looks fine. The count starts again with each message you send.
+- **This project, a month.** *This project, a month · ask at usd* (`[spend] month_usd`): what the project may spend in a calendar month (UTC) across all its sessions. A session that opens with the month already past it is asked before its first request, and a yes holds for that session. The panel shows the month so far against the figure.
+
+The last two are questions for a person, so a headless run does not have them: there the session budget is the one stop.
+
+**The warning level** (*warn at usd*, $1.00 unless you change it; `0` is never) is said in the chat once, as the session's spend passes it, and the total changes color. Under a budget at or below it nothing is said: the budget's own question comes first.
+
 | Command | Effect |
 | --- | --- |
-| `/budget` | the budget panel: spend against the budget, on/off, the amount, and the warning level (`^s` saves) |
-| `/budget 5` | a budget of $5 |
-| `/budget +2` | $2 more than the budget is now |
-| `/budget off` | no budget |
+| `/budget` | the budget panel: spend against the budget, the budget every session starts with, the warning level, one message's limit and the project's month (`^s` saves) |
+| `/budget 5` | a budget of $5 for this session |
+| `/budget +2` | $2 more than this session's budget is now |
+| `/budget off` | no budget for this session |
 
-The **spend** block on the right shows the session's spend against the budget, or `no budget`; click it to open the panel. Changes apply at once and are saved as your default (`~/.ryter/settings.toml`, the same value as *budget usd* in `/settings`). A trusted project's `[spend] session_budget_usd` overrides your default in that project. There is no session budget until you set one. `[spend] enabled = false` still counts in memory and prints a warning.
+The **spend** block on the right shows the session's spend against the budget, or `no budget`; click it to open the panel. What the panel saves applies at once and is kept in `~/.ryter/settings.toml` (the budget is the same value as *budget usd* in `/settings`). A trusted project's `[spend]` table in its `.ryter/config.toml` overrides yours in that project: `session_budget_usd`, `turn_usd`, `month_usd`. A new or resumed session in the same window starts with the saved budget again. There is no budget of any kind until you set one. `[spend] enabled = false` still counts in memory and prints a warning.
 
 **Project cost.** A project is its git repository (the folder, outside one), so sessions started in any subfolder count toward it. The instruments show `project` under the session total. When the project is a repository around the folder you started in, the `$` drawer names its project column for that folder. `p` in `/spend` switches to the project view: the total across sessions, this month, and breakdowns by hat, model, and month. A project that was worked on in crew mode, before it was removed, also shows what that cost. `ryter spend --project` prints the same. Nothing extra is recorded: every call is already in its session's `spend.jsonl`, and a running total in `~/.ryter/projects/` means only new lines are read. Calls with no known price are counted and shown (`$14.20+`), never added as $0.
 

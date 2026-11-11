@@ -8,31 +8,31 @@
            ·  welcome · /help for keys                                                                              ┊ ● Plan   grok-4.6                     $0
                                                                                                                     ┊ ┃ Build                               $0
                                                                                                                     ┊   grok-4.6
-                                                                                                                    ┊   asks first
-      What are we building?                                                                                         ┊ ● Audit  grok-4.6                     $0
-                       ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                     ┊ ● Scribe follows all hats             $0
-                         budget                                                           off                       ┊
-                         spent $0 · no budget                                                                       ┊
-                                                                                                                    ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                         SESSION                                                                                    ┊ Context
-                        › budget       [ off ]                                         config                       ┊   ⢀⡴⠒⠒⠒⠒⢦⡀
-                          budget usd   ‹ 5.00 ›                                       default                       ┊  ⢰⠋      ⠙⡆ 12k
-                          warn at usd  ‹ 1.00 ›                                       default                       ┊  ⢸   5%   ⡧ of 256k
-                                                                                                                    ┊  ⠸⣄      ⣠⠇
-                         no budget: nothing asks about cost. the spend card keeps count.                            ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
+                       ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                     ┊   asks first
+                         budget                                                           off                       ┊ ● Audit  grok-4.6                     $0
+                         spent $0 · no budget                                                                       ┊ ● Scribe follows all hats             $0
                                                                                                                     ┊
-                                                                                                                    ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                         EVERY SESSION                                                                              ┊
+                        › budget                [ off ]                                config                       ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                          budget usd            ‹ 5.00 ›                              default                       ┊ Context
+                          warn at usd           ‹ 1.00 ›                              default                       ┊   ⢀⡴⠒⠒⠒⠒⢦⡀
+                                                                                                                    ┊  ⢰⠋      ⠙⡆ 12k
+                         ONE MESSAGE                                                                                ┊  ⢸   5%   ⡧ of 256k
+                          ask at usd (0 = off)  ‹ 0.00 ›                              default                       ┊  ⠸⣄      ⣠⠇
+                                                                                                                    ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
+                         THIS PROJECT, A MONTH                                                                      ┊
+                          ask at usd (0 = off)  ‹ 0.00 ›                              default                       ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                                                                                                                     ┊ Spend · no budget
-                                                                                                                    ┊ $0
+                         nothing set: nothing asks about cost. the spend card keeps count.                          ┊ $0
                                                                                                                     ┊ Build  ╌╌╌╌╌╌╌╌                       $0
+                                                                                                                    ┊
+                                                                                                                    ┊
                                                                                                                     ┊
                                                                                                                     ┊
                                                                                                                     ┊
                                                                                                                     ┊
                          ↑↓ move   space/←→ change   enter edit   esc done                                          ┊
                        ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘                     ┊
-                                                                                                                    ┊
-                                                                                                                    ┊
                                                                                                                     ┊
                                                                                                                     ┊
                                                                                                                     ┊

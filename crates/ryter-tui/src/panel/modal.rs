@@ -401,6 +401,15 @@ impl Panel for PermissionModal {
             rows += 1 + (d.len() + d.hunks.len() - 1).clamp(1, most);
         } else if !self.is_hat() {
             rows += 1 + self.summary.lines().count().clamp(1, 8);
+        } else if self.tool == "budget" {
+            // Room for a line that wraps on a narrow screen: the question
+            // is the last line, and a card that cut it off asked nothing.
+            rows = self
+                .summary
+                .lines()
+                .map(|l| l.chars().count().div_ceil(60).max(1))
+                .sum::<usize>()
+                .clamp(1, 12);
         } else {
             rows = self.summary.lines().count().clamp(1, 12);
         }

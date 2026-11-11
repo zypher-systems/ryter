@@ -128,8 +128,12 @@ pub enum Work {
     },
     /// Live settings knobs.
     SetSettings {
-        /// Budget cap.
+        /// The session's budget.
         budget_usd: f64,
+        /// What one message may spend before Ryter asks.
+        turn_usd: f64,
+        /// What the project may spend in a month before Ryter asks.
+        month_usd: f64,
         /// Rounds one message may use; `0` lifts the cap.
         rounds: u32,
         /// Most one review may spend.
@@ -697,6 +701,8 @@ pub fn run(init: WorkerInit) {
             }
             Ok(Work::SetSettings {
                 budget_usd,
+                turn_usd,
+                month_usd,
                 rounds,
                 audit_usd,
                 web,
@@ -706,6 +712,8 @@ pub fn run(init: WorkerInit) {
                 // switch) starts from it, and used to lose live changes.
                 let apply = |c: &mut Config| {
                     c.spend.session_budget_usd = budget_usd;
+                    c.spend.turn_usd = turn_usd;
+                    c.spend.month_usd = month_usd;
                     c.limits.rounds = rounds;
                     c.spend.audit_usd = audit_usd;
                     c.features.web = web;
@@ -1171,7 +1179,7 @@ fn build_agent(b: BuildAgent<'_>) -> Agent {
         max_turns: ryter_core::config::rounds_cap(b.cfg.limits.rounds),
         budget_usd: b.cfg.spend.session_budget_usd,
         budget_passed: 0.0,
-        budget_declined: None,
+        marks: Default::default(),
         told_dearer: Vec::new(),
         sink: Some(b.ev_tx),
         home: b.home.to_path_buf(),

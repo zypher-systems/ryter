@@ -243,10 +243,15 @@ pub enum Action {
     SetReceipts(bool),
     /// Save everything the `/budget` panel edits.
     SaveBudget {
-        /// Session cap; `0` is off.
+        /// The budget every session starts with; `0` is none.
         usd: f64,
-        /// Warn threshold.
+        /// The warning level.
         warn: f64,
+        /// What one message may spend before Ryter asks; `0` is off.
+        turn: f64,
+        /// What the project may spend in a month before Ryter asks; `0`
+        /// is off.
+        month: f64,
     },
     /// Persist MCP config and reconnect outbound servers.
     SaveMcp,

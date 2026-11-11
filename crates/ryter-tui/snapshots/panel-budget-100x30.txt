@@ -1,30 +1,30 @@
 
  ●●● RYTER
 
-  New session                                       ● Idle · asks first ┊ ryter  ⎇ 0.2.0-patch
- ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊
-   budget                                                         off   ┊ HATS
-   spent $0 · no budget                                                 ┊ ● Plan   grok-4.6     $0
-                                                                        ┊ ┃ Build               $0
-   SESSION                                                              ┊   grok-4.6
-  › budget       [ off ]                                       config   ┊   asks first
-    budget usd   ‹ 5.00 ›                                     default   ┊ ● Audit  grok-4.6     $0
-    warn at usd  ‹ 1.00 ›                                     default   ┊ ● Scribe follows al…  $0
-                                                                        ┊
-   no budget: nothing asks about cost. the spend card keeps count.      ┊
+ ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ ryter  ⎇ 0.2.0-patch
+   budget                                                         off   ┊
+   spent $0 · no budget                                                 ┊ HATS
+                                                                        ┊ ● Plan   grok-4.6     $0
+   EVERY SESSION                                                        ┊ ┃ Build               $0
+  › budget                [ off ]                              config   ┊   grok-4.6
+    budget usd            ‹ 5.00 ›                            default   ┊   asks first
+    warn at usd           ‹ 1.00 ›                            default   ┊ ● Audit  grok-4.6     $0
+                                                                        ┊ ● Scribe follows al…  $0
+   ONE MESSAGE                                                          ┊
+    ask at usd (0 = off)  ‹ 0.00 ›                            default   ┊
                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                        ┊ Context
-                                                                        ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+   THIS PROJECT, A MONTH                                                ┊ Context
+    ask at usd (0 = off)  ‹ 0.00 ›                            default   ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
                                                                         ┊ 12k of 256k           5%
-                                                                        ┊
+   nothing set: nothing asks about cost. the spend card keeps count.    ┊
                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                                                                         ┊ Spend · no budget
                                                                         ┊ $0
                                                                         ┊ Build  ╌╌╌╌╌╌╌╌       $0
+                                                                        ┊
+                                                                        ┊
    ↑↓ move   space/←→ change   enter edit   esc done                    ┊
  ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊
-  ╭──────────────────────────────────────────────────────────────────╮  ┊
-  │ Build  › what should change?                                     │  ┊
   ╰──────────────────────────────────────────────────────────────────╯  ┊
                                                                         ┊
  tab hat  ⇧tab mode  / commands  f2 instruments

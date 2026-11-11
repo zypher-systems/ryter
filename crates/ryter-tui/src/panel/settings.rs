@@ -95,7 +95,7 @@ impl Settings {
             num(
                 "budget",
                 "budget usd (0 = off)",
-                view.budget_usd,
+                view.budget_default,
                 0.0,
                 10_000.0,
                 0.5,
@@ -245,8 +245,15 @@ impl Settings {
             }
         };
         let sel = |id: &str| -> Option<String> { f.get(id).map(Field::value_text) };
+        // The budget every session starts with. Changed here, this
+        // session takes it too; left alone, what `/budget N` set for this
+        // session stays.
         if let Some(v) = number("budget") {
-            view.budget_usd = v;
+            if (v - view.budget_default).abs() > f64::EPSILON {
+                view.budget_default = v;
+                view.budget_usd = v;
+                view.budget_passed = 0.0;
+            }
         }
         if let Some(v) = number("warn") {
             view.warn_usd = v;

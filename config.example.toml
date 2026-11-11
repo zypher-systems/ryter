@@ -77,6 +77,13 @@ currency = "USD"
 # Off (0) by default: set one with /budget. In the TUI Ryter asks before going
 # past it; a headless run stops there (exit 3).
 session_budget_usd = 0
+# What one message may spend before Ryter asks, and what this project may spend
+# in a calendar month across its sessions. Both off (0) by default, both in
+# /budget, and both questions for a person: a headless run has the session
+# budget alone.
+turn_usd = 0
+month_usd = 0
+# Said in the chat once, as the session's spend passes it (0 = never).
 warn_usd = 1.00
 # The most one turn in the audit hat may spend. Off (0) by default: set it in /settings.
 audit_usd = 0

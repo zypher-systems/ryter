@@ -5,31 +5,31 @@
   New session                                                       ● Idle · asks first ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                                           ┊
                                                                                         ┊ HATS
-         ·  welcome · /help for keys                                                    ┊ ● Plan   grok-4.6         $0
-        ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖        ┊ ┃ Build                   $0
-          budget                                                           off          ┊   grok-4.6
-          spent $0 · no budget                                                          ┊   asks first
-                                                                                        ┊ ● Audit  grok-4.6         $0
-          SESSION                                                                       ┊ ● Scribe follows all ha…  $0
-         › budget       [ off ]                                         config          ┊
-           budget usd   ‹ 5.00 ›                                       default          ┊
-           warn at usd  ‹ 1.00 ›                                       default          ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                                        ┊ Context
-          no budget: nothing asks about cost. the spend card keeps count.               ┊   ⢀⡴⠒⠒⠒⠒⢦⡀
+        ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖        ┊ ● Plan   grok-4.6         $0
+          budget                                                           off          ┊ ┃ Build                   $0
+          spent $0 · no budget                                                          ┊   grok-4.6
+                                                                                        ┊   asks first
+          EVERY SESSION                                                                 ┊ ● Audit  grok-4.6         $0
+         › budget                [ off ]                                config          ┊ ● Scribe follows all ha…  $0
+           budget usd            ‹ 5.00 ›                              default          ┊
+           warn at usd           ‹ 1.00 ›                              default          ┊
+                                                                                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+          ONE MESSAGE                                                                   ┊ Context
+           ask at usd (0 = off)  ‹ 0.00 ›                              default          ┊   ⢀⡴⠒⠒⠒⠒⢦⡀
                                                                                         ┊  ⢰⠋      ⠙⡆ 12k
-                                                                                        ┊  ⢸   5%   ⡧ of 256k
-                                                                                        ┊  ⠸⣄      ⣠⠇
+          THIS PROJECT, A MONTH                                                         ┊  ⢸   5%   ⡧ of 256k
+           ask at usd (0 = off)  ‹ 0.00 ›                              default          ┊  ⠸⣄      ⣠⠇
                                                                                         ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
-                                                                                        ┊
+          nothing set: nothing asks about cost. the spend card keeps count.             ┊
                                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                                                                                         ┊ Spend · no budget
                                                                                         ┊ $0
                                                                                         ┊ Build  ╌╌╌╌╌╌╌╌           $0
+                                                                                        ┊
+                                                                                        ┊
+                                                                                        ┊
           ↑↓ move   space/←→ change   enter edit   esc done                             ┊
         ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘        ┊
-                                                                                        ┊
-                                                                                        ┊
-                                                                                        ┊
                                                                                         ┊
                                                                                         ┊
                                                                                         ┊
