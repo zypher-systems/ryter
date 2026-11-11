@@ -3,18 +3,18 @@
       budget                                                           off
       spent $0 · no budget
 
-      SESSION
-     › budget       [ off ]                                         config
-       budget usd   ‹ 5.00 ›                                       default
-       warn at usd  ‹ 1.00 ›                                       default
+      EVERY SESSION
+     › budget                [ off ]                                config
+       budget usd            ‹ 5.00 ›                              default
+       warn at usd           ‹ 1.00 ›                              default
 
-      no budget: nothing asks about cost. the spend card keeps count.
+      ONE MESSAGE
+       ask at usd (0 = off)  ‹ 0.00 ›                              default
 
+      THIS PROJECT, A MONTH
+       ask at usd (0 = off)  ‹ 0.00 ›                              default
 
-
-
-
-
+      nothing set: nothing asks about cost. the spend card keeps count.
 
 
       ↑↓ move   space/←→ change   enter edit   esc done

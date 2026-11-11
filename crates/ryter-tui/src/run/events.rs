@@ -774,6 +774,29 @@ fn on_spend(
     }
     match total_usd {
         Some(v) => {
+            let before = view.spend.unwrap_or(0.0);
+            // The warning level is said, once, as spend passes it: it
+            // used to change the total's color and nothing else. Under a
+            // budget at or below it, the budget's own question speaks.
+            let mark = view.budget_mark();
+            if !view.warned
+                && view.warn_usd > 0.0
+                && before < view.warn_usd
+                && before + v >= view.warn_usd
+                && (mark <= 0.0 || view.warn_usd < mark)
+            {
+                view.warned = true;
+                let of = if mark > 0.0 {
+                    format!(" of a {} budget", ryter_core::format_usd_fine(mark))
+                } else {
+                    String::new()
+                };
+                view.system(format!(
+                    "this session has spent {}{of}, past the {} warning level (/budget)",
+                    crate::chat::turn_usd(before + v),
+                    ryter_core::format_usd_fine(view.warn_usd),
+                ));
+            }
             view.spend = Some(view.spend.unwrap_or(0.0) + v);
             *view.spend_by_role.entry(role_name).or_insert(0.0) += v;
             *view
@@ -1159,6 +1182,63 @@ mod tests {
         assert_eq!(v.budget_usd, 0.5);
         assert_eq!(v.budget_mark(), 1.0);
         assert_eq!(crate::sidebar::cap(&v), "of $1.00");
+    }
+
+    /// The warning level speaks: one line as spend passes it, and never
+    /// again in that session. It used to change the total's color and
+    /// say nothing. Under a budget at or below it, the budget's question
+    /// is what speaks.
+    #[test]
+    fn the_warning_level_is_said_once_as_spend_passes_it() {
+        let spend = |usd: f64| AgentEvent::Spend {
+            connection: "spacexsi".into(),
+            model: "grok-4.6".into(),
+            role: Role::Build,
+            input_tokens: 100,
+            output_tokens: 20,
+            cached_tokens: 0,
+            cache_write_tokens: 0,
+            total_usd: Some(usd),
+            incomplete: false,
+            scout: false,
+            host: None,
+        };
+        let said = |v: &View| {
+            v.messages
+                .iter()
+                .filter(|m| m.body.contains("warning level"))
+                .map(|m| m.body.clone())
+                .collect::<Vec<_>>()
+        };
+        let mut v = view();
+        v.warn_usd = 1.0;
+        apply(&mut v, spend(0.6));
+        assert!(said(&v).is_empty());
+        apply(&mut v, spend(0.6));
+        assert_eq!(
+            said(&v),
+            ["this session has spent $1.20, past the $1.00 warning level (/budget)"]
+        );
+        apply(&mut v, spend(0.6));
+        assert_eq!(said(&v).len(), 1, "once a session");
+
+        // With a budget above it, the line says how far along that is.
+        let mut v = view();
+        v.warn_usd = 1.0;
+        v.budget_usd = 5.0;
+        apply(&mut v, spend(1.5));
+        assert_eq!(
+            said(&v),
+            [
+                "this session has spent $1.50 of a $5.00 budget, past the $1.00 warning level (/budget)"
+            ]
+        );
+        // A budget at or below the level: its own question speaks.
+        let mut v = view();
+        v.warn_usd = 1.0;
+        v.budget_usd = 0.5;
+        apply(&mut v, spend(1.5));
+        assert!(said(&v).is_empty());
     }
 
     #[test]

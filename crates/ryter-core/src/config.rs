@@ -606,10 +606,22 @@ pub struct SpendConfig {
     /// Display currency.
     #[serde(default = "usd")]
     pub currency: String,
-    /// Stop the loop at this USD total. `0` means no cap.
+    /// The session's budget in USD: at the screen Ryter asks before going
+    /// past it, a headless run stops at it. `0` means none.
     #[serde(default)]
     pub session_budget_usd: f64,
-    /// Status-line warning threshold.
+    /// The most one message may spend before Ryter asks whether to go on,
+    /// in USD (`0` = never asks). A question for a person: a headless run
+    /// has the session budget alone.
+    #[serde(default)]
+    pub turn_usd: f64,
+    /// The most this project may spend in a calendar month (UTC) before
+    /// Ryter asks whether to go on, in USD (`0` = never asks). Counted
+    /// over every session in the project. A question for a person, too.
+    #[serde(default)]
+    pub month_usd: f64,
+    /// The session spend at which the chat says so, once, and the total
+    /// changes color (`0` = never).
     #[serde(default)]
     pub warn_usd: f64,
     /// Most one turn in the audit hat may spend, in USD (`0` = no limit).
@@ -870,6 +882,8 @@ impl Default for SpendConfig {
             currency: usd(),
             // Off: a budget is the user's choice (`/budget`).
             session_budget_usd: 0.0,
+            turn_usd: 0.0,
+            month_usd: 0.0,
             warn_usd: 1.0,
             audit_usd: 0.0,
             catalog: true,
@@ -1555,6 +1569,10 @@ struct SettingsFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tools: Option<String>,
     warn_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turn_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    month_usd: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none", alias = "review_usd")]
     audit_usd: Option<f64>,
     /// Rounds one message may use (`[limits] rounds`); `0` lifts the cap.
@@ -1590,6 +1608,12 @@ fn apply_settings_file(cfg: &mut Config, path: &Path) {
     }
     if let Some(v) = file.warn_usd {
         cfg.spend.warn_usd = v;
+    }
+    if let Some(v) = file.turn_usd {
+        cfg.spend.turn_usd = v.max(0.0);
+    }
+    if let Some(v) = file.month_usd {
+        cfg.spend.month_usd = v.max(0.0);
     }
     if let Some(v) = file.audit_usd {
         cfg.spend.audit_usd = v.max(0.0);
@@ -1629,6 +1653,8 @@ pub fn save_settings(home: &Path, cfg: &Config) -> Result<()> {
         schema: Some(crate::schema::SCHEMA),
         session_budget_usd: Some(cfg.spend.session_budget_usd),
         warn_usd: Some(cfg.spend.warn_usd),
+        turn_usd: Some(cfg.spend.turn_usd),
+        month_usd: Some(cfg.spend.month_usd),
         audit_usd: Some(cfg.spend.audit_usd),
         rounds: Some(cfg.limits.rounds),
         sandbox: Some(cfg.sandbox.profile.clone()),
@@ -4092,18 +4118,26 @@ mod tests {
         let proj = TempDir::new().unwrap();
         let mut saved = Config::default();
         saved.spend.session_budget_usd = 9.0;
+        saved.spend.turn_usd = 0.5;
+        saved.spend.month_usd = 40.0;
         save_settings(home.path(), &saved).unwrap();
         fs::create_dir_all(proj.path().join(".ryter")).unwrap();
         fs::write(
             proj.path().join(".ryter/config.toml"),
-            "[spend]\nsession_budget_usd = 2.0\n",
+            "[spend]\nsession_budget_usd = 2.0\nmonth_usd = 15.0\n",
         )
         .unwrap();
         let cfg = load_at(home.path(), Some(proj.path()), true).unwrap();
         assert_eq!(cfg.spend.session_budget_usd, 2.0);
+        // The project's own month; one message's limit it did not set is
+        // the saved one.
+        assert_eq!(cfg.spend.month_usd, 15.0);
+        assert_eq!(cfg.spend.turn_usd, 0.5);
         // Elsewhere, the saved default holds.
         let cfg = load_at(home.path(), None, false).unwrap();
         assert_eq!(cfg.spend.session_budget_usd, 9.0);
+        assert_eq!(cfg.spend.month_usd, 40.0);
+        assert_eq!(cfg.spend.turn_usd, 0.5);
     }
 
     /// Planning reasons hard; acting reasons enough; "default" sends

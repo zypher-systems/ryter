@@ -34,6 +34,12 @@ pub enum Error {
         incomplete: bool,
     },
 
+    /// The user's no at a budget's question (the session's, one message's,
+    /// the project's month), in the words the chat shows. Their stop, not
+    /// a failure: the turn that hears it closes stopped.
+    #[error("{0}")]
+    Declined(String),
+
     /// An outbound MCP server failed, timed out, or went away.
     #[error("{0}")]
     Mcp(String),

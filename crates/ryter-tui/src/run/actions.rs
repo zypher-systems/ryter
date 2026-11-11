@@ -213,7 +213,12 @@ pub fn perform(view: &mut View, cx: &mut Ctx, action: Action) {
             cx.notice(Notice::SessionsChanged);
         }
         Action::SetBudget(usd) => set_budget(view, cx, usd),
-        Action::SaveBudget { usd, warn } => save_budget(view, cx, usd, warn),
+        Action::SaveBudget {
+            usd,
+            warn,
+            turn,
+            month,
+        } => save_budget(view, cx, usd, warn, turn, month),
         Action::SetMode(role) => set_mode(view, cx, role),
         Action::SetModelReasoning { model, level } => {
             match &level {
@@ -565,8 +570,20 @@ fn new_session(view: &mut View, cx: &mut Ctx) {
     view.ctx_messages = None;
     view.ctx_breakdown.clear();
     view.session_title.clear();
+    start_from_the_saved_budget(view, cx, None);
     cx.send(Work::New);
     view.system("new session");
+}
+
+/// Another session in this window, new or resumed, starts as any does:
+/// with the saved budget, not the one `/budget N` gave the last session,
+/// and with no yes past it. The warning level is said as spend passes it,
+/// so a session resumed beyond it is not told again.
+fn start_from_the_saved_budget(view: &mut View, cx: &mut Ctx, spent: Option<f64>) {
+    view.budget_usd = view.budget_default;
+    view.budget_passed = 0.0;
+    view.warned = view.warn_usd > 0.0 && spent.is_some_and(|s| s >= view.warn_usd);
+    send_spend_settings(view, cx);
 }
 
 fn resume(view: &mut View, cx: &mut Ctx, id: &str) {
@@ -579,6 +596,7 @@ fn resume(view: &mut View, cx: &mut Ctx, id: &str) {
             view.panels.clear();
             panel::sync_composer(view);
             fill_view_from_session(view, &s);
+            start_from_the_saved_budget(view, cx, s.meta.spend_usd_total);
             cx.send(Work::Resume(view.session_id.clone()));
             view.system(format!(
                 "resumed {} · {}",
@@ -1347,7 +1365,11 @@ fn save_permissions(view: &mut View, cx: &mut Ctx) {
 // -- settings / theme -----------------------------------------------------------
 
 fn save_settings(view: &mut View, cx: &mut Ctx) {
-    cx.cfg.spend.session_budget_usd = view.budget_usd;
+    // What is saved is the budget every session starts with, not what
+    // `/budget N` set for this one.
+    cx.cfg.spend.session_budget_usd = view.budget_default;
+    cx.cfg.spend.turn_usd = view.turn_usd;
+    cx.cfg.spend.month_usd = view.month_usd;
     cx.cfg.spend.warn_usd = view.warn_usd;
     cx.cfg.spend.audit_usd = view.audit_usd;
     if !view.rounds_from_flag {
@@ -1389,6 +1411,8 @@ fn save_settings(view: &mut View, cx: &mut Ctx) {
     }
     cx.send(Work::SetSettings {
         budget_usd: view.budget_usd,
+        turn_usd: view.turn_usd,
+        month_usd: view.month_usd,
         rounds: view.rounds,
         audit_usd: view.audit_usd,
         web: view.web,
@@ -1396,51 +1420,90 @@ fn save_settings(view: &mut View, cx: &mut Ctx) {
     });
 }
 
+/// `/budget N`, `+N` and `off`: this session's budget, and nothing saved.
+/// It used to become the budget of every later session too, so a figure
+/// typed for one piece of work followed the user everywhere.
 fn set_budget(view: &mut View, cx: &mut Ctx, usd: f64) {
-    let warn = view.warn_usd;
-    save_budget(view, cx, usd, warn);
+    hold_session_to(view, usd);
+    send_spend_settings(view, cx);
+    say_budget(view, " for this session");
 }
 
-/// Apply spend limits to the running session and save them as the default.
-fn save_budget(view: &mut View, cx: &mut Ctx, usd: f64, warn: f64) {
-    // A budget set is a new one: where an earlier yes had carried the
-    // session no longer counts.
+/// The `/budget` panel: saved as what every session starts with, and
+/// applied to this one now.
+fn save_budget(view: &mut View, cx: &mut Ctx, usd: f64, warn: f64, turn: f64, month: f64) {
+    // A saved budget that changed is this session's too. One left as it
+    // was leaves the session's own (`/budget N`) alone: saving another row
+    // of the form must not undo it.
+    if (usd - view.budget_default).abs() > f64::EPSILON {
+        hold_session_to(view, usd);
+    }
+    view.budget_default = usd;
+    view.warn_usd = warn;
+    view.turn_usd = turn;
+    view.month_usd = month;
+    cx.cfg.spend.session_budget_usd = usd;
+    cx.cfg.spend.warn_usd = warn;
+    cx.cfg.spend.turn_usd = turn;
+    cx.cfg.spend.month_usd = month;
+    if let Err(e) = config::save_settings(&cx.home, &cx.cfg) {
+        view.error(e.to_string());
+    }
+    send_spend_settings(view, cx);
+    say_budget(view, "");
+}
+
+/// A budget set is a new one: where an earlier yes had carried the session
+/// no longer counts.
+fn hold_session_to(view: &mut View, usd: f64) {
     view.budget_usd = usd;
     view.budget_passed = 0.0;
     if usd > 0.0 {
         view.budget_last = usd;
     }
-    view.warn_usd = warn;
-    cx.cfg.spend.session_budget_usd = usd;
-    cx.cfg.spend.warn_usd = warn;
-    if let Err(e) = config::save_settings(&cx.home, &cx.cfg) {
-        view.error(e.to_string());
-    }
+}
+
+fn send_spend_settings(view: &View, cx: &mut Ctx) {
     cx.send(Work::SetSettings {
-        budget_usd: usd,
+        budget_usd: view.budget_usd,
+        turn_usd: view.turn_usd,
+        month_usd: view.month_usd,
         rounds: view.rounds,
         audit_usd: view.audit_usd,
         web: view.web,
         open_pages: view.ui.open_pages,
     });
-    if usd > 0.0 {
-        let over = view.spend.is_some_and(|s| s >= usd);
-        view.system(format!(
-            "budget {} · spent {}{}",
-            ryter_core::format_usd_fine(usd),
+}
+
+/// One line for what was just set: the session's budget and what is spent
+/// against it, and the other two figures where they are on.
+fn say_budget(view: &mut View, whose: &str) {
+    use ryter_core::format_usd_fine as usd;
+    let mut line = if view.budget_usd > 0.0 {
+        let over = view.spend.is_some_and(|s| s >= view.budget_usd);
+        format!(
+            "budget {}{whose} · spent {}{}",
+            usd(view.budget_usd),
             view.spend_label(),
             if over {
                 " · already reached: your next message asks before it goes on"
             } else {
                 ""
             }
-        ));
+        )
     } else {
-        view.system(format!(
-            "budget off · spent {} · nothing asks about cost now",
-            view.spend_label()
+        format!("no budget{whose} · spent {}", view.spend_label())
+    };
+    if view.turn_usd > 0.0 {
+        line.push_str(&format!(" · one message asks at {}", usd(view.turn_usd)));
+    }
+    if view.month_usd > 0.0 {
+        line.push_str(&format!(
+            " · this project asks at {} a month",
+            usd(view.month_usd)
         ));
     }
+    view.system(line);
 }
 
 /// Load and degrade a theme; bump the render generation. Returns success.

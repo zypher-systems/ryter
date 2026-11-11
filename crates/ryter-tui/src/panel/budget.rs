@@ -10,10 +10,11 @@ use crate::chat::wrap;
 use crate::theme::Theme;
 use crate::view::View;
 
-const ON: &str = "when spend reaches the budget, Ryter asks before the next call: ⏎ goes on, n \
-                  stops the turn. the call that reaches it is finished and shown first, so spend \
-                  can pass the figure by that call's cost. a headless run stops there instead.";
-const OFF: &str = "no budget: nothing asks about cost. the spend card keeps count.";
+const ON: &str = "at a figure set here Ryter asks before the next call: ⏎ goes on, n stops the \
+                  turn. the call that reaches it is shown first, so spend can pass the figure by \
+                  that call's cost. /budget N is for this session alone. headless, the session's \
+                  budget stops the run.";
+const OFF: &str = "nothing set: nothing asks about cost. the spend card keeps count.";
 
 /// Budget form with a live status header.
 #[derive(Debug, Clone)]
@@ -47,14 +48,16 @@ fn num(id: &'static str, label: &str, value: f64, min: f64, default: f64) -> Fie
 impl Budget {
     /// Build from the live view.
     pub fn new(view: &View) -> Self {
-        let on = view.budget_usd > 0.0;
+        // The form is the saved budget, the one every session starts
+        // with: what `/budget N` set for this session is in the status.
+        let on = view.budget_default > 0.0;
         let amount = if on {
-            view.budget_usd
+            view.budget_default
         } else {
             view.budget_last.max(0.5)
         };
         let fields = vec![
-            Field::new("g_session", "session", Kind::Header),
+            Field::new("g_session", "every session", Kind::Header),
             Field::new("on", "budget", Kind::Toggle(on)).origin(if on {
                 "default"
             } else {
@@ -62,6 +65,10 @@ impl Budget {
             }),
             num("amount", "budget usd", amount, 0.5, 5.0),
             num("warn", "warn at usd", view.warn_usd, 0.0, 1.0),
+            Field::new("g_turn", "one message", Kind::Header),
+            num("turn", "ask at usd (0 = off)", view.turn_usd, 0.0, 0.0),
+            Field::new("g_month", "this project, a month", Kind::Header),
+            num("month", "ask at usd (0 = off)", view.month_usd, 0.0, 0.0),
         ];
         Self {
             form: Form::new(fields),
@@ -92,6 +99,8 @@ impl Budget {
                 0.0
             },
             warn: self.number("warn"),
+            turn: self.number("turn"),
+            month: self.number("month"),
         }
     }
 
@@ -143,6 +152,37 @@ impl Budget {
                 theme,
             ));
         }
+        // `/budget N` set this session's own: say both figures.
+        if (view.budget_usd - view.budget_default).abs() > f64::EPSILON {
+            let or_none = |v: f64| {
+                if v > 0.0 {
+                    format_usd_fine(v)
+                } else {
+                    "none".into()
+                }
+            };
+            lines.push(widgets::note(
+                &format!(
+                    "this session {}, from /budget · every session starts with {}",
+                    or_none(view.budget_usd),
+                    or_none(view.budget_default)
+                ),
+                theme,
+            ));
+        }
+        // The project's month, against its budget.
+        if view.month_usd > 0.0 {
+            if let Some(p) = &view.project_spend {
+                lines.push(widgets::note(
+                    &format!(
+                        "this project, this month: {} of {}",
+                        format_usd_fine(p.this_month()),
+                        format_usd_fine(view.month_usd)
+                    ),
+                    theme,
+                ));
+            }
+        }
         // The session has been taken past its budget: say what it is
         // measured against now, and that the budget is as it was set.
         if view.budget_passed > view.budget_usd && view.budget_usd > 0.0 {
@@ -182,6 +222,8 @@ impl Panel for Budget {
             "unsaved".into()
         } else if view.budget_usd > 0.0 {
             format!("on · {}", format_usd_fine(view.budget_usd))
+        } else if view.turn_usd > 0.0 || view.month_usd > 0.0 {
+            "no session budget".into()
         } else {
             "off".into()
         }
@@ -214,7 +256,7 @@ impl Panel for Budget {
     }
 
     fn size(&self, _view: &View) -> (u16, u16) {
-        (72, 17)
+        (72, 21)
     }
 
     fn render(&self, view: &View, width: u16, height: u16, theme: Theme) -> Body {
@@ -224,7 +266,11 @@ impl Panel for Budget {
         lines.extend(self.form.render(w, theme, true));
         lines.push(widgets::blank(theme));
         // Explain the field under the cursor's group, in words.
-        let prose = if self.on() { ON } else { OFF };
+        let prose = if self.on() || self.number("turn") > 0.0 || self.number("month") > 0.0 {
+            ON
+        } else {
+            OFF
+        };
         for row in wrap::wrap_plain(prose, w.saturating_sub(2)) {
             lines.push(widgets::note(&row, theme));
         }
@@ -370,7 +416,7 @@ mod tests {
     }
 
     fn text_of(p: &Budget, v: &View) -> String {
-        p.render(v, 72, 17, Theme::truecolor_dark())
+        p.render(v, 72, 21, Theme::truecolor_dark())
             .lines
             .iter()
             .map(|l| {
@@ -389,9 +435,73 @@ mod tests {
     fn the_budget_says_it_asks_and_that_a_call_can_pass_it() {
         let mut v = view();
         v.budget_usd = 5.0;
-        let text = text_of(&Budget::new(&v), &v);
+        v.budget_default = 5.0;
+        // The words, whatever row they wrap onto.
+        let text = text_of(&Budget::new(&v), &v)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(text.contains("Ryter asks before the next call"), "{text}");
+        assert!(text.contains("spend can pass the figure"), "{text}");
+    }
+
+    /// The form is the budget every session starts with. What `/budget N`
+    /// gave this session alone is said above it, and saving the form does
+    /// not write the session's figure as the default. A figure typed for
+    /// one piece of work used to become every later session's budget.
+    #[test]
+    fn the_form_is_the_saved_budget_and_says_this_sessions_own() {
+        let mut v = view();
+        v.budget_default = 0.5;
+        v.budget_usd = 2.0;
+        let mut p = Budget::new(&v);
+        assert_eq!(p.status(&v), "on · $2.00");
+        let text = text_of(&p, &v);
+        assert!(
+            text.contains("this session $2.00, from /budget · every session starts with $0.50"),
+            "{text}"
+        );
+        assert!(matches!(
+            save(&mut p, &mut v),
+            Action::SaveBudget { usd, .. } if usd == 0.5
+        ));
+    }
+
+    /// One message and the project's month have a row each, saved with the
+    /// rest, and the month's spend is shown against its budget.
+    #[test]
+    fn a_message_and_a_month_have_their_own_rows() {
+        let mut v = view();
+        v.turn_usd = 0.25;
+        v.month_usd = 20.0;
+        let mut month = ryter_core::project::ProjectSpend::default();
+        month.add(ryter_core::Role::Build, "m", Some(21.4));
+        v.project_spend = Some(month);
+        let mut p = Budget::new(&v);
+        assert_eq!(p.status(&v), "no session budget");
+        let text = p
+            .render(&v, 72, 21, Theme::truecolor_dark())
+            .lines
+            .iter()
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .map(|s| s.content.as_ref())
+                    .collect::<String>()
+                    + "\n"
+            })
+            .collect::<String>();
+        assert!(text.contains("ONE MESSAGE"), "{text}");
+        assert!(text.contains("THIS PROJECT, A MONTH"), "{text}");
+        assert!(
+            text.contains("this project, this month: $21.40 of $20.00"),
+            "{text}"
+        );
         assert!(text.contains("Ryter asks before the next"), "{text}");
-        assert!(text.contains("can pass the figure"), "{text}");
+        assert!(matches!(
+            save(&mut p, &mut v),
+            Action::SaveBudget { usd, turn, month, .. } if usd == 0.0 && turn == 0.25 && month == 20.0
+        ));
     }
 
     /// A session that has made no call has spent nothing. With a budget
@@ -401,6 +511,7 @@ mod tests {
     fn a_new_session_under_a_budget_has_spent_nothing() {
         let mut v = view();
         v.budget_usd = 0.5;
+        v.budget_default = 0.5;
         let text = text_of(&Budget::new(&v), &v);
         assert!(text.contains("0%  $0 of $0.50 · $0.50 left"), "{text}");
         assert!(!text.contains("$?.??"), "{text}");
@@ -418,6 +529,7 @@ mod tests {
     fn a_session_taken_past_its_budget_is_measured_against_the_new_mark() {
         let mut v = view();
         v.budget_usd = 0.045;
+        v.budget_default = 0.045;
         v.spend = Some(0.048);
         v.budget_passed = 0.09;
         let p = Budget::new(&v);
@@ -437,6 +549,7 @@ mod tests {
     fn switching_off_and_on_keeps_the_amount() {
         let mut v = view();
         v.budget_usd = 7.5;
+        v.budget_default = 7.5;
         let mut p = Budget::new(&v);
         // Cursor starts on "budget".
         press(&mut p, &mut v, KeyCode::Char(' '));
@@ -445,9 +558,12 @@ mod tests {
             Action::SaveBudget {
                 usd: 0.0,
                 warn: 1.0,
+                turn: 0.0,
+                month: 0.0,
             }
         );
         v.budget_usd = 0.0;
+        v.budget_default = 0.0;
         v.budget_last = 7.5;
         let mut p = Budget::new(&v);
         press(&mut p, &mut v, KeyCode::Char(' '));
@@ -503,6 +619,7 @@ mod tests {
     fn typing_an_amount_turns_the_cap_on() {
         let mut v = view();
         v.budget_usd = 0.0;
+        v.budget_default = 0.0;
         let mut p = Budget::new(&v);
         press(&mut p, &mut v, KeyCode::Down);
         press(&mut p, &mut v, KeyCode::Enter);

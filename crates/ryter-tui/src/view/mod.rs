@@ -325,8 +325,19 @@ pub struct View {
     pub spend_rows_conn: BTreeMap<String, SpendRow>,
     /// Calls with unknown price (`R-POP-45`).
     pub unpriced_calls: u32,
-    /// Session budget cap (0 = none).
+    /// This session's budget (0 = none): the saved one, a project's own,
+    /// or what `/budget N` set for this session alone.
     pub budget_usd: f64,
+    /// The budget every session starts with, as saved (0 = none).
+    pub budget_default: f64,
+    /// `[spend] turn_usd`: what one message may spend before Ryter asks
+    /// (0 = never asks).
+    pub turn_usd: f64,
+    /// `[spend] month_usd`: what this project may spend in a month before
+    /// Ryter asks (0 = never asks).
+    pub month_usd: f64,
+    /// The warning level has been said in this session.
+    pub warned: bool,
     /// Where a yes at the budget's question took this session: what spend
     /// is measured against from then on (0 = not asked yet).
     pub budget_passed: f64,
@@ -592,6 +603,10 @@ impl View {
             spend_rows_conn: BTreeMap::new(),
             unpriced_calls: 0,
             budget_usd: 0.0,
+            budget_default: 0.0,
+            turn_usd: 0.0,
+            month_usd: 0.0,
+            warned: false,
             budget_passed: 0.0,
             budget_last: 5.0,
             audit_usd: 0.0,

@@ -34,6 +34,44 @@ pub enum StopReason {
     Stuck,
 }
 
+/// What a budget is counted over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Over {
+    /// One message: what this turn has spent.
+    Message,
+    /// The session.
+    Session,
+    /// The project, this calendar month, across its sessions.
+    Month,
+}
+
+/// A budget that spend has reached: what was spent against which figure.
+#[derive(Debug, Clone, Copy)]
+struct Reached {
+    over: Over,
+    spent: f64,
+    /// The budget as set: the step a yes moves the mark by.
+    budget: f64,
+    /// What spend was held against: the budget, or where an earlier yes
+    /// took it.
+    mark: f64,
+}
+
+/// Where the per-message and per-month budgets stand for an agent. Both
+/// are questions for a person, so a headless run leaves these alone.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Marks {
+    /// The session's spend when this message began.
+    pub turn_from: f64,
+    /// Where a yes took this message's spend. `0`: not asked.
+    pub turn_passed: f64,
+    /// The project's spend this month when this message began, where a
+    /// monthly budget is set and the total could be read.
+    pub month_from: Option<f64>,
+    /// Where a yes took the month's spend, for this session. `0`: not asked.
+    pub month_passed: f64,
+}
+
 /// One user turn (may include many model/tool rounds).
 #[derive(Debug, Clone, PartialEq)]
 pub struct TurnResult {
@@ -136,9 +174,8 @@ pub struct Agent {
     /// figure spend is held against from then on. `0`: not asked yet. A new
     /// budget clears it.
     pub budget_passed: f64,
-    /// The user's no at the budget's question, in the words the chat shows:
-    /// the turn that hears it ends stopped, not failed.
-    pub budget_declined: Option<String>,
+    /// Where the per-message and per-month budgets stand.
+    pub marks: Marks,
     /// The model-and-host pairs the user has been told cost well over the
     /// list price: said once each a session.
     pub told_dearer: Vec<String>,
@@ -527,9 +564,21 @@ impl Agent {
         let turn = next_turn();
         self.turn = turn;
         self.session_turns += 1;
-        // A no given outside a turn (a commit message's draft) is not this
-        // turn's.
-        self.budget_declined = None;
+        // This message's own count starts here, and the month's is read
+        // once: what other sessions add while it runs is the next one's.
+        self.marks.turn_from = self.session.meta.spend_usd_total.unwrap_or(0.0);
+        self.marks.turn_passed = 0.0;
+        self.marks.month_from = (self.asks_on_budget() && self.spend_cfg().1 > 0.0)
+            .then(|| {
+                let root = self
+                    .project_root
+                    .clone()
+                    .unwrap_or_else(|| self.ctx.workspace.clone());
+                crate::project::project_spend(&self.home, &root)
+                    .ok()
+                    .map(|p| p.this_month())
+            })
+            .flatten();
         // What this turn makes, it may delete without asking; the turn's
         // checkpoint holds none of it.
         self.ctx.created.clear();
@@ -585,15 +634,15 @@ impl Agent {
         }
         // The user's no at the budget's question is their stop, not a
         // failure: the turn closes stopped, and says where.
-        let out = match (out, self.budget_declined.take()) {
-            (Err(Error::Budget { .. }), Some(message)) => {
+        let out = match out {
+            Err(Error::Declined(message)) => {
                 let _ = self.emit(AgentEvent::Stopped { message });
                 Ok(TurnResult {
                     reason: StopReason::Budget,
                     text: String::new(),
                 })
             }
-            (out, _) => out,
+            out => out,
         };
         // The screen marks a turn failed only if it hears of the failure
         // before the turn closes. The caller used to report it after, so
@@ -4149,6 +4198,11 @@ impl Agent {
         self.session_edits.clear();
         self.last_check = None;
         self.session_turns = 0;
+        // A yes past a budget was for the session it was given in, and
+        // what that session was told about its hosts is not this one's.
+        self.budget_passed = 0.0;
+        self.marks = Marks::default();
+        self.told_dearer.clear();
         // What the old session read is not what this one has seen: a
         // rewrite here needs its own read, as the refusal says.
         self.ctx
@@ -4402,7 +4456,9 @@ impl Agent {
         });
         let failed = match self.scout_rounds(id, &call, &mut run).await {
             Ok(()) => None,
-            Err(e @ (Error::Cancelled | Error::Budget { .. })) => return Err(e),
+            Err(e @ (Error::Cancelled | Error::Budget { .. } | Error::Declined(_))) => {
+                return Err(e);
+            }
             // A stream that broke before its usage arrived left the bill
             // a lower bound. Under a budget the session admits no further
             // request on one (`admit_request`), so the turn ends here, on
@@ -4735,14 +4791,16 @@ impl Agent {
     /// Headless, a session at its budget sends nothing more, and neither
     /// does one whose bill it cannot trust: a request cut off before its
     /// usage arrived, a model with no price. At the screen none of those
-    /// refuse: past the budget the person is asked, and the rest they
-    /// were told when it happened.
+    /// refuse: past a budget the person is asked, and the rest they were
+    /// told when it happened.
     fn admit_request(&mut self, model: &str) -> Result<()> {
         if self.asks_on_budget() {
-            return match self.over_budget() {
-                Some(_) => self.ask_past_budget(),
-                None => Ok(()),
-            };
+            for over in [Over::Message, Over::Session, Over::Month] {
+                if let Some(reached) = self.reached(over) {
+                    self.ask_past(reached)?;
+                }
+            }
+            return Ok(());
         }
         if let Some(error) = self.over_budget() {
             return Err(error);
@@ -4758,21 +4816,63 @@ impl Agent {
         Ok(())
     }
 
-    /// Spend has reached the budget and somebody is there: ask whether to
-    /// go on. A yes moves the mark on by the budget's own size, as many
-    /// times as it takes to clear what is spent, for this session only.
-    /// A no ends the turn where it is, with nothing lost: every reply so
-    /// far was shown and its calls were run.
-    fn ask_past_budget(&mut self) -> Result<()> {
+    /// `[spend] turn_usd` and `month_usd` as they stand now: the screen
+    /// changes them while a session runs.
+    fn spend_cfg(&self) -> (f64, f64) {
+        self.cfg
+            .as_ref()
+            .map_or((0.0, 0.0), |c| (c.spend.turn_usd, c.spend.month_usd))
+    }
+
+    /// What this message has spent so far.
+    fn turn_spent(&self) -> f64 {
+        (self.session.meta.spend_usd_total.unwrap_or(0.0) - self.marks.turn_from).max(0.0)
+    }
+
+    /// Whether spend has reached the budget counted over `over`.
+    fn reached(&self, over: Over) -> Option<Reached> {
+        let (turn_usd, month_usd) = self.spend_cfg();
+        let (spent, budget, passed) = match over {
+            Over::Message => (self.turn_spent(), turn_usd, self.marks.turn_passed),
+            Over::Session => (
+                self.session.meta.spend_usd_total?,
+                self.budget_usd,
+                self.budget_passed,
+            ),
+            Over::Month => (
+                self.marks.month_from? + self.turn_spent(),
+                month_usd,
+                self.marks.month_passed,
+            ),
+        };
+        let mark = budget.max(passed);
+        (budget > 0.0 && spent >= mark).then_some(Reached {
+            over,
+            spent,
+            budget,
+            mark,
+        })
+    }
+
+    /// Spend has reached a budget and somebody is there: ask whether to
+    /// go on. A yes moves that budget's mark on by its own size, as many
+    /// times as it takes to clear what is spent, for this session (this
+    /// message, for a message's). A no ends the turn where it is, with
+    /// nothing lost: every reply so far was shown and its calls were run.
+    fn ask_past(&mut self, reached: Reached) -> Result<()> {
         use crate::spend::format_usd_fine as usd;
+        let Reached {
+            over,
+            spent,
+            budget,
+            mark,
+        } = reached;
         let Some(io) = self.ctx.user_io.clone() else {
             return Err(self.budget_error(None));
         };
-        let spent = self.session.meta.spend_usd_total.unwrap_or(0.0);
-        let mark = self.budget_mark();
         let mut next = mark;
         while next <= spent {
-            next += self.budget_usd;
+            next += budget;
         }
         // A total that leaves a call out is a floor, and says so.
         let floor = if self.session.meta.spend_unknown {
@@ -4780,35 +4880,58 @@ impl Agent {
         } else {
             ""
         };
-        let summary = format!(
-            "This session has spent {floor}{} and its budget is {}.\n\
-             Go on, and ask again at {}?",
-            usd(spent),
-            usd(mark),
-            usd(next)
-        );
+        let (spent, mark, again) = (usd(spent), usd(mark), usd(next));
+        let asks = match over {
+            Over::Message => {
+                format!("This message has spent {floor}{spent}. Its limit is {mark}.")
+            }
+            Over::Session => {
+                format!("This session has spent {floor}{spent} and its budget is {mark}.")
+            }
+            Over::Month => {
+                format!("This project has spent {floor}{spent} this month; its budget is {mark}.")
+            }
+        };
+        let summary = format!("{asks}\nGo on, and ask again at {again}?");
         let answer = io.permission("budget", &summary, &self.ctx.cancel);
         if self.ctx.cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
         match answer {
-            crate::user_io::Permission::Allow | crate::user_io::Permission::Always => {
-                self.budget_passed = next;
-                self.emit(AgentEvent::BudgetPassed { mark: next })
-            }
+            crate::user_io::Permission::Allow | crate::user_io::Permission::Always => match over {
+                Over::Message => {
+                    self.marks.turn_passed = next;
+                    Ok(())
+                }
+                Over::Session => {
+                    self.budget_passed = next;
+                    self.emit(AgentEvent::BudgetPassed { mark: next })
+                }
+                Over::Month => {
+                    self.marks.month_passed = next;
+                    Ok(())
+                }
+            },
             no => {
                 let why = if matches!(no, crate::user_io::Permission::TimedOut) {
                     " · no answer (5m)"
                 } else {
                     ""
                 };
-                self.budget_declined = Some(format!(
-                    "stopped at the budget: {floor}{} spent of {}{why} · your next \
-                     message asks again, /budget sets a new one",
-                    usd(spent),
-                    usd(mark)
-                ));
-                Err(self.budget_error(None))
+                Err(Error::Declined(match over {
+                    Over::Message => format!(
+                        "stopped at one message's limit: {floor}{spent} spent of {mark}{why} · \
+                         your next message starts a new count, /budget sets the limit"
+                    ),
+                    Over::Session => format!(
+                        "stopped at the budget: {floor}{spent} spent of {mark}{why} · your \
+                         next message asks again, /budget sets a new one"
+                    ),
+                    Over::Month => format!(
+                        "stopped at the month's budget: {floor}{spent} spent of {mark} in this \
+                         project{why} · your next message asks again, /budget sets a new one"
+                    ),
+                }))
             }
         }
     }
@@ -5145,7 +5268,7 @@ mod tests {
             max_turns: 8,
             budget_usd: 0.0,
             budget_passed: 0.0,
-            budget_declined: None,
+            marks: Default::default(),
             told_dearer: Vec::new(),
             sink: None,
             home: home.to_path_buf(),
@@ -11838,6 +11961,110 @@ mod tests {
             !events.iter().any(|e| matches!(e, AgentEvent::Error { .. })),
             "{events:?}"
         );
+    }
+
+    /// One message has a limit of its own (`[spend] turn_usd`): past it
+    /// Ryter asks, as at the session's budget, and the count starts again
+    /// with the next message. A no ends the turn stopped. Headless nobody
+    /// can be asked, and the session budget is the only stop there is.
+    #[tokio::test]
+    async fn one_message_asks_at_its_own_limit_and_the_next_starts_again() {
+        let script = || ReplayProvider::scripted(vec![costly("a"), costly("b"), costly("c")]);
+        let with_limit = |agent: &mut Agent| {
+            let mut cfg = crate::config::Config::default();
+            cfg.spend.turn_usd = 10.0;
+            agent.cfg = Some(cfg);
+        };
+        let (_home, _cwd, mut agent) = setup(script());
+        with_limit(&mut agent);
+        let cards = answering(&mut agent, crate::user_io::Permission::Deny);
+        // Each message spends $16: past the limit, but with no further
+        // request in the turn there is nothing to ask about.
+        assert_eq!(agent.turn("one").await.unwrap().text, "a");
+        assert_eq!(agent.turn("two").await.unwrap().text, "b");
+        assert_eq!(agent.reached(Over::Message).map(|r| r.spent), Some(16.0));
+        // A new message starts its own count.
+        let third = agent.turn("three").await.unwrap();
+        assert_eq!(third.text, "c");
+        agent.ctx.user_io = None;
+        assert!(cards.join().unwrap().is_empty());
+
+        // A turn of two requests: the second is asked about.
+        let p = ReplayProvider::scripted(vec![
+            vec![
+                StreamDelta::ToolCall {
+                    stream_key: None,
+                    id: "r".into(),
+                    name: "list_dir".into(),
+                    arguments: serde_json::json!({"path": "."}).to_string(),
+                },
+                StreamDelta::Usage(Usage {
+                    input_tokens: 1_000_000,
+                    output_tokens: 1_000_000,
+                    cached_tokens: 0,
+                    cache_write_tokens: 0,
+                }),
+                StreamDelta::Done,
+            ],
+            costly("never sent"),
+        ]);
+        let (_home, _cwd, mut agent) = setup(p);
+        with_limit(&mut agent);
+        let cards = answering(&mut agent, crate::user_io::Permission::Deny);
+        let (tx, events) = std::sync::mpsc::channel();
+        agent.sink = Some(tx);
+        let stopped = agent.turn("look around").await.unwrap();
+        assert_eq!(stopped.reason, StopReason::Budget);
+        agent.ctx.user_io = None;
+        let asked = cards.join().unwrap();
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert!(
+            asked[0].starts_with("budget: This message has spent $16.00. Its limit is $10.00."),
+            "{asked:?}"
+        );
+        assert!(asked[0].contains("ask again at $20.00"), "{asked:?}");
+        let events: Vec<AgentEvent> = events.try_iter().collect();
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                AgentEvent::Stopped { message } if message.starts_with("stopped at one message's limit")
+            )),
+            "{events:?}"
+        );
+        assert_eq!(agent.session.spend_log().unwrap().len(), 1);
+    }
+
+    /// A project has a budget for the month (`[spend] month_usd`), counted
+    /// over every session in it: a session that starts with the month
+    /// already past it is asked before its first request. A yes holds for
+    /// that session.
+    #[tokio::test]
+    async fn a_project_past_its_month_asks_before_the_first_request() {
+        let (home, cwd, mut earlier) = setup(ReplayProvider::scripted(vec![costly("then")]));
+        earlier.turn("an earlier session").await.unwrap();
+        drop(earlier);
+
+        let p = ReplayProvider::scripted(vec![costly("now"), costly("and again")]);
+        let mut agent = setup_at(p, home.path(), cwd.path());
+        let mut cfg = crate::config::Config::default();
+        cfg.spend.month_usd = 10.0;
+        agent.cfg = Some(cfg);
+        let cards = answering(&mut agent, crate::user_io::Permission::Allow);
+        assert_eq!(agent.turn("go").await.unwrap().text, "now");
+        assert_eq!(agent.marks.month_passed, 20.0);
+        // $32 by now: past where the yes took it, so the next asks again.
+        assert_eq!(agent.turn("more").await.unwrap().text, "and again");
+        assert_eq!(agent.marks.month_passed, 40.0);
+        agent.ctx.user_io = None;
+        let asked = cards.join().unwrap();
+        assert_eq!(asked.len(), 2, "{asked:?}");
+        assert!(
+            asked[0].starts_with(
+                "budget: This project has spent $16.00 this month; its budget is $10.00."
+            ),
+            "{asked:?}"
+        );
+        assert!(asked[1].contains("spent $32.00 this month"), "{asked:?}");
     }
 
     /// Esc on a reply cut its usage off, and under a budget the session
