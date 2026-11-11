@@ -29,8 +29,6 @@
                                                                                                                     ┊
                                                                                                                     ┊
                                                                                                                     ┊
-                                                                                                                    ┊
-                                                                                                                    ┊
                  ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖   ┊
                    allow? · edit  app/server.js                                                           build     ┊
                    what    edit  app/server.js                                                                      ┊
@@ -39,7 +37,9 @@
                    2                                                                                                ┊
                    3   app.get('/search', (req, res) => {                                                           ┊
                    4 -   const q = req.query.q                                                                      ┊
-                    ↓ 4 more rows · ↑↓ wheel · /changes shows it whole once it's made                               ┊
+                   4 +   const q = (req.query.q || '').trim()                                                       ┊
+                   5 +   if (!q) return res.json([])                                                                ┊
+                    ↓ 2 more rows · ↑↓ wheel · /changes shows it whole once it's made                               ┊
                    ⏎ allow   n deny   ↑↓ wheel more of the change                                                   ┊
                  ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘   ┊
                                                                                                                     ┊

@@ -556,8 +556,10 @@ pub fn inset(column: Rect) -> Rect {
 
 /// The rows the open question takes between the chat and the strip, so
 /// the chat is laid out above it rather than painted over: its content
-/// plus the frame, never more than a third of the column's height, and
-/// nothing when the top panel is not a docked question.
+/// plus the frame, never more than half of the column's height, and
+/// nothing when the top panel is not a docked question. It was a third:
+/// a command of four wrapped rows was shown one row at a time on a
+/// screen with thirty rows of chat above it.
 pub fn prompt_height(view: &View, column_h: u16, theme: Theme) -> u16 {
     let Some(p) = view
         .panels
@@ -569,7 +571,7 @@ pub fn prompt_height(view: &View, column_h: u16, theme: Theme) -> u16 {
     let (pw, rows) = p.size(view);
     let extra = u16::from(!p.legend(view).is_empty() && !p.keys_in_body())
         + u16::from(p.inline_input() && p.input(view).is_some() && p.input_indent(pw) == 0);
-    let cap = (column_h / 3).max(6);
+    let cap = (column_h / 2).max(6);
     (rows + extra + chrome::frame_rows(theme))
         .clamp(6, cap)
         .min(column_h.saturating_sub(4).max(3))

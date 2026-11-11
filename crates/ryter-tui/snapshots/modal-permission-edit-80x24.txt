@@ -2,9 +2,8 @@
   New session                                    ● Waiting for you · asks first
   0.2.0-patch
 
-         ●  dusty  now implement step one                                 ↑ 2
+         ●  dusty  now implement step one                                 ↑ 3
   ‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥
-         ┆  now implement step one
          ┆
          ├─ read   crates/ryter-tui/src/run/mod.rs
          ┆
@@ -15,6 +14,7 @@
      allow? · edit  app/server.js                                     build
      what    edit  app/server.js
      risk    changes a file in your project · /undo puts it back
+     ⏎ allow   n deny
    ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
 
   ╭──────────────────────────────────────────────────────────────────────────╮

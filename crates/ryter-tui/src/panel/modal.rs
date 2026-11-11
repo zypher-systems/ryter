@@ -424,13 +424,15 @@ impl Panel for PermissionModal {
             rows += 1 + (d.len() + d.hunks.len() - 1).clamp(1, most);
         } else if !self.is_hat() {
             // Room for a long line's wrapped rows, as near as can be told
-            // before the card has its width.
+            // before the card has its width: counted at sixty columns, the
+            // card's width beside the rail on a screen of a hundred, so a
+            // wide card has a spare row and a narrow one is not short.
             rows += 1 + self
                 .summary
                 .lines()
-                .map(|l| l.chars().count().div_ceil(72).max(1))
+                .map(|l| l.chars().count().div_ceil(60).max(1))
                 .sum::<usize>()
-                .clamp(1, 10);
+                .clamp(1, 12);
         } else if self.tool == "budget" {
             // Room for a line that wraps on a narrow screen: the question
             // is the last line, and a card that cut it off asked nothing.

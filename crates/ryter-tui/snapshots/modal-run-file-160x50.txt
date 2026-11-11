@@ -47,4 +47,4 @@
     │ Build  › type to queue the next message, / for commands                                                    │  ┊
     ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  ┊
                                                                                                                     ┊
- ⏎ approve  e adjust  n reject  ↑↓ scroll  tab hat  ⇧tab mode  / commands  f2 instruments
+ ⏎ approve  e adjust  n reject  tab hat  ⇧tab mode  / commands  f2 instruments

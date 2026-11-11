@@ -21,16 +21,16 @@
                                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                                                                                         ┊ Spend · no budget
                                                                                         ┊ $0
-                                                                                        ┊
-                                                                                        ┊
-                                                                                        ┊
    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖   ┊
-     how this project runs                                                          ┃   ┊
-     start  docker compose up -d --wait                                             ┃   ┊
-     ready  http://localhost:8000/healthz                                           ┃   ┊
-     test   docker compose run --rm web pytest -q                                   ┃   ┊
-     stop   docker compose down                                                     ┆   ┊
-     ⏎ approve   e adjust   n reject   ↑↓ scroll                                    ┆   ┊
+     how this project runs                                                              ┊
+     start  docker compose up -d --wait                                                 ┊
+     ready  http://localhost:8000/healthz                                               ┊
+     test   docker compose run --rm web pytest -q                                       ┊
+     stop   docker compose down                                                         ┊
+                                                                                        ┊
+     saved to .ryter/run.toml                                                           ┊
+     ryter runs these without asking                                                    ┊
+     ⏎ approve   e adjust   n reject                                                    ┊
    ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘   ┊
                                                                                         ┊
   ╭──────────────────────────────────────────────────────────────────────────────────╮  ┊

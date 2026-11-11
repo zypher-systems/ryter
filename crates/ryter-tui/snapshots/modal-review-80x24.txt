@@ -2,9 +2,8 @@
   New session                                    ● Waiting for you · asks first
   0.2.0-patch
 
-         ●  dusty  trim the query                                        ↑ 12
+         ●  dusty  trim the query                                        ↑ 13
   ‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥
-         ┆    1 + import { test } from 'node:test'
          ┆    2 + import assert from 'node:assert'
          ┆    3 +
          ┆    4 + test('an empty query finds nothing', async () => {
@@ -15,6 +14,7 @@
      audit?                                                           audit
      x-ai/grok-4.7 on openrouter (the audit hat's model)
      audits 2 files, +8 −1, read-only
+     ⏎ audit   n not now
    ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
 
   ╭──────────────────────────────────────────────────────────────────────────╮

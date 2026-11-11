@@ -19,17 +19,17 @@
                                                                                         ┊ 12k of 256k               5%
                                                                                         ┊
                                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                                        ┊ Spend · no budget
-                                                                                        ┊ $0
-                                                                                        ┊
-                                                                                        ┊
-                                                                                        ┊
-   ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖   ┊
-     allow? · edit  app/server.js                                             build     ┊
+   ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖   ┊ Spend · no budget
+     allow? · edit  app/server.js                                             build     ┊ $0
      what    edit  app/server.js                                                        ┊
      risk    changes a file in your project · /undo puts it back                        ┊
      change  app/server.js  +2 −1                                                       ┊
      2                                                                                  ┊
+     3   app.get('/search', (req, res) => {                                             ┊
+     4 -   const q = req.query.q                                                        ┊
+     4 +   const q = (req.query.q || '').trim()                                         ┊
+     5 +   if (!q) return res.json([])                                                  ┊
+      ↓ 2 more rows · ↑↓ wheel · /changes shows it whole once it's made                 ┊
      ⏎ allow   n deny   ↑↓ wheel more of the change                                     ┊
    ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘   ┊
                                                                                         ┊
@@ -37,4 +37,4 @@
   │ Build  › type to queue the next message, / for commands                          │  ┊
   ╰──────────────────────────────────────────────────────────────────────────────────╯  ┊
                                                                                         ┊
- ⏎ allow  n deny  tab hat  ⇧tab mode  / commands  f2 instruments
+ ⏎ allow  n deny  ↑↓ wheel more of the change  tab hat  ⇧tab mode  / commands  f2 instruments

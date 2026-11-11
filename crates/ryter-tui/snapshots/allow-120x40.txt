@@ -19,18 +19,18 @@
          ┆  line 7                                                                      ┊ 12k of 256k               5%
          ┆  ◲ waiting for you · allow? · 0:12 · 85 tokens                               ┊
                                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                                        ┊ Spend · no budget
-                                                                                        ┊ $0
-                                                                                        ┊
-                                                                                        ┊
-                                                                                        ┊
-   ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖   ┊
-     allow? · edit  app/server.js                                             build     ┊
+   ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖   ┊ Spend · no budget
+     allow? · edit  app/server.js                                             build     ┊ $0
      what    edit  app/server.js                                                        ┊
      why     Next the form text                                                         ┊
      risk    changes a file in your project · /undo puts it back                        ┊
      change  app/server.js  +1 −1                                                       ┊
-     ⏎ allow   ⇧⏎ allow edits this session   n deny                                     ┊
+     29   row 28                                                                        ┊
+     30   row 29                                                                        ┊
+     31 - row 30                                                                        ┊
+     31 + row thirty                                                                    ┊
+      ↓ 2 more rows · ↑↓ wheel · /changes shows it whole once it's made                 ┊
+     ⏎ allow   ⇧⏎ allow edits this session   n deny   ↑↓ wheel more of the change       ┊
    ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘   ┊
                                                                                         ┊
   ╭──────────────────────────────────────────────────────────────────────────────────╮  ┊
