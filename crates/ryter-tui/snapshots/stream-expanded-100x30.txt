@@ -18,7 +18,7 @@
          ┆  reasoning · 0:12   ^r close ▴                               ┊ 12k of 256k           5%
          ┆   The user wants the loop wired. I should read run.rs        ┊
          ┆   first, then The user wants the loop wired. I should read   ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-         ┆   run.rs first, then The user wants the loop wired. I        ┊ Spend · no cap
+         ┆   run.rs first, then The user wants the loop wired. I        ┊ Spend · no budget
          ┆   should read run.rs first, then                             ┊ $0
                                                                         ┊ Build  ╌╌╌╌╌╌╌╌       $0
                                                                         ┊

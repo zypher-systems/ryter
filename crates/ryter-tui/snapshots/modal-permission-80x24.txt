@@ -21,4 +21,4 @@
   │ Build  › type to queue the next message, / for commands                  │
   ╰──────────────────────────────────────────────────────────────────────────╯
 
- ⏎ allow  n deny  r add rule  tab hat  ⇧tab mode  / commands      Build · $?.??
+ ⏎ allow  n deny  r add rule  tab hat  ⇧tab mode  / commands         Build · $0

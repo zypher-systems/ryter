@@ -18,7 +18,7 @@
    enter run   e edit in $EDITOR   d remove   esc                       ┊ 12k of 256k           5%
  ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊
                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                        ┊ Spend · no cap
+                                                                        ┊ Spend · no budget
                                                                         ┊ $0
                                                                         ┊ Build  ╌╌╌╌╌╌╌╌       $0
                                                                         ┊

@@ -23,7 +23,7 @@
          ·  switched to the audit hat (claude-opus-5.5) · Tab to change it again        ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
          ┆                                                                              ┊
          ◆  claude-opus-5.5                                                             ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-         ┆  • blocking  app/server.js:6 : an empty query returns early, but  find       ┊ Spend · no cap
+         ┆  • blocking  app/server.js:6 : an empty query returns early, but  find       ┊ Spend · no budget
          ┆    still runs on  undefined  when  q  is missing.                            ┊ $0
          ┆  • note: the test covers  ""  only.                                          ┊ Build  ╌╌╌╌╌╌╌╌           $0
          ┆                                                                              ┊

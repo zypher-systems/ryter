@@ -756,9 +756,9 @@ fn draw_conv_inspector(
     let cap = sidebar::cap(view);
     if section(frame, &mut y, &format!("Spend · {cap}")) && y < area.height {
         let (text, color) = sidebar::session_spend(view, theme);
-        let pct = if view.budget_usd > 0.0 {
-            view.spend
-                .map(|spent| format!("{:.1}% of cap", spent / view.budget_usd * 100.0))
+        let pct = if view.budget_mark() > 0.0 {
+            view.spent()
+                .map(|spent| format!("{:.0}% of budget", spent / view.budget_mark() * 100.0))
                 .unwrap_or_else(|| "unpriced".into())
         } else {
             String::new()
@@ -779,8 +779,8 @@ fn draw_conv_inspector(
         );
         y += 1;
         // Under a cap, the session's part of it.
-        if view.budget_usd > 0.0 && view.spend.is_some() && y < area.height {
-            let frac = (view.spend.unwrap_or(0.0) / view.budget_usd).clamp(0.0, 1.0);
+        if view.budget_mark() > 0.0 && view.spent().is_some() && y < area.height {
+            let frac = (view.spent().unwrap_or(0.0) / view.budget_mark()).clamp(0.0, 1.0);
             let mut spans = vec![Span::styled(" ", sty(theme.dim, bg))];
             spans.extend(gauge_spans(
                 frac,

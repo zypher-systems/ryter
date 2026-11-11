@@ -69,7 +69,7 @@ impl Panel for SpendDrawer {
         };
 
         let turn = view
-            .spend
+            .spent()
             .map(|now| turn_usd(now - view.turn_spend_from.unwrap_or(0.0)))
             .unwrap_or_else(|| "$?.??".into());
         let title = if view.session_title.trim().is_empty() {
@@ -192,11 +192,15 @@ impl Panel for SpendDrawer {
         lines.push(Line::from(Span::styled(" ".repeat(w), dim)));
 
         let mut budget = vec![Span::styled("budget ", dim)];
-        if view.budget_usd > 0.0 {
-            budget.push(Span::styled(format!("${:.2}", view.budget_usd), fg));
-            if let Some(s) = view.spend {
+        let mark = view.budget_mark();
+        if mark > 0.0 {
+            budget.push(Span::styled(ryter_core::format_usd_fine(mark), fg));
+            if let Some(s) = view.spent() {
                 budget.push(Span::styled(
-                    format!(" · ${:.2} left", (view.budget_usd - s).max(0.0)),
+                    format!(
+                        " · {} left",
+                        ryter_core::format_usd_fine((mark - s).max(0.0))
+                    ),
                     dim,
                 ));
             }

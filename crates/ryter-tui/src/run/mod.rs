@@ -1193,6 +1193,7 @@ fn drain_user_prompts(
 pub fn ask_for(req: &UserRequest) -> &'static str {
     match req {
         UserRequest::Permission { tool, .. } if tool == "audit" => "audit?",
+        UserRequest::Permission { tool, .. } if tool == "budget" => "go on?",
         UserRequest::Permission { .. } => "allow?",
         UserRequest::Plan { .. } => "plan?",
         UserRequest::Run { .. } => "run?",

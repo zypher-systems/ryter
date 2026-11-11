@@ -713,6 +713,11 @@ pub fn run(init: WorkerInit) {
                 };
                 apply(&mut cfg);
                 if let Some(a) = &mut agent {
+                    // A budget set is a new one: an earlier yes past the
+                    // old one no longer counts.
+                    if (a.budget_usd - budget_usd).abs() > f64::EPSILON {
+                        a.budget_passed = 0.0;
+                    }
                     a.budget_usd = budget_usd;
                     a.max_turns = ryter_core::config::rounds_cap(rounds);
                     a.ctx.web = web;
@@ -1165,6 +1170,9 @@ fn build_agent(b: BuildAgent<'_>) -> Agent {
         role,
         max_turns: ryter_core::config::rounds_cap(b.cfg.limits.rounds),
         budget_usd: b.cfg.spend.session_budget_usd,
+        budget_passed: 0.0,
+        budget_declined: None,
+        told_dearer: Vec::new(),
         sink: Some(b.ev_tx),
         home: b.home.to_path_buf(),
         project_root: Some(b.cwd.to_path_buf()),

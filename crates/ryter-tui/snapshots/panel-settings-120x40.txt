@@ -22,7 +22,7 @@
           SANDBOX                                                              ┆        ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
            profile                  ‹ off ›                            default ┆        ┊
                                                                                ┆        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                          OFF           workspace     read-only                ┆        ┊ Spend · no cap
+                          OFF           workspace     read-only                ┆        ┊ Spend · no budget
           project files   read, write   read, write   read                     ┆        ┊ $0
           rest of home    read, write   no            no                       ┆        ┊ Build  ╌╌╌╌╌╌╌╌           $0
           your tools      yes           yes           yes                      ┆        ┊

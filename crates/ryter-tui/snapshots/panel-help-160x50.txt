@@ -22,7 +22,7 @@
                                                                                                     ┃               ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
                    CHAT SCROLL                                                                      ┆               ┊
                     pgup       scroll one viewport up                                               ┆               ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                    pgdn       scroll one viewport down                                             ┆               ┊ Spend · no cap
+                    pgdn       scroll one viewport down                                             ┆               ┊ Spend · no budget
                     ⇧↑         scroll one row up                                                    ┆               ┊ $0
                     ⇧↓         scroll one row down                                                  ┆               ┊ Build  ╌╌╌╌╌╌╌╌                       $0
                     ^home      top of the transcript                                                ┆               ┊

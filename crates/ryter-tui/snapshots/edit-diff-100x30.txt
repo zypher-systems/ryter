@@ -18,7 +18,7 @@
          ├─ write  test/search.test.js                   new · 6 lines  ┊ 12k of 256k           5%
          ┆    1 + import { test } from 'node:test'                      ┊
          ┆    2 + import assert from 'node:assert'                      ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-         ┆    3 +                                                       ┊ Spend · no cap
+         ┆    3 +                                                       ┊ Spend · no budget
          ┆    4 + test('an empty query finds nothing', async () => {    ┊ $0
          ┆    5 +   assert.deepEqual(await search(''), [])              ┊ Build  ╌╌╌╌╌╌╌╌       $0
          ┆    6 + })                                                    ┊

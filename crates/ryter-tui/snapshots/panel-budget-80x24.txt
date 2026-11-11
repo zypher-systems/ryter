@@ -1,15 +1,15 @@
  ●●● RYTER
     ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
       budget                                                           off
-      spent $?.?? · no cap
+      spent $0 · no budget
 
       SESSION
-     › cap spend    [ off ]                                         config
-       cap usd      ‹ 5.00 ›                                       default
+     › budget       [ off ]                                         config
+       budget usd   ‹ 5.00 ›                                       default
        warn at usd  ‹ 1.00 ›                                       default
 
-      nothing stops on cost. the spend card keeps count; watch it
-      yourself.
+      no budget: nothing asks about cost. the spend card keeps count.
+
 
 
 
@@ -21,4 +21,4 @@
     ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
   ╰──────────────────────────────────────────────────────────────────────────╯
 
- tab hat  ⇧tab mode  / commands  f2 instruments                   Build · $?.??
+ tab hat  ⇧tab mode  / commands  f2 instruments                      Build · $0

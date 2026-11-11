@@ -22,7 +22,7 @@
                          WHAT A HOST MUST OFFER                                               ┃                     ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
                           quantizations           fp8, bf16, fp16                         set ┃                     ┊
                           every parameter         ‹ default ›                         default ┃                     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                          data collection         ‹ default ›                         default ┃                     ┊ Spend · no cap
+                          data collection         ‹ default ›                         default ┃                     ┊ Spend · no budget
                           zero data retention     ‹ default ›                         default ┃                     ┊ $0
                           distillable text only   ‹ default ›                         default ┃                     ┊ Build  ╌╌╌╌╌╌╌╌                       $0
                                                                                               ┃                     ┊

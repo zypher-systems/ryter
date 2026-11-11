@@ -18,7 +18,7 @@
     every parameter         ‹ default ›                       default ┃ ┊ 12k of 256k           5%
     data collection         ‹ default ›                       default ┃ ┊
     zero data retention     ‹ default ›                       default ┆ ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-    distillable text only   ‹ default ›                       default ┆ ┊ Spend · no cap
+    distillable text only   ‹ default ›                       default ┆ ┊ Spend · no budget
                                                                       ┆ ┊ $0
    SPEED, A PREFERENCE                                                ┆ ┊ Build  ╌╌╌╌╌╌╌╌       $0
     min throughput, tok/s                                     default ┆ ┊

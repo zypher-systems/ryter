@@ -12,9 +12,9 @@
       What are we building?                                                                                         ┊ ● Audit  grok-4.6                     $0
                                                                                                                     ┊ ● Scribe follows all hats             $0
                     ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                  ┊
-                      spend · session                                                      $?.??                    ┊
-                      total  $?.??                                                                                  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                      budget off · nothing stops on cost · /budget <amount> sets a cap                              ┊ Context
+                      spend · session                                                         $0                    ┊
+                      total  $0                                                                                     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                      no budget · /budget <amount> sets one: Ryter asks when spend reaches it                       ┊ Context
                                                                                                                     ┊   ⢀⡴⠒⠒⠒⠒⢦⡀
                       by role                                                                                       ┊  ⢰⠋      ⠙⡆ 12k
                         nothing spent yet                                                                           ┊  ⢸   5%   ⡧ of 256k
@@ -22,7 +22,7 @@
                       by connection                                                                                 ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
                         nothing spent yet                                                                           ┊
                                                                                                                     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                                                                    ┊ Spend · no cap
+                                                                                                                    ┊ Spend · no budget
                                                                                                                     ┊ $0
                                                                                                                     ┊ Build  ╌╌╌╌╌╌╌╌                       $0
                       p project   e export csv   ↑↓ scroll   esc                                                    ┊

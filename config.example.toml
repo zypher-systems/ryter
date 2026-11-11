@@ -74,7 +74,8 @@ model = "grok-4.6"
 [spend]
 enabled = true
 currency = "USD"
-# Off (0) by default: set one with /budget.
+# Off (0) by default: set one with /budget. In the TUI Ryter asks before going
+# past it; a headless run stops there (exit 3).
 session_budget_usd = 0
 warn_usd = 1.00
 # The most one turn in the audit hat may spend. Off (0) by default: set it in /settings.

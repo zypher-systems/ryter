@@ -372,6 +372,17 @@ fn apply_inner(view: &mut View, ev: &AgentEvent) {
             view.activity.finish(Verb::Stopped, None, None);
             view.system("cancelled");
         }
+        // The user's no at the budget's question: their stop, in its own
+        // words, and not a failure.
+        AgentEvent::Stopped { message } => {
+            view.busy = false;
+            view.cancelling = false;
+            view.activity.finish(Verb::Stopped, None, None);
+            view.system(message.clone());
+        }
+        AgentEvent::BudgetPassed { mark } => {
+            view.budget_passed = *mark;
+        }
         AgentEvent::Context {
             tokens,
             window,
@@ -1106,6 +1117,48 @@ mod tests {
         let mut v = fresh();
         apply(&mut v, done);
         assert!(receipt(&v).starts_with("✓ answered · "), "{}", receipt(&v));
+    }
+
+    /// The user's no at the budget's question closes the turn stopped, in
+    /// the words the agent gave, and never failed; their yes moves what
+    /// the rail measures spend against, and leaves the budget as set.
+    #[test]
+    fn a_no_at_the_budget_closes_the_turn_stopped_and_a_yes_moves_the_mark() {
+        let mut v = view();
+        v.budget_usd = 0.5;
+        apply(
+            &mut v,
+            AgentEvent::Stopped {
+                message: "stopped at the budget: $0.71 spent of $0.50".into(),
+            },
+        );
+        assert!(!v.busy);
+        apply(
+            &mut v,
+            AgentEvent::TurnFinished {
+                turn: 1,
+                tools: 0,
+                duration_ms: 10,
+            },
+        );
+        assert_eq!(v.activity.verb, Verb::Stopped);
+        let bodies: Vec<&str> = v.messages.iter().map(|m| m.body.as_str()).collect();
+        assert!(
+            bodies
+                .iter()
+                .any(|b| b.starts_with("stopped at the budget")),
+            "{bodies:?}"
+        );
+        assert!(
+            bodies.iter().any(|b| b.starts_with("⊘ stopped")),
+            "{bodies:?}"
+        );
+        assert!(!bodies.iter().any(|b| b.contains("failed")), "{bodies:?}");
+
+        apply(&mut v, AgentEvent::BudgetPassed { mark: 1.0 });
+        assert_eq!(v.budget_usd, 0.5);
+        assert_eq!(v.budget_mark(), 1.0);
+        assert_eq!(crate::sidebar::cap(&v), "of $1.00");
     }
 
     #[test]

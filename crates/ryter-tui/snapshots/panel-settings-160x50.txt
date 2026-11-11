@@ -22,7 +22,7 @@
                          TOOLS                                                                ┃                     ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
                           permission mode          ‹ ask ›                            default ┃                     ┊
                           features.web             [ off ]                            default ┆                     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                                              ┆                     ┊ Spend · no cap
+                                                                                              ┆                     ┊ Spend · no budget
                          SANDBOX                                                              ┆                     ┊ $0
                           profile                  ‹ off ›                            default ┆                     ┊ Build  ╌╌╌╌╌╌╌╌                       $0
                                                                                               ┆                     ┊

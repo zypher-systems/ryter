@@ -9,9 +9,9 @@
                                                                                         ┊ ┃ Build                   $0
                                                                                         ┊   grok-4.6
      ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖     ┊   asks first
-       spend · session                                                      $?.??       ┊ ● Audit  grok-4.6         $0
-       total  $?.??                                                                     ┊ ● Scribe follows all ha…  $0
-       budget off · nothing stops on cost · /budget <amount> sets a cap                 ┊
+       spend · session                                                         $0       ┊ ● Audit  grok-4.6         $0
+       total  $0                                                                        ┊ ● Scribe follows all ha…  $0
+       no budget · /budget <amount> sets one: Ryter asks when spend reaches it          ┊
                                                                                         ┊
        by role                                                                          ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
          nothing spent yet                                                              ┊ Context
@@ -22,7 +22,7 @@
                                                                                         ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
                                                                                         ┊
                                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-       p project   e export csv   ↑↓ scroll   esc                                       ┊ Spend · no cap
+       p project   e export csv   ↑↓ scroll   esc                                       ┊ Spend · no budget
      ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘     ┊ $0
                                                                                         ┊ Build  ╌╌╌╌╌╌╌╌           $0
                                                                                         ┊

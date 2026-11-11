@@ -22,7 +22,7 @@
                                                                                                                     ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
                                                                                                                     ┊
                                                                                                                     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                         ↑↓ move   enter details   c copy/save report   esc                                         ┊ Spend · no cap
+                         ↑↓ move   enter details   c copy/save report   esc                                         ┊ Spend · no budget
                        ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘                     ┊ $0
                                                                                                                     ┊ Build  ╌╌╌╌╌╌╌╌                       $0
                                                                                                                     ┊

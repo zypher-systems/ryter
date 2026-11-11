@@ -22,7 +22,7 @@
                           + add connection                                                                          ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
                           ⚙ test connection  live GET /models on the highlighted row                                ┊
                                                                                                                     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                                                                    ┊ Spend · no cap
+                                                                                                                    ┊ Spend · no budget
                           enter use   k set key   t test   d remove   esc                                           ┊ $0
                         ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘                      ┊ Build  ╌╌╌╌╌╌╌╌                       $0
                                                                                                                     ┊

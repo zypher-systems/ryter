@@ -22,7 +22,7 @@
          ┆   the loop wired. I should read run.rs first, then                           ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
                                                                                         ┊
                                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                                        ┊ Spend · no cap
+                                                                                        ┊ Spend · no budget
                                                                                         ┊ $0
                                                                                         ┊ Build  ╌╌╌╌╌╌╌╌           $0
                                                                                         ┊

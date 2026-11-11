@@ -327,6 +327,9 @@ pub struct View {
     pub unpriced_calls: u32,
     /// Session budget cap (0 = none).
     pub budget_usd: f64,
+    /// Where a yes at the budget's question took this session: what spend
+    /// is measured against from then on (0 = not asked yet).
+    pub budget_passed: f64,
     /// The cap to restore when the budget is switched back on.
     pub budget_last: f64,
     /// `[spend] audit_usd`: the most one review may spend (0 = no limit).
@@ -589,6 +592,7 @@ impl View {
             spend_rows_conn: BTreeMap::new(),
             unpriced_calls: 0,
             budget_usd: 0.0,
+            budget_passed: 0.0,
             budget_last: 5.0,
             audit_usd: 0.0,
             rounds: 150,
@@ -980,11 +984,32 @@ impl View {
         self.recent_commands.truncate(10);
     }
 
+    /// What the session has cost, where that can be said: `0` before its
+    /// first call, and `None` only when calls were made and none had a
+    /// price. A new session used to read as one whose price was unknown.
+    pub fn spent(&self) -> Option<f64> {
+        match self.spend {
+            None if !self.spend_unknown => Some(0.0),
+            spend => spend,
+        }
+    }
+
+    /// What spend is measured against: the budget, or where the user's yes
+    /// took the session past it. `0`: no budget.
+    pub fn budget_mark(&self) -> f64 {
+        if self.budget_usd > 0.0 {
+            self.budget_usd.max(self.budget_passed)
+        } else {
+            0.0
+        }
+    }
+
     /// Spend label for the header / cards (`$?.??` when any turn was unpriced).
     pub fn spend_label(&self) -> String {
         match self.spend {
             None if self.spend_unknown => format_usd(None),
-            None => format_usd(None),
+            // No call yet: nothing spent, and nothing unknown about it.
+            None => "$0".into(),
             // Three places under a dime, as every row that names a cost
             // says it: a session that cost $0.004 is never `$0.00`.
             Some(usd) => crate::chat::turn_usd(usd),

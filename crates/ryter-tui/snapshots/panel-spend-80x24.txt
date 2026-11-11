@@ -2,9 +2,9 @@
   New session                                               ● Idle · asks first
   0.2.0-patch
     ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
-      spend · session                                                $?.??
-      total  $?.??
-      budget off · nothing stops on cost · /budget <amount> sets a cap
+      spend · session                                                   $0
+      total  $0
+      no budget · /budget <amount> sets one: Ryter asks when spend reaches
 
       by role
         nothing spent yet
@@ -21,4 +21,4 @@
   │ Build  › what should change?                                             │
   ╰──────────────────────────────────────────────────────────────────────────╯
 
- tab hat  ⇧tab mode  / commands  f2 instruments                   Build · $?.??
+ tab hat  ⇧tab mode  / commands  f2 instruments                      Build · $0

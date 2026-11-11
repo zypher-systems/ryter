@@ -22,7 +22,7 @@
                    goes to ~/.ryter/bench/.                                                                         ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
                                                                                                                     ┊
                                                                                                                     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                                                                    ┊ Spend · no cap
+                                                                                                                    ┊ Spend · no budget
                                                                                                                     ┊ $0
                                                                                                                     ┊ Build  ╌╌╌╌╌╌╌╌                       $0
                                                                                                                     ┊

@@ -22,7 +22,7 @@
                                                                                                                     ┊   ⠈⠳⠤⠤⡤⠤⠞⠁
                                                                                                                     ┊
                                                                                                                     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                                                                    ┊ Spend · no cap
+                                                                                                                    ┊ Spend · no budget
                                                                                                                     ┊ $0
                                                                                                                     ┊ Build  ╌╌╌╌╌╌╌╌                       $0
                       ↑↓ move   ←→/space answer   a add   d remove   esc close                                      ┊

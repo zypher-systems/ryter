@@ -18,7 +18,7 @@
                                                                         ┊ 12k of 256k           5%
                                                                         ┊
                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-   enter open/toggle   r reconnect   d remove   esc                     ┊ Spend · no cap
+   enter open/toggle   r reconnect   d remove   esc                     ┊ Spend · no budget
  ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊ $0
                                                                         ┊ Build  ╌╌╌╌╌╌╌╌       $0
                                                                         ┊

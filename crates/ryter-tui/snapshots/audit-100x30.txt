@@ -19,7 +19,7 @@
          ┆                                                              ┊ 12k of 256k           5%
          ┆  VERDICT: FAIL                                               ┊
          ┆                                                              ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-         ·  audit · claude-opus-5.5 · ✗ failed, unfiled · $0.040        ┊ Spend · no cap
+         ·  audit · claude-opus-5.5 · ✗ failed, unfiled · $0.040        ┊ Spend · no budget
          ╰─ ✓ answered · 3.0s                                           ┊ $0
          ┆                                                              ┊ Build  ╌╌╌╌╌╌╌╌       $0
          ·  switched to the build hat · Tab to change it again          ┊
