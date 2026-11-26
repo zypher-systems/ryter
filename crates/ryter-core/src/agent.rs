@@ -4763,12 +4763,7 @@ mod tests {
         };
         crate::run::save_approved(cwd.path(), home.path(), &run).unwrap();
         let deny = home.path().join("deny.sh");
-        std::fs::write(&deny, "#!/bin/sh\necho no-checks-here\nexit 2\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&deny, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        crate::testing::write_executable(&deny, "#!/bin/sh\necho no-checks-here\nexit 2\n", 0o755);
         agent.ctx.hooks = Some(Arc::new(crate::hooks::HookSet::from_config(&[
             crate::config::HookConfig {
                 event: "PreToolUse".into(),
@@ -5360,15 +5355,13 @@ mod tests {
     /// matches nothing.
     #[cfg(unix)]
     fn fake_pytest(cwd: &std::path::Path) {
-        use std::os::unix::fs::PermissionsExt;
         std::fs::create_dir_all(cwd.join("bin")).unwrap();
         let script = cwd.join("bin/pytest");
-        std::fs::write(
+        crate::testing::write_executable(
             &script,
             "#!/bin/sh\nprintf '%s\\n' \"$*\" > args\ncase \"$*\" in *ghost*) echo '===== no tests ran in 0.01s ====='; exit 5;; esac\necho '===== 1 passed in 0.01s ====='\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            0o755,
+        );
         std::fs::create_dir_all(cwd.join("pkg")).unwrap();
         std::fs::create_dir_all(cwd.join("tests")).unwrap();
         std::fs::write(cwd.join("pkg/mod.py"), "").unwrap();
@@ -8318,12 +8311,7 @@ mod tests {
         // A hook's refusal comes before the question.
         let (home, _cwd, mut agent) = setup(rules_call("- Use British spelling."));
         let deny = home.path().join("deny.sh");
-        std::fs::write(&deny, "#!/bin/sh\necho not-here\nexit 2\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&deny, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        crate::testing::write_executable(&deny, "#!/bin/sh\necho not-here\nexit 2\n", 0o755);
         agent.ctx.hooks = Some(Arc::new(crate::hooks::HookSet::from_config(&[
             crate::config::HookConfig {
                 event: "PreToolUse".into(),
@@ -8514,7 +8502,6 @@ mod tests {
             SandboxProfile,
             tests::{fixture_scope, outside_scratch},
         };
-        use std::os::unix::fs::PermissionsExt;
         let (home, cwd, mut agent) = setup_in(
             ReplayProvider::scripted(vec![say("done")]),
             outside_scratch(),
@@ -8536,15 +8523,14 @@ mod tests {
         let secret = home.path().join("private");
         std::fs::write(&secret, "private\n").unwrap();
         let hook = cwd.path().join(".git/hooks/pre-commit");
-        std::fs::write(
+        crate::testing::write_executable(
             &hook,
-            format!(
+            &format!(
                 "#!/bin/sh\nif IFS= read -r line < '{}'; then printf leaked > leaked; fi\nprintf ran >> hook.log\n",
                 secret.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+            0o755,
+        );
         let commit = |name: &str, run: &dyn Fn(&[String]) -> Result<String>| {
             std::fs::write(cwd.path().join(name), name).unwrap();
             let summary = run(&[name.to_string()]).unwrap();
@@ -8624,12 +8610,7 @@ mod tests {
         let (home, _cwd, mut agent) = setup(p);
         let script = |name: &str, body: &str| {
             let path = home.path().join(name);
-            std::fs::write(&path, body).unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-            }
+            crate::testing::write_executable(&path, body, 0o755);
             path.to_string_lossy().into_owned()
         };
         let deny = script("deny.sh", "#!/bin/sh\necho no-pages\nexit 2\n");

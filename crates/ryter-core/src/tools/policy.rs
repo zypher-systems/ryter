@@ -7842,7 +7842,68 @@ const LISTERS: &[&str] = &["ls", "stat", "readlink", "realpath", "test", "[", "d
 /// libraries, listed to find which `python3` there is. `/usr/local/etc` and
 /// `/usr/local/share` are configuration and data a person may keep.
 fn place_in(path: &Path, installed: &[&str], kept: &[&str]) -> bool {
+    let path = as_the_system_names_it(path);
     installed.iter().any(|s| path.starts_with(s)) && !kept.iter().any(|s| path.starts_with(s))
+}
+
+/// The system folders the gate names that may be links: on an image-based
+/// Linux (Fedora Atomic, Silverblue, anything on ostree) `/usr/local` leads
+/// to `/var/usrlocal` and `/root` to `/var/roothome`; on macOS `/etc` leads
+/// to `/private/etc`.
+const MAY_BE_LINKS: &[&str] = &[
+    "/etc",
+    "/usr",
+    "/usr/local",
+    "/usr/local/etc",
+    "/usr/local/share",
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/lib32",
+    "/lib64",
+    "/libx32",
+    "/boot",
+    "/root",
+    "/opt/homebrew",
+    "/opt/homebrew/etc",
+];
+
+/// Where each of [`MAY_BE_LINKS`] that is a link on this machine really
+/// leads, beside the name the gate knows it by, the longest first. Read
+/// once: these are the system's own links.
+fn system_links() -> &'static [(PathBuf, PathBuf)] {
+    static LINKS: std::sync::OnceLock<Vec<(PathBuf, PathBuf)>> = std::sync::OnceLock::new();
+    LINKS.get_or_init(|| {
+        let mut links: Vec<(PathBuf, PathBuf)> = MAY_BE_LINKS
+            .iter()
+            .filter_map(|name| {
+                let real = Path::new(name).canonicalize().ok()?;
+                (real != Path::new(name)).then(|| (real, PathBuf::from(name)))
+            })
+            .collect();
+        links.sort_by_key(|(real, _)| std::cmp::Reverse(real.as_os_str().len()));
+        links
+    })
+}
+
+/// A path with its links resolved, written again under the name the
+/// system gives the folder it is in, where that folder is one of the
+/// system's own links: `/var/usrlocal/bin/x` is `/usr/local/bin/x` on
+/// Fedora Atomic. The gate judges a path by where it really leads, and
+/// there that was a folder none of its lists names, so a write into
+/// `/usr/local` or `/root` asked where it is refused elsewhere, and a
+/// listing of `/usr/local/bin` asked where it runs.
+fn as_the_system_names_it(path: &Path) -> std::borrow::Cow<'_, Path> {
+    renamed(path, system_links())
+}
+
+fn renamed<'a>(path: &'a Path, links: &[(PathBuf, PathBuf)]) -> std::borrow::Cow<'a, Path> {
+    for (real, name) in links {
+        if let Ok(rest) = path.strip_prefix(real) {
+            return std::borrow::Cow::Owned(name.join(rest));
+        }
+    }
+    std::borrow::Cow::Borrowed(path)
 }
 
 const INSTALLED: &[&str] = &[
@@ -8028,9 +8089,13 @@ fn listing_within(
     inside(path)
         && matches.iter().all(|m| {
             let real = m.canonicalize().unwrap_or_else(|_| m.clone());
+            let named = as_the_system_names_it(&real);
             inside(m)
                 && inside(&real)
-                && !(down && kept.iter().any(|k| Path::new(k).starts_with(&real)))
+                && !(down
+                    && kept.iter().any(|k| {
+                        Path::new(k).starts_with(&real) || Path::new(k).starts_with(&named)
+                    }))
         })
 }
 
@@ -8051,9 +8116,10 @@ fn system_place(path: &Path) -> bool {
         "/Library",
         "/private/etc",
     ];
+    let named = as_the_system_names_it(path);
     SYSTEM
         .iter()
-        .any(|s| path.starts_with(s) && path != Path::new("/dev/null"))
+        .any(|s| (path.starts_with(s) || named.starts_with(s)) && path != Path::new("/dev/null"))
 }
 
 /// `path` is `root` or inside it, whatever the case of its letters: on a
@@ -11318,6 +11384,42 @@ mod tests {
             bash("python3 -m pytest -c setup.cfg", Role::Build, d),
             Decision::Allow
         );
+    }
+
+    /// On an image-based Linux the system's own folders are links into
+    /// `/var`. A path resolved into one is judged under the name the system
+    /// gives it, the longest link first, by whole folder names; anything
+    /// else is left as it is (#124).
+    #[test]
+    fn a_system_folder_that_is_a_link_keeps_its_name() {
+        let links = vec![
+            (
+                PathBuf::from("/var/usrlocal/etc"),
+                PathBuf::from("/usr/local/etc"),
+            ),
+            (PathBuf::from("/var/usrlocal"), PathBuf::from("/usr/local")),
+            (PathBuf::from("/var/roothome"), PathBuf::from("/root")),
+        ];
+        let named = |p: &str| renamed(Path::new(p), &links).into_owned();
+        assert_eq!(named("/var/usrlocal/bin/x"), Path::new("/usr/local/bin/x"));
+        assert_eq!(named("/var/usrlocal"), Path::new("/usr/local"));
+        assert_eq!(
+            named("/var/usrlocal/etc/app.conf"),
+            Path::new("/usr/local/etc/app.conf")
+        );
+        assert_eq!(named("/var/roothome/.bashrc"), Path::new("/root/.bashrc"));
+        // A folder whose name only starts the same is not the link.
+        assert_eq!(named("/var/usrlocalx/y"), Path::new("/var/usrlocalx/y"));
+        assert_eq!(named("/var/home/ann/x"), Path::new("/var/home/ann/x"));
+        // On this machine, whatever its layout: a write into `/usr/local`
+        // or `/root` is the system's, and refused.
+        for path in ["/usr/local/bin/ryter-not-here", "/root/ryter-not-here"] {
+            let real = Path::new(path)
+                .parent()
+                .and_then(|d| d.canonicalize().ok())
+                .map_or_else(|| PathBuf::from(path), |d| d.join("ryter-not-here"));
+            assert!(system_place(&real), "{path} as {}", real.display());
+        }
     }
 
     #[test]

@@ -1032,7 +1032,6 @@ pub(crate) mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_real_toolchain_works_in_the_sandbox() {
-        use std::os::unix::fs::PermissionsExt;
         let ws = outside_scratch();
         let home = outside_scratch();
         let user = outside_scratch();
@@ -1044,8 +1043,8 @@ pub(crate) mod tests {
             p
         };
         let tool = |rel: &str| {
-            let p = file(rel, "#!/bin/sh\necho ran\n");
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let p = u.join(rel);
+            crate::testing::write_executable(&p, "#!/bin/sh\necho ran\n", 0o755);
             p
         };
         // A toolchain, a tool on PATH, a cache, and what must stay shut.

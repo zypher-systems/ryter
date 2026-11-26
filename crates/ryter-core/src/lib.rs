@@ -43,6 +43,8 @@ pub mod spend;
 pub mod storage;
 #[cfg(unix)]
 pub mod sudo;
+#[cfg(all(test, unix))]
+pub(crate) mod testing;
 pub mod tools;
 pub mod trace;
 pub mod update;

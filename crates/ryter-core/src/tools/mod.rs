@@ -1348,12 +1348,11 @@ mod tests {
         let dir = TempDir::new().unwrap();
         std::fs::create_dir_all(dir.path().join("src")).unwrap();
         let script = dir.path().join("deny.sh");
-        std::fs::write(&script, "#!/bin/sh\necho blocked-by-hook\nexit 2\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        crate::testing::write_executable(
+            &script,
+            "#!/bin/sh\necho blocked-by-hook\nexit 2\n",
+            0o755,
+        );
         let hooks = crate::hooks::HookSet::from_config(&[crate::config::HookConfig {
             event: "PreToolUse".into(),
             command: Some(script.to_string_lossy().into_owned()),
@@ -1669,7 +1668,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_root_command_asks_every_time_and_runs_with_the_askpass() {
-        use std::os::unix::fs::PermissionsExt;
         struct Nobody;
         impl crate::sudo::PasswordSource for Nobody {
             fn password(&self, _prompt: &str, _again: bool) -> Option<crate::sudo::Typed> {
@@ -1679,12 +1677,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = tempfile::tempdir().unwrap();
         let stand_in = home.path().join("stand-in-sudo");
-        std::fs::write(
+        crate::testing::write_executable(
             &stand_in,
             "#!/bin/sh\necho \"ran: $*\"\necho \"askpass: ${SUDO_ASKPASS##*/}\"\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o700)).unwrap();
+            0o700,
+        );
         let askpass = std::sync::Arc::new(
             crate::sudo::Askpass::start_with(home.path(), std::sync::Arc::new(Nobody), &stand_in)
                 .unwrap(),
