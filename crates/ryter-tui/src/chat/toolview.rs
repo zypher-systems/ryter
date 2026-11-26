@@ -320,9 +320,9 @@ pub fn result(tool: &str, output: &str, is_error: bool) -> (String, String) {
     }
 }
 
-/// The scout row's detail from the cost line under its answer
+/// The scout row's detail from the line under its answer
 /// (`[scout: 3 reads · 1 search · 2 rounds · grok-4.6 · $0.004]`): the
-/// reading and the money, not the rounds or the model.
+/// reading, not the rounds, the model or the cost, which is on `/spend`.
 fn scout_detail(output: &str, failed: bool) -> String {
     let Some(line) = output.lines().rev().find_map(|l| {
         l.trim()
@@ -343,12 +343,8 @@ fn scout_detail(output: &str, failed: bool) -> String {
                 || *p == "nothing read"
         })
         .collect();
-    let cost = parts.last().copied().unwrap_or("");
     let stopped = output.starts_with("The scout stopped");
-    let mut parts: Vec<&str> = looked;
-    if !cost.is_empty() {
-        parts.push(cost);
-    }
+    let parts: Vec<&str> = looked;
     let mark = if failed {
         "✗"
     } else if stopped {
@@ -593,24 +589,24 @@ mod tests {
         );
     }
 
-    /// The scout's row says what it read and what the question cost, from
-    /// the line Ryter wrote under its answer; the answer stays with the
-    /// model that asked.
+    /// The scout's row says what it read, from the line Ryter wrote under
+    /// its answer; the answer stays with the model that asked, and the
+    /// cost is on `/spend`.
     #[test]
-    fn a_scout_row_says_what_it_read_and_what_it_cost() {
+    fn a_scout_row_says_what_it_read() {
         let out = "main is in src/main.rs (src/main.rs:1).\n\n[scout: 3 reads · 1 search · 2 rounds · grok-4.6 · $0.004]";
         assert_eq!(
             result("scout", out, false),
-            ("✓ 3 reads · 1 search · $0.004".into(), String::new())
+            ("✓ 3 reads · 1 search".into(), String::new())
         );
-        let out = "The scout stopped at its $0.01 cap before it answered. What it had:\n\nReading.\n\n[scout: 1 read · 1 round · grok-4.6 · $0.02]";
-        assert_eq!(result("scout", out, false).0, "stopped 1 read · $0.02");
+        let out = "The scout stopped after 12 rounds before it answered. What it had:\n\nReading.\n\n[scout: 1 read · 12 rounds · grok-4.6 · $0.02]";
+        assert_eq!(result("scout", out, false).0, "stopped 1 read");
         assert_eq!(result("scout", "no line", false).0, "✓");
         // Its own request failed: the same line, marked, and the failure
         // under it.
         let out = "The scout's request failed before it answered: provider: 404\n\nIt had nothing yet.\n\n[scout: nothing read · 1 round · grok-4.6 · $0.003]";
         let (d, body) = result("scout", out, true);
-        assert_eq!(d, "✗ nothing read · $0.003");
+        assert_eq!(d, "✗ nothing read");
         assert!(body.contains("request failed"), "{body}");
     }
 

@@ -53,27 +53,20 @@ class Acceptance(unittest.TestCase):
             self.assertTrue(any(f'[mode: {hat}' in str(m['content'])
                                 for m in self.provider.requests[-1]['messages']))
 
-    def test_budget_stops_and_resume_sends_nothing(self):
+    def test_interrupted_usage_is_kept_and_the_session_goes_on(self):
+        # No spend limits since 0.47.2: an old budget key loads and is
+        # ignored, and an incomplete bill is a floor, never a stop.
         self.fixture.configure('\n[spend]\nsession_budget_usd = 0.0001\n')
-        self.provider.responses.append(reply())
-        result, _ = self.fixture.events('-p', 'hit budget')
-        self.assertEqual(result.returncode, 3, result.stderr)
-        before = len(self.provider.requests)
-        result, _ = self.fixture.events('-c', '-p', 'must not send')
-        self.assertEqual(result.returncode, 3, result.stderr)
-        self.assertEqual(len(self.provider.requests), before)
-
-    def test_interrupted_usage_is_kept_and_budget_remains_closed(self):
-        self.fixture.configure('\n[spend]\nsession_budget_usd = 1.0\n')
         self.provider.responses.append(reply(complete=False))
         result, events = self.fixture.events('-p', 'interrupted request')
         spend = next(e for e in events if e['kind'] == 'spend')
         self.assertTrue(spend['incomplete'])
         self.assertAlmostEqual(spend['total_usd'], 0.00101)
         before = len(self.provider.requests)
-        resumed, _ = self.fixture.events('-c', '-p', 'closed budget')
-        self.assertEqual(resumed.returncode, 3, (result.stderr, resumed.stderr))
-        self.assertEqual(len(self.provider.requests), before)
+        self.provider.responses.append(reply())
+        resumed, _ = self.fixture.events('-c', '-p', 'go on')
+        self.assertEqual(resumed.returncode, 0, (result.stderr, resumed.stderr))
+        self.assertEqual(len(self.provider.requests), before + 1)
 
     def test_version_ignores_invalid_config_and_missing_connection_fails(self):
         self.fixture.config.write_text('invalid TOML')

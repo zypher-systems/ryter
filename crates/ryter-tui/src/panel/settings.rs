@@ -91,27 +91,7 @@ impl Settings {
                 &view.ui.start_hat,
                 &d.start_hat,
             ),
-            Field::new("g_spend", "spend", Kind::Header),
-            num(
-                "budget",
-                "budget $ (0 = off)",
-                view.budget_default,
-                0.0,
-                10_000.0,
-                0.5,
-                false,
-                0.0,
-            ),
-            num(
-                "warn",
-                "warn at $",
-                view.warn_usd,
-                0.0,
-                10_000.0,
-                0.25,
-                false,
-                1.0,
-            ),
+            Field::new("g_turns", "turns", Kind::Header),
             num(
                 "rounds",
                 "rounds a turn (0 = off)",
@@ -245,18 +225,6 @@ impl Settings {
             }
         };
         let sel = |id: &str| -> Option<String> { f.get(id).map(Field::value_text) };
-        // The budget every session starts with. Changed here, this
-        // session takes it too; left alone, what `/budget N` set for this
-        // session stays.
-        if let Some(v) = number("budget") {
-            if (v - view.budget_default).abs() > f64::EPSILON {
-                view.budget_default = v;
-                view.set_session_budget(v);
-            }
-        }
-        if let Some(v) = number("warn") {
-            view.warn_usd = v;
-        }
         if let Some(v) = number("review") {
             view.audit_usd = v;
         }

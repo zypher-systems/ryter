@@ -4,12 +4,12 @@
   New session                                  ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                           ┊
    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖   ┊ MODES
-     Commands                                              10 of 33     ┊ ● Plan   grok-4.6     $0
-     mo                                                                 ┊ ┃ Build               $0
+     Commands                                              10 of 32     ┊ ● Plan   grok-4.6
+     mo                                                                 ┊ ┃ Build
      MODEL & PROVIDERS                                                  ┊   grok-4.6
     ›/models         Choose models: one for every mode, or one … ▸      ┊   asks when risky
-                                                                        ┊ ● Audit  grok-4.6     $0
-     CONFIGURATION                                                      ┊ ● Scribe follows al…  $0
+                                                                        ┊ ● Audit  grok-4.6
+     CONFIGURATION                                                      ┊ ● Scribe follows all m…
      /permissions    Durable allow/ask/deny bash rules from the… ▸      ┊
                                                                         ┊
      MODES                                                              ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
@@ -17,9 +17,9 @@
      /build          Build mode: make changes in your files             ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
      /plan           Plan mode: read and propose, change nothing        ┊ 12k of 256k           5%
      /scribe         Scribe mode: write documentation only, chan…       ┊
-                                                                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-     MODEL & PROVIDERS                                                  ┊ Spend · no budget
-     /benchmark      Run the bench's tasks on a model and see t… ▸      ┊ $0
+                                                                        ┊
+     MODEL & PROVIDERS                                                  ┊
+     /benchmark      Run the bench's tasks on a model and see t… ▸      ┊
                                                                         ┊
      CONTEXT                                                            ┊
      /spend          Spend by mode, connection, and turn         ▸      ┊

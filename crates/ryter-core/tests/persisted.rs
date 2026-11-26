@@ -23,6 +23,18 @@ const RENAMED: &[(&str, &str)] = &[
     (".ui.start_hat", ".ui.start_mode"),
 ];
 
+/// Settings retired by a decision, not lost by accident: a file that has
+/// them still loads, and saving it again leaves them out. Each names its
+/// entry in `DECISIONS.md`.
+const RETIRED: &[&str] = &[
+    // 2026-11-26, "A coding harness, not a budgeting machine": no spend
+    // limits anywhere.
+    ".session_budget_usd",
+    ".warn_usd",
+    ".turn_usd",
+    ".month_usd",
+];
+
 const CWD: &str = "/work/fixture";
 
 fn kept() -> Vec<PathBuf> {
@@ -154,8 +166,9 @@ fn every_kept_release_opens_with_everything_in_it() {
 fn every_kept_release_configures_ryter() {
     each_release(|r| {
         let name = &r.name;
+        // Every kept release saved a budget; since 2026-11-26 the key
+        // loads and is ignored.
         let cfg = config::load_at(&r.home, None, false).unwrap();
-        assert_eq!(cfg.spend.session_budget_usd, 5.0, "{name}");
         assert_eq!(cfg.limits.rounds, 40, "{name}");
         assert_eq!(cfg.sandbox.profile, "workspace", "{name}");
         assert!(!cfg.features.web, "{name}");
@@ -207,11 +220,19 @@ fn leaves(value: &Value, at: &str, out: &mut BTreeMap<String, Value>) {
 /// Saved again, nothing a release wrote has gone or changed. This is what
 /// makes a change an addition: a field dropped is a failure here, and a field
 /// renamed is one until it reads both names and is listed in [`RENAMED`].
+/// A setting retired by decision is listed in [`RETIRED`].
 fn nothing_lost(release: &str, file: &str, kept: &Value, saved: &Value) {
     let (mut before, mut after) = (BTreeMap::new(), BTreeMap::new());
     leaves(kept, "", &mut before);
     leaves(saved, "", &mut after);
     for (path, value) in before {
+        if RETIRED.contains(&path.as_str()) {
+            assert!(
+                !after.contains_key(&path),
+                "{release}/{file}: {path} is retired and was written again"
+            );
+            continue;
+        }
         let renamed = RENAMED
             .iter()
             .fold(path.clone(), |p, (old, new)| p.replace(old, new));

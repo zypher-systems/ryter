@@ -4,12 +4,12 @@
  ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ ryter  ⎇ 0.2.0-patch
    routing · openrouter                                               ┃ ┊
    ORDER OF HOSTS                                                     ┃ ┊ MODES
-  › sort hosts by           ‹ price ›                             set ┃ ┊ ● Plan   grok-4.6     $0
-      price: the cheapest host; throughput: the fastest; latency: the ┃ ┊ ┃ Build               $0
+  › sort hosts by           ‹ price ›                             set ┃ ┊ ● Plan   grok-4.6
+      price: the cheapest host; throughput: the fastest; latency: the ┃ ┊ ┃ Build
       soonest to answer. A sort turns OpenRouter's load balancing off ┃ ┊   grok-4.6
     sort within             ‹ default ›                       default ┃ ┊   asks when risky
-    try first                                                 default ┃ ┊ ● Audit  grok-4.6     $0
-    fallbacks past them     ‹ default ›                       default ┃ ┊ ● Scribe follows al…  $0
+    try first                                                 default ┃ ┊ ● Audit  grok-4.6
+    fallbacks past them     ‹ default ›                       default ┃ ┊ ● Scribe follows all m…
     only these hosts                                          default ┃ ┊
     never these hosts                                         default ┆ ┊
                                                                       ┆ ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
@@ -17,9 +17,9 @@
     quantizations           fp8, bf16, fp16                       set ┆ ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
     every parameter         ‹ default ›                       default ┆ ┊ 12k of 256k           5%
     data collection         ‹ default ›                       default ┆ ┊
-    zero data retention     ‹ default ›                       default ┆ ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-    distillable text only   ‹ default ›                       default ┆ ┊ Spend · no budget
-   ↑↓ field   ←→ change   enter edit   ^s save   esc                  ┆ ┊ $0
+    zero data retention     ‹ default ›                       default ┆ ┊
+    distillable text only   ‹ default ›                       default ┆ ┊
+   ↑↓ field   ←→ change   enter edit   ^s save   esc                  ┆ ┊
  ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊
                                                                         ┊
                                                                         ┊

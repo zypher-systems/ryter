@@ -5,10 +5,10 @@
   empty-query fix                                              ● Done · asks when risky ┊ shop  ⎇ search-patch
   search-patch  ·  2 files uncommitted                                                  ┊
                                                                                         ┊ MODES
-         ●  search returns everything for an empty query                 ✓ answered  ▸  ┊ ● Plan   grok-4.6     $0.004
-         ●  build the plan                    ✓ answered · 2 files (1 new, 1 chang…  ▸  ┊ ● Build  deepseek-p…  $0.021
-         ●  review it                                                    ✓ answered  ▸  ┊ ● Audit  claude-opu…  $0.040
-                                                                                        ┊ ┃ Scribe                  $0
+         ●  search returns everything for an empty query                 ✓ answered  ▸  ┊ ● Plan   grok-4.6
+         ●  build the plan                    ✓ answered · 2 files (1 new, 1 chang…  ▸  ┊ ● Build  deepseek-pro-late…
+         ●  review it                                                    ✓ answered  ▸  ┊ ● Audit  claude-opus-5.5
+                                                                                        ┊ ┃ Scribe
          ●  dusty                                                                       ┊   follows all modes
          ┆  fix the blocking finding                                                    ┊   docs only           1 turn
          ┆                                                                              ┊
@@ -20,18 +20,18 @@
          ┆    4     res.json(find(q))                                                   ┊ 97k of 256k              38%
          ├─ write  test/search.test.js                                           +4 −0  ┊
          ┆     5     assert.deepEqual(await search(''), [])                             ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-         ┆     6   })                                                                   ┊ Spend · no budget
-         ┆     7 +                                                                      ┊ $0.065
-         ┆     8 + test('a missing query finds nothing', async () => {                  ┊ Plan   ╸╌╌╌╌╌╌╌       $0.004
-         ┆     9 +   assert.deepEqual(await search(), [])                               ┊ Build  ━━━━╌╌╌╌       $0.021
-         ┆    10 + })                                                                   ┊ Audit  ━━━━━━━━       $0.040
-         ╰─ ✓ answered · 2 files (2 changed, +5 −1) · 1.2s · $0.009                     ┊ Scribe ╌╌╌╌╌╌╌╌           $0
+         ┆     6   })                                                                   ┊ Changes · 2
+         ┆     7 +                                                                      ┊ app/server.js          +2 −1
+         ┆     8 + test('a missing query finds nothing', async () => {                  ┊ test/search.test.js      +10
+         ┆     9 +   assert.deepEqual(await search(), [])                               ┊
+         ┆    10 + })                                                                   ┊
+         ╰─ ✓ answered · 2 files (2 changed, +5 −1) · 1.2s                              ┊
          ┆                                                                              ┊
-         ├─ write  docs/install.md                                      new · 20 lines  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-         ┆    too large to show here · /changes has the diff                            ┊ Changes · 2
-         ├─ edit   README.md                                                     +3 −1  ┊ app/server.js          +2 −1
-         ┆    too large to show here · /changes has the diff                            ┊ test/search.test.js      +10
-         ╰─ ✓ 2 tools · 2 files (1 new, 1 changed, +23 −1) · 0.9s · $0                  ┊
+         ├─ write  docs/install.md                                      new · 20 lines  ┊
+         ┆    too large to show here · /changes has the diff                            ┊
+         ├─ edit   README.md                                                     +3 −1  ┊
+         ┆    too large to show here · /changes has the diff                            ┊
+         ╰─ ✓ 2 tools · 2 files (1 new, 1 changed, +23 −1) · 0.9s                       ┊
                                                                                         ┊
   ╭──────────────────────────────────────────────────────────────────────────────────╮  ┊
   │ Scribe  › what should be documented?                                             │  ┊

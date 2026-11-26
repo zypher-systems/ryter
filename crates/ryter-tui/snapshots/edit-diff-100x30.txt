@@ -4,12 +4,12 @@
   New session                                  ● Done · asks when risky ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                           ┊
                                                                         ┊ MODES
-         ●  dusty  trim the query                                 ↑ 2   ┊ ● Plan   grok-4.6     $0
-  ‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥  ┊ ┃ Build               $0
+         ●  dusty  trim the query                                 ↑ 2   ┊ ● Plan   grok-4.6
+  ‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥  ┊ ┃ Build
          ┆                                                              ┊   grok-4.6
          ├─ edit   app/server.js                                 +2 −1  ┊   asks when risky
-         ┆    3                                                         ┊ ● Audit  grok-4.6     $0
-         ┆    4   app.get('/search', (req, res) => {                    ┊ ● Scribe follows al…  $0
+         ┆    3                                                         ┊ ● Audit  grok-4.6
+         ┆    4   app.get('/search', (req, res) => {                    ┊ ● Scribe follows all m…
          ┆    5 -   const q = req.query.q                               ┊
          ┆    5 +   const q = (req.query.q || '').trim()                ┊
          ┆    6 +   if (!q) return res.json([])                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
@@ -17,9 +17,9 @@
          ┆    8   })                                                    ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
          ├─ write  test/search.test.js                   new · 6 lines  ┊ 12k of 256k           5%
          ┆    1 + import { test } from 'node:test'                      ┊
-         ┆    2 + import assert from 'node:assert'                      ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-         ┆    3 +                                                       ┊ Spend · no budget
-         ┆    4 + test('an empty query finds nothing', async () => {    ┊ $0
+         ┆    2 + import assert from 'node:assert'                      ┊
+         ┆    3 +                                                       ┊
+         ┆    4 + test('an empty query finds nothing', async () => {    ┊
          ┆    5 +   assert.deepEqual(await search(''), [])              ┊
          ┆    6 + })                                                    ┊
          ╰─ ✓ 2 tools · 2 files (1 new, 1 changed, +8 −1) · 2.1s        ┊

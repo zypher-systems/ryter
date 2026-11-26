@@ -5,22 +5,20 @@
      ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖     ┊ ryter  ⎇ 0.2.0-patch
        settings                                                                   ┃     ┊
        STARTUP                                                                    ┃     ┊ MODES
-      › start in                 ‹ plan ›                                 default ┃     ┊ ● Plan   grok-4.6         $0
-          read and propose first                                                  ┃     ┊ ┃ Build                   $0
+      › start in                 ‹ plan ›                                 default ┃     ┊ ● Plan   grok-4.6
+          read and propose first                                                  ┃     ┊ ┃ Build
                                                                                   ┃     ┊   grok-4.6
-       SPEND                                                                      ┃     ┊   asks when risky
-        budget $ (0 = off)       ‹ 0.00 ›                                 default ┃     ┊ ● Audit  grok-4.6         $0
-        warn at $                ‹ 1.00 ›                                 default ┃     ┊ ● Scribe follows all mo…  $0
-        rounds a turn (0 = off)  ‹ 150 ›                                  default ┃     ┊
-        audit $ (0 = off)        ‹ 0.00 ›                                 default ┃     ┊
-                                                                                  ┃     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-       TOOLS                                                                      ┃     ┊ Context
-        permission mode          ‹ ask ›                                  default ┆     ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-        web tools                [ off ]                                  default ┆     ┊ 12k of 256k               5%
+       TURNS                                                                      ┃     ┊   asks when risky
+        rounds a turn (0 = off)  ‹ 150 ›                                  default ┃     ┊ ● Audit  grok-4.6
+        audit $ (0 = off)        ‹ 0.00 ›                                 default ┃     ┊ ● Scribe follows all modes
+                                                                                  ┃     ┊
+       TOOLS                                                                      ┃     ┊
+        permission mode          ‹ ask ›                                  default ┃     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+        web tools                [ off ]                                  default ┃     ┊ Context
+                                                                                  ┆     ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+       SANDBOX                                                                    ┆     ┊ 12k of 256k               5%
+        profile                  ‹ off ›                                  default ┆     ┊
                                                                                   ┆     ┊
-       SANDBOX                                                                    ┆     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-        profile                  ‹ off ›                                  default ┆     ┊ Spend · no budget
-                                                                                  ┆     ┊ $0
                        OFF           workspace     read-only                      ┆     ┊
        project files   read, write   read, write   read                           ┆     ┊
        rest of home    read, write   no            no                             ┆     ┊
@@ -29,6 +27,8 @@
        /tmp            read, write   read, write   read, write                    ┆     ┊
        network         yes           yes           yes                            ┆     ┊
        docker          yes           yes *         yes *                          ┆     ┊
+                                                                                  ┆     ┊
+       use it when     you watch     tools run     you only want                  ┆     ┊
        ↑↓ move   space/←→ change   enter edit   esc done                          ┆     ┊
      ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘     ┊
                                                                                         ┊

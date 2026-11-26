@@ -4,12 +4,12 @@
   New session                       ● Waiting for you · asks when risky ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                           ┊
                                                                         ┊ MODES
-         ●  dusty  now implement step one                         ↑ 1   ┊ ● Plan   grok-4.6     $0
-  ‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥  ┊ ┃ Build               $0
+         ●  dusty  now implement step one                         ↑ 1   ┊ ● Plan   grok-4.6
+  ‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥  ┊ ┃ Build
          ●  dusty                                                       ┊   grok-4.6
          ┆  now implement step one                                      ┊   asks when risky
-         ┆                                                              ┊ ● Audit  grok-4.6     $0
-         ├─ read   crates/ryter-tui/src/run/mod.rs                      ┊ ● Scribe follows al…  $0
+         ┆                                                              ┊ ● Audit  grok-4.6
+         ├─ read   crates/ryter-tui/src/run/mod.rs                      ┊ ● Scribe follows all m…
          ┆                                                              ┊
          ◆  grok-4.6                                                    ┊
          ┆  Reading the loop now. The event loop drains reply line 0    ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
@@ -17,9 +17,9 @@
          ┆  reply line 5 reply line 6 reply line 7                      ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
          ┆  ◲ waiting for you · allow? · 0:12 · 85 tokens               ┊ 12k of 256k           5%
    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖   ┊
-     allow? · run as root · asked every time                  build     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-     risk    as root · /undo can't reach it · your password is asked    ┊ Spend · no budget
-       sudo dnf install -y alsa-lib-devel pkgconf                       ┊ $0
+     allow? · run as root · asked every time                  build     ┊
+     risk    as root · /undo can't reach it · your password is asked    ┊
+       sudo dnf install -y alsa-lib-devel pkgconf                       ┊
      ⏎ allow once   n deny                                              ┊
    ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘   ┊
                                                                         ┊

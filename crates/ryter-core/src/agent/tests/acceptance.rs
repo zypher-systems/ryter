@@ -29,7 +29,6 @@ async fn approved_plan_build_review_test_resume_undo_and_commit_receipt() {
     agent.project_root = Some(app.clone());
     agent.session = Session::create(home.path(), &app, "fixture".into(), "fixture".into()).unwrap();
     agent.ctx.notes_dir = agent.session.notes_dir();
-    agent.budget_usd = 1.0;
     agent.cfg = Some(crate::Config::default());
     agent.put_on(Role::Plan).unwrap();
     let (io, requests) = crate::user_io::UserIo::pair();

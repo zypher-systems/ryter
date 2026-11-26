@@ -5,22 +5,22 @@
     New session                                                                            ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
     0.2.0-patch                                                                                                     ┊
                                                                                                                     ┊ MODES
-           ·  welcome · /help for keys                                                                              ┊ ● Plan   grok-4.6                     $0
-    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖  ┊ ┃ Build                               $0
+           ·  welcome · /help for keys                                                                              ┊ ● Plan   grok-4.6
+    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖  ┊ ┃ Build
       benchmark                                                                                         10 tasks    ┊   grok-4.6
      › connection     ‹ spacexsi ›                                                                                  ┊   asks when risky
-       models         grok-4.6                                                                                      ┊ ● Audit  grok-4.6                     $0
-       tasks          ‹ standard ›                                                                                  ┊ ● Scribe follows all modes            $0
-       budget usd     ‹ 5.00 ›                                                                                      ┊
+       models         grok-4.6                                                                                      ┊ ● Audit  grok-4.6
+       tasks          ‹ standard ›                                                                                  ┊ ● Scribe follows all modes
        sandbox        ‹ workspace ›                                                                                 ┊
-       start the run                                                                                                ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                                                                    ┊ Context
-      each task runs in a fresh copy under the build mode with its own session cap, then its hidden tests score     ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-      it; the cost is what the model charges. the sandbox is the build mode's (Landlock, Linux only; off where      ┊ 12k of 256k                           5%
-      it can't apply). the table goes to ~/.ryter/bench/.                                                           ┊
+       start the run                                                                                                ┊
                                                                                                                     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                                                                    ┊ Spend · no budget
-                                                                                                                    ┊ $0
+      each task runs in a fresh copy under the build mode with its own session cap, then its hidden tests score     ┊ Context
+      it; the cost is what the model charges. the sandbox is the build mode's (Landlock, Linux only; off where      ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+      it can't apply). the table goes to ~/.ryter/bench/.                                                           ┊ 12k of 256k                           5%
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
                                                                                                                     ┊
                                                                                                                     ┊
                                                                                                                     ┊

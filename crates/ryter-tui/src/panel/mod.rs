@@ -5,7 +5,6 @@
 
 pub mod audit;
 pub mod benchmark;
-pub mod budget;
 pub mod changes;
 pub mod chrome;
 pub mod commit;
@@ -391,7 +390,6 @@ pub fn open(view: &mut View, id: PanelId, env: &PanelEnv) -> Action {
         PanelId::Sessions(mode) => Box::new(sessions::Sessions::new(view, env, mode)),
         PanelId::Spend => Box::new(spend::Spend::default()),
         PanelId::SpendDrawer => Box::new(spend_drawer::SpendDrawer),
-        PanelId::Budget => Box::new(budget::Budget::new(view)),
         PanelId::Settings => Box::new(settings::Settings::new(view)),
         PanelId::Theme => Box::new(theme::ThemePicker::new(view)),
         PanelId::Tools => Box::new(toggles::Toggles::tools(view)),

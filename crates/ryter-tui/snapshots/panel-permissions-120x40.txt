@@ -5,12 +5,12 @@
   New session                                                  ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                                           ┊
                                                                                         ┊ MODES
-         ·  welcome · /help for keys                                                    ┊ ● Plan   grok-4.6         $0
-                                                                                        ┊ ┃ Build                   $0
+         ·  welcome · /help for keys                                                    ┊ ● Plan   grok-4.6
+                                                                                        ┊ ┃ Build
      ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖     ┊   grok-4.6
        permissions                                           edit default (allow)       ┊   asks when risky
-       durable allows without yolo · ~/.ryter/permissions.toml · can't open a refu      ┊ ● Audit  grok-4.6         $0
-                                                                                        ┊ ● Scribe follows all mo…  $0
+       durable allows without yolo · ~/.ryter/permissions.toml · can't open a refu      ┊ ● Audit  grok-4.6
+                                                                                        ┊ ● Scribe follows all modes
       › edit of project files          default (allow)                                  ┊
                                                                                         ┊
         No bash rules yet. a adds one (e.g. rm -rf target, or git push* =               ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
@@ -18,9 +18,9 @@
                                                                                         ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
                                                                                         ┊ 12k of 256k               5%
                                                                                         ┊
-                                                                                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                                        ┊ Spend · no budget
-                                                                                        ┊ $0
+                                                                                        ┊
+                                                                                        ┊
+                                                                                        ┊
        ↑↓ move   ←→/space answer   a add   d remove   esc close                         ┊
      ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘     ┊
                                                                                         ┊

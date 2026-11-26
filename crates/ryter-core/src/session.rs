@@ -87,8 +87,8 @@ pub struct Meta {
     /// At least one request ended without a complete accounting record.
     #[serde(default)]
     pub spend_incomplete: bool,
-    /// The model whose last call had no price. With a budget set, it is not
-    /// called again until it has one: the budget could not see it.
+    /// The model whose last call had no price: its calls are left out of
+    /// the total, which reads as a floor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unpriced_model: Option<String>,
     /// Every model whose last call had no price. One slot was not enough:

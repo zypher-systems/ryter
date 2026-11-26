@@ -74,17 +74,9 @@ model = "grok-4.6"
 [spend]
 enabled = true
 currency = "USD"
-# Off (0) by default: set one with /budget. In the TUI Ryter asks before going
-# past it; a headless run stops there (exit 3).
-session_budget_usd = 0
-# What one message may spend before Ryter asks, and what this project may spend
-# in a calendar month across its sessions. Both off (0) by default, both in
-# /budget, and both questions for a person: a headless run has the session
-# budget alone.
-turn_usd = 0
-month_usd = 0
-# Said in the chat once, as the session's spend passes it (0 = never).
-warn_usd = 1.00
+# Every call is priced and counted; /spend and `$` on an empty prompt show it.
+# Ryter sets no spend limit: the old session_budget_usd, turn_usd, month_usd
+# and warn_usd keys still load and are ignored.
 # The most one turn in audit mode may spend. Off (0) by default: set it in /settings.
 audit_usd = 0
 # Pull the public price catalog (models.dev) once a day, so a model the shipped
@@ -94,8 +86,8 @@ audit_usd = 0
 catalog = true
 
 # How far one message may go: model rounds (a reply with its tool calls)
-# before Ryter stops the turn and asks for "continue". The spend budget is
-# the real guard; 0 lifts this cap. Also `rounds a turn` in /settings and
+# before Ryter stops the turn and asks for "continue": the safety net under a
+# model going round in circles. 0 lifts it. Also `rounds a turn` in /settings and
 # `--rounds N` for one run.
 # [limits]
 # rounds = 150
@@ -104,12 +96,11 @@ catalog = true
 # reads (read_file, list_dir, grep, glob) under the asking mode's gate and
 # answers with paths and lines; its reading stays out of the conversation.
 # It runs on the asking mode's model unless one is named here; a cheap one
-# does. The caps are per question; the session budget still applies.
+# does. Its rounds are per question.
 # [scout]
 # connection = "openrouter"
 # model = "deepseek/deepseek-v4.1-flash"
 # rounds = 12
-# max_usd = 0.25
 
 # TUI presentation. Every key is optional; defaults shown. Unknown keys warn once at
 # startup instead of failing. `/theme` persists its pick to ~/.ryter/settings.toml [ui].

@@ -2,13 +2,13 @@
     ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
       spend · session                                                   $0
       total  $0
-      no budget · /budget <amount> sets one: Ryter asks when spend reaches
 
       by mode
         nothing spent yet
 
       by connection
         nothing spent yet
+
 
 
 
@@ -21,4 +21,4 @@
   │ Build  › what should change?                                             │
   ╰──────────────────────────────────────────────────────────────────────────╯
 
-                                                                     Build · $0
+                                                                          Build

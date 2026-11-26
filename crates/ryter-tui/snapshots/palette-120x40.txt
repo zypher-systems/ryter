@@ -5,12 +5,12 @@
   New session                                                  ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                                           ┊
                                                                                         ┊ MODES
-      ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖      ┊ ● Plan   grok-4.6         $0
-        Commands                                                        10 of 33        ┊ ┃ Build                   $0
+      ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖      ┊ ● Plan   grok-4.6
+        Commands                                                        10 of 32        ┊ ┃ Build
         mo                                                                              ┊   grok-4.6
         MODEL & PROVIDERS                                                               ┊   asks when risky
-    Wh ›/models         Choose models: one for every mode, or one each for p… ▸         ┊ ● Audit  grok-4.6         $0
-                                                                                        ┊ ● Scribe follows all mo…  $0
+    Wh ›/models         Choose models: one for every mode, or one each for p… ▸         ┊ ● Audit  grok-4.6
+                                                                                        ┊ ● Scribe follows all modes
     De  CONFIGURATION                                                                   ┊
     le  /permissions    Durable allow/ask/deny bash rules from the TUI        ▸         ┊
                                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
@@ -18,9 +18,9 @@
         /audit          The audit mode audits your uncommitted changes now, a…          ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
         /build          Build mode: make changes in your files                          ┊ 12k of 256k               5%
         /plan           Plan mode: read and propose, change nothing                     ┊
-        /scribe         Scribe mode: write documentation only, change no code           ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                                        ┊ Spend · no budget
-        MODEL & PROVIDERS                                                               ┊ $0
+        /scribe         Scribe mode: write documentation only, change no code           ┊
+                                                                                        ┊
+        MODEL & PROVIDERS                                                               ┊
         /benchmark      Run the bench's tasks on a model and see tasks solve… ▸         ┊
                                                                                         ┊
         CONTEXT                                                                         ┊

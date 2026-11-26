@@ -339,18 +339,6 @@ pub enum AgentEvent {
     },
     /// In-flight turn stopped because the user (or MCP) cancelled.
     Cancelled,
-    /// The turn stopped where the user chose: their no at the budget's
-    /// question. Not an error, and nothing was cut off.
-    Stopped {
-        /// Where it stopped and how to go on, for the chat.
-        message: String,
-    },
-    /// The user's yes at the budget's question: spend is held against
-    /// `mark` for the rest of the session.
-    BudgetPassed {
-        /// USD.
-        mark: f64,
-    },
     /// Outbound MCP servers (re)connected; per-server status text.
     McpStatus {
         /// `name → connected · N tools` or `error: …`.

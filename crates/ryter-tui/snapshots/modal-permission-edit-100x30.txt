@@ -4,12 +4,12 @@
   New session                       ● Waiting for you · asks when risky ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                           ┊
                                                                         ┊ MODES
-         ●  dusty  now implement step one                         ↑ 1   ┊ ● Plan   grok-4.6     $0
-  ‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥  ┊ ┃ Build               $0
+         ●  dusty  now implement step one                         ↑ 1   ┊ ● Plan   grok-4.6
+  ‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥  ┊ ┃ Build
          ●  dusty                                                       ┊   grok-4.6
          ┆  now implement step one                                      ┊   asks when risky
-         ┆                                                              ┊ ● Audit  grok-4.6     $0
-         ├─ read   crates/ryter-tui/src/run/mod.rs                      ┊ ● Scribe follows al…  $0
+         ┆                                                              ┊ ● Audit  grok-4.6
+         ├─ read   crates/ryter-tui/src/run/mod.rs                      ┊ ● Scribe follows all m…
          ┆                                                              ┊
          ◆  grok-4.6                                                    ┊
          ┆  Reading the loop now. The event loop drains                 ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
@@ -17,9 +17,9 @@
    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖   ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
      allow? · edit  app/server.js                             build     ┊ 12k of 256k           5%
      what    edit  app/server.js                                        ┊
-     risk    changes a file in your project · /undo puts it back        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-     change  app/server.js  +2 −1                                       ┊ Spend · no budget
-     2                                                                  ┊ $0
+     risk    changes a file in your project · /undo puts it back        ┊
+     change  app/server.js  +2 −1                                       ┊
+     2                                                                  ┊
      ⏎ allow   n deny   ↑↓ wheel more of the change                     ┊
    ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘   ┊
                                                                         ┊

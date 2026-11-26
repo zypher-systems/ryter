@@ -2,7 +2,7 @@
   New session                                          ● Idle · asks when risky
   0.2.0-patch
    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
-     Commands                                                      10 of 33
+     Commands                                                      10 of 32
      mo
      MODEL & PROVIDERS
     ›/models         Choose models: one for every mode, or one each for… ▸
@@ -21,4 +21,4 @@
   │  ↑↓ move  enter run  esc close                                           │
   ╰▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘╯
 
- ↑↓ move  enter run  esc close                                       Build · $0
+ ↑↓ move  enter run  esc close                                            Build

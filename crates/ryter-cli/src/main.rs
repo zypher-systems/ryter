@@ -130,9 +130,6 @@ enum Command {
         /// One task by name; repeatable.
         #[arg(long = "task")]
         tasks: Vec<String>,
-        /// Dollars per model, from 0.11 to 50. Required to run.
-        #[arg(long)]
-        budget: Option<f64>,
         /// Connection name (default: the last used, or the config's).
         #[arg(long)]
         connection: Option<String>,
@@ -407,7 +404,6 @@ fn main() -> ExitCode {
         Some(Command::Bench {
             level,
             tasks,
-            budget,
             connection,
             models,
             timeout,
@@ -417,7 +413,6 @@ fn main() -> ExitCode {
         }) => match bench_cmd(BenchArgs {
             level,
             tasks,
-            budget,
             connection,
             models,
             timeout,
@@ -451,11 +446,7 @@ fn main() -> ExitCode {
             Ok(code) => code,
             Err(e) => {
                 eprintln!("{e}");
-                if matches!(e, Error::Budget { .. }) {
-                    ExitCode::from(3)
-                } else {
-                    ExitCode::from(1)
-                }
+                ExitCode::from(1)
             }
         },
     }
@@ -531,7 +522,6 @@ async fn run_prompt(
         Some(h) => Some(h.parse::<Role>()?),
         None => None,
     };
-    // A budget stop tells the user to continue; headless could only start over.
     let mut session = if cli.resume {
         Session::latest(&home, &cwd)?
             .ok_or_else(|| Error::Config("no session in this directory to continue".into()))?
@@ -611,9 +601,6 @@ async fn run_prompt(
         model,
         role,
         max_turns: ryter_core::config::rounds_cap(cfg.limits.rounds),
-        budget_usd: cfg.spend.session_budget_usd,
-        budget_passed: 0.0,
-        marks: Default::default(),
         told_dearer: Vec::new(),
         sink: Some(tx),
         home,
@@ -664,7 +651,7 @@ async fn run_prompt(
             }
             Ok(ExitCode::SUCCESS)
         }
-        // `main` prints the error, and exits 3 for a budget stop.
+        // `main` prints the error.
         Err(e) => Err(e),
     }
 }
@@ -787,7 +774,6 @@ fn models_cmd(connection: Option<&str>) -> ryter_core::Result<()> {
 struct BenchArgs {
     level: Option<String>,
     tasks: Vec<String>,
-    budget: Option<f64>,
     connection: Option<String>,
     models: Vec<String>,
     timeout: u64,
@@ -817,14 +803,6 @@ fn bench_cmd(args: BenchArgs) -> ryter_core::Result<bool> {
         return Ok(false);
     }
     ryter_bench::guard_available().map_err(Error::Config)?;
-    let budget = args.budget.ok_or_else(|| {
-        Error::Config("--budget is required: dollars per model, from 0.11 to 50".into())
-    })?;
-    if !(ryter_bench::RESERVE_USD + 0.01..=50.0).contains(&budget) {
-        return Err(Error::Config(
-            "--budget is dollars from 0.11 (the reserve and a cent) to 50".into(),
-        ));
-    }
     let home = config::home_dir();
     let cfg = config::load(None, false)?;
     let last = config::load_last_route(&home);
@@ -910,7 +888,6 @@ fn bench_cmd(args: BenchArgs) -> ryter_core::Result<bool> {
         binary,
         connection: seats[0].connection.clone(),
         model: seats[0].model.clone(),
-        budget_usd: budget,
         timeout: std::time::Duration::from_secs(args.timeout),
         sandbox,
         dir,
@@ -922,10 +899,9 @@ fn bench_cmd(args: BenchArgs) -> ryter_core::Result<bool> {
         _ => format!("{} models", seats.len()),
     };
     println!(
-        "ryter bench: {} task{} on {on}, budget ${budget:.2}{}, {} s per task; the run is in {}",
+        "ryter bench: {} task{} on {on}, {} s per task; the run is in {}",
         tasks.len(),
         if tasks.len() == 1 { "" } else { "s" },
-        if seats.len() > 1 { " per model" } else { "" },
         args.timeout,
         opts.dir.display()
     );
@@ -943,16 +919,8 @@ fn bench_cmd(args: BenchArgs) -> ryter_core::Result<bool> {
                 total,
             } if total > 1 => println!("— {model} ({connection}), {} of {total} —", index + 1),
             Progress::Model { .. } => {}
-            Progress::Started {
-                name,
-                index,
-                total,
-                cap_usd,
-            } => {
-                print!(
-                    "[{}/{total}] {name}: running (cap ${cap_usd:.2}) ",
-                    index + 1
-                );
+            Progress::Started { name, index, total } => {
+                print!("[{}/{total}] {name}: running ", index + 1);
             }
             Progress::Spent { .. } | Progress::Activity { .. } => {}
             Progress::Scoring { .. } => print!("scoring "),
@@ -979,8 +947,8 @@ fn bench_cmd(args: BenchArgs) -> ryter_core::Result<bool> {
     println!();
     print!("{}", report.markdown());
     println!("{}", path.display());
-    // 1 when anything did not go to its end: a model's run stopped (budget,
-    // an unpriced task, a hat that did not start), a cancel, or a report
+    // 1 when anything did not go to its end: a model's run stopped (a hat
+    // that did not start), a cancel, or a report
     // that could not be written. A script can tell a partial run from a whole one.
     Ok(report.ended_early())
 }
@@ -1212,9 +1180,6 @@ fn mcp_serve() -> ryter_core::Result<()> {
         model,
         role: Role::Build,
         max_turns: ryter_core::config::rounds_cap(cfg.limits.rounds),
-        budget_usd: cfg.spend.session_budget_usd,
-        budget_passed: 0.0,
-        marks: Default::default(),
         told_dearer: Vec::new(),
         sink: None,
         home,
@@ -1359,9 +1324,6 @@ fn serve_host_from_config(
         model,
         role: Role::Build,
         max_turns: ryter_core::config::rounds_cap(cfg.limits.rounds),
-        budget_usd: cfg.spend.session_budget_usd,
-        budget_passed: 0.0,
-        marks: Default::default(),
         told_dearer: Vec::new(),
         sink: None,
         home,

@@ -4,22 +4,22 @@
   New session                                  ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                           ┊
  ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ MODES
-   spend · session                                                 $0   ┊ ● Plan   grok-4.6     $0
-   total  $0                                                            ┊ ┃ Build               $0
-   no budget · /budget <amount> sets one: Ryter asks when spend reache  ┊   grok-4.6
-                                                                        ┊   asks when risky
-   by mode                                                              ┊ ● Audit  grok-4.6     $0
-     nothing spent yet                                                  ┊ ● Scribe follows al…  $0
-                                                                        ┊
+   spend · session                                                 $0   ┊ ● Plan   grok-4.6
+   total  $0                                                            ┊ ┃ Build
+                                                                        ┊   grok-4.6
+   by mode                                                              ┊   asks when risky
+     nothing spent yet                                                  ┊ ● Audit  grok-4.6
+                                                                        ┊ ● Scribe follows all m…
    by connection                                                        ┊
-     nothing spent yet                                                  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+     nothing spent yet                                                  ┊
+                                                                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                                                                         ┊ Context
                                                                         ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
                                                                         ┊ 12k of 256k           5%
                                                                         ┊
-   p project   e export csv   ↑↓ scroll   esc                           ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
- ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊ Spend · no budget
-                                                                        ┊ $0
+   p project   e export csv   ↑↓ scroll   esc                           ┊
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊
+                                                                        ┊
                                                                         ┊
                                                                         ┊
                                                                         ┊

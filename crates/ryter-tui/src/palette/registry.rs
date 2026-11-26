@@ -362,7 +362,9 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     spec(
         "spend",
-        &[],
+        // `/budget` was the spend limits' command until 0.47.2; the habit
+        // lands on what is spent.
+        &["budget"],
         Category::Context,
         "Spend by mode, connection, and turn",
         None,
@@ -370,17 +372,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         None,
         false,
         |_, _| Action::OpenPanel(PanelId::Spend),
-    ),
-    spec(
-        "budget",
-        &[],
-        Category::Context,
-        "A budget for this session: Ryter asks when spend reaches it",
-        Some("[amount|+amount|off]"),
-        true,
-        None,
-        false,
-        run_budget,
     ),
     // Configuration
     spec(
@@ -630,38 +621,6 @@ fn run_rename(_view: &mut View, rest: &str) -> Action {
     }
 }
 
-/// `/budget` opens the panel; `/budget 5`, `/budget +2`, and `/budget off`
-/// change the cap directly.
-fn run_budget(view: &mut View, rest: &str) -> Action {
-    let arg = rest.trim().trim_start_matches('$');
-    if arg.is_empty() {
-        return Action::OpenPanel(PanelId::Budget);
-    }
-    if matches!(arg, "off" | "none" | "0") {
-        return Action::SetBudget(0.0);
-    }
-    let (add, num) = match arg.strip_prefix('+') {
-        Some(n) => (true, n.trim().trim_start_matches('$')),
-        None => (false, arg),
-    };
-    match num.parse::<f64>() {
-        Ok(v) if v.is_finite() && v > 0.0 => {
-            // Raising a cap you just hit: add to what's set, or to what's spent
-            // when nothing is.
-            let base = if view.budget_usd > 0.0 {
-                view.budget_usd
-            } else {
-                view.spend.unwrap_or(0.0)
-            };
-            Action::SetBudget(if add { base + v } else { v })
-        }
-        _ => {
-            view.warn("usage: /budget [amount|+amount|off]   e.g. /budget 5, /budget +2");
-            Action::None
-        }
-    }
-}
-
 fn run_delete(_view: &mut View, rest: &str) -> Action {
     if rest.is_empty() {
         Action::OpenPanel(PanelId::Sessions(SessionsMode::Delete))
@@ -821,28 +780,5 @@ mod tests {
             );
             assert!(find(c.name).is_some());
         }
-    }
-
-    #[test]
-    fn budget_sets_raises_and_turns_off() {
-        let mut v = View::new("c".into(), "m".into(), "/tmp".into());
-        v.budget_usd = 5.0;
-        v.spend = Some(5.2);
-        let set = |v: &mut View, arg: &str| match run_budget(v, arg) {
-            Action::SetBudget(x) => Some(x),
-            _ => None,
-        };
-        assert_eq!(set(&mut v, "10"), Some(10.0));
-        assert_eq!(set(&mut v, "$2.50"), Some(2.5));
-        assert_eq!(set(&mut v, "+2"), Some(7.0), "raise the cap you hit");
-        assert_eq!(set(&mut v, "off"), Some(0.0));
-        assert_eq!(set(&mut v, "-3"), None);
-        assert_eq!(set(&mut v, "lots"), None);
-        assert!(v.messages.last().unwrap().body.contains("usage: /budget"));
-        // With no cap, "+2" means two more than already spent.
-        v.budget_usd = 0.0;
-        assert_eq!(set(&mut v, "+2"), Some(7.2));
-        // Bare `/budget` opens the panel.
-        assert_eq!(run_budget(&mut v, ""), Action::OpenPanel(PanelId::Budget));
     }
 }

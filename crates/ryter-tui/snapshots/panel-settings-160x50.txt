@@ -5,23 +5,21 @@
     New session                                                                            ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
     0.2.0-patch                                                                                                     ┊
                                                                                                                     ┊ MODES
-                    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                  ┊ ● Plan   grok-4.6                     $0
-                      settings                                                                   ┃                  ┊ ┃ Build                               $0
+                    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                  ┊ ● Plan   grok-4.6
+                      settings                                                                   ┃                  ┊ ┃ Build
                       STARTUP                                                                    ┃                  ┊   grok-4.6
                      › start in                 ‹ plan ›                                 default ┃                  ┊   asks when risky
-                         read and propose first                                                  ┃                  ┊ ● Audit  grok-4.6                     $0
-                                                                                                 ┃                  ┊ ● Scribe follows all modes            $0
-                      SPEND                                                                      ┃                  ┊
-                       budget $ (0 = off)       ‹ 0.00 ›                                 default ┃                  ┊
-                       warn at $                ‹ 1.00 ›                                 default ┃                  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                       rounds a turn (0 = off)  ‹ 150 ›                                  default ┃                  ┊ Context
-                       audit $ (0 = off)        ‹ 0.00 ›                                 default ┃                  ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-                                                                                                 ┃                  ┊ 12k of 256k                           5%
-                      TOOLS                                                                      ┃                  ┊
-                       permission mode          ‹ ask ›                                  default ┃                  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                       web tools                [ off ]                                  default ┆                  ┊ Spend · no budget
-                                                                                                 ┆                  ┊ $0
-                      SANDBOX                                                                    ┆                  ┊
+                         read and propose first                                                  ┃                  ┊ ● Audit  grok-4.6
+                                                                                                 ┃                  ┊ ● Scribe follows all modes
+                      TURNS                                                                      ┃                  ┊
+                       rounds a turn (0 = off)  ‹ 150 ›                                  default ┃                  ┊
+                       audit $ (0 = off)        ‹ 0.00 ›                                 default ┃                  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                                                                                                 ┃                  ┊ Context
+                      TOOLS                                                                      ┃                  ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                       permission mode          ‹ ask ›                                  default ┃                  ┊ 12k of 256k                           5%
+                       web tools                [ off ]                                  default ┃                  ┊
+                                                                                                 ┃                  ┊
+                      SANDBOX                                                                    ┃                  ┊
                        profile                  ‹ off ›                                  default ┆                  ┊
                                                                                                  ┆                  ┊
                                       OFF           workspace     read-only                      ┆                  ┊
@@ -33,6 +31,8 @@
                       network         yes           yes           yes                            ┆                  ┊
                       docker          yes           yes *         yes *                          ┆                  ┊
                                                                                                  ┆                  ┊
+                      use it when     you watch     tools run     you only want                  ┆                  ┊
+                                      each step     unasked       a review                       ┆                  ┊
                       ↑↓ move   space/←→ change   enter edit   esc done                          ┆                  ┊
                     ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘                  ┊
                                                                                                                     ┊

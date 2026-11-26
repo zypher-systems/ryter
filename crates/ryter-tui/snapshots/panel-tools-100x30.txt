@@ -4,12 +4,12 @@
   New session                                  ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                           ┊
  ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ MODES
-   tool permissions                                                     ┊ ● Plan   grok-4.6     $0
-  ›● ask     current                                                    ┊ ┃ Build               $0
+   tool permissions                                                     ┊ ● Plan   grok-4.6
+  ›● ask     current                                                    ┊ ┃ Build
       what the gate asks about (deleting, publishing, writing outside   ┊   grok-4.6
       the project, the project's .env) pauses for a y/n.                ┊   asks when risky
-                                                                        ┊ ● Audit  grok-4.6     $0
-   ○ always                                                             ┊ ● Scribe follows al…  $0
+                                                                        ┊ ● Audit  grok-4.6
+   ○ always                                                             ┊ ● Scribe follows all m…
       a yes to everything inside the project; writes outside it and     ┊
       to the project's .env still ask.                                  ┊
                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
@@ -17,9 +17,9 @@
       a yes to every question, outside the project too. Root still      ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
       asks; what is refused (secrets, the disk) stays refused.          ┊ 12k of 256k           5%
    ↑↓ move   enter apply   esc   changes apply immediately              ┊
- ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                        ┊ Spend · no budget
-                                                                        ┊ $0
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊
+                                                                        ┊
+                                                                        ┊
                                                                         ┊
                                                                         ┊
                                                                         ┊

@@ -4,12 +4,12 @@
   New session                                  ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                           ┊
                                                                         ┊ MODES
- ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ ● Plan   grok-4.6     $0
-   connections                                                      2   ┊ ┃ Build               $0
+ ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ ● Plan   grok-4.6
+   connections                                                      2   ┊ ┃ Build
   ›● spacexsi  spacexsi · grok-4.6                            key set   ┊   grok-4.6
    ○ openrouter  openrouter · claude-sonnet-4.6                no key   ┊   asks when risky
-                                                                        ┊ ● Audit  grok-4.6     $0
-   ◇ web search  not set up · enter to choose                           ┊ ● Scribe follows al…  $0
+                                                                        ┊ ● Audit  grok-4.6
+   ◇ web search  not set up · enter to choose                           ┊ ● Scribe follows all m…
                                                                         ┊
    + add connection                                                     ┊
    ⚙ test connection  live GET /models on the highlighted row           ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
@@ -17,9 +17,9 @@
                                                                         ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
    enter use   k set key   t test   d remove   esc                      ┊ 12k of 256k           5%
  ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊
-                                                                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                        ┊ Spend · no budget
-                                                                        ┊ $0
+                                                                        ┊
+                                                                        ┊
+                                                                        ┊
                                                                         ┊
                                                                         ┊
                                                                         ┊

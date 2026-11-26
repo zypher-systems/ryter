@@ -4,12 +4,12 @@
   New session                                  ● Done · asks when risky ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                           ┊
                                                                         ┊ MODES
-         ●  dusty  trim the query                                ↑ 18   ┊ ● Plan   grok-4.6     $0
-  ‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥  ┊ ┃ Build               $0
+         ●  dusty  trim the query                                ↑ 18   ┊ ● Plan   grok-4.6
+  ‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥  ┊ ┃ Build
          ╰─ ✓ 2 tools · 2 files (1 new, 1 changed, +8 −1) · 2.1s        ┊   grok-4.6
          ┆                                                              ┊   asks when risky
-         ·  switched to audit mode (claude-opus-5.5) · Tab to change    ┊ ● Audit  claude-opu…  $0
-         ┆  it again                                                    ┊ ● Scribe follows al…  $0
+         ·  switched to audit mode (claude-opus-5.5) · Tab to change    ┊ ● Audit  claude-opus-5…
+         ┆  it again                                                    ┊ ● Scribe follows all m…
          ┆                                                              ┊
          ◆  claude-opus-5.5                                             ┊ Turns ●
          ┆  • blocking  app/server.js:6 : an empty query returns        ┊
@@ -18,9 +18,9 @@
          ┆  • note: the test covers  ""  only.                          ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
          ┆                                                              ┊ 12k of 256k           5%
          ┆  VERDICT: FAIL                                               ┊
-         ┆                                                              ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-         ·  audit · claude-opus-5.5 · ✗ failed, unfiled · $0.040        ┊ Spend · no budget
-         ╰─ ✓ answered · 3.0s                                           ┊ $0
+         ┆                                                              ┊
+         ·  audit · claude-opus-5.5 · ✗ failed, unfiled · $0.040        ┊
+         ╰─ ✓ answered · 3.0s                                           ┊
          ┆                                                              ┊
          ·  switched to build mode · Tab to change it again             ┊
   ╭──────────────────────────────────────────────────────────────────╮  ┊

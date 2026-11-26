@@ -20,7 +20,7 @@ pub use compare::{Comparison, ModelRow, Seat, folder, model_folders, run_models,
 pub use lead::{adopt_orphans, end_orphans, guard_available, lead};
 pub use report::{Check, Report, Summary, TaskResult};
 pub use run::{
-    Cancel, Options, Progress, RESERVE_USD, allowance, check_binary, default_sandbox, fresh_dir,
-    guard_note, own_binary, run,
+    Cancel, Options, Progress, check_binary, default_sandbox, fresh_dir, guard_note, own_binary,
+    run,
 };
 pub use task::{File, Level, Task, select, tasks};

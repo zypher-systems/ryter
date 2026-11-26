@@ -21,4 +21,4 @@
   │ Build  › what should change?                                             │
   ╰──────────────────────────────────────────────────────────────────────────╯
 
- ⏎ audit  n not now  tab mode  ⇧tab specialists  / commands          Build · $0
+ ⏎ audit  n not now  tab mode  ⇧tab specialists  / commands  f2 rail      Build

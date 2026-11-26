@@ -1,9 +1,9 @@
 //! The runner: each task to the build hat in a fresh copy, then the hidden
-//! tests, under one budget.
+//! tests.
 //!
 //! The build hat runs as its own `ryter` process, the way the comparison
 //! runner starts it: `--json --hat build --always-approve`, the user's
-//! environment for its login, a per-task cap in the copy's `.ryter/config.toml`.
+//! environment for its login, updates off in the copy's `.ryter/config.toml`.
 //! The fixture's git and the scoring run in a bare environment (a private
 //! `HOME`, no git config, an offline Cargo), so nothing in the user's shell
 //! can pass or fail a tree for the model.
@@ -71,11 +71,6 @@ pub fn check_binary(binary: &Path) -> Result<(), String> {
     ))
 }
 
-/// Kept back from the budget for the last task's overshoot.
-pub const RESERVE_USD: f64 = 0.10;
-/// A cap is written with two decimals, and `0` means no cap to Ryter: a
-/// task starts only with a cent or more to spend.
-pub const MIN_CAP_USD: f64 = 0.01;
 /// How long one hidden-test command may run.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(120);
 /// How much of a check's output is kept.
@@ -88,8 +83,6 @@ pub struct Options {
     pub binary: PathBuf,
     pub connection: String,
     pub model: String,
-    /// Dollars for the whole run: for each model's, when several are compared.
-    pub budget_usd: f64,
     /// Per task.
     pub timeout: Duration,
     /// The `--sandbox` the build hat gets: `workspace` on Linux, `off` elsewhere.
@@ -147,12 +140,11 @@ pub enum Progress {
         index: usize,
         total: usize,
     },
-    /// A task's build hat is starting, under this cap.
+    /// A task's build hat is starting.
     Started {
         name: String,
         index: usize,
         total: usize,
-        cap_usd: f64,
     },
     /// What the model is doing: a tool call's summary.
     Activity { name: String, what: String },
@@ -166,15 +158,8 @@ pub enum Progress {
     Stopped { why: String },
 }
 
-/// What one task may cost now, in whole cents: zero when the next task
-/// must not start.
-pub fn allowance(budget_usd: f64, spent_usd: f64) -> f64 {
-    let cents = ((budget_usd - spent_usd - RESERVE_USD) * 100.0 * 1e6).round() / 1e6;
-    (cents.floor() / 100.0).max(0.0)
-}
-
-/// The run: tasks in order, one attempt each, stopping when the budget's
-/// reserve is reached, when a task goes unpriced, or when cancelled.
+/// The run: tasks in order, one attempt each, stopping when a task could
+/// not be scored or when cancelled.
 /// `on` hears each step; the report is also saved into `opts.dir` after
 /// every task.
 pub fn run(tasks: &[&Task], opts: &Options, mut on: impl FnMut(Progress)) -> Report {
@@ -189,7 +174,6 @@ pub fn run(tasks: &[&Task], opts: &Options, mut on: impl FnMut(Progress)) -> Rep
         connection: opts.connection.clone(),
         model: opts.model.clone(),
         level,
-        budget_usd: opts.budget_usd,
         timeout_seconds: opts.timeout.as_secs(),
         sandbox: opts.sandbox.clone(),
         total_usd: 0.0,
@@ -206,11 +190,6 @@ pub fn run(tasks: &[&Task], opts: &Options, mut on: impl FnMut(Progress)) -> Rep
             report.stopped = Some(format!("cancelled before {}", task.name));
             break;
         }
-        let cap = allowance(opts.budget_usd, report.total_usd);
-        if cap < MIN_CAP_USD {
-            report.stopped = Some(format!("budget reserve reached before {}", task.name));
-            break;
-        }
         let base = opts.dir.join(&task.name);
         let mut started = false;
         let result = match needs_met(task, &base, &opts.cancel) {
@@ -221,9 +200,8 @@ pub fn run(tasks: &[&Task], opts: &Options, mut on: impl FnMut(Progress)) -> Rep
                     name: task.name.clone(),
                     index,
                     total,
-                    cap_usd: cap,
                 });
-                execute(task, opts, &base, cap, &mut on)
+                execute(task, opts, &base, &mut on)
             }
         };
         let _ = fs::remove_dir_all(base.join("project"));
@@ -233,7 +211,6 @@ pub fn run(tasks: &[&Task], opts: &Options, mut on: impl FnMut(Progress)) -> Rep
         if let Some(usd) = result.usd {
             report.total_usd += usd;
         }
-        let unpriced = result.solved.is_some() && result.usd.is_none();
         let cancelled = result.cancelled;
         // Started but never scored: the next task would go the same way.
         let broken = started && result.solved.is_none();
@@ -252,13 +229,6 @@ pub fn run(tasks: &[&Task], opts: &Options, mut on: impl FnMut(Progress)) -> Rep
             // behind would see the next model's tests.
             report.guard_lost = report.results.last().is_some_and(|r| r.guard_lost);
             report.stopped = Some(format!("{}: {why}", task.name));
-            break;
-        }
-        if unpriced {
-            report.stopped = Some(format!(
-                "{} went unpriced; reconcile before more paid calls",
-                task.name
-            ));
             break;
         }
     }
@@ -310,17 +280,11 @@ fn needs_met(task: &Task, base: &Path, cancel: &Cancel) -> Result<(), String> {
     Ok(())
 }
 
-fn execute(
-    task: &Task,
-    opts: &Options,
-    base: &Path,
-    cap_usd: f64,
-    on: &mut impl FnMut(Progress),
-) -> TaskResult {
+fn execute(task: &Task, opts: &Options, base: &Path, on: &mut impl FnMut(Progress)) -> TaskResult {
     let mut result = TaskResult::skipped(&task.name, &task.title, task.level, String::new());
     result.error = None;
     let project = base.join("project");
-    if let Err(why) = prepare(task, base, cap_usd, &opts.cancel).and_then(|()| {
+    if let Err(why) = prepare(task, base, &opts.cancel).and_then(|()| {
         ryter_core::config::trust(&project).map_err(|e| format!("could not trust the copy: {e}"))
     }) {
         result.error = Some(why);
@@ -665,8 +629,8 @@ fn materialize_hidden(files: &[File], project: &Path) -> Result<(), String> {
 }
 
 /// The fresh copy: the project, its baseline commit, the run file with the
-/// task's checks and the cap. The caller trusts the folder.
-fn prepare(task: &Task, base: &Path, cap_usd: f64, cancel: &Cancel) -> Result<(), String> {
+/// task's checks, and updates off. The caller trusts the folder.
+fn prepare(task: &Task, base: &Path, cancel: &Cancel) -> Result<(), String> {
     let project = base.join("project");
     let _ = fs::remove_dir_all(&project);
     materialize(&task.repo, &project).map_err(|e| format!("could not copy the project: {e}"))?;
@@ -702,13 +666,8 @@ fn prepare(task: &Task, base: &Path, cap_usd: f64, cancel: &Cancel) -> Result<()
         toml::Value::String(task.checks.first().cloned().unwrap_or_default())
     );
     fs::write(ryter.join("run.toml"), run_file).map_err(|e| e.to_string())?;
-    let cap = cap_text(cap_usd)?;
     let config = ryter.join("config.toml");
-    fs::write(
-        &config,
-        format!("[spend]\nsession_budget_usd = {cap}\n[update]\nmode = \"off\"\n"),
-    )
-    .map_err(|e| e.to_string())?;
+    fs::write(&config, "[update]\nmode = \"off\"\n").map_err(|e| e.to_string())?;
     // Ryter refuses a project config anyone can read once a connection holds
     // its key in a file, whatever the project config itself says.
     #[cfg(unix)]
@@ -718,17 +677,6 @@ fn prepare(task: &Task, base: &Path, cap_usd: f64, cancel: &Cancel) -> Result<()
             .map_err(|e| e.to_string())?;
     }
     Ok(())
-}
-
-/// A cap as the config takes it, two decimals, never `0.00`.
-fn cap_text(cap_usd: f64) -> Result<String, String> {
-    let text = format!("{cap_usd:.2}");
-    if text.parse::<f64>().unwrap_or(0.0) <= 0.0 {
-        return Err(format!(
-            "a cap of ${cap_usd} would be written as 0, which turns the cap off"
-        ));
-    }
-    Ok(text)
 }
 
 /// Write the files under `dir`, with their executable bits.
@@ -1218,21 +1166,6 @@ mod tests {
     }
 
     #[test]
-    fn the_allowance_is_whole_cents_past_the_reserve() {
-        assert!((allowance(5.0, 0.0) - 4.9).abs() < 1e-9);
-        assert!(
-            (allowance(0.11, 0.0) - 0.01).abs() < 1e-9,
-            "{}",
-            allowance(0.11, 0.0)
-        );
-        assert!((allowance(10.0, 9.89) - 0.01).abs() < 1e-9);
-        assert_eq!(allowance(10.0, 9.894), 0.0);
-        assert_eq!(allowance(5.0, 6.0), 0.0);
-        assert_eq!(cap_text(0.5).unwrap(), "0.50");
-        assert!(cap_text(0.004).is_err());
-    }
-
-    #[test]
     fn the_isolated_env_has_no_user_config_in_it() {
         let dir = tempfile::tempdir().unwrap();
         let env = isolated_env(dir.path());
@@ -1343,7 +1276,7 @@ mod tests {
 
     /// Without a model, the whole flow short of the build hat: a skipped
     /// task for a need that fails here, and a prepared copy that is a git
-    /// repository with the run file and the cap. (Trust is the caller's,
+    /// repository with the run file, updates off. (Trust is the caller's,
     /// so the test touches no store of the user's.)
     #[test]
     fn needs_skip_and_prepare_makes_the_copy() {
@@ -1355,17 +1288,16 @@ mod tests {
         assert!(why.starts_with("needs `false`"), "{why}");
         task.needs = vec!["true".into()];
         assert_eq!(needs_met(&task, dir.path(), &none), Ok(()));
-        prepare(&task, dir.path(), 0.5, &none).unwrap();
+        prepare(&task, dir.path(), &none).unwrap();
         let project = dir.path().join("project");
         assert!(project.join(".git").is_dir());
         assert_eq!(
             fs::read_to_string(project.join(".ryter/run.toml")).unwrap(),
             "test = [\"python3 -m unittest -q test_textutil\"]\ncheck = \"python3 -m unittest -q test_textutil\"\n"
         );
-        assert!(
-            fs::read_to_string(project.join(".ryter/config.toml"))
-                .unwrap()
-                .contains("session_budget_usd = 0.50")
+        assert_eq!(
+            fs::read_to_string(project.join(".ryter/config.toml")).unwrap(),
+            "[update]\nmode = \"off\"\n"
         );
         assert!(project.join("textutil.py").is_file());
         assert!(

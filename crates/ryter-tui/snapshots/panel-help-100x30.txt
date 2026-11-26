@@ -4,12 +4,12 @@
  ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ ryter  ⎇ 0.2.0-patch
    help                                               [keys] commands ┃ ┊
    ⌕ type to filter                                                   ┃ ┊ MODES
-   GLOBAL                                                             ┃ ┊ ● Plan   grok-4.6     $0
-    ^c         clear composer → cancel turn → quit (double-press)     ┃ ┊ ┃ Build               $0
+   GLOBAL                                                             ┃ ┊ ● Plan   grok-4.6
+    ^c         clear composer → cancel turn → quit (double-press)     ┃ ┊ ┃ Build
     ^d         quit when the composer is empty                        ┆ ┊   grok-4.6
     ^r         toggle the reasoning pane                              ┆ ┊   asks when risky
-    ^b         show or hide the rail beside the conversation          ┆ ┊ ● Audit  grok-4.6     $0
-    ^o         show every edit, audit, and folded turn whole, or fol… ┆ ┊ ● Scribe follows al…  $0
+    ^b         show or hide the rail beside the conversation          ┆ ┊ ● Audit  grok-4.6
+    ^o         show every edit, audit, and folded turn whole, or fol… ┆ ┊ ● Scribe follows all m…
     ^l         redraw                                                 ┆ ┊
     ^g         release/grab the mouse (release it to select and copy… ┆ ┊
     f1         open /help                                             ┆ ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
@@ -17,9 +17,9 @@
                                                                       ┆ ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
    CHAT SCROLL                                                        ┆ ┊ 12k of 256k           5%
     pgup       scroll one viewport up                                 ┆ ┊
-    pgdn       scroll one viewport down                               ┆ ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-    ⇧↑         scroll one row up                                      ┆ ┊ Spend · no budget
-   ←→ section   ↑↓ scroll   pgup pgdn page   esc close                ┆ ┊ $0
+    pgdn       scroll one viewport down                               ┆ ┊
+    ⇧↑         scroll one row up                                      ┆ ┊
+   ←→ section   ↑↓ scroll   pgup pgdn page   esc close                ┆ ┊
  ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊
                                                                         ┊
                                                                         ┊

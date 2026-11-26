@@ -372,13 +372,12 @@ fn the_provider_panel_offers_web_search() {
 
 #[test]
 fn snapshot_every_panel() {
-    let panels: [(&str, PanelId); 18] = [
+    let panels: [(&str, PanelId); 17] = [
         ("providers", PanelId::Providers),
         ("benchmark", PanelId::Benchmark),
         ("models", PanelId::Models),
         ("sessions", PanelId::Sessions(SessionsMode::Browse)),
         ("spend", PanelId::Spend),
-        ("budget", PanelId::Budget),
         ("settings", PanelId::Settings),
         ("theme", PanelId::Theme),
         ("tools", PanelId::Tools),
@@ -409,7 +408,6 @@ fn every_panel_fits_the_screen_at_every_width() {
         PanelId::Models,
         PanelId::Sessions(SessionsMode::Browse),
         PanelId::Spend,
-        PanelId::Budget,
         PanelId::Settings,
         PanelId::Theme,
         PanelId::Tools,
@@ -1077,11 +1075,10 @@ fn snapshot_solo() {
     }
 }
 
-/// Workspace default with B project-cost glance + E quiet chrome.
+/// Workspace default with E quiet chrome, a project that has spent.
 fn workspace_be() -> View {
     let mut v = racked();
     v.panel_visible = true;
-    v.budget_usd = 5.0;
     if let Some(p) = &mut v.project_spend {
         // Seed this_month, then set the glance totals the board locked.
         p.add(Role::Build, "m", Some(1.24));
@@ -1102,14 +1099,9 @@ fn snapshot_workspace_be() {
     assert_eq!(top.trim(), "●●● RYTER", "the bar is the brand alone: {top}");
     assert!(!top.contains('☀') && !top.contains('☾'), "{top}");
     assert!(!top.contains(" dusty"), "{top}");
-    assert!(
-        text.contains("this month") && text.contains("not in the total"),
-        "{text}"
-    );
-    assert!(
-        text.contains("12 sessions") && text.contains("$4.82"),
-        "{text}"
-    );
+    // The project's cost is on `/spend` and the `$` drawer, not on the
+    // rail (2026-11-26): no money figure anywhere on the screen.
+    assert!(!text.contains('$'), "{text}");
 }
 
 /// Tokens a second over the last two seconds, idle after three without
@@ -1417,7 +1409,7 @@ fn settings_pick_the_hat_a_session_starts_in() {
     assert!(flat.contains("start in ‹ plan ›"), "{text}");
     assert!(text.contains("read and propose first"), "{text}");
     // It leads the form: the first thing a new user is asked to decide.
-    assert!(text.find("STARTUP").unwrap() < text.find("SPEND").unwrap());
+    assert!(text.find("STARTUP").unwrap() < text.find("TURNS").unwrap());
     for (want, note) in [
         ("build", "straight to work"),
         ("audit", "open on an audit"),
@@ -1723,7 +1715,7 @@ fn changes_repo() -> tempfile::TempDir {
 }
 
 /// `$` opens the spend drawer above the composer: the turn, the session, and
-/// the project side by side, by role, and the budget.
+/// the project side by side, by role.
 #[test]
 fn snapshot_spend_drawer() {
     let mut v = conversation();
@@ -1779,7 +1771,10 @@ fn the_conversation_folds_finished_turns_and_closes_each() {
         "its answer is folded away"
     );
     assert!(
-        text.contains("╰─ ✓ 2 tools · 2 files (1 new, 1 changed, +8 −1) · 2.1s · $0.004"),
+        text.lines().any(|l| l
+            .trim_end()
+            .ends_with("╰─ ✓ 2 tools · 2 files (1 new, 1 changed, +8 −1) · 2.1s"))
+            && !text.contains('$'),
         "{text}"
     );
     // ^O shows everything whole.
@@ -3966,21 +3961,15 @@ fn the_benchmark_panel_starts_a_run_and_follows_it() {
         "grok-4.6",
         "tasks",
         "standard",
-        "budget usd",
-        "5.0",
         "sandbox",
         "start the run",
     ] {
         assert!(shown.contains(word), "{word}: {shown}");
     }
-    // tasks → hard; budget → 2.5; then start.
+    // tasks → hard.
     press(&mut v, KeyCode::Down);
     press(&mut v, KeyCode::Down);
     press(&mut v, KeyCode::Right);
-    press(&mut v, KeyCode::Down);
-    for _ in 0..5 {
-        press(&mut v, KeyCode::Left);
-    }
     // sandbox → off; then start.
     press(&mut v, KeyCode::Down);
     press(&mut v, KeyCode::Right);
@@ -3991,7 +3980,6 @@ fn the_benchmark_panel_starts_a_run_and_follows_it() {
         Action::StartBench {
             seats: vec![Seat::new("spacexsi", "grok-4.6")],
             level: Some(Level::Hard),
-            budget_usd: 2.5,
             sandbox: "off".into(),
         }
     );
@@ -4001,7 +3989,6 @@ fn the_benchmark_panel_starts_a_run_and_follows_it() {
             name: name.into(),
             index,
             total: 4,
-            cap_usd: 2.4,
         })
     };
     panel::on_notice(&mut v, &started("expr-precedence", 0));
@@ -4080,7 +4067,6 @@ fn the_benchmark_panel_starts_a_run_and_follows_it() {
         connection: "spacexsi".into(),
         model: "grok-4.6".into(),
         level: Some(Level::Hard),
-        budget_usd: 2.5,
         timeout_seconds: 600,
         sandbox: "workspace".into(),
         total_usd: 0.08,
@@ -4098,7 +4084,6 @@ fn the_benchmark_panel_starts_a_run_and_follows_it() {
         date: "2026-10-23".into(),
         ryter: "0.38.0".into(),
         level: Some(Level::Hard),
-        budget_usd: 2.5,
         timeout_seconds: 600,
         sandbox: "workspace".into(),
         seats: 1,
@@ -4315,7 +4300,7 @@ fn the_delete_question_is_on_screen_in_a_long_list() {
 }
 
 /// A field is edited from what it holds: the session's title in `/rename`,
-/// the cap in `/budget`, a name in `/settings`. Each set its text and then
+/// a name in `/settings`. Each set its text and then
 /// had it cleared as the composer became its field, so each opened empty.
 #[test]
 fn a_panels_field_opens_on_what_it_holds() {
@@ -4328,23 +4313,6 @@ fn a_panels_field_opens_on_what_it_holds() {
     panel::sync_composer(&mut v);
     assert_eq!(v.composer.text(), "the pager fix");
     assert!(render_to_string(&v, 120, 40).contains("the pager fix"));
-
-    // `/budget`: down to the first amount, Enter to edit it.
-    let mut v = with_panel(PanelId::Budget);
-    let mut opened = None;
-    for _ in 0..8 {
-        let _ = crate::run_keys_handle(&mut v, enter());
-        if matches!(v.composer.mode, crate::composer::Mode::Field { .. }) {
-            opened = Some(v.composer.text().to_string());
-            break;
-        }
-        let _ = crate::run_keys_handle(&mut v, down());
-    }
-    let amount = opened.expect("an amount to edit");
-    assert!(
-        amount.parse::<f64>().is_ok(),
-        "the amount as it stands: {amount:?}"
-    );
 
     // `/settings`: the username.
     let mut v = idle();

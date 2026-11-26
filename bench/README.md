@@ -41,10 +41,10 @@ python3 bench/run.py --mode live --connection openrouter \
 
 Live mode writes ordinary session/spending records and remembers its last route
 in the configured Ryter home. It trusts only its newly generated fixture projects
-for their budget and run-file configuration. Each session gets at most $0.35 of
-the total allowance, with a $0.10 reserve for the last in-flight request. It stops
-on incomplete accounting. This is an application-side budget, not an OpenRouter
-account credit limit. The model and conservative fallback rates are pinned in the
+for their run-file configuration. The runner's own `--budget` is checked between
+tasks, with a $0.10 reserve; since 0.47.2 Ryter has no spend cap of its own, so a
+single task can pass its $0.35 allowance by what it costs. It stops on incomplete
+accounting. This is the runner's budget, not an OpenRouter account credit limit. The model and conservative fallback rates are pinned in the
 runner; review current provider pricing before changing them. Reported provider
 costs take precedence. No CI job runs live mode.
 
@@ -122,20 +122,20 @@ same tasks on their own model and key without a checkout:
 
 ```sh
 ryter bench --list                               # the tasks and their levels
-ryter bench --level hard --budget 5              # the hard tasks on the default route
-ryter bench --task slugify --connection anthropic -m claude-sonnet-4-5 --budget 1
+ryter bench --level hard                         # the hard tasks on the default route
+ryter bench --task slugify --connection anthropic -m claude-sonnet-4-5
 ```
 
 `/benchmark` in the TUI is the same run from a form: connection, models (picked
-from the connection's list, with context and prices), level, budget and
+from the connection's list, with context and prices), level and
 sandbox, with the tasks ticking through in a panel and the headline in the chat.
 Several models (`-m` repeated from the shell, `-m connection=model` for one on
-another connection) run in turn under the same budget each and end in a
+another connection) run in turn and end in a
 comparison, a line per model, most solved first then cheapest, and the tasks
 against the models: the way to pick the cheapest model with a clean sheet for
 a job. Either way each task runs in a fresh copy under the build mode as
 its own `ryter` process (`--json --mode build --always-approve`, the user's
-environment for its login, a per-task cap in the copy's `.ryter/config.toml`,
+environment for its login, updates off in the copy's `.ryter/config.toml`,
 `--no-remember` so the run leaves the user's default connection and last model
 alone), and is scored by its hidden tests in the bare environment described
 below, under the same sandbox as the build mode had: the tests import and build
@@ -165,8 +165,8 @@ masked, so the binary, which the sandbox lets a model read, does not show them
 to `grep`; a cover, not a secret. The run goes to
 `~/.ryter/bench/<date-time>-<model>/` (`-2`, `-3` when the minute's name is
 taken): `report.json`, `RESULTS.md`, and per task the prompt, the build mode's
-events and stderr; the project copies are removed once scored. The budget, the
-reserve and the per-task cap work as in the comparison runner; `--sandbox` is
+events and stderr; the project copies are removed once scored. `ryter bench` has no
+spend cap (since 0.47.2): the level and the models picked set its cost. `--sandbox` is
 the build mode's (`workspace` on a Linux whose kernel has Landlock, else
 `off`). Ctrl-C, or quitting the TUI, ends the task in progress with
 everything it started and skips the rest; a task cut short, in the model's
@@ -219,10 +219,9 @@ python3 bench/compare.py --run ryter=openai:gpt-5.2 --run codex=gpt-5.2 \
   not price stops the run, as incomplete accounting does in live mode.
 - `--budget` is dollars for the whole run, all tools together, from $0.11 to
   50. The runner stops before a task when what is left, past the reserve
-  ($0.10), is under a cent; where a tool has a cap of its own (Ryter's
-  session budget, Claude Code's `--max-budget-usd`) it gets what is left.
-  Codex and OpenCode have none, so the per-task `--timeout` (600 s) is their
-  only bound.
+  ($0.10), is under a cent; where a tool has a cap of its own (Claude Code's
+  `--max-budget-usd`) it gets what is left. Ryter (since 0.47.2), Codex and
+  OpenCode have none, so the per-task `--timeout` (600 s) is their only bound.
 - One attempt per task, tasks in order, every tool on a task before the next
   task, so a stopped run compares the same tasks. `--level hard` (or
   `standard`) runs one level; `--task` names tasks.

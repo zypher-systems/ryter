@@ -1,5 +1,5 @@
 //! `/benchmark` — the bench's tasks on a model of your choice, from inside
-//! the TUI: pick the connection, the model, the level and a budget, and
+//! the TUI: pick the connection, the model and the level, and
 //! watch tasks solved per dollar come in. The run is `ryter bench`'s, in a
 //! thread; its table lands under `~/.ryter/bench/` and its headline in the
 //! chat. The models are picked from each connection's list, with context
@@ -76,7 +76,7 @@ enum Phase {
 #[derive(Debug, Clone)]
 pub struct Benchmark {
     form: Form,
-    /// Editing the budget via the composer.
+    /// Editing a text field via the composer.
     editing: bool,
     phase: Phase,
     /// The keyed connections, in the select's order.
@@ -150,17 +150,6 @@ impl Benchmark {
                 Kind::Select {
                     options: LEVELS.iter().map(|s| (*s).to_string()).collect(),
                     idx: 0,
-                },
-            ),
-            Field::new(
-                "budget",
-                "budget usd",
-                Kind::Number {
-                    value: 5.0,
-                    min: ryter_bench::RESERVE_USD + 0.01,
-                    max: 50.0,
-                    step: 0.5,
-                    int: false,
                 },
             ),
             Field::new(
@@ -407,13 +396,6 @@ impl Benchmark {
         }
     }
 
-    fn budget(&self) -> f64 {
-        match self.form.get("budget").map(|f| &f.kind) {
-            Some(Kind::Number { value, .. }) => *value,
-            _ => 0.0,
-        }
-    }
-
     /// The action that starts the run, when the form says enough.
     fn start(&self, view: &mut View) -> Outcome {
         if view.bench_running {
@@ -445,7 +427,6 @@ impl Benchmark {
         Outcome::Act(Action::StartBench {
             seats: self.seats.clone(),
             level: self.level(),
-            budget_usd: self.budget(),
             sandbox: if self.select_idx("sandbox") == 0 {
                 "workspace"
             } else {
@@ -593,10 +574,7 @@ impl Benchmark {
                 .map(|row| widgets::text(row, theme))
                 .collect();
         lines.push(widgets::note(
-            &format!(
-                "{} · budget ${:.2} per model · {} s per task",
-                c.ryter, c.budget_usd, c.timeout_seconds
-            ),
+            &format!("{} · {} s per task", c.ryter, c.timeout_seconds),
             theme,
         ));
         lines.push(widgets::blank(theme));
@@ -662,12 +640,8 @@ impl Benchmark {
                 .collect();
         lines.push(widgets::note(
             &format!(
-                "{} on {} ({}) · budget ${:.2} · {} s per task",
-                report.ryter,
-                report.model,
-                report.connection,
-                report.budget_usd,
-                report.timeout_seconds
+                "{} on {} ({}) · {} s per task",
+                report.ryter, report.model, report.connection, report.timeout_seconds
             ),
             theme,
         ));

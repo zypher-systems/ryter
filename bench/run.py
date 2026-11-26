@@ -199,7 +199,6 @@ def execute_task(task, spec, directory, args, provider, allocation):
     (ryter / 'run.toml').write_text('test = ' + json.dumps(spec['checks']) + '\n')
     if not provider:
         (ryter / 'config.toml').write_text(f'''[spend]
-session_budget_usd = {allocation}
 review_usd = {allocation}
 [context_windows]
 "{args.model}" = 32768

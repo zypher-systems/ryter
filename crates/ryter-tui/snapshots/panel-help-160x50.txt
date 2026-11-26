@@ -5,12 +5,12 @@
     New session                                                                            ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
     0.2.0-patch                                                                                                     ┊
     ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖  ┊ MODES
-      help                                                                                       [keys] commands ┃  ┊ ● Plan   grok-4.6                     $0
-      ⌕ type to filter                                                                                           ┃  ┊ ┃ Build                               $0
+      help                                                                                       [keys] commands ┃  ┊ ● Plan   grok-4.6
+      ⌕ type to filter                                                                                           ┃  ┊ ┃ Build
       GLOBAL                                                                                                     ┃  ┊   grok-4.6
        ^c         clear composer → cancel turn → quit (double-press)                                             ┃  ┊   asks when risky
-       ^d         quit when the composer is empty                                                                ┃  ┊ ● Audit  grok-4.6                     $0
-       ^r         toggle the reasoning pane                                                                      ┃  ┊ ● Scribe follows all modes            $0
+       ^d         quit when the composer is empty                                                                ┃  ┊ ● Audit  grok-4.6
+       ^r         toggle the reasoning pane                                                                      ┃  ┊ ● Scribe follows all modes
        ^b         show or hide the rail beside the conversation                                                  ┃  ┊
        ^o         show every edit, audit, and folded turn whole, or folded                                       ┃  ┊
        ^l         redraw                                                                                         ┃  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
@@ -18,9 +18,9 @@
        f1         open /help                                                                                     ┃  ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
        esc        back one level                                                                                 ┃  ┊ 12k of 256k                           5%
                                                                                                                  ┃  ┊
-      CHAT SCROLL                                                                                                ┆  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-       pgup       scroll one viewport up                                                                         ┆  ┊ Spend · no budget
-       pgdn       scroll one viewport down                                                                       ┆  ┊ $0
+      CHAT SCROLL                                                                                                ┆  ┊
+       pgup       scroll one viewport up                                                                         ┆  ┊
+       pgdn       scroll one viewport down                                                                       ┆  ┊
        ⇧↑         scroll one row up                                                                              ┆  ┊
        ⇧↓         scroll one row down                                                                            ┆  ┊
        ^home      top of the transcript                                                                          ┆  ┊

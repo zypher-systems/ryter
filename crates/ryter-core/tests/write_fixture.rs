@@ -108,7 +108,6 @@ fn session(home: &Path) {
 
 fn settings_and_routing(home: &Path) {
     let mut cfg = Config::default();
-    cfg.spend.session_budget_usd = 5.0;
     cfg.limits.rounds = 40;
     cfg.sandbox.profile = "workspace".into();
     cfg.features.web = false;

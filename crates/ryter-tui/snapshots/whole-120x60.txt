@@ -26,7 +26,7 @@
            ┆    4 + test('an empty query finds nothing', async () => {
            ┆    5 +   assert.deepEqual(await search(''), [])
            ┆    6 + })
-           ╰─ ✓ 2 tools · 2 files (1 new, 1 changed, +8 −1) · 2.1s · $0.004
+           ╰─ ✓ 2 tools · 2 files (1 new, 1 changed, +8 −1) · 2.1s
 
 
 
@@ -57,4 +57,4 @@
     │ Build  › what should change?                                                                                   │
     ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 
- tab mode  ⇧tab specialists  / commands  f2 rail                                                         Build · $0.018
+ tab mode  ⇧tab specialists  / commands  f2 rail                                                                  Build

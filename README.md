@@ -52,11 +52,11 @@ One model works in your files. `Tab` cycles its mode, and the message box shows 
 ![Ryter in plan mode. Plan is the filled chip on the prompt and the marked mode on the rail, read only on its own model; the conversation still holds the diff from the build.](docs/screenshots/plan.png)
 
 - **A plan is approved in its own panel.** `y` saves it as `.ryter/plan.md` (and a dated copy under `.ryter/plans/`) and the build starts from that file; that is the one mode change Ryter makes on its own. Where the work later differs from it, the difference and the reason are recorded in `.ryter/decisions.md`, which an audit reads.
-- **Each mode can have its own model** (`/models`). The modes share one conversation, and Ryter says what it costs when a different model takes over.
+- **Each mode can have its own model** (`/models`). The modes share one conversation, and Ryter says how much a different model has to read when it takes over.
 - **An audit is a mode and `Enter`.** `Shift+Tab` puts the audit mode on with "Audit this project" in the prompt, `Enter` asks, and a card says what it will cost before it starts (`/audit` asks for one from any mode). It ends on a card: the verdict and the findings, written to `.ryter/audit.md`; `Enter` again hands them to build mode to repair.
 - **Before each build turn Ryter checkpoints your files**, and `/undo` puts them back. `/changes` shows what changed, file by file with diffs, and can undo a single file.
 - **`/commit`** drafts the message from the diff and from what the model said about why, and commits the files you choose. Its receipt trailer records the model, the cost, the test result and the review (`Ryter: deepseek-pro-latest · $0.34 · tests ✓ 13 passed · review ✓ grok-4.7`).
-- **Every call is priced** as it happens, for the session and for the project: cache reads and cache writes at their own rates, and where the provider states what it charged (SpaceXSI, OpenRouter), that figure. A model with no known price shows `$?.??`, never a fake `$0.00`. `/budget 5` sets a budget for the session: when spend reaches it, Ryter asks before it goes on (a headless run stops there). The `/budget` panel holds the budget every session starts with, a limit for one message, and a budget for the project's month.
+- **Every call is priced** as it happens, for the session and for the project: cache reads and cache writes at their own rates, and where the provider states what it charged (SpaceXSI, OpenRouter), that figure. A model with no known price shows `$?.??`, never a fake `$0.00`. Cost stays off the main screen: `/spend` and `$` on an empty prompt show it. Ryter sets no spend limit and never stops or asks on cost.
 - **Web search** is a row under the connections in `/provider`: Tavily, your own SearXNG server, or off. The choice is saved, and the session you are in starts using it at once.
 
 Nothing is committed unless you commit it.
@@ -83,7 +83,7 @@ The same ten on `mistralai/mistral-large-4-0` through OpenRouter, every cost wha
 
 All three failed the same task the same way, which is the model's doing. The runs, how they were made and what they do not show are in [`docs/bench/`](docs/bench/README.md); `bench/compare.py` makes another with the tools you have installed.
 
-Run it yourself on Linux: `/benchmark` in the TUI, or `ryter bench --level hard --budget 5` from a shell, runs the same tasks on your model and key and writes the table under `~/.ryter/bench/`; `bench/compare.py` in this repository runs them through the other tools too.
+Run it yourself on Linux: `/benchmark` in the TUI, or `ryter bench --level hard` from a shell, runs the same tasks on your model and key and writes the table under `~/.ryter/bench/`; `bench/compare.py` in this repository runs them through the other tools too.
 
 ## CLI
 
@@ -110,7 +110,7 @@ ryter trust                   trust this dir’s .ryter/
 ryter --version               no config, keyring, or network
 ```
 
-Budget exceeded exits `3`. Unknown model prices display as `$?.??`, never a fake `$0.00`.
+Unknown model prices display as `$?.??`, never a fake `$0.00`.
 
 ## License
 

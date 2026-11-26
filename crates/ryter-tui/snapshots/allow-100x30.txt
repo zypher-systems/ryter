@@ -4,12 +4,12 @@
   New session                       ● Waiting for you · asks when risky ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                           ┊
                                                                         ┊ MODES
-         ●  dusty  now implement step one                         ↑ 3   ┊ ● Plan   grok-4.6     $0
-  ‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥  ┊ ┃ Build               $0
+         ●  dusty  now implement step one                         ↑ 3   ┊ ● Plan   grok-4.6
+  ‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥  ┊ ┃ Build
          ┆                                                              ┊   grok-4.6
          ├─ read   crates/ryter-tui/src/run/mod.rs                      ┊   asks when risky
-         ┆                                                              ┊ ● Audit  grok-4.6     $0
-         ◆  grok-4.6                                                    ┊ ● Scribe follows al…  $0
+         ┆                                                              ┊ ● Audit  grok-4.6
+         ◆  grok-4.6                                                    ┊ ● Scribe follows all m…
          ┆  Reading the loop now. The event loop drains reply line 0    ┊
          ┆  reply line 1 reply line 2 reply line 3 reply line 4         ┊
          ┆  reply line 5 reply line 6 reply line 7                      ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
@@ -17,9 +17,9 @@
    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖   ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
      allow? · edit  app/server.js                             build     ┊ 12k of 256k           5%
      what    edit  app/server.js                                        ┊
-     why     Next the form text                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-     risk    changes a file in your project · /undo puts it back        ┊ Spend · no budget
-     change  app/server.js  +1 −1                                       ┊ $0
+     why     Next the form text                                         ┊
+     risk    changes a file in your project · /undo puts it back        ┊
+     change  app/server.js  +1 −1                                       ┊
      ⏎ allow   ⇧⏎ allow edits this session   n deny                     ┊
    ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘   ┊
                                                                         ┊

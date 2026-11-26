@@ -379,7 +379,7 @@ pub fn run(opts: TuiOpts) -> ryter_core::Result<()> {
 
     let start_mode = start_tools_mode(&opts, &cfg);
     // `--rounds` is for this run: the worker gets it, the loaded config
-    // that `/settings`, `/budget` and `/theme` save does not.
+    // that `/settings` and `/theme` save does not.
     let init = WorkerInit {
         cfg: worker_config(&cfg, opts.rounds),
         conn,
@@ -514,18 +514,10 @@ pub(crate) fn populate_view(
     view.theme_names = Theme::list(home);
     view.has_key = has_key;
     view.hats = cfg.hats.clone();
-    view.budget_usd = cfg.spend.session_budget_usd;
-    view.budget_default = cfg.spend.session_budget_usd;
-    view.turn_usd = cfg.spend.turn_usd;
-    view.month_usd = cfg.spend.month_usd;
-    if view.budget_usd > 0.0 {
-        view.budget_last = view.budget_usd;
-    }
     view.audit_usd = cfg.spend.audit_usd;
     view.rounds = opts.rounds.unwrap_or(cfg.limits.rounds);
     view.rounds_from_flag = opts.rounds.is_some();
     view.model_reasoning = cfg.model_reasoning.clone();
-    view.warn_usd = cfg.spend.warn_usd;
     view.sandbox_profile = cfg.sandbox.profile.clone();
     view.update_mode = cfg.update.mode;
     view.web = cfg.features.web;
@@ -1196,7 +1188,6 @@ fn drain_user_prompts(
 pub fn ask_for(req: &UserRequest) -> &'static str {
     match req {
         UserRequest::Permission { tool, .. } if tool == "audit" => "audit?",
-        UserRequest::Permission { tool, .. } if tool == "budget" => "go on?",
         UserRequest::Permission { .. } => "allow?",
         UserRequest::Plan { .. } => "plan?",
         UserRequest::Run { .. } => "run?",

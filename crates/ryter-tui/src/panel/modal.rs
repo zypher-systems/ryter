@@ -184,8 +184,6 @@ impl PermissionModal {
         match self.tool.as_str() {
             "switch mode" => Some(("switch mode?", "switch", "stay")),
             "audit" => Some(("audit?", "audit", "not now")),
-            // Spend has reached the session's budget: go on, or stop here.
-            "budget" => Some(("budget reached · go on?", "go on", "stop here")),
             _ => None,
         }
     }
@@ -425,15 +423,6 @@ impl Panel for PermissionModal {
             // card's width beside the rail on a screen of a hundred, so a
             // wide card has a spare row and a narrow one is not short.
             rows += 1 + self
-                .summary
-                .lines()
-                .map(|l| l.chars().count().div_ceil(60).max(1))
-                .sum::<usize>()
-                .clamp(1, 12);
-        } else if self.tool == "budget" {
-            // Room for a line that wraps on a narrow screen: the question
-            // is the last line, and a card that cut it off asked nothing.
-            rows = self
                 .summary
                 .lines()
                 .map(|l| l.chars().count().div_ceil(60).max(1))
@@ -1436,29 +1425,6 @@ mod tests {
 
     fn view() -> View {
         View::new("c".into(), "m".into(), "/tmp".into())
-    }
-
-    /// The budget's question is a yes or a no in its own words, with no
-    /// answer for the session: `n` is the user's stop, Enter goes on.
-    #[test]
-    fn the_budget_question_is_go_on_or_stop_here() {
-        let v = view();
-        let mut m = PermissionModal::new(
-            "budget".into(),
-            "This session has spent $0.71 and its budget is $0.50.\nGo on, and ask again at $1.00?"
-                .into(),
-        );
-        assert_eq!(m.title(&v), "budget reached · go on?");
-        assert_eq!(m.legend(&v), "⏎ go on · n stop here");
-        assert!(matches!(
-            press(&mut m, 'n'),
-            Outcome::CloseAct(Action::PermissionReply(Permission::Deny))
-        ));
-        assert!(matches!(press(&mut m, 'a'), Outcome::Stay));
-        assert!(matches!(
-            press(&mut m, 'y'),
-            Outcome::CloseAct(Action::PermissionReply(Permission::Allow))
-        ));
     }
 
     fn press(m: &mut PermissionModal, c: char) -> Outcome {

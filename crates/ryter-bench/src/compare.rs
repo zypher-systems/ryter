@@ -35,7 +35,7 @@ impl Seat {
     }
 }
 
-/// The runs of several models on the same tasks, with the same budget each.
+/// The runs of several models on the same tasks.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Comparison {
     pub date: String,
@@ -43,7 +43,6 @@ pub struct Comparison {
     /// The level run, or every level.
     pub level: Option<Level>,
     /// Per model.
-    pub budget_usd: f64,
     pub timeout_seconds: u64,
     pub sandbox: String,
     /// How many models were to run; `runs` is short of it when the
@@ -154,8 +153,8 @@ impl Comparison {
             format!("# Ryter bench — {} models compared — {}", self.runs.len(), self.date),
             String::new(),
             format!(
-                "Ryter {} on {which}; budget ${:.2} per model; {} s per task; one attempt per task; sandbox {}.",
-                self.ryter, self.budget_usd, self.timeout_seconds, self.sandbox
+                "Ryter {} on {which}; {} s per task; one attempt per task; sandbox {}.",
+                self.ryter, self.timeout_seconds, self.sandbox
             ),
             String::new(),
             "| Model | Connection | Solved | Cost | Cost per solved | Solved per $ | Median minutes | Stopped |"
@@ -364,12 +363,10 @@ pub fn model_folders(seats: &[Seat]) -> Vec<String> {
     names
 }
 
-/// Every seat on the same tasks, in turn, each under `opts.budget_usd` of
-/// its own; `opts.connection` and `opts.model` are the seat's, `opts.dir`
+/// Every seat on the same tasks, in turn; `opts.connection` and `opts.model` are the seat's, `opts.dir`
 /// the comparison's, with a folder per model under it when there are
 /// several. A cancel ends the model in progress after its task and skips
-/// the rest. A model whose run stops (it did not start, or went unpriced)
-/// does not stop the next: that may be the model's own trouble.
+/// the rest. A model whose run stops (it did not start) does not stop the next: that may be the model's own trouble.
 pub fn run_models(
     tasks: &[&Task],
     seats: &[Seat],
@@ -385,7 +382,6 @@ pub fn run_models(
         date: ryter_core::clock::today(),
         ryter: ryter_core::VERSION.to_string(),
         level,
-        budget_usd: opts.budget_usd,
         timeout_seconds: opts.timeout.as_secs(),
         sandbox: opts.sandbox.clone(),
         seats: seats.len(),
@@ -474,7 +470,6 @@ mod tests {
             connection: connection.into(),
             model: model.into(),
             level: Some(Level::Hard),
-            budget_usd: 5.0,
             timeout_seconds: 600,
             sandbox: "workspace".into(),
             total_usd: results.iter().filter_map(|r| r.usd).sum(),
@@ -491,7 +486,6 @@ mod tests {
             date: "2026-10-23".into(),
             ryter: "0.38.0".into(),
             level: Some(Level::Hard),
-            budget_usd: 5.0,
             timeout_seconds: 600,
             sandbox: "workspace".into(),
             seats: 2,
@@ -533,7 +527,8 @@ mod tests {
             .unwrap();
         assert!(sonnet < deepseek, "{md}");
         assert!(md.contains("| ts-debounce | ✗ $0.135 | ✓ $0.250 |"), "{md}");
-        assert!(md.contains("budget $5.00 per model"), "{md}");
+        assert!(md.contains("; 600 s per task;"), "{md}");
+        assert!(!md.contains("budget"), "{md}");
         assert!(
             md.contains(
                 "| Task | `deepseek/deepseek-pro-latest` | `claude-sonnet-5-5 (anthropic)` |"

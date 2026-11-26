@@ -21,4 +21,4 @@
   │› typing goes to the search in the panel above                            │
   ╰──────────────────────────────────────────────────────────────────────────╯
 
-                                                                     Build · $0
+                                                                          Build

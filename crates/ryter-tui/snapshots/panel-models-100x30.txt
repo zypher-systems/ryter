@@ -4,12 +4,12 @@
  ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ ryter  ⎇ 0.2.0-patch
    models                                                 5 · loading   ┊
    SEATS                │ ⌕ type to filter                              ┊ MODES
-  ›  All modes          │ model            in/M  out/M                  ┊ ● Plan   grok-4.6     $0
-     grok-4.6           │ grok-4.7           $2     $6                  ┊ ┃ Build               $0
+  ›  All modes          │ model            in/M  out/M                  ┊ ● Plan   grok-4.6
+     grok-4.6           │ grok-4.7           $2     $6                  ┊ ┃ Build
      Plan               │ grok-4.6           $2     $6                  ┊   grok-4.6
      follows all modes  │ grok-4.5           $2     $6                  ┊   asks when risky
-     Build              │ grok-4.3        $1.25   $2.5                  ┊ ● Audit  grok-4.6     $0
-     follows all modes  │ grok-build-0.1     $1     $2                  ┊ ● Scribe follows al…  $0
+     Build              │ grok-4.3        $1.25   $2.5                  ┊ ● Audit  grok-4.6
+     follows all modes  │ grok-build-0.1     $1     $2                  ┊ ● Scribe follows all m…
      Audit              │                                               ┊
      follows all modes  │                                               ┊
      Scribe             │                                               ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
@@ -17,9 +17,9 @@
                         │                                               ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
                         │                                               ┊ 12k of 256k           5%
                         │                                               ┊
-                        │                                               ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                        │ spacexsi · grok-4.6 · reasoning auto (medi…   ┊ Spend · no budget
-   ↑↓ seat   → models   │ enter set for all modes   ← seats   esc done  ┊ $0
+                        │                                               ┊
+                        │ spacexsi · grok-4.6 · reasoning auto (medi…   ┊
+   ↑↓ seat   → models   │ enter set for all modes   ← seats   esc done  ┊
  ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊
                                                                         ┊
                                                                         ┊

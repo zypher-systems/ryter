@@ -4,12 +4,12 @@
   New session                                  ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                           ┊
                                                                         ┊ MODES
-                                                                        ┊ ● Plan   grok-4.6     $0
-                                                                        ┊ ┃ Build               $0
+                                                                        ┊ ● Plan   grok-4.6
+                                                                        ┊ ┃ Build
                                                                         ┊   grok-4.6
     What are we building?                                               ┊   asks when risky
-                                                                        ┊ ● Audit  grok-4.6     $0
-    Describe a change, ask a question, or pick up where you             ┊ ● Scribe follows al…  $0
+                                                                        ┊ ● Audit  grok-4.6
+    Describe a change, ask a question, or pick up where you             ┊ ● Scribe follows all m…
     left off.                                                           ┊
                                                                         ┊
     / commands    /sessions resume one                                  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
@@ -17,9 +17,9 @@
                                                                         ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
                                                                         ┊ 12k of 256k           5%
                                                                         ┊
-                                                                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                        ┊ Spend · no budget
-                                                                        ┊ $0
+                                                                        ┊
+                                                                        ┊
+                                                                        ┊
                                                                         ┊
                                                                         ┊
                                                                         ┊
