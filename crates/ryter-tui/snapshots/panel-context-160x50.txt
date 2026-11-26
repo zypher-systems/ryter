@@ -9,14 +9,14 @@
                                                                                                                     ┊ ┃ Build
                                                                                                                     ┊   grok-4.6
                                                                                                                     ┊   asks when risky
-      What are we building?                                                                                         ┊ ● Audit  grok-4.6
-                                                                                                                    ┊ ● Scribe follows all modes
-                    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                  ┊
-                      context                                                                 5%                    ┊
-                      used ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌  5%  12.4k / 256k tokens                                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                      asking the agent…                                                                             ┊ Context
-                                                                                                                    ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-                      no breakdown yet · r to refresh                                                               ┊ 12k of 256k                           5%
+      What are we building?                                                                                         ┊
+                                                                                                                    ┊
+                    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                      context                                                                 5%                    ┊ Context
+                      used ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌  5%  12.4k / 256k tokens                                        ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                      asking the agent…                                                                             ┊ 12k of 256k                           5%
+                                                                                                                    ┊
+                      no breakdown yet · r to refresh                                                               ┊
                                                                                                                     ┊
                       c compact · summarizes older turns                                                            ┊
                                                                                                                     ┊

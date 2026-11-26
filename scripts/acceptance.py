@@ -36,15 +36,15 @@ class Acceptance(unittest.TestCase):
 
     def test_explicit_model_beats_saved_hat_route(self):
         hats = self.fixture.config.parent / 'hats.toml'
-        hats.write_text('[review]\nconnection="fixture"\nmodel="wrong-expensive-model"\n')
+        hats.write_text('[plan]\nconnection="fixture"\nmodel="wrong-expensive-model"\n')
         self.provider.responses.append(reply())
         # hats.toml and --hat are the names from before 0.47: both still load.
-        self.successful('--hat', 'audit', '--connection', 'fixture', '--model', 'fixture-model', '-p', 'audit')
+        self.successful('--hat', 'plan', '--connection', 'fixture', '--model', 'fixture-model', '-p', 'plan')
         self.assertEqual(self.provider.requests[-1]['model'], 'fixture-model')
         self.assertIn('wrong-expensive-model', hats.read_text(), 'do not rewrite user defaults')
 
     def test_each_hat_is_sent_and_read_only_hats_refuse_writes(self):
-        for hat in ['plan', 'audit']:
+        for hat in ['plan']:
             self.provider.responses.extend([reply('', [('write', {'path':'source.txt', 'content':'bad'})]), reply()])
             events = self.successful('--mode', hat, '--always-approve', '-p', 'try fixture edit')
             result = next(e for e in events if e['kind'] == 'tool_result')
@@ -52,6 +52,12 @@ class Acceptance(unittest.TestCase):
             self.assertFalse((self.fixture.project / 'source.txt').exists())
             self.assertTrue(any(f'[mode: {hat}' in str(m['content'])
                                 for m in self.provider.requests[-1]['messages']))
+        # A mode that is gone is refused by name, before any request.
+        before = len(self.provider.requests)
+        result = self.fixture.run('--mode', 'audit', '-p', 'audit it')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('removed', result.stderr)
+        self.assertEqual(len(self.provider.requests), before)
 
     def test_interrupted_usage_is_kept_and_the_session_goes_on(self):
         # No spend limits since 0.47.2: an old budget key loads and is

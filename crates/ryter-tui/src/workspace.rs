@@ -177,10 +177,9 @@ fn draw_top(frame: &mut Frame, area: Rect, theme: Theme) {
     );
 }
 
-/// The rail's first block: the project and its branch, then the hats,
-/// the one that is on with its three rows and the others on one row each
-/// with their model and their cost, then the turns and the plan and audit
-/// files. Returns the row after it.
+/// The rail's first block: the project and its branch, then the modes,
+/// the one that is on with its three rows and the other on one row with
+/// its model, then the turns and the plan's file. Returns the row after it.
 fn draw_hats_block(
     frame: &mut Frame,
     area: Rect,
@@ -313,24 +312,13 @@ fn draw_hat(
         glyphs::hat_icon(hat, view.ui.nerd_font)
     };
     let name = glyphs::hat_label(hat);
-    let mut name_spans = vec![
+    let name_spans = vec![
         Span::styled(format!(" {pip} "), sty(color, bg)),
         Span::styled(
             name,
             sty(if wearing { color } else { theme.fg }, bg).add_modifier(Modifier::BOLD),
         ),
     ];
-    if hat == Role::Audit
-        && view
-            .last_review
-            .as_ref()
-            .is_some_and(|(_, _, v)| *v == Some(false))
-    {
-        name_spans.push(Span::styled(
-            format!(" {}", glyphs::mark(Mark::Failed, view.ui.nerd_font)),
-            sty(theme.error, bg),
-        ));
-    }
     let turns = view.rack.of(hat).turns;
     if !tall {
         put(frame, area, y, sidebar::ends(name_spans, Vec::new(), w, bg));
@@ -377,7 +365,7 @@ fn draw_hat(
     );
 }
 
-/// The turns row and the plan and audit files, after a blank row.
+/// The turns row and the plan's file, after a blank row.
 /// Returns the row after them.
 fn draw_side_foot(frame: &mut Frame, area: Rect, mut y: u16, view: &View, theme: Theme) -> u16 {
     let bg = side_bg(theme);
@@ -399,10 +387,7 @@ fn draw_side_foot(frame: &mut Frame, area: Rect, mut y: u16, view: &View, theme:
         put(frame, area, y, Line::from(spans));
         y += 1;
     }
-    for (name, label) in [
-        ("plan.md", view.plan_file.as_deref()),
-        ("audit.md", view.audit_file.as_deref()),
-    ] {
+    for (name, label) in [("plan.md", view.plan_file.as_deref())] {
         let Some(label) = label else { continue };
         if y >= area.height {
             break;
@@ -554,18 +539,12 @@ fn draw_welcome(frame: &mut Frame, area: Rect, taken: usize, view: &View, theme:
     });
     let title = match view.mode {
         Role::Plan => "Start with a plan.",
-        Role::Audit => "A fresh look at your work.",
-        Role::Scribe => "Make the work clear.",
         _ => "What are we building?",
     };
     let desc = match view.mode {
         Role::Plan => {
             "Describe what you want to achieve. Ryter will explore the project and propose the next steps."
         }
-        Role::Audit => {
-            "Ask Ryter to check the changes, run the tests, and report what needs attention."
-        }
-        Role::Scribe => "Ask Ryter to explain a feature, update the guide, or document a decision.",
         _ => "Describe a change, ask a question, or pick up where you left off.",
     };
     put(
@@ -790,19 +769,9 @@ fn draw_hint(frame: &mut Frame, area: Rect, view: &View, theme: Theme) {
         // are not offered under it.
     } else if asking {
         items.extend(own);
-        items.extend([
-            ("tab", "mode"),
-            ("⇧tab", "specialists"),
-            ("/", "commands"),
-            ("f2", "rail"),
-        ]);
+        items.extend([("tab", "mode"), ("/", "commands"), ("f2", "rail")]);
     } else {
-        items.extend([
-            ("tab", "mode"),
-            ("⇧tab", "specialists"),
-            ("/", "commands"),
-            ("f2", "rail"),
-        ]);
+        items.extend([("tab", "mode"), ("/", "commands"), ("f2", "rail")]);
     }
     // With the rail folded away, the mode sits at the right; with it up,
     // it is on the rail and nothing is said twice. Cost is on `/spend`.
@@ -1070,7 +1039,7 @@ mod tests {
     }
 
     #[test]
-    fn tab_cycles_within_the_mode_and_shift_tab_switches_mode() {
+    fn tab_and_shift_tab_trade_plan_and_build() {
         let mut v = ws();
         v.set_mode(Role::Plan);
         assert!(matches!(
@@ -1080,19 +1049,14 @@ mod tests {
         v.set_mode(Role::Build);
         assert!(matches!(
             crate::run_keys_handle(&mut v, press(KeyCode::BackTab, KeyModifiers::NONE)),
-            Action::SetMode(Role::Audit)
+            Action::SetMode(Role::Plan)
         ));
-        v.set_mode(Role::Audit);
-        assert!(matches!(
-            crate::run_keys_handle(&mut v, press(KeyCode::Tab, KeyModifiers::NONE)),
-            Action::SetMode(Role::Scribe)
-        ));
-        // A digit is typed, not a hat.
+        // A digit is typed, not a mode.
         v.composer.clear();
         let a = crate::run_keys_handle(&mut v, press(KeyCode::Char('1'), KeyModifiers::NONE));
         assert_eq!(a, Action::None);
         assert_eq!(v.composer.text(), "1");
-        assert_eq!(v.mode, Role::Audit);
+        assert_eq!(v.mode, Role::Build);
     }
 
     #[test]
@@ -1108,8 +1072,11 @@ mod tests {
             .iter()
             .map(|c| c.name)
             .collect();
-        for hat in ["plan", "build", "audit", "scribe"] {
+        for hat in ["plan", "build"] {
             assert!(names.contains(&hat), "{hat} missing from the palette");
+        }
+        for gone in ["audit", "scribe", "review"] {
+            assert!(!names.contains(&gone), "{gone} is still in the palette");
         }
     }
 

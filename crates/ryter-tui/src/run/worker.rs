@@ -99,8 +99,6 @@ pub enum Work {
         /// Even over the user's edits since the undo.
         force: bool,
     },
-    /// `/audit`: the review hat reviews the uncommitted work.
-    ReviewNow,
     /// `/changes`: put one file back as `base` had it.
     Revert {
         /// Commit to restore from.
@@ -576,17 +574,6 @@ pub fn run(init: WorkerInit) {
                 }
                 let _ = ev_tx.send(AgentEvent::HatSet { role });
             }
-            Ok(Work::ReviewNow) => {
-                if let Some(a) = &mut agent {
-                    a.ctx.cancel.reset();
-                    if let Err(e) = rt.block_on(a.review_now()) {
-                        send_err(&ev_tx, e.to_string());
-                    }
-                    refresh_live(a, &live_status, &live_spend, &live_transcript);
-                } else {
-                    send_err(&ev_tx, "no API key — /provider set-key".into());
-                }
-            }
             Ok(Work::StopProduct { reply }) => {
                 let out = match &mut agent {
                     Some(a) => {
@@ -1016,8 +1003,6 @@ fn session_event(a: &Agent) -> AgentEvent {
 pub struct LiveSettings {
     /// Rounds one message may use; `0` lifts the cap.
     pub rounds: u32,
-    /// Most one review may spend.
-    pub audit_usd: f64,
     /// Web tools.
     pub web: bool,
     /// Open pages the model shows in the browser.
@@ -1031,7 +1016,6 @@ fn apply_settings(cfg: &mut Config, agent: Option<&mut Agent>, live: &LiveSettin
     // starts from it, and used to lose live changes.
     let apply = |c: &mut Config| {
         c.limits.rounds = live.rounds;
-        c.spend.audit_usd = live.audit_usd;
         c.features.web = live.web;
         c.ui.open_pages = live.open_pages;
     };
@@ -1152,7 +1136,6 @@ fn build_agent(b: BuildAgent<'_>) -> Agent {
             web: b.cfg.features.web,
             cwd: Default::default(),
             vars: Default::default(),
-            read_only: false,
             created: Vec::new(),
             kept: Vec::new(),
             sessions: Vec::new(),
@@ -1172,10 +1155,6 @@ fn build_agent(b: BuildAgent<'_>) -> Agent {
         cfg: Some(b.cfg.clone()),
         machine: ryter_core::prompt::machine_for(b.profile),
         product: None,
-        audit_pending: None,
-        audit_live: None,
-        leaving_audit: None,
-        last_audit_verdict: None,
         told_no_checkpoints: None,
         turn: 0,
         last_input_tokens,

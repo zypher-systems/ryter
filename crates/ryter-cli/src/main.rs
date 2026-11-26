@@ -35,7 +35,7 @@ struct Cli {
     #[arg(short = 'c', long = "continue")]
     resume: bool,
 
-    /// build | plan | audit | scribe. With `-p` the default is build, or the
+    /// build | plan. With `-p` the default is build, or the
     /// mode a continued session was left in; the TUI opens in `[ui]
     /// start_mode`. `--hat`, the flag's name until 0.47, still works.
     #[arg(long = "mode", alias = "hat", value_name = "MODE")]
@@ -240,7 +240,7 @@ fn headless_hat(asked: Option<Role>, left_in: Option<Role>) -> Role {
 fn tui_hat(hat: Option<&str>) -> Result<Option<Role>, Error> {
     match hat {
         Some("crew" | "lead") => Err(Error::Config(
-            "crew mode was removed: --mode takes build, plan, audit, or scribe".into(),
+            "crew mode was removed: --mode takes build or plan".into(),
         )),
         Some(h) => Ok(Some(h.parse::<Role>()?)),
         None => Ok(None),
@@ -516,7 +516,7 @@ async fn run_prompt(
     let hat = match cli.hat.as_deref() {
         Some("crew" | "lead") => {
             return Err(Error::Config(
-                "crew mode was removed: --mode takes build, plan, audit, or scribe".into(),
+                "crew mode was removed: --mode takes build or plan".into(),
             ));
         }
         Some(h) => Some(h.parse::<Role>()?),
@@ -590,7 +590,6 @@ async fn run_prompt(
             web: cfg.features.web,
             cwd: Default::default(),
             vars: Default::default(),
-            read_only: false,
             created: Vec::new(),
             kept: Vec::new(),
             sessions: Vec::new(),
@@ -610,10 +609,6 @@ async fn run_prompt(
         cfg: Some(cfg.clone()),
         machine: ryter_core::prompt::machine_for(profile),
         product: None,
-        audit_pending: None,
-        audit_live: None,
-        leaving_audit: None,
-        last_audit_verdict: None,
         told_no_checkpoints: None,
         turn: 0,
         last_input_tokens,
@@ -1169,7 +1164,6 @@ fn mcp_serve() -> ryter_core::Result<()> {
             web: cfg.features.web,
             cwd: Default::default(),
             vars: Default::default(),
-            read_only: false,
             created: Vec::new(),
             kept: Vec::new(),
             sessions: Vec::new(),
@@ -1189,10 +1183,6 @@ fn mcp_serve() -> ryter_core::Result<()> {
         cfg: Some(cfg.clone()),
         machine: ryter_core::prompt::machine_for(profile),
         product: None,
-        audit_pending: None,
-        audit_live: None,
-        leaving_audit: None,
-        last_audit_verdict: None,
         told_no_checkpoints: None,
         turn: 0,
         last_input_tokens: None,
@@ -1313,7 +1303,6 @@ fn serve_host_from_config(
             web: cfg.features.web,
             cwd: Default::default(),
             vars: Default::default(),
-            read_only: false,
             created: Vec::new(),
             kept: Vec::new(),
             sessions: Vec::new(),
@@ -1333,10 +1322,6 @@ fn serve_host_from_config(
         cfg: Some(cfg.clone()),
         machine: ryter_core::prompt::machine_for(profile),
         product: None,
-        audit_pending: None,
-        audit_live: None,
-        leaving_audit: None,
-        last_audit_verdict: None,
         told_no_checkpoints: None,
         turn: 0,
         last_input_tokens: None,
@@ -1518,7 +1503,12 @@ mod tests {
     fn the_hat_flag_names_a_hat_or_is_refused() {
         assert_eq!(tui_hat(None).unwrap(), None);
         assert_eq!(tui_hat(Some("plan")).unwrap(), Some(Role::Plan));
-        assert_eq!(tui_hat(Some("scribe")).unwrap(), Some(Role::Scribe));
+        assert_eq!(tui_hat(Some("build")).unwrap(), Some(Role::Build));
+        // A mode that is gone is refused, and says so.
+        for gone in ["audit", "review", "scribe"] {
+            let said = tui_hat(Some(gone)).unwrap_err().to_string();
+            assert!(said.contains("removed"), "{gone}: {said}");
+        }
         assert!(tui_hat(Some("test")).is_err());
         assert!(tui_hat(Some("crew")).is_err());
         assert!(tui_hat(Some("bulid")).is_err());

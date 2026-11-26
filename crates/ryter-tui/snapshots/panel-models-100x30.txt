@@ -8,14 +8,14 @@
      grok-4.6           │ grok-4.7           $2     $6                  ┊ ┃ Build
      Plan               │ grok-4.6           $2     $6                  ┊   grok-4.6
      follows all modes  │ grok-4.5           $2     $6                  ┊   asks when risky
-     Build              │ grok-4.3        $1.25   $2.5                  ┊ ● Audit  grok-4.6
-     follows all modes  │ grok-build-0.1     $1     $2                  ┊ ● Scribe follows all m…
-     Audit              │                                               ┊
-     follows all modes  │                                               ┊
-     Scribe             │                                               ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-     follows all modes  │                                               ┊ Context
+     Build              │ grok-4.3        $1.25   $2.5                  ┊
+     follows all modes  │ grok-build-0.1     $1     $2                  ┊
+                        │                                               ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                        │                                               ┊ Context
                         │                                               ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
                         │                                               ┊ 12k of 256k           5%
+                        │                                               ┊
+                        │                                               ┊
                         │                                               ┊
                         │                                               ┊
                         │ spacexsi · grok-4.6 · reasoning auto (medi…   ┊

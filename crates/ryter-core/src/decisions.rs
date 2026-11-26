@@ -25,7 +25,7 @@ const MAX_LINE: usize = 400;
 const HEADER: &str = "# Decisions\n\n\
 Where the work differs from a plan you approved, and the choices made in the work, \
 each with its reason. Ryter adds an entry when one is decided; every mode reads them at \
-the start of a session, and an audit reads them. Remove an entry you don't agree with.\n";
+the start of a session. Remove an entry you don't agree with.\n";
 
 /// The heading the work's own choices are filed under.
 pub const WORK: &str = "## work";

@@ -8,14 +8,14 @@
   ‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥  ┊ ┃ Build
          ●  dusty                                                       ┊   grok-4.6
          ┆  now implement step one                                      ┊   asks when risky
-         ┆                                                              ┊ ● Audit  grok-4.6
-         ├─ read   crates/ryter-tui/src/run/mod.rs                      ┊ ● Scribe follows all m…
          ┆                                                              ┊
-         ◆  grok-4.6                                                    ┊
-         ┆  Reading the loop now. The event loop drains reply line 0    ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-         ┆  reply line 1 reply line 2 reply line 3 reply line 4         ┊ Context
-         ┆  reply line 5 reply line 6 reply line 7                      ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-         ┆  ◲ waiting for you · allow? · 0:12 · 85 tokens               ┊ 12k of 256k           5%
+         ├─ read   crates/ryter-tui/src/run/mod.rs                      ┊
+         ┆                                                              ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+         ◆  grok-4.6                                                    ┊ Context
+         ┆  Reading the loop now. The event loop drains reply line 0    ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+         ┆  reply line 1 reply line 2 reply line 3 reply line 4         ┊ 12k of 256k           5%
+         ┆  reply line 5 reply line 6 reply line 7                      ┊
+         ┆  ◲ waiting for you · allow? · 0:12 · 85 tokens               ┊
    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖   ┊
      allow? · run as root · asked every time                  build     ┊
      risk    as root · /undo can't reach it · your password is asked    ┊
@@ -27,4 +27,4 @@
   │ Build  › type to queue the next message, / for commands          │  ┊
   ╰──────────────────────────────────────────────────────────────────╯  ┊
                                                                         ┊
- ⏎ allow once  n deny  tab mode  ⇧tab specialists  / commands  f2 rail
+ ⏎ allow once  n deny  tab mode  / commands  f2 rail

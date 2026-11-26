@@ -6,25 +6,25 @@
   0.2.0-patch                                                                           ┊
                                                                                         ┊ MODES
       ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖      ┊ ● Plan   grok-4.6
-        Commands                                                        10 of 32        ┊ ┃ Build
+        Commands                                                         8 of 30        ┊ ┃ Build
         mo                                                                              ┊   grok-4.6
         MODEL & PROVIDERS                                                               ┊   asks when risky
-    Wh ›/models         Choose models: one for every mode, or one each for p… ▸         ┊ ● Audit  grok-4.6
-                                                                                        ┊ ● Scribe follows all modes
-    De  CONFIGURATION                                                                   ┊
-    le  /permissions    Durable allow/ask/deny bash rules from the TUI        ▸         ┊
-                                                                                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-    /   MODES                                                                           ┊ Context
-        /audit          The audit mode audits your uncommitted changes now, a…          ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-        /build          Build mode: make changes in your files                          ┊ 12k of 256k               5%
+    Wh ›/models         Choose models: one for every mode, or one each for p… ▸         ┊
+                                                                                        ┊
+    De  CONFIGURATION                                                                   ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+    le  /permissions    Durable allow/ask/deny bash rules from the TUI        ▸         ┊ Context
+                                                                                        ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+    /   MODES                                                                           ┊ 12k of 256k               5%
+        /build          Build mode: make changes in your files                          ┊
         /plan           Plan mode: read and propose, change nothing                     ┊
-        /scribe         Scribe mode: write documentation only, change no code           ┊
                                                                                         ┊
         MODEL & PROVIDERS                                                               ┊
         /benchmark      Run the bench's tasks on a model and see tasks solve… ▸         ┊
                                                                                         ┊
         CONTEXT                                                                         ┊
         /spend          Spend by mode, connection, and turn                   ▸         ┊
+                                                                                        ┊
+        CONFIGURATION                                                                   ┊
         ↑↓ move  enter run  esc close                                                   ┊
       ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘      ┊
                                                                                         ┊

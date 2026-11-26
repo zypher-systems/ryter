@@ -180,7 +180,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         "models",
         &["model"],
         Category::Model,
-        "Choose models: one for every mode, or one each for plan, build, audit and scribe",
+        "Choose models: one for every mode, or one each for plan and build",
         Some("[id]"),
         true,
         None,
@@ -221,31 +221,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         |_, _| Action::SetMode(ryter_core::Role::Plan),
     ),
     spec(
-        "scribe",
-        &["docs"],
-        Category::Hats,
-        "Scribe mode: write documentation only, change no code",
-        None,
-        false,
-        None,
-        false,
-        |_, _| Action::SetMode(ryter_core::Role::Scribe),
-    ),
-    spec(
-        "review",
-        &[],
-        Category::Session,
-        "/review is /audit now: the audit mode audits your uncommitted changes",
-        None,
-        false,
-        None,
-        true,
-        |view, _| {
-            view.system("/review is /audit now · the audit mode audits the uncommitted changes");
-            Action::ReviewNow
-        },
-    ),
-    spec(
         "undo",
         &[],
         Category::Session,
@@ -281,17 +256,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         None,
         false,
         |_, _| Action::StopProduct,
-    ),
-    spec(
-        "audit",
-        &["second", "second-opinion"],
-        Category::Hats,
-        "The audit mode audits your uncommitted changes now, against the approved plan",
-        None,
-        false,
-        None,
-        false,
-        |_, _| Action::ReviewNow,
     ),
     spec(
         "benchmark",
@@ -378,7 +342,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         "settings",
         &[],
         Category::Config,
-        "Budget, audit limit, sandbox, inbound MCP, web, updates, the screen",
+        "Rounds a turn, sandbox, inbound MCP, web, updates, the screen",
         None,
         true,
         None,
@@ -576,15 +540,26 @@ pub fn run_command(view: &mut View, raw: &str) -> Action {
     if cmd == "test" {
         view.warn(
             "/test went with the test mode · the build mode starts the product (run_project) \
-             and runs its tests, build, check, lint and format, /audit checks the work",
+             and runs its tests, build, check, lint and format",
         );
         return Action::None;
     }
     // Crew mode's commands, for someone who had them in their hands.
     if matches!(cmd, "crew" | "crews" | "solo" | "agents" | "auditor") {
         view.warn(format!(
-            "/{cmd} was part of crew mode, which was removed · the plan, build and audit modes \
-             do the work now (Tab) · /models gives each mode its model"
+            "/{cmd} was part of crew mode, which was removed · the plan and build modes do \
+             the work now (Tab) · /models gives each mode its model"
+        ));
+        return Action::None;
+    }
+    // The audit and scribe modes' commands, removed with them in 0.47.3.
+    if matches!(
+        cmd,
+        "audit" | "review" | "second" | "second-opinion" | "scribe" | "docs"
+    ) {
+        view.warn(format!(
+            "/{cmd} went with the audit and scribe modes · the modes are plan and build \
+             (Tab); ask build mode to check its work or write the docs"
         ));
         return Action::None;
     }

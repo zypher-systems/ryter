@@ -8,14 +8,14 @@
    context                                                         5%   ┊ ┃ Build
    used ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌  5%  12.4k / 256k tokens               ┊   grok-4.6
    asking the agent…                                                    ┊   asks when risky
-                                                                        ┊ ● Audit  grok-4.6
-   no breakdown yet · r to refresh                                      ┊ ● Scribe follows all m…
                                                                         ┊
-   c compact · summarizes older turns                                   ┊
+   no breakdown yet · r to refresh                                      ┊
                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                        ┊ Context
-   c compact   r refresh   esc                                          ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
- ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊ 12k of 256k           5%
+   c compact · summarizes older turns                                   ┊ Context
+                                                                        ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                                                                        ┊ 12k of 256k           5%
+   c compact   r refresh   esc                                          ┊
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊
                                                                         ┊
                                                                         ┊
                                                                         ┊

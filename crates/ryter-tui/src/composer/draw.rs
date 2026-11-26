@@ -41,9 +41,7 @@ fn placeholder(view: &View) -> String {
         // no more.
         Mode::Normal => match view.mode {
             ryter_core::Role::Build | ryter_core::Role::Crew => "what should change?".into(),
-            ryter_core::Role::Plan => "what should we plan?".into(),
-            ryter_core::Role::Audit => "ask about the audit".into(),
-            ryter_core::Role::Scribe => "what should be documented?".into(),
+            _ => "what should we plan?".into(),
         },
         Mode::Secret { connection } => format!("paste the API key for {connection}"),
         Mode::Field { label } => format!("type {label}…"),

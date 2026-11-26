@@ -7,12 +7,12 @@
                                                                            ┆
       TURNS                                                                ┆
        rounds a turn (0 = off)  ‹ 150 ›                            default ┆
-       audit $ (0 = off)        ‹ 0.00 ›                           default ┆
                                                                            ┆
       TOOLS                                                                ┆
        permission mode          ‹ ask ›                            default ┆
        web tools                [ off ]                            default ┆
                                                                            ┆
+      SANDBOX                                                              ┆
       ↑↓ move   space/←→ change   enter edit   esc done                    ┆
     ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
 

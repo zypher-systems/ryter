@@ -9,14 +9,14 @@
                                                                                         ┊ ┃ Build
                                                                                         ┊   grok-4.6
      ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖     ┊   asks when risky
-       hooks                                                                    0       ┊ ● Audit  grok-4.6
-       no hooks configured                                                              ┊ ● Scribe follows all modes
-                                                                                        ┊
-      ›+ add hook  a add · appended to ~/.ryter/hooks.toml                              ┊
+       hooks                                                                    0       ┊
+       no hooks configured                                                              ┊
                                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                                        ┊ Context
+      ›+ add hook  a add · appended to ~/.ryter/hooks.toml                              ┊ Context
                                                                                         ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
                                                                                         ┊ 12k of 256k               5%
+                                                                                        ┊
+                                                                                        ┊
                                                                                         ┊
        enter details   a add   d remove   esc                                           ┊
      ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘     ┊

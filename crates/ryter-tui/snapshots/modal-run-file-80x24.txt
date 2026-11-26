@@ -21,4 +21,4 @@
   │ Build  › type to queue the next message, / for commands                  │
   ╰──────────────────────────────────────────────────────────────────────────╯
 
- ⏎ approve  e adjust  n reject  tab mode  ⇧tab specialists  / commands    Build
+ ⏎ approve  e adjust  n reject  tab mode  / commands  f2 rail             Build

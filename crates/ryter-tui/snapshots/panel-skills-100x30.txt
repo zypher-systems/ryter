@@ -8,14 +8,14 @@
    skills & commands                            0 skills · 0 commands   ┊ ┃ Build
   ›+ new skill  SKILL.md with a body the model reads                    ┊   grok-4.6
    + new command  template with $ARGUMENTS                              ┊   asks when risky
-                                                                        ┊ ● Audit  grok-4.6
-                                                                        ┊ ● Scribe follows all m…
                                                                         ┊
                                                                         ┊
                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                                                                         ┊ Context
-   enter run   e edit in $EDITOR   d remove   esc                       ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
- ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊ 12k of 256k           5%
+                                                                        ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                                                                        ┊ 12k of 256k           5%
+   enter run   e edit in $EDITOR   d remove   esc                       ┊
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊
                                                                         ┊
                                                                         ┊
                                                                         ┊

@@ -10,24 +10,17 @@ cargo build --workspace --locked
 python3 scripts/acceptance.py
 python3 bench/run.py --mode reference
 python3 bench/run.py --mode simulated
-# Intentional broken builder: verifies false-pass detection.
+# Intentional broken builder: the hidden checks must catch it.
 python3 bench/run.py --mode simulated --simulate-broken-build --task pager-off-by-one
 ```
 
-The simulated provider scripts plan, build and audit turns through the real CLI,
-permission gate, filesystem tools, session persistence and spending code. The
-runner still passes `--mode review` for the third phase: that name selects the
-audit mode. Its builder writes reference answers; its verdicts and charges are
-synthetic. Those scores validate the harness, not a model's ability. The
-simulated auditor runs the project's checks through the run file the harness
-provides (`run_project`, action `test`), as the audit mode may. The
-broken-builder control leaves the fixture unchanged while the simulated auditor
-claims it passed; the hidden checks must identify that false pass. One task
-shows the audit mode's limit: `runner-script`'s checks are a script of the
-project's own (`sh dev lint`), and headless `--always-approve` goes only as far
-as the audit mode's gate, which refuses that; its `checks_pass` is false while
-the scripted verdict still says PASS. In the TUI the user's approval of the run
-file goes further.
+The simulated provider scripts plan and build turns through the real CLI,
+permission gate, filesystem tools, session persistence and spending code. Its
+builder writes reference answers; its charges are synthetic. Those scores
+validate the harness, not a model's ability. The broken-builder control leaves
+the fixture unchanged; the hidden checks must catch that, and the run exits
+non-zero if one of them passes. The review phase went with the audit mode in
+0.47.3; `--rescore` leaves a saved report's review phase out.
 
 Live runs are opt-in and use the app's existing configured connection and key.
 The runner never copies credentials. It explicitly selects the model for every
@@ -50,8 +43,8 @@ costs take precedence. No CI job runs live mode.
 
 Plan replies are headless proposals, followed by the harness's explicit build
 instruction. Headless `--always-approve` covers the fixture's run file within the
-audit mode's policy. The complete interactive approval protocol is separately
-covered by `agent::tests::acceptance`, including plan approval, an audit, approved
+build mode's policy. The complete interactive approval protocol is separately
+covered by `agent::tests::acceptance`, including plan approval, approved
 run commands, resume, undo/redo, later user edits and commit receipts.
 
 `--task NAME` selects tasks; `--output PATH` chooses a new report directory.
@@ -281,12 +274,10 @@ See [the October 2 acceptance report](../docs/acceptance-2026-10-02.md), made on
 0.12.0 with four modes: six of ten implementations passed hidden checks, five
 completed with both verification modes passing, and three incorrect
 implementations received false passes from each mode. The authorized $5 run
-recorded $0.418755831. The benchmark still runs three phases: plan, build and
-audit. The scribe is not a phase. The audit runs the checks; `flow_completed`
-and the false-pass count are the audit's alone. No live calls run in CI.
+recorded $0.418755831. That run had an audit phase; since 0.47.3 the benchmark
+runs two phases, plan and build. No live calls run in CI.
 
-`completed` measures hidden acceptance; `flow_completed` additionally requires all
-three phases to exit successfully and the review to pass. Explicit
-Markdown verdicts are parsed like the application. Recalculate an existing report
+`completed` measures hidden acceptance; `flow_completed` additionally requires both
+phases to exit successfully. Recalculate an existing report
 without executing commands or calling a provider with
 `python3 bench/run.py --rescore PATH/report.json --output NEW_REPORT.json`.

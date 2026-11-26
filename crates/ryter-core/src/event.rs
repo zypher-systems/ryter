@@ -45,7 +45,7 @@ pub enum AgentEvent {
     /// replayed through the gate.
     Asked {
         /// The tool call that asked, when one did; `None` for a question
-        /// the agent itself put (the audit offer).
+        /// the agent itself put.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
         /// The turn it belongs to.
@@ -151,76 +151,6 @@ pub enum AgentEvent {
         /// The command that stops it.
         #[serde(default)]
         stop: Option<String>,
-    },
-    /// The review hat reviewed the uncommitted work (`/audit`, or the offer
-    /// after a build turn). The review itself is the turn's answer.
-    Reviewed {
-        /// Reviewer model id.
-        model: String,
-        /// Its connection.
-        connection: String,
-        /// `Some(true)` for `VERDICT: PASS`, `Some(false)` for FAIL, `None`
-        /// when it gave neither.
-        verdict: Option<bool>,
-        /// The files it reviewed, as a git tree: a commit of anything else
-        /// was not reviewed.
-        #[serde(default)]
-        tree: Option<String>,
-        /// What the review cost; `None` when unpriced.
-        #[serde(default)]
-        total_usd: Option<f64>,
-    },
-    /// An audit turn ended. Filed with `file_audit`, it carries the
-    /// findings and its file; ended without, only the verdict its last
-    /// words gave. Either way the tree was compared with the checkpoint
-    /// taken before the turn, and `restored` says what was put back.
-    Audited {
-        /// Auditor model id.
-        model: String,
-        /// `Some(true)` for a pass, `Some(false)` for a fail, `None` when
-        /// it gave neither.
-        verdict: Option<bool>,
-        /// `✗ 2 of 6 failed`, `✓ 6 of 6 passed`; for a turn that filed no
-        /// report, the verdict in words.
-        headline: String,
-        /// The audit's one-line summary.
-        #[serde(default)]
-        summary: String,
-        /// The findings as rows for the screen: `mark n\ttitle\twhere`,
-        /// then indented detail rows.
-        #[serde(default)]
-        rows: Vec<String>,
-        /// What it ran.
-        #[serde(default)]
-        ran: Vec<String>,
-        /// The audit's file, as a path in the project; `None` when none
-        /// was filed.
-        #[serde(default)]
-        file: Option<String>,
-        /// Files the audit changed that were put back from the checkpoint.
-        #[serde(default)]
-        restored: Vec<String>,
-        /// Files that changed while no command of the audit's was running:
-        /// the user's, left as they were.
-        #[serde(default)]
-        kept: Vec<String>,
-        /// Whether the audit started or used the running product: what the
-        /// product wrote to its own data (files git ignores) is not restored.
-        #[serde(default)]
-        product_used: bool,
-        /// Whether a checkpoint was taken (a project outside a repository
-        /// has none).
-        #[serde(default)]
-        checkpointed: bool,
-        /// Whether `file_audit` was called.
-        #[serde(default)]
-        filed: bool,
-        /// What the turn cost; `None` when unpriced.
-        #[serde(default)]
-        total_usd: Option<f64>,
-        /// How long the turn took.
-        #[serde(default)]
-        duration_ms: u64,
     },
     /// The user answered a plan on its panel: approved it or rejected it.
     /// (Asking for changes is neither; the plan comes back.)

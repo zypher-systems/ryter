@@ -9,14 +9,14 @@
                                                                                         ┊ ┃ Build
                                                                                         ┊   grok-4.6
      ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖     ┊   asks when risky
-       skills & commands                                    0 skills · 0 commands       ┊ ● Audit  grok-4.6
-      ›+ new skill  SKILL.md with a body the model reads                                ┊ ● Scribe follows all modes
-       + new command  template with $ARGUMENTS                                          ┊
-                                                                                        ┊
-                                                                                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+       skills & commands                                    0 skills · 0 commands       ┊
+      ›+ new skill  SKILL.md with a body the model reads                                ┊
+       + new command  template with $ARGUMENTS                                          ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                                                                                         ┊ Context
                                                                                         ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
                                                                                         ┊ 12k of 256k               5%
+                                                                                        ┊
+                                                                                        ┊
                                                                                         ┊
        enter run   e edit in $EDITOR   d remove   esc                                   ┊
      ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘     ┊

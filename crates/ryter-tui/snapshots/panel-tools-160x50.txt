@@ -9,14 +9,14 @@
                                                                                                                     ┊ ┃ Build
                                                                                                                     ┊   grok-4.6
                                                                                                                     ┊   asks when risky
-      What are we building?                                                                                         ┊ ● Audit  grok-4.6
-                    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                  ┊ ● Scribe follows all modes
-                      tool permissions                                                                              ┊
-                     ›● ask     current                                                                             ┊
-                         what the gate asks about (deleting, publishing, writing outside the                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                         project, the project's .env) pauses for a y/n.                                             ┊ Context
-                                                                                                                    ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-                      ○ always                                                                                      ┊ 12k of 256k                           5%
+      What are we building?                                                                                         ┊
+                    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                  ┊
+                      tool permissions                                                                              ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                     ›● ask     current                                                                             ┊ Context
+                         what the gate asks about (deleting, publishing, writing outside the                        ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                         project, the project's .env) pauses for a y/n.                                             ┊ 12k of 256k                           5%
+                                                                                                                    ┊
+                      ○ always                                                                                      ┊
                          a yes to everything inside the project; writes outside it and to the                       ┊
                          project's .env still ask.                                                                  ┊
                                                                                                                     ┊

@@ -33,6 +33,9 @@ const RETIRED: &[&str] = &[
     ".warn_usd",
     ".turn_usd",
     ".month_usd",
+    // 2026-11-26, the same entry: two modes, the audit and scribe removed,
+    // and with the audit its spending cap.
+    ".audit_usd",
 ];
 
 const CWD: &str = "/work/fixture";

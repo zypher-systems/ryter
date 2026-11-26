@@ -7,22 +7,22 @@
                                                                                                                     ┊ MODES
            ●  search returns everything for an empty query                                           ✓ answered  ▸  ┊ ┃ Plan
            ●  build the plan                                     ✓ answered · 2 files (1 new, 1 changed, +8 −1)  ▸  ┊   grok-4.6
-           ●  review it                                                                              ✓ answered  ▸  ┊   read only                       1 turn
+           ●  review it                                                                              ✓ answered  ▸  ┊   read only                      2 turns
                                                                                                                     ┊ ● Build  deepseek-pro-latest
-           ●  dusty                                                                                                 ┊ ● Audit  claude-opus-5.5
-           ┆  fix the blocking finding                                                                              ┊ ● Scribe follows all modes
+           ●  dusty                                                                                                 ┊
+           ┆  fix the blocking finding                                                                              ┊ Turns ●●●●
            ┆                                                                                                        ┊
-           ├─ write  app/server.js                                                                           +1 −1  ┊ Turns ●●●●
-           ┆    1   app.get('/search', (req, res) => {                                                              ┊
-           ┆    2 -   const q = (req.query.q || '').trim()                                                          ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-           ┆    2 +   const q = String(req.query.q ?? '').trim()                                                    ┊ Context
-           ┆    3     if (!q) return res.json([])                                                                   ┊ ━━━━━━━━━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-           ┆    4     res.json(find(q))                                                                             ┊ 97k of 256k                          38%
-           ├─ write  test/search.test.js                                                                     +4 −0  ┊
-           ┆     5     assert.deepEqual(await search(''), [])                                                       ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-           ┆     6   })                                                                                             ┊ Changes · 2
-           ┆     7 +                                                                                                ┊ app/server.js                      +2 −1
-           ┆     8 + test('a missing query finds nothing', async () => {                                            ┊ test/search.test.js                  +10
+           ├─ write  app/server.js                                                                           +1 −1  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+           ┆    1   app.get('/search', (req, res) => {                                                              ┊ Context
+           ┆    2 -   const q = (req.query.q || '').trim()                                                          ┊ ━━━━━━━━━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+           ┆    2 +   const q = String(req.query.q ?? '').trim()                                                    ┊ 97k of 256k                          38%
+           ┆    3     if (!q) return res.json([])                                                                   ┊
+           ┆    4     res.json(find(q))                                                                             ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+           ├─ write  test/search.test.js                                                                     +4 −0  ┊ Changes · 2
+           ┆     5     assert.deepEqual(await search(''), [])                                                       ┊ app/server.js                      +2 −1
+           ┆     6   })                                                                                             ┊ test/search.test.js                  +10
+           ┆     7 +                                                                                                ┊
+           ┆     8 + test('a missing query finds nothing', async () => {                                            ┊
            ┆     9 +   assert.deepEqual(await search(), [])                                                         ┊
            ┆    10 + })                                                                                             ┊
            ╰─ ✓ answered · 2 files (2 changed, +5 −1) · 1.2s                                                        ┊
@@ -47,4 +47,4 @@
     │ Plan  › what should we plan?                                                                               │  ┊
     ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  ┊
                                                                                                                     ┊
- tab mode  ⇧tab specialists  / commands  f2 rail
+ tab mode  / commands  f2 rail

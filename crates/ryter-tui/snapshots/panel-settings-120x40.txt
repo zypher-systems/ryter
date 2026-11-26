@@ -9,14 +9,13 @@
           read and propose first                                                  ┃     ┊ ┃ Build
                                                                                   ┃     ┊   grok-4.6
        TURNS                                                                      ┃     ┊   asks when risky
-        rounds a turn (0 = off)  ‹ 150 ›                                  default ┃     ┊ ● Audit  grok-4.6
-        audit $ (0 = off)        ‹ 0.00 ›                                 default ┃     ┊ ● Scribe follows all modes
+        rounds a turn (0 = off)  ‹ 150 ›                                  default ┃     ┊
                                                                                   ┃     ┊
-       TOOLS                                                                      ┃     ┊
-        permission mode          ‹ ask ›                                  default ┃     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-        web tools                [ off ]                                  default ┃     ┊ Context
-                                                                                  ┆     ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-       SANDBOX                                                                    ┆     ┊ 12k of 256k               5%
+       TOOLS                                                                      ┃     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+        permission mode          ‹ ask ›                                  default ┃     ┊ Context
+        web tools                [ off ]                                  default ┃     ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                                                                                  ┃     ┊ 12k of 256k               5%
+       SANDBOX                                                                    ┃     ┊
         profile                  ‹ off ›                                  default ┆     ┊
                                                                                   ┆     ┊
                        OFF           workspace     read-only                      ┆     ┊
@@ -29,6 +28,7 @@
        docker          yes           yes *         yes *                          ┆     ┊
                                                                                   ┆     ┊
        use it when     you watch     tools run     you only want                  ┆     ┊
+                       each step     unasked       a review                       ┆     ┊
        ↑↓ move   space/←→ change   enter edit   esc done                          ┆     ┊
      ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘     ┊
                                                                                         ┊

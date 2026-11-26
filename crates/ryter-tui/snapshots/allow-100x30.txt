@@ -8,14 +8,14 @@
   ‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥  ┊ ┃ Build
          ┆                                                              ┊   grok-4.6
          ├─ read   crates/ryter-tui/src/run/mod.rs                      ┊   asks when risky
-         ┆                                                              ┊ ● Audit  grok-4.6
-         ◆  grok-4.6                                                    ┊ ● Scribe follows all m…
-         ┆  Reading the loop now. The event loop drains reply line 0    ┊
-         ┆  reply line 1 reply line 2 reply line 3 reply line 4         ┊
-         ┆  reply line 5 reply line 6 reply line 7                      ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-         ┆  ◲ waiting for you · allow? · 0:12 · 85 tokens               ┊ Context
-   ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖   ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-     allow? · edit  app/server.js                             build     ┊ 12k of 256k           5%
+         ┆                                                              ┊
+         ◆  grok-4.6                                                    ┊
+         ┆  Reading the loop now. The event loop drains reply line 0    ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+         ┆  reply line 1 reply line 2 reply line 3 reply line 4         ┊ Context
+         ┆  reply line 5 reply line 6 reply line 7                      ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+         ┆  ◲ waiting for you · allow? · 0:12 · 85 tokens               ┊ 12k of 256k           5%
+   ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖   ┊
+     allow? · edit  app/server.js                             build     ┊
      what    edit  app/server.js                                        ┊
      why     Next the form text                                         ┊
      risk    changes a file in your project · /undo puts it back        ┊
@@ -27,4 +27,4 @@
   │ Build  › type to queue the next message, / for commands          │  ┊
   ╰──────────────────────────────────────────────────────────────────╯  ┊
                                                                         ┊
- ⏎ allow  ⇧⏎ allow edits this session  n deny  tab mode  ⇧tab specialists  / commands  f2 rail
+ ⏎ allow  ⇧⏎ allow edits this session  n deny  tab mode  / commands  f2 rail

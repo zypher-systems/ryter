@@ -9,14 +9,14 @@
                                                                                         ┊ ┃ Build
                                                                                         ┊   grok-4.6
      ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖     ┊   asks when risky
-       doctor                                    running… · trusted · sandbox off       ┊ ● Audit  grok-4.6
-       ⠋ running checks…                                                                ┊ ● Scribe follows all modes
-                                                                                        ┊
-                                                                                        ┊
+       doctor                                    running… · trusted · sandbox off       ┊
+       ⠋ running checks…                                                                ┊
                                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                                                                                         ┊ Context
                                                                                         ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
                                                                                         ┊ 12k of 256k               5%
+                                                                                        ┊
+                                                                                        ┊
        ↑↓ move   enter details   c copy/save report   esc                               ┊
      ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘     ┊
                                                                                         ┊

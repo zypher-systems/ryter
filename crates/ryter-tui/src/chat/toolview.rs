@@ -30,7 +30,6 @@ pub fn verb(tool: &str) -> &str {
         "web_search" => "web",
         "check_package" => "package",
         "scout" => "scout",
-        "file_audit" => "audit",
         "run_project" => "run",
         "update_rules" => "rules",
         "show_page" => "page",
@@ -47,7 +46,6 @@ mod verbs {
     #[test]
     fn every_tool_has_a_short_verb() {
         for tool in [
-            "file_audit",
             "run_project",
             "update_rules",
             "show_page",

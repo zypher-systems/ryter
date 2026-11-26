@@ -17,12 +17,9 @@ fn toggle_side(view: &mut View) {
     view.panel_visible = !view.panel_visible;
 }
 
-/// Route one key press. Whatever it did to the prompt, a line Ryter put
-/// there is its own only while the words stand as they were.
+/// Route one key press.
 pub fn handle(view: &mut View, key: KeyEvent) -> Action {
-    let action = route(view, key);
-    view.note_composer_edited();
-    action
+    route(view, key)
 }
 
 fn route(view: &mut View, key: KeyEvent) -> Action {
@@ -231,16 +228,12 @@ fn reasoning_scroll(view: &mut View, dir: i32) {
 
 /// Composer editing and submit (`R-COMP-09..13`).
 fn composer_key(view: &mut View, key: KeyEvent) -> Action {
-    // Tab cycles within the mode (Plan and Build, or Audit and Scribe).
-    // Shift+Tab switches mode, onto the hat last worn there.
+    // Tab trades plan and build. Shift+Tab, which went between the two
+    // rows of modes until the audit and scribe were removed, does the same.
     if matches!(view.composer.mode, crate::composer::Mode::Normal)
         && matches!(key.code, KeyCode::Tab | KeyCode::BackTab)
     {
-        return Action::SetMode(if key.code == KeyCode::BackTab {
-            view.other_row_hat()
-        } else {
-            view.mode.next_in_row()
-        });
+        return Action::SetMode(view.mode.next());
     }
     let action = keymap::lookup(Ctx::Composer, key);
     let mut edited = true;

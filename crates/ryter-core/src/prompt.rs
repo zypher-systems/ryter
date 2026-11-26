@@ -354,51 +354,23 @@ mod tests {
         assert_eq!(civil_date(20_819), "2027-01-01");
     }
 
-    /// The runtime reads the verdict a review ends with: the prompt must
-    /// ask for it in the words the reader takes.
-    /// Every hat is told where the plan and the audit live.
+    /// Every mode is told where the plan and the decisions live, and no
+    /// prompt names a mode that is gone.
     #[test]
-    fn every_hat_is_told_about_the_plan_and_audit_files() {
+    fn every_mode_is_told_about_the_plan_and_decisions_files() {
         let section = SOLO
             .split("## Ryter's files in the project")
             .nth(1)
             .and_then(|s| s.split("\n## ").next())
             .expect("the files section");
-        for file in [".ryter/plan.md", ".ryter/audit.md", ".ryter/decisions.md"] {
+        for file in [".ryter/plan.md", ".ryter/decisions.md"] {
             assert!(section.contains(file), "{file}");
         }
         assert!(section.contains("build mode works from it"));
-        assert!(section.contains("audit mode judges"));
-        assert!(section.contains("scribe documents"));
-    }
-
-    /// Asked for documentation, the scribe knows which two documents that
-    /// means, and that one asked for by name is the only one.
-    #[test]
-    fn the_scribe_is_told_which_documents_to_write() {
-        let section = SOLO
-            .split("## Writing documentation")
-            .nth(1)
-            .and_then(|s| s.split("\n## ").next())
-            .expect("the documentation section");
-        assert!(section.contains("`README.md`"), "{section}");
-        assert!(section.contains("`docs/guide.md`"), "{section}");
-        assert!(section.contains("Asked for one document, write that one"));
-        assert!(section.contains("CHANGELOG"));
-    }
-
-    #[test]
-    fn the_prompt_states_the_contract_the_runtime_parses() {
         let body = shipped();
-        assert!(body.contains("VERDICT: PASS") && body.contains("VERDICT: FAIL"));
-        assert_eq!(
-            crate::gate::verdict("- a.rs:3 nit\nVERDICT: PASS"),
-            Some(true)
-        );
-        assert_eq!(
-            crate::gate::verdict("- a.rs:3 bug\nVERDICT: FAIL"),
-            Some(false)
-        );
+        for gone in ["audit", "scribe", "file_audit", "VERDICT:"] {
+            assert!(!body.contains(gone), "{gone}");
+        }
         for tool in ["present_plan", "request_hat"] {
             assert!(body.contains(tool), "{tool}");
         }

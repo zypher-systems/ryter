@@ -8,14 +8,14 @@
   ‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥  ┊ ┃ Build
          ┆                                                              ┊   grok-4.6
          ├─ edit   app/server.js                                 +2 −1  ┊   asks when risky
-         ┆    3                                                         ┊ ● Audit  grok-4.6
-         ┆    4   app.get('/search', (req, res) => {                    ┊ ● Scribe follows all m…
-         ┆    5 -   const q = req.query.q                               ┊
-         ┆    5 +   const q = (req.query.q || '').trim()                ┊
-         ┆    6 +   if (!q) return res.json([])                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-         ┆    7     res.json(find(q))                                   ┊ Context
-         ┆    8   })                                                    ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-         ├─ write  test/search.test.js                   new · 6 lines  ┊ 12k of 256k           5%
+         ┆    3                                                         ┊
+         ┆    4   app.get('/search', (req, res) => {                    ┊
+         ┆    5 -   const q = req.query.q                               ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+         ┆    5 +   const q = (req.query.q || '').trim()                ┊ Context
+         ┆    6 +   if (!q) return res.json([])                         ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+         ┆    7     res.json(find(q))                                   ┊ 12k of 256k           5%
+         ┆    8   })                                                    ┊
+         ├─ write  test/search.test.js                   new · 6 lines  ┊
          ┆    1 + import { test } from 'node:test'                      ┊
          ┆    2 + import assert from 'node:assert'                      ┊
          ┆    3 +                                                       ┊
@@ -27,4 +27,4 @@
   │ Build  › what should change?                                     │  ┊
   ╰──────────────────────────────────────────────────────────────────╯  ┊
                                                                         ┊
- tab mode  ⇧tab specialists  / commands  f2 rail
+ tab mode  / commands  f2 rail

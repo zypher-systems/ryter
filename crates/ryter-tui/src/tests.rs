@@ -979,20 +979,14 @@ fn racked_events() -> Vec<(Role, &'static str, Vec<AgentEvent>)> {
         ),
         (Role::Build, "build the plan", build),
         (
-            Role::Audit,
+            Role::Plan,
             "review it",
             vec![
                 AgentEvent::Token {
-                    text: "An empty query returns early.\n\nVERDICT: FAIL".into(),
+                    text: "An empty query returns early, and the test misses the blank case."
+                        .into(),
                 },
-                AgentEvent::Reviewed {
-                    model: "anthropic/claude-opus-5.5".into(),
-                    connection: "openrouter".into(),
-                    verdict: Some(false),
-                    tree: Some("4b825dc".into()),
-                    total_usd: Some(0.04),
-                },
-                spent(Role::Audit, Some(0.04)),
+                spent(Role::Plan, Some(0.04)),
             ],
         ),
         (Role::Build, "fix the blocking finding", fix),
@@ -1150,42 +1144,6 @@ fn the_spend_drawer_is_the_prompts_width() {
             ),
             "{w}: the drawer's edges\n{top}"
         );
-    }
-}
-
-/// `R-COLOR-04`: an offer to put on another hat is bordered in that hat's
-/// color; a permission prompt keeps the warning color.
-#[test]
-fn an_offer_is_in_the_color_of_the_hat_it_offers() {
-    let theme = Theme::truecolor_dark();
-    for (tool, color) in [("audit", theme.audit), ("bash", theme.warn)] {
-        let mut v = racked();
-        v.panels.push(Box::new(PermissionModal::new(
-            tool.into(),
-            "rm -rf x".into(),
-        )));
-        let buf = render_buffer(&v, 160, 50, theme);
-        let text = render_with_theme(&v, 160, 50, theme);
-        // The rack is drawn beside the card: find its lid by column. The
-        // title is the row under the lid, a cell in from its corner.
-        let row = text
-            .lines()
-            .position(|l| l.contains('▗'))
-            .unwrap_or_else(|| panic!("{tool}: no modal on screen\n{text}"));
-        let x = text
-            .lines()
-            .nth(row)
-            .unwrap()
-            .chars()
-            .position(|c| c == '▗')
-            .unwrap();
-        let title = text.lines().nth(row + 1).unwrap();
-        assert!(
-            title.contains('?'),
-            "{tool}: no title under the lid\n{text}"
-        );
-        let corner = (x as u16 + 2, row as u16 + 1);
-        assert_eq!(buf[corner].fg, color, "{tool}");
     }
 }
 
@@ -1390,7 +1348,7 @@ fn a_resumed_session_has_the_rack_it_had() {
         [
             Some(Role::Plan),
             Some(Role::Build),
-            Some(Role::Audit),
+            Some(Role::Plan),
             Some(Role::Build)
         ]
     );
@@ -1412,7 +1370,6 @@ fn settings_pick_the_hat_a_session_starts_in() {
     assert!(text.find("STARTUP").unwrap() < text.find("TURNS").unwrap());
     for (want, note) in [
         ("build", "straight to work"),
-        ("audit", "open on an audit"),
         ("last", "the mode this project closed in"),
         ("plan", "read and propose first"),
     ] {
@@ -1642,48 +1599,6 @@ fn the_model_picker_says_where_its_list_stands() {
     assert!(!render_to_string(&v, 120, 30).contains("refreshing"));
 }
 
-/// The commit's receipt says whether the review hat reviewed these files:
-/// its verdict holds for the files it read, and for no others.
-#[test]
-fn the_commit_receipt_says_whether_this_work_was_reviewed() {
-    use ryter_core::review;
-    let repo = changes_repo();
-    let home = tempfile::tempdir().unwrap();
-    let env = crate::panel::PanelEnv {
-        home: home.path().to_path_buf(),
-        cwd: repo.path().to_path_buf(),
-        trusted: false,
-        sandbox: ryter_core::sandbox::SandboxProfile::Off,
-    };
-    let receipt = |v: &View| crate::panel::commit::Commit::new(v, &env).0.receipt_line();
-    let mut v = idle();
-    assert!(receipt(&v).contains("· not reviewed"), "{}", receipt(&v));
-    // Reviewed as the files are now.
-    let base = review::head_base(repo.path());
-    let now = review::changes(repo.path(), &base).unwrap().now;
-    let tree = review::tree_of(repo.path(), &now);
-    assert!(tree.is_some());
-    v.last_review = Some((tree.clone(), "x-ai/grok-4.7".into(), Some(true)));
-    assert!(
-        receipt(&v).contains("· review ✓ grok-4.7"),
-        "{}",
-        receipt(&v)
-    );
-    v.last_review = Some((tree, "x-ai/grok-4.7".into(), Some(false)));
-    assert!(
-        receipt(&v).ends_with("· review ✗ grok-4.7"),
-        "{}",
-        receipt(&v)
-    );
-    // A change after the review: what is committed is not what was read.
-    std::fs::write(repo.path().join("config.rs"), "rewritten\n").unwrap();
-    assert!(
-        receipt(&v).ends_with("· not reviewed after the last change"),
-        "{}",
-        receipt(&v)
-    );
-}
-
 /// A repo with one committed file changed in two places.
 fn changes_repo() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
@@ -1828,164 +1743,6 @@ fn edit_rows_are_tinted_to_the_edge() {
     }
 }
 
-/// A review: the cost prompt, then the review hat's answer in the chat,
-/// its verdict under it, and the hat the user was in put back.
-fn reviewed(verdict: Option<bool>) -> View {
-    let mut v = edited();
-    v.hats.insert(
-        "audit".into(),
-        ryter_core::config::RoleModel {
-            connection: Some("openrouter".into()),
-            model: Some("anthropic/claude-opus-5.5".into()),
-        },
-    );
-    let body = match verdict {
-        Some(false) => {
-            "- **blocking** `app/server.js:6`: an empty query returns early, but `find` still runs on `undefined` when `q` is missing.\n- note: the test covers `\"\"` only.\n\nVERDICT: FAIL"
-        }
-        _ => {
-            "- **note** `app/server.js:6`: an empty query returns `[]`; the test covers it.\n\nVERDICT: PASS"
-        }
-    };
-    // As `/audit` does it: the audit hat worn, then the turn in it.
-    for ev in [
-        AgentEvent::ModeChanged {
-            role: ryter_core::Role::Audit,
-        },
-        AgentEvent::TurnStarted {
-            turn: 2,
-            role: Role::Audit,
-            at: 0,
-        },
-        AgentEvent::Token { text: body.into() },
-        // An audit that gave its verdict in words and filed no report.
-        AgentEvent::Audited {
-            model: "anthropic/claude-opus-5.5".into(),
-            verdict,
-            headline: match verdict {
-                Some(true) => "✓ passed, unfiled",
-                Some(false) => "✗ failed, unfiled",
-                None => "no verdict",
-            }
-            .into(),
-            summary: String::new(),
-            rows: Vec::new(),
-            ran: Vec::new(),
-            file: None,
-            restored: Vec::new(),
-            kept: vec![],
-            checkpointed: true,
-            product_used: false,
-            filed: false,
-            total_usd: Some(0.04),
-            duration_ms: 3000,
-        },
-        AgentEvent::TurnFinished {
-            turn: 2,
-            tools: 0,
-            duration_ms: 3000,
-        },
-        AgentEvent::ModeChanged {
-            role: ryter_core::Role::Build,
-        },
-        AgentEvent::Reviewed {
-            model: "anthropic/claude-opus-5.5".into(),
-            connection: "openrouter".into(),
-            verdict,
-            tree: Some("4b825dc".into()),
-            total_usd: Some(0.04),
-        },
-    ] {
-        crate::run_events_apply(&mut v, ev);
-    }
-    v
-}
-
-/// The scribe hat on, with documentation written: its block and color.
-#[test]
-fn snapshot_scribe() {
-    let v = scribed();
-    all_sizes("scribe", &v);
-    let shown = render_to_string(&v, 160, 50);
-    assert!(shown.contains("┃ Scribe"), "{shown}");
-    assert!(shown.contains("docs only"), "{shown}");
-    assert!(squash(&shown).contains("1 turn"), "{shown}");
-}
-
-/// A session where the scribe wrote two documents, in its hat.
-fn scribed() -> View {
-    let mut v = racked();
-    let diff = |path: &str, added: usize, removed: usize| {
-        Some(Box::new(ryter_core::diff::FileDiff {
-            path: path.into(),
-            created: removed == 0,
-            added,
-            removed,
-            hunks: Vec::new(),
-            elided: 0,
-        }))
-    };
-    for ev in [
-        AgentEvent::TurnStarted {
-            turn: 7,
-            role: Role::Scribe,
-            at: 0,
-        },
-        AgentEvent::ToolCall {
-            turn: 0,
-            at: 0,
-            id: "s1".into(),
-            name: "write".into(),
-            args: serde_json::json!({"path": "docs/install.md"}),
-            role: Role::Scribe,
-            summary: None,
-        },
-        AgentEvent::ToolResult {
-            id: "s1".into(),
-            output: "created docs/install.md · 20 lines".into(),
-            is_error: false,
-            duration_ms: Some(5),
-            diff: diff("docs/install.md", 20, 0),
-        },
-        AgentEvent::ToolCall {
-            turn: 0,
-            at: 0,
-            id: "s2".into(),
-            name: "search_replace".into(),
-            args: serde_json::json!({"path": "README.md"}),
-            role: Role::Scribe,
-            summary: None,
-        },
-        AgentEvent::ToolResult {
-            id: "s2".into(),
-            output: "edited README.md · +3 −1".into(),
-            is_error: false,
-            duration_ms: Some(5),
-            diff: diff("README.md", 3, 1),
-        },
-        AgentEvent::TurnFinished {
-            turn: 7,
-            tools: 2,
-            duration_ms: 900,
-        },
-    ] {
-        crate::run_events_apply(&mut v, ev);
-    }
-    v.set_mode(Role::Scribe);
-    v
-}
-
-#[test]
-fn snapshot_review() {
-    let mut v = edited();
-    v.panels.push(Box::new(PermissionModal::new(
-        "audit".into(),
-        "x-ai/grok-4.7 on openrouter (the audit mode's model)\naudits 2 files, +8 −1, read-only\nabout $0.02–$0.31 of your $5.00 limit\nyour last 4 audits with it cost $0.03–$0.19".into(),
-    )));
-    all_sizes("modal-review", &v);
-    all_sizes("audit", &reviewed(Some(false)));
-}
-
 /// When a hat on another model speaks in the same turn, the conversation names
 /// each model as it takes over. Named once a turn, the builder's words
 /// after a review read as the reviewer's.
@@ -2060,57 +1817,6 @@ fn a_model_is_named_again_after_another_has_spoken() {
     );
 }
 
-/// The verdict is said under the review, and kept for the commit's receipt
-/// until a commit is made.
-#[test]
-fn a_reviews_verdict_is_said_and_kept_for_the_commit() {
-    for (verdict, said) in [
-        (Some(true), "✓ passed, unfiled"),
-        (Some(false), "✗ failed, unfiled"),
-        (None, "no verdict"),
-    ] {
-        let mut v = reviewed(verdict);
-        let screen = render_to_string(&v, 120, 40);
-        assert!(
-            screen.contains(&format!("audit · claude-opus-5.5 · {said}")),
-            "{said}: {screen}"
-        );
-        // The review is headed by the model that wrote it, not the one
-        // every other hat uses.
-        let heads: Vec<&str> = v
-            .messages
-            .iter()
-            .filter_map(|m| match &m.kind {
-                crate::chat::MessageKind::Assistant { model } => Some(model.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            heads.last(),
-            Some(&"anthropic/claude-opus-5.5"),
-            "{heads:?}"
-        );
-        assert_eq!(
-            v.last_review,
-            Some((
-                Some("4b825dc".to_string()),
-                "anthropic/claude-opus-5.5".to_string(),
-                verdict
-            ))
-        );
-        // The hat the user was in is back.
-        assert_eq!(v.mode, ryter_core::Role::Build);
-        crate::run_events_apply(
-            &mut v,
-            AgentEvent::Committed {
-                summary: Some("abc1234 Fix the query".into()),
-                error: None,
-            },
-        );
-        assert_eq!(v.last_review, None);
-    }
-}
-
 /// Not a test: renders preview scenes in the themes named by
 /// `RYTER_PREVIEW_THEMES` (`name=path.toml,…`; `dark` is built in) as ANSI
 /// files in `RYTER_PREVIEW_OUT`, for comparing looks side by side.
@@ -2146,7 +1852,7 @@ fn render_theme_preview() {
     };
     type Scene = (&'static str, Box<dyn Fn() -> View>);
     let scenes: Vec<Scene> = vec![
-        ("chat", Box::new(|| reviewed(Some(true)))),
+        ("chat", Box::new(racked)),
         (
             "models",
             Box::new(|| {
@@ -2354,11 +2060,11 @@ fn the_projects_commands_are_named_for_what_they_do() {
     );
 }
 
-/// `Tab` moves within the row of the rack the hat is in; `Shift+Tab` moves
-/// to the other row, onto the hat last worn there
-/// (`docs/specialists-design.md` §3). A panel that is open keeps its own keys.
+/// `Tab` trades plan and build, and so does `Shift+Tab`, which went between
+/// two rows of modes until the audit and scribe were removed. A panel that
+/// is open keeps its own keys.
 #[test]
-fn tab_moves_within_a_row_and_shift_tab_between_rows() {
+fn tab_and_shift_tab_trade_plan_and_build() {
     use ryter_core::Role;
     let mut v = idle();
     let press = |v: &mut View, shift: bool| {
@@ -2369,205 +2075,28 @@ fn tab_moves_within_a_row_and_shift_tab_between_rows() {
         };
         crate::run_keys_handle(v, KeyEvent::new(code, KeyModifiers::NONE))
     };
-    v.set_mode(Role::Plan);
-    assert!(matches!(press(&mut v, false), Action::SetMode(Role::Build)));
-    v.set_mode(Role::Build);
-    assert!(matches!(press(&mut v, false), Action::SetMode(Role::Plan)));
-    // Nothing worn in the specialist row yet: audit, straight to it. No
-    // box to choose from: with two specialists, Tab round them is enough.
-    assert!(matches!(press(&mut v, true), Action::SetMode(Role::Audit)));
-    assert!(v.panels.is_empty());
+    for shift in [false, true] {
+        v.set_mode(Role::Plan);
+        assert!(matches!(press(&mut v, shift), Action::SetMode(Role::Build)));
+        v.set_mode(Role::Build);
+        assert!(matches!(press(&mut v, shift), Action::SetMode(Role::Plan)));
+    }
+    // A session saved in a mode that is gone opens in plan.
     v.set_mode(Role::Audit);
-    // The specialists go round: audit, scribe, audit.
-    assert!(matches!(
-        press(&mut v, false),
-        Action::SetMode(Role::Scribe)
-    ));
-    v.set_mode(Role::Scribe);
-    assert!(matches!(press(&mut v, false), Action::SetMode(Role::Audit)));
-    // Back to the primary hat last worn, from either specialist.
-    assert!(matches!(press(&mut v, true), Action::SetMode(Role::Build)));
-    v.set_mode(Role::Plan);
-    v.set_mode(Role::Audit);
-    assert!(matches!(press(&mut v, true), Action::SetMode(Role::Plan)));
-    // The specialist last worn is remembered: scribe, then back to it.
-    v.set_mode(Role::Scribe);
-    v.set_mode(Role::Build);
-    assert!(matches!(press(&mut v, true), Action::SetMode(Role::Scribe)));
-    // The hints say where each key goes.
+    assert_eq!(v.mode, Role::Plan);
+    // The hints name the one key.
     v.set_mode(Role::Build);
     let foot = render_to_string(&v, 160, 50);
     let foot = foot.lines().last().unwrap();
-    assert!(foot.contains("tab") && foot.contains("⇧tab"), "{foot}");
-    v.set_mode(Role::Audit);
-    let foot = render_to_string(&v, 160, 50);
-    let foot = foot.lines().last().unwrap();
-    assert!(foot.contains("tab") && foot.contains("⇧tab"), "{foot}");
-    v.set_mode(Role::Scribe);
-    let foot = render_to_string(&v, 160, 50);
-    let foot = foot.lines().last().unwrap();
-    assert!(foot.contains("tab") && foot.contains("⇧tab"), "{foot}");
+    assert!(
+        foot.contains("tab mode") && !foot.contains("⇧tab"),
+        "{foot}"
+    );
     // A panel that is open keeps Tab for itself.
     v.panels
         .push(Box::new(PermissionModal::new("bash".into(), "ls".into())));
     assert!(!matches!(press(&mut v, false), Action::SetMode(_)));
     assert!(!matches!(press(&mut v, true), Action::SetMode(_)));
-}
-
-/// Choosing a specialist opens the composer on its line, so the hat and
-/// Enter are the whole request. The line follows the hat and leaves with
-/// it; what the user typed, or made of the line, is theirs and stays.
-#[test]
-fn choosing_a_specialist_opens_the_composer_on_its_line() {
-    use ryter_core::Role;
-    let mut v = idle();
-    v.open_composer_on(Role::Audit);
-    assert_eq!(v.composer.text(), "Audit this project");
-    assert_eq!(v.composer.cursor(), v.composer.text().len());
-    v.open_composer_on(Role::Scribe);
-    assert_eq!(v.composer.text(), "Document this project");
-    v.open_composer_on(Role::Build);
-    assert!(v.composer.is_empty());
-    for typed in ["fix the seek", "Audit this project, the seek most of all"] {
-        v.composer.set_text(typed);
-        for hat in [Role::Audit, Role::Scribe, Role::Plan] {
-            v.open_composer_on(hat);
-            assert_eq!(v.composer.text(), typed, "{hat}");
-        }
-    }
-    // A panel that is open owns the composer.
-    v.composer.clear();
-    v.panels
-        .push(Box::new(PermissionModal::new("bash".into(), "ls".into())));
-    v.open_composer_on(Role::Audit);
-    assert!(v.composer.is_empty());
-}
-
-/// Ryter's line is the one it put there, untouched. The same words typed
-/// by hand are the user's and survive a hat switch; a line Ryter put there
-/// and the user edited back to the words is theirs too once they typed
-/// something else over it.
-#[test]
-fn a_specialists_line_typed_by_hand_is_the_users() {
-    use ryter_core::Role;
-    let mut v = idle();
-    v.composer.set_text("Audit this project");
-    for hat in [Role::Scribe, Role::Build, Role::Audit] {
-        v.open_composer_on(hat);
-        assert_eq!(v.composer.text(), "Audit this project", "{hat}");
-    }
-    // Put there by Ryter, it goes with the hat.
-    v.composer.clear();
-    v.open_composer_on(Role::Audit);
-    v.open_composer_on(Role::Scribe);
-    assert_eq!(v.composer.text(), "Document this project");
-    v.open_composer_on(Role::Plan);
-    assert!(v.composer.is_empty());
-    // Sent, the line is no longer Ryter's: the next one typed is the user's.
-    v.open_composer_on(Role::Audit);
-    let _ = v.submit_user("Audit this project".into(), "Audit this project".into());
-    v.busy = false;
-    v.composer.set_text("Audit this project");
-    v.open_composer_on(Role::Scribe);
-    assert_eq!(v.composer.text(), "Audit this project");
-}
-
-/// A session resumed from inside Ryter (`/resume`, the sessions list) in
-/// a specialist's hat opens on its line, as one resumed from the command
-/// line does (`R-COMP-18`).
-#[test]
-fn an_in_tui_resume_opens_on_the_specialists_line() {
-    use ryter_core::Role;
-    let home = tempfile::TempDir::new().unwrap();
-    let cwd = tempfile::TempDir::new().unwrap();
-    let mut s =
-        ryter_core::Session::create(home.path(), cwd.path(), "c".into(), "m".into()).unwrap();
-    for (hat, line) in [
-        (Role::Audit, "Audit this project"),
-        (Role::Scribe, "Document this project"),
-        (Role::Build, ""),
-    ] {
-        s.set_mode(hat).unwrap();
-        let mut v = idle();
-        crate::run::fill_view_from_session(&mut v, &s);
-        assert_eq!(v.mode, hat);
-        assert_eq!(v.composer.text(), line, "{hat}");
-    }
-}
-
-/// Ryter's line is its own only while it stands untouched. A panel that
-/// takes the prompt (the sessions list) lets it go, so the same words
-/// typed afterwards are the user's; so are the words typed back after an
-/// edit (`R-COMP-18`).
-#[test]
-fn a_panel_that_takes_the_prompt_lets_ryters_line_go() {
-    use ryter_core::Role;
-    let key = |c: KeyCode| KeyEvent::new(c, KeyModifiers::NONE);
-    let mut v = idle();
-    v.open_composer_on(Role::Audit);
-    assert_eq!(v.seeded.as_deref(), Some("Audit this project"));
-    // The sessions list empties the prompt, and the line goes with it.
-    let _ = panel::open(
-        &mut v,
-        PanelId::Sessions(crate::action::SessionsMode::Browse),
-        &env(),
-    );
-    panel::sync_composer(&mut v);
-    assert!(v.seeded.is_none(), "the line went with the prompt");
-    let _ = crate::run_keys_handle(&mut v, key(KeyCode::Esc));
-    assert!(v.panels.is_empty() && v.composer.is_empty());
-    for c in "Audit this project".chars() {
-        let _ = crate::run_keys_handle(&mut v, key(KeyCode::Char(c)));
-    }
-    assert_eq!(v.composer.text(), "Audit this project");
-    v.open_composer_on(Role::Scribe);
-    assert_eq!(
-        v.composer.text(),
-        "Audit this project",
-        "typed by hand, the words stay"
-    );
-    // Put there by Ryter, edited, and put back: the user's.
-    v.composer.clear();
-    v.seeded = None;
-    v.open_composer_on(Role::Audit);
-    let _ = crate::run_keys_handle(&mut v, key(KeyCode::Char('!')));
-    let _ = crate::run_keys_handle(&mut v, key(KeyCode::Backspace));
-    assert_eq!(v.composer.text(), "Audit this project");
-    v.open_composer_on(Role::Scribe);
-    assert_eq!(v.composer.text(), "Audit this project");
-    // Untouched, it still goes with the hat.
-    v.composer.clear();
-    v.open_composer_on(Role::Audit);
-    let _ = crate::run_keys_handle(&mut v, key(KeyCode::Tab));
-    v.open_composer_on(Role::Scribe);
-    assert_eq!(v.composer.text(), "Document this project");
-}
-
-/// A follow-up queued while a turn runs is what the composer's `queued`
-/// badge is about: a hat chosen then puts nothing in the composer, and
-/// the follow-up is what goes out when the turn ends. An empty composer
-/// with nothing queued still takes the line, for the next message.
-#[test]
-fn a_queued_follow_up_is_not_replaced_by_a_specialists_line() {
-    use ryter_core::Role;
-    let mut v = idle();
-    let _ = v.submit_user("start".into(), "start".into());
-    assert!(v.busy);
-    v.open_composer_on(Role::Audit);
-    assert_eq!(v.composer.text(), "Audit this project");
-    v.composer.clear();
-    let _ = v.submit_user("then fix the seek".into(), "then fix the seek".into());
-    assert_eq!(v.queued_prompt.as_deref(), Some("then fix the seek"));
-    for hat in [Role::Audit, Role::Scribe] {
-        v.open_composer_on(hat);
-        assert!(v.composer.is_empty(), "{hat}");
-        assert_eq!(v.queued_prompt.as_deref(), Some("then fix the seek"));
-    }
-    // The turn ends and the follow-up goes out, as the loop sends it.
-    v.busy = false;
-    let q = v.queued_prompt.take().unwrap();
-    assert!(matches!(v.submit_user(q.clone(), q), Action::Submit(s) if s == "then fix the seek"));
-    assert!(v.composer.is_empty());
 }
 
 /// `R-HATS-06`: the hats block names `.ryter/plan.md` when it is there,
@@ -2604,64 +2133,6 @@ fn the_hats_block_names_the_plan_and_audit_files() {
     let label = crate::view::file_label(&dir.path().join(".ryter/plan.md")).unwrap();
     assert!(label.ends_with(" upload size limit"), "{label}");
     assert!(crate::view::file_label(&dir.path().join(".ryter/audit.md")).is_none());
-}
-
-/// The wheel scrolls a panel that is open, three rows a notch, as `↑` and
-/// `↓` do (`R-PLAN-03`).
-/// The audit card, like the plan panel, takes the wheel (R-PLAN-03).
-#[test]
-fn the_wheel_scrolls_the_audit_card() {
-    use crossterm::event::{MouseEvent, MouseEventKind};
-    let mut v = idle();
-    let rows: Vec<String> = (1..=60)
-        .map(|i| format!("✗ {i}\tfinding number {i}\tsrc/f{i}.rs"))
-        .collect();
-    let ev = AgentEvent::Audited {
-        model: "m".into(),
-        verdict: Some(false),
-        headline: "✗ 60 of 60 failed".into(),
-        summary: "long".into(),
-        rows,
-        ran: vec!["cargo test".into()],
-        file: Some(".ryter/audit.md".into()),
-        restored: Vec::new(),
-        kept: vec![],
-        checkpointed: true,
-        product_used: false,
-        filed: true,
-        total_usd: Some(0.01),
-        duration_ms: 1000,
-    };
-    v.panels.push(Box::new(
-        crate::panel::audit::AuditModal::from_event(&ev, 0).unwrap(),
-    ));
-    let shown = |v: &View| render_to_string(v, 140, 30);
-    assert!(shown(&v).contains("finding number 1"), "{}", shown(&v));
-    let wheel = |v: &mut View, kind: MouseEventKind| {
-        crate::run_mouse_handle(
-            v,
-            MouseEvent {
-                kind,
-                column: 20,
-                row: 10,
-                modifiers: KeyModifiers::NONE,
-            },
-        )
-    };
-    for _ in 0..8 {
-        let _ = wheel(&mut v, MouseEventKind::ScrollDown);
-    }
-    let after = shown(&v);
-    assert!(
-        !after.contains("finding number 1\t") && !after.contains("✗ 1 "),
-        "{after}"
-    );
-    assert!(after.contains("finding number 2"), "{after}");
-    for _ in 0..8 {
-        let _ = wheel(&mut v, MouseEventKind::ScrollUp);
-    }
-    assert!(shown(&v).contains("finding number 1"));
-    assert!(!v.panels.is_empty());
 }
 
 #[test]
@@ -4726,26 +4197,24 @@ fn a_model_for_all_hats_is_every_hats() {
     let mut v = idle();
     v.hats
         .insert("plan".into(), own("anthropic/claude-opus-5.5"));
-    v.hats.insert("audit".into(), own("z-ai/glm-5.3"));
-    v.hats
-        .insert("scribe".into(), own("deepseek/deepseek-v4.1-flash"));
-    v.mode = Role::Audit;
+    v.hats.insert("build".into(), own("z-ai/glm-5.3"));
+    v.mode = Role::Build;
     assert_eq!(v.hat_model(), "z-ai/glm-5.3");
-    // The hats that had their own, in the seats' order.
-    assert_eq!(v.hats_follow(), ["plan", "audit", "scribe"]);
+    // The modes that had their own, in the seats' order.
+    assert_eq!(v.hats_follow(), ["plan", "build"]);
     assert!(v.hats.is_empty());
-    assert_eq!(v.hat_model(), v.model, "the audit mode follows all modes");
+    assert_eq!(v.hat_model(), v.model, "the build mode follows all modes");
     assert!(v.hats_follow().is_empty(), "nothing left to put back");
 
     let said = crate::view::followed;
     assert_eq!(said(&[]), "");
     assert_eq!(
-        said(&["audit"]),
-        " · all modes follow it (audit had a model of its own)"
+        said(&["build"]),
+        " · all modes follow it (build had a model of its own)"
     );
     assert_eq!(
-        said(&["plan", "audit", "scribe"]),
-        " · all modes follow it (plan, audit and scribe had models of their own)"
+        said(&["plan", "build"]),
+        " · all modes follow it (plan and build had models of their own)"
     );
 }
 
@@ -4875,30 +4344,30 @@ fn html_gallery() {
 }
 
 /// The prompt's chip stays readable under an open panel: dimming the
-/// screen leaves the text on a hat's colour alone, so ` audit ` is still
-/// the background's colour on amber, not grey on amber (`R-POP-04`).
+/// screen leaves the text on a mode's colour alone, so ` build ` is still
+/// the background's colour on its fill, not grey on it (`R-POP-04`).
 #[test]
 fn the_chip_is_readable_under_a_panel() {
     let theme = Theme::truecolor_dark();
     for (w, h) in [(176, 50), (120, 40)] {
         let mut v = racked();
-        v.set_mode(Role::Audit);
+        v.set_mode(Role::Build);
         let e = env();
         let _ = panel::open(&mut v, PanelId::Spend, &e);
         let hit = crate::draw::render_hit(&v, w, h);
         let buf = crate::draw::render_buffer(&v, w, h, theme);
         let y = hit.composer.y + 1;
-        // The prompt's row, from the prompt on: the hats name the audit too.
+        // The prompt's row, from the prompt on.
         let row: String = (hit.composer.x..w)
             .map(|x| buf[(x, y)].symbol().to_string())
             .collect();
         let x = row
-            .find("Audit")
+            .find("Build")
             .map(|i| usize::from(hit.composer.x) + row[..i].chars().count())
             .unwrap_or_else(|| panic!("{w}x{h}: no chip\n{row}")) as u16;
         let cell = &buf[(x, y)];
-        assert_eq!(cell.symbol(), "A", "{w}x{h}: the chip's first letter");
-        assert_eq!(cell.bg, theme.audit, "{w}x{h}: the chip's fill");
+        assert_eq!(cell.symbol(), "B", "{w}x{h}: the chip's first letter");
+        assert_eq!(cell.bg, theme.build, "{w}x{h}: the chip's fill");
         assert_eq!(cell.fg, theme.bg, "{w}x{h}: the chip's text under /spend");
     }
 }
@@ -4937,29 +4406,11 @@ fn a_panels_shadow_stays_off_the_prompts_rule() {
 fn a_docked_card_clears_its_rows() {
     for (w, h) in [(120, 40), (176, 50)] {
         let mut v = racked();
-        v.set_mode(Role::Audit);
-        let rows: Vec<String> = (1..=4)
-            .map(|i| format!("✗ {i}\tfinding number {i}\tsrc/f{i}.rs"))
-            .collect();
-        let ev = AgentEvent::Audited {
-            model: "m".into(),
-            verdict: Some(false),
-            headline: "✗ 4 of 4 failed".into(),
-            summary: "short".into(),
-            rows,
-            ran: vec!["cargo test".into()],
-            file: Some(".ryter/audit.md".into()),
-            restored: Vec::new(),
-            kept: vec![],
-            checkpointed: true,
-            product_used: false,
-            filed: true,
-            total_usd: Some(0.01),
-            duration_ms: 1000,
-        };
-        v.panels.push(Box::new(
-            crate::panel::audit::AuditModal::from_event(&ev, 0).unwrap(),
-        ));
+        v.set_mode(Role::Build);
+        v.panels.push(Box::new(PermissionModal::new(
+            "bash".into(),
+            "git push origin search-patch".into(),
+        )));
         let hit = crate::draw::render_hit(&v, w, h);
         let (lo, hi) = (
             usize::from(hit.chat.x),
@@ -4970,12 +4421,6 @@ fn a_docked_card_clears_its_rows() {
             .lines()
             .position(|r| r.contains('▗'))
             .unwrap_or_else(|| panic!("{w}x{h}: no card\n{text}"));
-        assert!(
-            text.lines()
-                .nth(top + 1)
-                .is_some_and(|r| r.contains("audit")),
-            "{w}x{h}: no audit title under the lid\n{text}"
-        );
         let bottom = text
             .lines()
             .skip(top)
@@ -5032,7 +4477,7 @@ fn the_spend_label_is_never_a_fake_zero() {
 #[test]
 fn the_slash_menu_files_the_hats_together() {
     use crate::palette::registry::{COMMANDS, Category};
-    for name in ["plan", "build", "audit", "scribe"] {
+    for name in ["plan", "build"] {
         let c = COMMANDS.iter().find(|c| c.name == name).unwrap();
         assert_eq!(c.category, Category::Hats, "{name}");
     }

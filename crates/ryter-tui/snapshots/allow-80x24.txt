@@ -21,4 +21,4 @@
   │ Build  › type to queue the next message, / for commands                  │
   ╰──────────────────────────────────────────────────────────────────────────╯
 
- ⏎ allow  ⇧⏎ allow edits this session  n deny  tab mode                   Build
+ ⏎ allow  ⇧⏎ allow edits this session  n deny  tab mode  / commands       Build

@@ -9,14 +9,14 @@
       ⌕ type to filter                                                                                           ┃  ┊ ┃ Build
       GLOBAL                                                                                                     ┃  ┊   grok-4.6
        ^c         clear composer → cancel turn → quit (double-press)                                             ┃  ┊   asks when risky
-       ^d         quit when the composer is empty                                                                ┃  ┊ ● Audit  grok-4.6
-       ^r         toggle the reasoning pane                                                                      ┃  ┊ ● Scribe follows all modes
-       ^b         show or hide the rail beside the conversation                                                  ┃  ┊
-       ^o         show every edit, audit, and folded turn whole, or folded                                       ┃  ┊
-       ^l         redraw                                                                                         ┃  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-       ^g         release/grab the mouse (release it to select and copy text)                                    ┃  ┊ Context
-       f1         open /help                                                                                     ┃  ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-       esc        back one level                                                                                 ┃  ┊ 12k of 256k                           5%
+       ^d         quit when the composer is empty                                                                ┃  ┊
+       ^r         toggle the reasoning pane                                                                      ┃  ┊
+       ^b         show or hide the rail beside the conversation                                                  ┃  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+       ^o         show every edit and folded turn whole, or folded                                               ┃  ┊ Context
+       ^l         redraw                                                                                         ┃  ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+       ^g         release/grab the mouse (release it to select and copy text)                                    ┃  ┊ 12k of 256k                           5%
+       f1         open /help                                                                                     ┃  ┊
+       esc        back one level                                                                                 ┃  ┊
                                                                                                                  ┃  ┊
       CHAT SCROLL                                                                                                ┆  ┊
        pgup       scroll one viewport up                                                                         ┆  ┊

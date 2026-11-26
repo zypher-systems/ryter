@@ -24,7 +24,7 @@ pub struct Config {
     /// loads (the crew-mode name).
     #[serde(alias = "orchestrator")]
     pub all_hats: RoleModel,
-    /// A hat's own model, by hat (`plan`, `build`, `audit`, `scribe`):
+    /// A mode's own model, by mode (`plan`, `build`):
     /// `[hats.*]` on disk, `[specialists.*]` still loads, and `~/.ryter/hats.toml`.
     #[serde(alias = "specialists")]
     pub hats: BTreeMap<String, RoleModel>,
@@ -91,54 +91,6 @@ pub struct Config {
     /// Non-fatal load warnings (unknown `[ui]` keys). Never serialized.
     #[serde(skip)]
     pub warnings: Vec<String>,
-}
-
-/// `~/.ryter/review.toml`, as 0.10.0 and earlier wrote it: the model the
-/// user chose for `/audit`, and the most one audit could spend.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-struct OldReviewer {
-    connection: String,
-    model: String,
-    limit_usd: f64,
-}
-
-/// `~/.ryter/review.toml`. Read, never written: the review hat took the
-/// audit's place.
-pub fn review_path(home: &Path) -> PathBuf {
-    home.join("review.toml")
-}
-
-/// The audit's model and limit carry over to the review hat, which took
-/// its place. Each is the user's own choice, so each is kept until they
-/// have made that choice again where it now lives: the model until the hats
-/// have been saved (`hats.toml`), the limit until the settings hold one.
-fn apply_old_review_file(cfg: &mut Config, home: &Path) {
-    let Some(old) = fs::read_to_string(review_path(home))
-        .ok()
-        .and_then(|t| toml::from_str::<OldReviewer>(&t).ok())
-        .filter(|r| !r.model.is_empty())
-    else {
-        return;
-    };
-    if !hats_file(home).exists()
-        && cfg.connections.contains_key(&old.connection)
-        && !cfg.hats.get("audit").is_some_and(RoleModel::is_override)
-    {
-        cfg.hats.insert(
-            "audit".into(),
-            RoleModel {
-                connection: Some(old.connection),
-                model: Some(old.model),
-            },
-        );
-    }
-    let saved = fs::read_to_string(home.join("settings.toml"))
-        .ok()
-        .and_then(|t| toml::from_str::<SettingsFile>(&t).ok())
-        .is_some_and(|f| f.audit_usd.is_some());
-    if !saved && cfg.spend.audit_usd == 0.0 && old.limit_usd > 0.0 {
-        cfg.spend.audit_usd = old.limit_usd;
-    }
 }
 
 impl Default for Config {
@@ -297,7 +249,7 @@ pub fn unknown_ui_keys(text: &str) -> Vec<String> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FeaturesConfig {
-    /// Offer `web_fetch` / `web_search` to the plan and audit hats. On by
+    /// Offer `web_fetch` / `web_search` to the plan mode. On by
     /// default since 0.21: `web_search` needs a `[search]` provider, and
     /// `web_fetch` refuses every private address.
     pub web: bool,
@@ -612,11 +564,8 @@ pub struct SpendConfig {
     // No spend limits (2026-11-26): `session_budget_usd`, `turn_usd`,
     // `month_usd` and `warn_usd` were removed. Files that still carry them
     // load, and the keys are ignored.
-    /// Most one turn in the audit hat may spend, in USD (`0` = no limit).
-    /// Near it the auditor is told to write up; at it the turn stops.
-    /// `audit_usd` is the name it had until 0.15.
-    #[serde(default, alias = "review_usd")]
-    pub audit_usd: f64,
+    // `audit_usd` (`review_usd` until 0.15), the audit mode's cap, was
+    // removed with the mode on 2026-11-26; a file that sets it loads.
     /// Pull the public price catalog (models.dev) once a day, so a model
     /// the shipped tables don't know is still priced, cache rates included.
     #[serde(default = "default_true")]
@@ -627,7 +576,7 @@ fn usd() -> String {
     "USD".into()
 }
 
-/// `[scout]`: the scout the plan and audit hats send questions to, a fresh
+/// `[scout]`: the scout the plan mode sends questions to, a fresh
 /// model with the read tools alone. Its model is the calling hat's unless
 /// one is named here; its caps are per question.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -865,7 +814,6 @@ impl Default for SpendConfig {
         Self {
             enabled: true,
             currency: usd(),
-            audit_usd: 0.0,
             catalog: true,
         }
     }
@@ -1148,7 +1096,6 @@ pub fn load_at(home: &Path, project_root: Option<&Path>, trusted: bool) -> Resul
     // TUI `/permissions` writes here; once present it is the gate's rules
     // (config.toml's `[permissions]` still applies until the first save).
     apply_permissions_file(&mut cfg, &permissions_path(home));
-    apply_old_review_file(&mut cfg, home);
     retire_spacexai(&mut cfg);
     validate(&cfg)?;
     // A key read from the environment stays out of the commands Ryter runs,
@@ -1164,8 +1111,9 @@ pub fn load_at(home: &Path, project_root: Option<&Path>, trusted: bool) -> Resul
     Ok(cfg)
 }
 
-/// The hats that can have a model of their own.
-pub const HAT_ROLES: &[&str] = &["plan", "build", "audit", "scribe"];
+/// The modes that can have a model of their own. A saved seat for the
+/// audit or scribe mode, removed 2026-11-26, loads and is left out.
+pub const HAT_ROLES: &[&str] = &["plan", "build"];
 
 /// A hat's seat under the name it had before: `review` is `audit`.
 pub fn hat_seat_name(name: &str) -> &str {
@@ -1569,8 +1517,6 @@ struct SettingsFile {
     /// `ask`, `always` or `yolo`: the tools mode a session starts in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tools: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none", alias = "review_usd")]
-    audit_usd: Option<f64>,
     /// Rounds one message may use (`[limits] rounds`); `0` lifts the cap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     rounds: Option<u32>,
@@ -1598,9 +1544,6 @@ fn apply_settings_file(cfg: &mut Config, path: &Path) {
     };
     if let Some(ui) = file.ui {
         ui.apply(&mut cfg.ui);
-    }
-    if let Some(v) = file.audit_usd {
-        cfg.spend.audit_usd = v.max(0.0);
     }
     if let Some(v) = file.sandbox {
         cfg.sandbox.profile = v;
@@ -1635,7 +1578,6 @@ pub fn save_settings(home: &Path, cfg: &Config) -> Result<()> {
     fs::create_dir_all(home).map_err(|e| Error::Config(e.to_string()))?;
     let file = SettingsFile {
         schema: Some(crate::schema::SCHEMA),
-        audit_usd: Some(cfg.spend.audit_usd),
         rounds: Some(cfg.limits.rounds),
         sandbox: Some(cfg.sandbox.profile.clone()),
         tools: Some(cfg.tools_mode.clone()),
@@ -1697,16 +1639,13 @@ fn merge_file(cfg: &mut Config, path: &Path) -> Result<()> {
     }
     overlay.apply(cfg);
     let start = cfg.ui.start_hat.trim().to_ascii_lowercase();
-    // The audit hat's old name still names it.
-    let start = if start == "review" {
-        cfg.ui.start_hat = "audit".into();
-        "audit".to_string()
-    } else {
-        start
-    };
-    if !crate::role::START_HATS.contains(&start.as_str()) {
+    // A mode that is gone (audit, scribe) starts in plan, and says nothing:
+    // the setting was right when it was made.
+    if matches!(start.as_str(), "audit" | "review" | "scribe") {
+        cfg.ui.start_hat = "plan".into();
+    } else if !crate::role::START_HATS.contains(&start.as_str()) {
         cfg.warnings.push(format!(
-            "{}: [ui] start_mode = {:?} is not plan, build, audit or last; starting in plan",
+            "{}: [ui] start_mode = {:?} is not plan, build or last; starting in plan",
             path.display(),
             cfg.ui.start_hat
         ));
@@ -1927,14 +1866,7 @@ impl ConfigFile {
         for (k, v) in self.model_reasoning {
             cfg.model_reasoning.insert(k, v);
         }
-        if let Some(mut s) = self.spend {
-            // `review_usd` was the limit's name until 0.15: read as
-            // `audit_usd`, which the merged table otherwise holds twice.
-            if let Some(t) = s.as_table_mut() {
-                if let Some(v) = t.remove("review_usd") {
-                    t.entry("audit_usd").or_insert(v);
-                }
-            }
+        if let Some(s) = self.spend {
             match merge_table(&cfg.spend, s) {
                 Ok(v) => cfg.spend = v,
                 Err(e) => cfg.warnings.push(format!("[spend] ignored: {e}")),
@@ -2634,40 +2566,6 @@ mod tests {
         assert!(asks_for_trust(p), "project configuration");
     }
 
-    /// `audit_usd` was `review_usd` until 0.15: both names load, in the
-    /// config file and the settings file. The retired `offer_audit` key
-    /// loads without a word.
-    #[test]
-    fn the_audit_limit_answers_to_its_old_name() {
-        let home = TempDir::new().unwrap();
-        fs::write(
-            home.path().join("config.toml"),
-            "[spend]\nreview_usd = 0.25\n[ui]\noffer_audit = false\n",
-        )
-        .unwrap();
-        let cfg = load_at(home.path(), None, false).unwrap();
-        assert_eq!(cfg.spend.audit_usd, 0.25);
-        assert!(cfg.warnings.is_empty(), "{:?}", cfg.warnings);
-        fs::write(
-            home.path().join("settings.toml"),
-            "review_usd = 1.5\n[ui]\noffer_audit = true\n",
-        )
-        .unwrap();
-        let cfg = load_at(home.path(), None, false).unwrap();
-        assert_eq!(cfg.spend.audit_usd, 1.5);
-        assert!(cfg.warnings.is_empty(), "{:?}", cfg.warnings);
-        fs::write(
-            home.path().join("config.toml"),
-            "[spend]\naudit_usd = 2.0\n",
-        )
-        .unwrap();
-        fs::remove_file(home.path().join("settings.toml")).unwrap();
-        assert_eq!(
-            load_at(home.path(), None, false).unwrap().spend.audit_usd,
-            2.0
-        );
-    }
-
     /// A trusted project's config sets its models, never the gate's rules:
     /// those are the user's, from their own file.
     #[test]
@@ -2836,12 +2734,18 @@ mod tests {
             ("start_hat", "build", "true"),
             ("start_hat", "audit", "false"),
             ("start_hat", "review", "true"),
+            ("start_mode", "scribe", "true"),
             ("start_mode", "last", "false"),
             ("start_mode", "plan", "true"),
         ] {
             let cfg = load(&format!("[ui]\n{key} = \"{hat}\"\nwatermark = {mark}\n"));
-            // The audit hat's old name loads as its new one.
-            let want = if hat == "review" { "audit" } else { hat };
+            // A mode that is gone starts in plan, and says nothing: the
+            // setting was right when it was made.
+            let want = if matches!(hat, "audit" | "review" | "scribe") {
+                "plan"
+            } else {
+                hat
+            };
             assert_eq!(cfg.ui.start_hat, want);
             assert!(cfg.warnings.is_empty(), "{hat}: {:?}", cfg.warnings);
         }
@@ -2938,7 +2842,7 @@ mod tests {
              base_url = \"https://api.x.ai/v1\"\napi_backend = \"responses\"\n\
              env_key = \"MY_XAI_KEY\"\ndefault_model = \"grok-4.6\"\n\n\
              [model]\nconnection = \"spacexai\"\nmodel = \"grok-4.6\"\n\n\
-             [hats.audit]\nconnection = \"spacexai\"\nmodel = \"grok-4.7\"\n",
+             [hats.plan]\nconnection = \"spacexai\"\nmodel = \"grok-4.7\"\n",
         )
         .unwrap();
         let cfg = load_at(dir.path(), None, false).unwrap();
@@ -2956,8 +2860,8 @@ mod tests {
         );
         assert_eq!(cfg.default_connection, "spacexsi");
         assert_eq!(cfg.all_hats.connection.as_deref(), Some("spacexsi"));
-        assert_eq!(cfg.hats["audit"].connection.as_deref(), Some("spacexsi"));
-        assert_eq!(cfg.hats["audit"].model.as_deref(), Some("grok-4.7"));
+        assert_eq!(cfg.hats["plan"].connection.as_deref(), Some("spacexsi"));
+        assert_eq!(cfg.hats["plan"].model.as_deref(), Some("grok-4.7"));
         // The template answers to both names, and the kind's key variable too.
         assert_eq!(connection_template("spacexai").unwrap().kind, "spacexsi");
         assert_eq!(well_known_env("spacexai"), Some("XAI_API_KEY"));
@@ -3025,16 +2929,9 @@ mod tests {
         );
         assert!(cfg.follows_all_hats(Role::Build));
         assert!(cfg.follows_all_hats(Role::Plan));
-        // A hat's row is kept; the crew's rows are not.
-        assert_eq!(
-            cfg.route_for(Role::Audit),
-            ("openrouter".into(), "x-ai/grok-4.7".into())
-        );
-        assert_eq!(
-            cfg.hats.keys().collect::<Vec<_>>(),
-            ["audit"],
-            "only the modes"
-        );
+        // The crew's rows are not kept, and neither is the review hat's,
+        // whose mode is gone too.
+        assert!(cfg.hats.is_empty(), "only the modes: {:?}", cfg.hats);
         // A role that is gone runs on nothing of its own.
         assert!(cfg.follows_all_hats(Role::Crew));
     }
@@ -3086,10 +2983,8 @@ mod tests {
             cfg.route_for(Role::Plan),
             ("openrouter".into(), "anthropic/claude-sonnet-4.6".into())
         );
-        assert_eq!(
-            cfg.route_for(Role::Audit),
-            ("openrouter".into(), "x-ai/grok-4.7".into())
-        );
+        // A seat for a mode that is gone loads and is left out.
+        assert!(!cfg.hats.contains_key("audit"), "{:?}", cfg.hats);
         assert!(cfg.follows_all_hats(Role::Build));
         assert!(!cfg.follows_all_hats(Role::Plan));
 
@@ -3107,14 +3002,7 @@ mod tests {
             old.route_for(Role::Build),
             ("spacexsi".into(), "grok-4.6".into())
         );
-        assert_eq!(
-            old.route_for(Role::Scribe),
-            ("openrouter".into(), "small/writer".into())
-        );
-        assert_eq!(
-            old.route_for(Role::Audit),
-            ("spacexsi".into(), "old/reviewer".into())
-        );
+        assert!(old.hats.is_empty(), "{:?}", old.hats);
 
         // Both spellings: `[model]` and `[hats.*]` win.
         let dir = TempDir::new().unwrap();
@@ -3943,53 +3831,6 @@ mod tests {
         );
     }
 
-    /// The model and limit chosen for `/audit` in 0.10.0 are the review
-    /// hat's now. Each stays until the user has chosen again where it lives.
-    #[test]
-    fn the_audits_model_and_limit_become_the_review_hats() {
-        use crate::role::Role;
-        let dir = TempDir::new().unwrap();
-        fs::write(
-            review_path(dir.path()),
-            "connection = \"openrouter\"\nmodel = \"z-ai/glm-5.3\"\nlimit_usd = 2.0\n",
-        )
-        .unwrap();
-        let mut cfg = load_at(dir.path(), None, false).unwrap();
-        assert_eq!(
-            cfg.route_for(Role::Audit),
-            ("openrouter".into(), "z-ai/glm-5.3".into())
-        );
-        assert!(cfg.follows_all_hats(Role::Build));
-        assert_eq!(cfg.spend.audit_usd, 2.0);
-        // The limit, changed in the settings, is the settings' from then on:
-        // even changed to none.
-        cfg.spend.audit_usd = 0.0;
-        save_settings(dir.path(), &cfg).unwrap();
-        assert_eq!(
-            load_at(dir.path(), None, false).unwrap().spend.audit_usd,
-            0.0
-        );
-        // The hat put back to following the others stays there.
-        cfg.hats.remove("audit");
-        save_hats(dir.path(), &cfg.hats).unwrap();
-        let again = load_at(dir.path(), None, false).unwrap();
-        assert!(again.follows_all_hats(Role::Audit));
-        // A connection that is gone carries no model over.
-        let dir = TempDir::new().unwrap();
-        fs::write(
-            review_path(dir.path()),
-            "connection = \"gone\"\nmodel = \"m\"\nlimit_usd = 1.5\n",
-        )
-        .unwrap();
-        let cfg = load_at(dir.path(), None, false).unwrap();
-        assert!(cfg.follows_all_hats(Role::Audit));
-        assert_eq!(cfg.spend.audit_usd, 1.5);
-        // No file: no model of its own, and no limit.
-        let cfg = load_at(TempDir::new().unwrap().path(), None, false).unwrap();
-        assert!(cfg.follows_all_hats(Role::Audit));
-        assert_eq!(cfg.spend.audit_usd, 0.0);
-    }
-
     /// Review 118, round 1. `start_mode` beside `start_hat` in one `[ui]`
     /// table is what a person gets by adding the new key and leaving the
     /// old one: it loads, and the new key is the one that counts. As an
@@ -4000,11 +3841,11 @@ mod tests {
         let home = TempDir::new().unwrap();
         fs::write(
             home.path().join("config.toml"),
-            "[ui]\nstart_hat = \"build\"\nstart_mode = \"audit\"\ntheme = \"light\"\n",
+            "[ui]\nstart_hat = \"plan\"\nstart_mode = \"build\"\ntheme = \"light\"\n",
         )
         .unwrap();
         let cfg = load_at(home.path(), None, false).unwrap();
-        assert_eq!(cfg.ui.start_hat, "audit");
+        assert_eq!(cfg.ui.start_hat, "build");
         assert_eq!(cfg.ui.theme, "light");
 
         let home = TempDir::new().unwrap();
@@ -4036,13 +3877,13 @@ mod tests {
         fs::write(
             dir.path().join("config.toml"),
             "[hats.audit]\nconnection = \"openrouter\"\nmodel = \"old/auditor\"\n\
-             [hats.scribe]\nconnection = \"openrouter\"\nmodel = \"old/writer\"\n\
-             [modes.scribe]\nconnection = \"openrouter\"\nmodel = \"new/writer\"\n",
+             [hats.plan]\nconnection = \"openrouter\"\nmodel = \"old/planner\"\n\
+             [modes.plan]\nconnection = \"openrouter\"\nmodel = \"new/planner\"\n",
         )
         .unwrap();
         let cfg = load_at(dir.path(), None, false).unwrap();
-        assert_eq!(model(&cfg, "audit").as_deref(), Some("old/auditor"));
-        assert_eq!(model(&cfg, "scribe").as_deref(), Some("new/writer"));
+        assert_eq!(model(&cfg, "audit"), None, "the audit mode is gone");
+        assert_eq!(model(&cfg, "plan").as_deref(), Some("new/planner"));
 
         let dir = TempDir::new().unwrap();
         let old = "[build]\nconnection = \"openrouter\"\nmodel = \"old/builder\"\n";
@@ -4080,60 +3921,44 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let mut cfg = load_at(dir.path(), None, false).unwrap();
         let all: (String, String) = ("spacexsi".into(), "grok-4.6".into());
-        for hat in [Role::Plan, Role::Build, Role::Audit] {
+        for hat in [Role::Plan, Role::Build] {
             assert!(cfg.follows_all_hats(hat));
             assert_eq!(cfg.route_for(hat), all);
         }
         cfg.hats.insert(
-            "audit".into(),
+            "plan".into(),
             RoleModel {
                 connection: Some("openrouter".into()),
                 model: Some("x-ai/grok-4.7".into()),
             },
         );
-        assert!(!cfg.follows_all_hats(Role::Audit));
+        assert!(!cfg.follows_all_hats(Role::Plan));
         assert_eq!(
-            cfg.route_for(Role::Audit),
+            cfg.route_for(Role::Plan),
             ("openrouter".into(), "x-ai/grok-4.7".into())
         );
-        assert_eq!(cfg.route_for(Role::Plan), all);
         assert_eq!(cfg.route_for(Role::Build), all);
         // Saved and read back.
         save_hats(dir.path(), &cfg.hats).unwrap();
         let hats = fs::read_to_string(hats_path(dir.path())).unwrap();
-        assert!(hats.contains("[audit]"), "{hats}");
-        // The seat's old name in a hats.toml from before 0.16 is the
-        // audit hat's seat.
+        assert!(hats.contains("[plan]"), "{hats}");
+        // Seats for the modes that are gone (`review` until 0.16, `audit`,
+        // `scribe`) load and are left out, and a save leaves them out.
         fs::write(
             hats_path(dir.path()),
-            "[review]\nconnection = \"openrouter\"\nmodel = \"old/reviewer\"\n",
+            "[review]\nconnection = \"openrouter\"\nmodel = \"old/reviewer\"\n\
+             [audit]\nmodel = \"old/auditor\"\n\
+             [scribe]\nconnection = \"openrouter\"\nmodel = \"small/writer\"\n\
+             [plan]\nconnection = \"openrouter\"\nmodel = \"x-ai/grok-4.7\"\n",
         )
         .unwrap();
-        let aliased = load_at(dir.path(), None, false).unwrap();
-        assert_eq!(
-            aliased.route_for(Role::Audit),
-            ("openrouter".into(), "old/reviewer".into())
-        );
-        assert!(aliased.hats.contains_key("audit"));
-        assert!(!aliased.hats.contains_key("review"));
-        // The scribe's seat loads from the same file.
-        fs::write(
-            hats_path(dir.path()),
-            "[scribe]\nconnection = \"openrouter\"\nmodel = \"small/writer\"\n",
-        )
-        .unwrap();
-        let with_scribe = load_at(dir.path(), None, false).unwrap();
-        assert_eq!(
-            with_scribe.route_for(Role::Scribe),
-            ("openrouter".into(), "small/writer".into())
-        );
-        assert!(with_scribe.follows_all_hats(Role::Audit));
-        // Back to the seat as saved, for the rest of the test.
-        save_hats(dir.path(), &cfg.hats).unwrap();
-        let again = load_at(dir.path(), None, false).unwrap();
-        assert_eq!(
-            again.route_for(Role::Audit),
-            ("openrouter".into(), "x-ai/grok-4.7".into())
+        let loaded = load_at(dir.path(), None, false).unwrap();
+        assert_eq!(loaded.hats.keys().collect::<Vec<_>>(), ["plan"]);
+        save_hats(dir.path(), &loaded.hats).unwrap();
+        let saved = fs::read_to_string(hats_path(dir.path())).unwrap();
+        assert!(
+            !saved.contains("audit") && !saved.contains("scribe"),
+            "{saved}"
         );
     }
 
@@ -4181,11 +4006,11 @@ mod tests {
         fs::create_dir_all(proj.path().join(".ryter")).unwrap();
         fs::write(
             proj.path().join(".ryter/config.toml"),
-            "[spend]\naudit_usd = 0.25\n",
+            "[spend]\ncurrency = \"USD\"\n",
         )
         .unwrap();
         let cfg = load_at(home.path(), Some(proj.path()), true).expect("a sparse table must load");
-        assert_eq!(cfg.spend.audit_usd, 0.25);
+        assert_eq!(cfg.spend.currency, "USD");
         assert!(!cfg.spend.catalog, "the user's other keys survive");
     }
 

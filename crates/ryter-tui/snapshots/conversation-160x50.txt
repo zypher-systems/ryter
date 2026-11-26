@@ -47,4 +47,4 @@
     │ Build  › what should change?                                                                                                                           │
     ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 
- tab mode  ⇧tab specialists  / commands  f2 rail                                                                                                          Build
+ tab mode  / commands  f2 rail                                                                                                                            Build

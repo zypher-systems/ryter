@@ -233,41 +233,6 @@ pub fn perform(view: &mut View, cx: &mut Ctx, action: Action) {
         }
         Action::Undo { force } => cx.send(Work::Undo { force }),
         Action::Redo { force } => cx.send(Work::Redo { force }),
-        Action::ReviewNow if view.busy => {
-            view.warn("an audit reads the finished work: wait for this turn to end");
-        }
-        Action::ReviewNow => cx.send(Work::ReviewNow),
-        Action::RepairFromAudit { file } => {
-            // The user's switch, not Ryter's: `y` on the audit.
-            set_mode(view, cx, ryter_core::Role::Build);
-            let brief = "Repair what this audit found; run the checks it ran.";
-            let body = file
-                .as_deref()
-                .and_then(|f| {
-                    let root = view.workspace.clone()?;
-                    std::fs::read_to_string(root.join(f)).ok()
-                })
-                .unwrap_or_else(|| {
-                    "(the audit filed no report; its findings are in the chat above)".into()
-                });
-            let shown = match &file {
-                Some(f) => format!("repair what the audit found · {f}"),
-                None => "repair what the audit found".into(),
-            };
-            let next = view.submit_user(shown, format!("{brief}\n\n{body}"));
-            perform(view, cx, next);
-        }
-        Action::OpenAuditFile(file) => {
-            let path = view
-                .workspace
-                .clone()
-                .map_or_else(|| std::path::PathBuf::from(&file), |root| root.join(&file));
-            if ryter_core::page::open(&path) {
-                view.system(format!("opened {file}"));
-            } else {
-                view.system(format!("{file} · open it in your editor"));
-            }
-        }
         Action::Revert { base, path } => cx.send(Work::Revert { base, path }),
         Action::RevertHunk { base, path, hunk } => cx.send(Work::RevertHunk { base, path, hunk }),
         Action::StartBench {
@@ -680,10 +645,6 @@ pub fn fill_view_from_session(view: &mut View, session: &Session) {
     view.turn = view.turn.max(1);
     view.scroll.to_bottom();
     view.agent_hat = view.mode;
-    // A session resumed in a specialist's hat opens on its line, from
-    // `/resume` and the sessions list as from the command line
-    // (`R-COMP-18`).
-    view.open_composer_on(view.mode);
     // The chat was rebuilt through the live path, which counted its tool
     // calls again without their hats: the log has what really happened.
     view.rack = ryter_core::rack::Rack::from_log(&session.dir.join("events.jsonl"));
@@ -1127,7 +1088,7 @@ fn check_model(cx: &mut Ctx, connection: String, model: String, seat: String) {
 /// R-KEY-05).
 fn set_mode(view: &mut View, cx: &mut Ctx, role: ryter_core::Role) {
     view.set_mode(role);
-    view.open_composer_on(role);
+    let role = view.mode;
     view.hats_pending += 1;
     cx.send(Work::SetRole(role));
 }
@@ -1195,7 +1156,7 @@ fn set_search(view: &mut View, cx: &mut Ctx, provider: String, url: Option<Strin
         _ => view.system(format!("web search · {provider}")),
     }
     if !view.web {
-        view.system("web is off in /settings; turn it on for the plan and audit modes to search");
+        view.system("web is off in /settings; turn it on for the plan mode to search");
     }
     if !has_key {
         perform(view, cx, Action::BeginSetKey(provider));
@@ -1336,7 +1297,6 @@ fn save_permissions(view: &mut View, cx: &mut Ctx) {
 // -- settings / theme -----------------------------------------------------------
 
 fn save_settings(view: &mut View, cx: &mut Ctx) {
-    cx.cfg.spend.audit_usd = view.audit_usd;
     if !view.rounds_from_flag {
         cx.cfg.limits.rounds = view.rounds;
     }
@@ -1381,7 +1341,6 @@ fn save_settings(view: &mut View, cx: &mut Ctx) {
 fn send_live_settings(view: &View, cx: &mut Ctx) {
     cx.send(Work::SetSettings(super::worker::LiveSettings {
         rounds: view.rounds,
-        audit_usd: view.audit_usd,
         web: view.web,
         open_pages: view.ui.open_pages,
     }));

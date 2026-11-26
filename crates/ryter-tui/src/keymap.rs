@@ -183,7 +183,7 @@ pub const KEYMAP: &[Binding] = &[
         Ctx::Global,
         "Ctrl+O",
         KeyAction::ToggleDiffs,
-        "show every edit, audit, and folded turn whole, or folded",
+        "show every edit and folded turn whole, or folded",
     ),
     b(Ctx::Global, "Ctrl+L", KeyAction::Redraw, "redraw"),
     b(

@@ -301,10 +301,6 @@ pub fn run(opts: TuiOpts) -> ryter_core::Result<()> {
         view.set_mode(hat);
         view.agent_hat = hat;
     }
-    // A session that opens in a specialist's hat (`[ui] start_hat`,
-    // `--hat`, or resumed there) opens on its line, as choosing the hat
-    // does (`R-COMP-18`).
-    view.open_composer_on(view.mode);
     for w in cfg.warnings.clone() {
         view.warn(w);
     }
@@ -514,7 +510,6 @@ pub(crate) fn populate_view(
     view.theme_names = Theme::list(home);
     view.has_key = has_key;
     view.hats = cfg.hats.clone();
-    view.audit_usd = cfg.spend.audit_usd;
     view.rounds = opts.rounds.unwrap_or(cfg.limits.rounds);
     view.rounds_from_flag = opts.rounds.is_some();
     view.model_reasoning = cfg.model_reasoning.clone();
@@ -820,7 +815,6 @@ fn loop_ui(
                 Event::Key(_) => Action::None,
                 Event::Paste(text) => {
                     on_paste(view, &text);
-                    view.note_composer_edited();
                     Action::None
                 }
                 Event::Mouse(m) => on_mouse(view, m, &hit),

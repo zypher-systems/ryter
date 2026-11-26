@@ -86,16 +86,6 @@ fn apply_to_shown(view: &mut View, ev: AgentEvent) {
 }
 
 fn apply_inner(view: &mut View, ev: &AgentEvent) {
-    // The guard card's `audit.md` row reads `writing…` through an audit turn.
-    match ev {
-        AgentEvent::TurnStarted { role, .. } => {
-            view.audit_writing = *role == ryter_core::Role::Audit;
-        }
-        AgentEvent::TurnFinished { .. } | AgentEvent::Audited { .. } => {
-            view.audit_writing = false;
-        }
-        _ => {}
-    }
     match ev {
         AgentEvent::Token { text } => view.on_token(text),
         AgentEvent::Reasoning { text } => {
@@ -209,59 +199,6 @@ fn apply_inner(view: &mut View, ev: &AgentEvent) {
                 *scout,
             );
         }
-        // `/audit` adds this after the turn's `Audited`, with the tree the
-        // audit covered: the commit receipt's mark. The words were said by
-        // `Audited`.
-        AgentEvent::Reviewed {
-            model,
-            verdict,
-            tree,
-            ..
-        } => {
-            view.last_review = Some((tree.clone(), model.clone(), *verdict));
-        }
-        AgentEvent::Audited {
-            model,
-            verdict,
-            headline,
-            restored,
-            kept,
-            filed,
-            total_usd,
-            ..
-        } => {
-            // To the tenth of a cent, as a turn's cost is.
-            let cost = total_usd.map_or_else(String::new, |usd| {
-                format!(" · {}", crate::chat::turn_usd(usd))
-            });
-            let mut tree = if restored.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    " · restored {} file{}",
-                    restored.len(),
-                    if restored.len() == 1 { "" } else { "s" }
-                )
-            };
-            // The user's own edits during the audit, left as they were.
-            if !kept.is_empty() {
-                tree.push_str(&format!(" · kept {} of yours", kept.len()));
-            }
-            view.system(format!(
-                "audit · {} · {headline}{cost}{tree}",
-                crate::chat::short_model(model)
-            ));
-            if view.last_review.is_none() {
-                view.last_review = Some((None, model.clone(), *verdict));
-            }
-            view.refresh_uncommitted();
-            if *filed {
-                let opened = view.now_ms;
-                if let Some(p) = crate::panel::audit::AuditModal::from_event(ev, opened) {
-                    view.panels.push(Box::new(p));
-                }
-            }
-        }
         AgentEvent::Session { id, title } => {
             view.session_id = id.clone();
             view.session_title = title.clone();
@@ -325,7 +262,6 @@ fn apply_inner(view: &mut View, ev: &AgentEvent) {
                 view.refresh_uncommitted();
                 view.last_tests = None;
                 view.tests_stale = false;
-                view.last_review = None;
                 view.panels
                     .stack
                     .retain(|p| !matches!(p.kind(), "commit" | "changes"));

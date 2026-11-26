@@ -8,14 +8,14 @@
       ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖      ┊ ┃ Build
         theme                                                  3        ┊   grok-4.6
        ›◆ dark  built-in                                 current        ┊   asks when risky
-        ◆ light  built-in                                               ┊ ● Audit  grok-4.6
-        ◆ default-16  built-in                                          ┊ ● Scribe follows all m…
-                                                                        ┊
-        ██████████████████████████  truecolor                           ┊
+        ◆ light  built-in                                               ┊
+        ◆ default-16  built-in                                          ┊
                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-        ↑↓ preview   enter apply   esc revert                           ┊ Context
-      ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘      ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-                                                                        ┊ 12k of 256k           5%
+        ██████████████████████████  truecolor                           ┊ Context
+                                                                        ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+        ↑↓ preview   enter apply   esc revert                           ┊ 12k of 256k           5%
+      ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘      ┊
+                                                                        ┊
                                                                         ┊
                                                                         ┊
                                                                         ┊

@@ -8,14 +8,14 @@
                                                                         ┊ ┃ Build
                                                                         ┊   grok-4.6
     What are we building?                                               ┊   asks when risky
-                                                                        ┊ ● Audit  grok-4.6
-    Describe a change, ask a question, or pick up where you             ┊ ● Scribe follows all m…
-    left off.                                                           ┊
                                                                         ┊
-    / commands    /sessions resume one                                  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+    Describe a change, ask a question, or pick up where you             ┊
+    left off.                                                           ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                                                                         ┊ Context
-                                                                        ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+    / commands    /sessions resume one                                  ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
                                                                         ┊ 12k of 256k           5%
+                                                                        ┊
+                                                                        ┊
                                                                         ┊
                                                                         ┊
                                                                         ┊
@@ -27,4 +27,4 @@
   │ Build  › what should change?                                     │  ┊
   ╰──────────────────────────────────────────────────────────────────╯  ┊
                                                                         ┊
- tab mode  ⇧tab specialists  / commands  f2 rail
+ tab mode  / commands  f2 rail

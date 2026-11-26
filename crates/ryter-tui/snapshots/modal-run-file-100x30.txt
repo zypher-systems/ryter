@@ -8,14 +8,14 @@
   ‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥  ┊ ┃ Build
          ┆                                                              ┊   grok-4.6
          ├─ read   crates/ryter-tui/src/run/mod.rs                      ┊   asks when risky
-         ┆                                                              ┊ ● Audit  grok-4.6
-         ◆  grok-4.6                                                    ┊ ● Scribe follows all m…
-         ┆  Reading the loop now. The event loop drains reply line 0    ┊
-         ┆  reply line 1 reply line 2 reply line 3 reply line 4         ┊
-         ┆  reply line 5 reply line 6 reply line 7                      ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-         ┆  ◲ waiting for you · run? · 0:12 · 85 tokens                 ┊ Context
-   ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖   ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-     how this project runs                                          ┃   ┊ 12k of 256k           5%
+         ┆                                                              ┊
+         ◆  grok-4.6                                                    ┊
+         ┆  Reading the loop now. The event loop drains reply line 0    ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+         ┆  reply line 1 reply line 2 reply line 3 reply line 4         ┊ Context
+         ┆  reply line 5 reply line 6 reply line 7                      ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+         ┆  ◲ waiting for you · run? · 0:12 · 85 tokens                 ┊ 12k of 256k           5%
+   ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖   ┊
+     how this project runs                                          ┃   ┊
      start  docker compose up -d --wait                             ┃   ┊
      ready  http://localhost:8000/healthz                           ┃   ┊
      test   docker compose run --rm web pytest -q                   ┃   ┊
@@ -27,4 +27,4 @@
   │ Build  › type to queue the next message, / for commands          │  ┊
   ╰──────────────────────────────────────────────────────────────────╯  ┊
                                                                         ┊
- ⏎ approve  e adjust  n reject  ↑↓ scroll  tab mode  ⇧tab specialists  / commands  f2 rail
+ ⏎ approve  e adjust  n reject  ↑↓ scroll  tab mode  / commands  f2 rail

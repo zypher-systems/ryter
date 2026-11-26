@@ -9,14 +9,14 @@
           price: the cheapest host; throughput: the fastest; latency: the soonest ┃     ┊ ┃ Build
           to answer. A sort turns OpenRouter's load balancing off                 ┃     ┊   grok-4.6
         sort within             ‹ default ›                               default ┃     ┊   asks when risky
-        try first                                                         default ┃     ┊ ● Audit  grok-4.6
-        fallbacks past them     ‹ default ›                               default ┃     ┊ ● Scribe follows all modes
-        only these hosts                                                  default ┃     ┊
-        never these hosts                                                 default ┃     ┊
-                                                                                  ┃     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-       WHAT A HOST MUST OFFER                                                     ┃     ┊ Context
-        quantizations           fp8, bf16, fp16                               set ┃     ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-        every parameter         ‹ default ›                               default ┃     ┊ 12k of 256k               5%
+        try first                                                         default ┃     ┊
+        fallbacks past them     ‹ default ›                               default ┃     ┊
+        only these hosts                                                  default ┃     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+        never these hosts                                                 default ┃     ┊ Context
+                                                                                  ┃     ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+       WHAT A HOST MUST OFFER                                                     ┃     ┊ 12k of 256k               5%
+        quantizations           fp8, bf16, fp16                               set ┃     ┊
+        every parameter         ‹ default ›                               default ┃     ┊
         data collection         ‹ default ›                               default ┃     ┊
         zero data retention     ‹ default ›                               default ┃     ┊
         distillable text only   ‹ default ›                               default ┃     ┊

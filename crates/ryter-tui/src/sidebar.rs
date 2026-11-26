@@ -14,9 +14,8 @@ use crate::chat::wrap;
 use crate::theme::Theme;
 use crate::view::View;
 
-/// The hats, in the order the sidebar lists them: the primary hats, then
-/// the specialists (`docs/specialists-design.md` §2).
-pub const HATS: [Role; 4] = [Role::Plan, Role::Build, Role::Audit, Role::Scribe];
+/// The modes, in the order the rail lists them.
+pub const HATS: [Role; 2] = ryter_core::role::MODES;
 /// Dots the `turns` row shows: the newest turns, oldest first.
 pub const TURN_DOTS: usize = 15;
 /// A hat's name as the screen says it: lowercase everywhere.
@@ -27,10 +26,7 @@ pub fn hat_name(hat: Role) -> &'static str {
 /// What the hat may do, in two or three words.
 pub fn hat_may(hat: Role) -> &'static str {
     match hat {
-        Role::Plan => "read only",
-        // What the audit changes, a checkpoint puts back.
-        Role::Audit => "checkpoint",
-        Role::Scribe => "docs only",
+        Role::Plan | Role::Audit | Role::Scribe => "read only",
         Role::Build | Role::Crew => "asks when risky",
     }
 }

@@ -1,4 +1,4 @@
-//! The hat rack: what each hat has done in a session, folded from the
+//! The rack: what each mode has done in a session, folded from the
 //! session's events. The screen feeds it live; a resumed session reads it
 //! back from the event log, so both show the same figures.
 
@@ -24,33 +24,22 @@ pub struct HatTotals {
     pub added: u64,
     /// Lines it removed, gross.
     pub removed: u64,
-    /// Reviews that ended `VERDICT: PASS`.
-    pub verdicts_passed: u32,
-    /// Reviews that ended `VERDICT: FAIL`.
-    pub verdicts_failed: u32,
-    /// What the latest audit left in the tree: `Some(0)` changed nothing,
-    /// `Some(n)` had n files put back; `None` before any audit.
-    pub last_restored: Option<u32>,
-    /// The verdict the latest audit ended in; `None` before any.
-    pub last_verdict: Option<bool>,
 }
 
-/// The four hats' totals.
+/// The modes' totals.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Rack {
     plan: HatTotals,
     build: HatTotals,
-    review: HatTotals,
-    scribe: HatTotals,
+    /// Turns an older log records in a mode that is gone (audit, scribe):
+    /// counted apart, so neither mode that is here takes them.
+    gone: HatTotals,
     /// The hat the turn in progress is in.
     hat: Option<Role>,
     /// A hat put on in the middle of a turn that has not done anything
     /// yet. Its first step counts as a turn of its own: a plan approved in
     /// the plan hat is built in the build hat, in the same turn.
     switched: Option<Role>,
-    /// This turn's audit was counted from its `Audited` event; the
-    /// `Reviewed` that `/audit` adds after it is the same verdict.
-    audited: bool,
     /// The hat each turn started in, oldest first: the session's shape,
     /// for the sidebar's row of dots.
     turn_hats: Vec<Role>,
@@ -61,8 +50,7 @@ impl Rack {
     pub fn of(&self, role: Role) -> &HatTotals {
         match role {
             Role::Plan => &self.plan,
-            Role::Audit => &self.review,
-            Role::Scribe => &self.scribe,
+            Role::Audit | Role::Scribe => &self.gone,
             Role::Build | Role::Crew => &self.build,
         }
     }
@@ -70,8 +58,7 @@ impl Rack {
     fn of_mut(&mut self, role: Role) -> &mut HatTotals {
         match role {
             Role::Plan => &mut self.plan,
-            Role::Audit => &mut self.review,
-            Role::Scribe => &mut self.scribe,
+            Role::Audit | Role::Scribe => &mut self.gone,
             Role::Build | Role::Crew => &mut self.build,
         }
     }
@@ -101,7 +88,6 @@ impl Rack {
             AgentEvent::TurnStarted { role, .. } => {
                 self.hat = Some(*role);
                 self.switched = None;
-                self.audited = false;
                 self.of_mut(*role).turns += 1;
                 self.turn_hats.push(*role);
             }
@@ -114,17 +100,11 @@ impl Rack {
             AgentEvent::ToolCall { .. } => self.step(),
             AgentEvent::ToolResult { is_error, diff, .. } => {
                 self.step();
-                // The build hat changes the project's files and the scribe
-                // its documentation; a plan's notes are not the work.
+                // Build mode changes the project's files; a plan's notes are
+                // not the work.
                 if let (false, Some(d)) = (*is_error, diff) {
-                    let t = if self.hat.is_none_or(Role::writes_source) {
-                        Some(&mut self.build)
-                    } else if self.hat == Some(Role::Scribe) {
-                        Some(&mut self.scribe)
-                    } else {
-                        None
-                    };
-                    if let Some(t) = t {
+                    if self.hat.is_none_or(Role::writes_source) {
+                        let t = &mut self.build;
                         t.files.insert(d.path.clone());
                         t.added += d.added as u64;
                         t.removed += d.removed as u64;
@@ -137,31 +117,6 @@ impl Rack {
                 } else {
                     self.plan.plans_rejected += 1;
                 }
-            }
-            // An old log's reviews; a new audit is counted from `Audited`.
-            AgentEvent::Reviewed { verdict, .. } if !self.audited => {
-                match verdict {
-                    Some(true) => self.review.verdicts_passed += 1,
-                    Some(false) => self.review.verdicts_failed += 1,
-                    None => {}
-                }
-                if verdict.is_some() {
-                    self.review.last_verdict = *verdict;
-                }
-            }
-            AgentEvent::Audited {
-                verdict, restored, ..
-            } => {
-                self.audited = true;
-                match verdict {
-                    Some(true) => self.review.verdicts_passed += 1,
-                    Some(false) => self.review.verdicts_failed += 1,
-                    None => {}
-                }
-                if verdict.is_some() {
-                    self.review.last_verdict = *verdict;
-                }
-                self.review.last_restored = Some(restored.len() as u32);
             }
             _ => {}
         }
@@ -221,16 +176,6 @@ mod tests {
         }
     }
 
-    fn reviewed(verdict: Option<bool>) -> AgentEvent {
-        AgentEvent::Reviewed {
-            model: "m".into(),
-            connection: "c".into(),
-            verdict,
-            tree: None,
-            total_usd: None,
-        }
-    }
-
     #[test]
     fn each_hat_counts_its_own() {
         let mut r = Rack::default();
@@ -239,14 +184,9 @@ mod tests {
             AgentEvent::Planned { approved: true },
             started(Role::Build),
             edit("a.rs", 8, 1),
-            started(Role::Audit),
-            reviewed(Some(false)),
             started(Role::Build),
             edit("a.rs", 5, 1),
             edit("b.rs", 2, 0),
-            started(Role::Audit),
-            reviewed(Some(true)),
-            reviewed(None),
         ] {
             r.apply(&ev);
         }
@@ -254,9 +194,7 @@ mod tests {
         assert_eq!(r.of(Role::Plan).plans_approved, 1);
         let b = r.of(Role::Build);
         assert_eq!((b.turns, b.files.len(), b.added, b.removed), (2, 2, 15, 2));
-        let v = r.of(Role::Audit);
-        assert_eq!((v.turns, v.verdicts_passed, v.verdicts_failed), (2, 1, 1));
-        assert!(r.worn(Role::Audit));
+        assert!(!r.worn(Role::Audit));
         // A session from before: a turn in the test hat counts as build's.
         r.apply(&AgentEvent::TurnStarted {
             turn: 9,
@@ -297,11 +235,11 @@ mod tests {
         r.apply(&edit("a.rs", 1, 0));
         r.apply(&edit("b.rs", 1, 0));
         assert_eq!(r.of(Role::Build).turns, 1);
-        // A hat change that a turn of its own follows is counted once.
-        r.apply(&AgentEvent::ModeChanged { role: Role::Audit });
-        r.apply(&started(Role::Audit));
-        r.apply(&edit("c.rs", 1, 0));
-        assert_eq!(r.of(Role::Audit).turns, 1);
+        // A mode change that a turn of its own follows is counted once.
+        r.apply(&AgentEvent::ModeChanged { role: Role::Plan });
+        r.apply(&started(Role::Plan));
+        r.apply(&edit("notes/a.md", 1, 0));
+        assert_eq!(r.of(Role::Plan).turns, 2);
     }
 
     #[test]
@@ -312,8 +250,7 @@ mod tests {
             started(Role::Build),
             AgentEvent::Token { text: "hi".into() },
             edit("a.rs", 2, 1),
-            started(Role::Audit),
-            reviewed(Some(true)),
+            started(Role::Plan),
         ];
         let mut live = Rack::default();
         let mut text = String::new();
@@ -326,15 +263,26 @@ mod tests {
         std::fs::write(&path, text).unwrap();
         let read = Rack::from_log(&path);
         assert_eq!(read.of(Role::Build), live.of(Role::Build));
-        assert_eq!(read.of(Role::Audit), live.of(Role::Audit));
+        assert_eq!(read.of(Role::Plan), live.of(Role::Plan));
         assert_eq!(Rack::from_log(&dir.path().join("none")), Rack::default());
-        // A log from before the rename names the audit hat `review`.
+        // An older log: a turn in the audit mode (`review` before 0.16), a
+        // scribe turn, and the audit's own events, which are gone. The turns
+        // are counted apart from plan's and build's, and the rest is skipped.
         let old = dir.path().join("old.jsonl");
         std::fs::write(
             &old,
-            "{\"kind\":\"turn_started\",\"turn\":1,\"role\":\"review\"}\n",
+            "{\"kind\":\"turn_started\",\"turn\":1,\"role\":\"review\"}\n\
+             {\"kind\":\"audited\",\"model\":\"m\",\"verdict\":true,\"headline\":\"✓\"}\n\
+             {\"kind\":\"turn_started\",\"turn\":2,\"role\":\"scribe\"}\n\
+             {\"kind\":\"turn_started\",\"turn\":3,\"role\":\"build\"}\n",
         )
         .unwrap();
-        assert_eq!(Rack::from_log(&old).of(Role::Audit).turns, 1);
+        let old = Rack::from_log(&old);
+        assert_eq!(old.of(Role::Audit).turns, 2);
+        assert_eq!(
+            (old.of(Role::Plan).turns, old.of(Role::Build).turns),
+            (0, 1)
+        );
+        assert_eq!(old.turn_hats(), [Role::Audit, Role::Scribe, Role::Build]);
     }
 }

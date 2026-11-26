@@ -9,14 +9,14 @@
                                                                                                                     ┊ ┃ Build
                                                                                                                     ┊   grok-4.6
                                                                                                                     ┊   asks when risky
-      What are we building?                                                                                         ┊ ● Audit  grok-4.6
-                                                                                                                    ┊ ● Scribe follows all modes
-      Describe a change, ask a question, or pick up where you                                                       ┊
-                             ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                           ┊
-                               theme                                                  3                             ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                              ›◆ dark  built-in                                 current                             ┊ Context
-                               ◆ light  built-in                                                                    ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-                               ◆ default-16  built-in                                                               ┊ 12k of 256k                           5%
+      What are we building?                                                                                         ┊
+                                                                                                                    ┊
+      Describe a change, ask a question, or pick up where you                                                       ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                             ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                           ┊ Context
+                               theme                                                  3                             ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                              ›◆ dark  built-in                                 current                             ┊ 12k of 256k                           5%
+                               ◆ light  built-in                                                                    ┊
+                               ◆ default-16  built-in                                                               ┊
                                                                                                                     ┊
                                ██████████████████████████  truecolor                                                ┊
                                                                                                                     ┊

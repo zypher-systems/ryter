@@ -78,7 +78,6 @@ pub enum Mark {
     File,
     Status,
     Waiting,
-    Failed,
 }
 
 /// `nerd` selects the private-use icon. Folder and file have no plain mark:
@@ -89,7 +88,6 @@ pub fn mark(kind: Mark, nerd: bool) -> &'static str {
             Mark::Branch => "⎇",
             Mark::Folder | Mark::File => "",
             Mark::Status | Mark::Waiting => "●",
-            Mark::Failed => "✗",
         };
     }
     match kind {
@@ -98,7 +96,6 @@ pub fn mark(kind: Mark, nerd: bool) -> &'static str {
         Mark::File => "\u{f15b}",
         Mark::Status => "\u{f111}",
         Mark::Waiting => "\u{f128}",
-        Mark::Failed => "\u{f00d}",
     }
 }
 
@@ -125,8 +122,6 @@ mod tests {
     fn hat_labels_are_title_case() {
         assert_eq!(hat_label(Role::Plan), "Plan");
         assert_eq!(hat_label(Role::Build), "Build");
-        assert_eq!(hat_label(Role::Audit), "Audit");
-        assert_eq!(hat_label(Role::Scribe), "Scribe");
     }
 
     #[test]

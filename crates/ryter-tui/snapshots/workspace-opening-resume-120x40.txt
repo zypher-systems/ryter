@@ -9,14 +9,14 @@
                                                                                         ┊ ┃ Build
                                                                                         ┊   grok-4.6
                                                                                         ┊   asks when risky
-    What are we building?                                                               ┊ ● Audit  grok-4.6
-                                                                                        ┊ ● Scribe follows all modes
-    Describe a change, ask a question, or pick up where you                             ┊
-    left off.                                                                           ┊
-                                                                                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-    / commands    /sessions resume one                                                  ┊ Context
+    What are we building?                                                               ┊
+                                                                                        ┊
+    Describe a change, ask a question, or pick up where you                             ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+    left off.                                                                           ┊ Context
                                                                                         ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-                                                                                        ┊ 12k of 256k               5%
+    / commands    /sessions resume one                                                  ┊ 12k of 256k               5%
+                                                                                        ┊
+                                                                                        ┊
                                                                                         ┊
                                                                                         ┊
                                                                                         ┊
@@ -37,4 +37,4 @@
   │ Build  › what should change?                                                     │  ┊
   ╰──────────────────────────────────────────────────────────────────────────────────╯  ┊
                                                                                         ┊
- tab mode  ⇧tab specialists  / commands  f2 rail
+ tab mode  / commands  f2 rail

@@ -9,14 +9,14 @@
                                                                                         ┊ ┃ Build
      ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖     ┊   grok-4.6
        mcp                                                                 0/0 up       ┊   asks when risky
-      ›○ inbound  let other agents drive this session   enabled · restart to bind       ┊ ● Audit  grok-4.6
-                                                                                        ┊ ● Scribe follows all modes
-       outbound servers                                                                 ┊
-         none configured                                                                ┊
-       + add server  stdio command → ~/.ryter/mcp.toml                                  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                                        ┊ Context
-                                                                                        ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+      ›○ inbound  let other agents drive this session   enabled · restart to bind       ┊
+                                                                                        ┊
+       outbound servers                                                                 ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+         none configured                                                                ┊ Context
+       + add server  stdio command → ~/.ryter/mcp.toml                                  ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
                                                                                         ┊ 12k of 256k               5%
+                                                                                        ┊
+                                                                                        ┊
                                                                                         ┊
                                                                                         ┊
                                                                                         ┊

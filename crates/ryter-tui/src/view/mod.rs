@@ -19,7 +19,7 @@ use history::History;
 use scroll::ChatScroll;
 
 /// What is said after the model when hats that had their own now follow
-/// it: ` · all hats follow it (plan and audit had models of their own)`.
+/// it: ` · all modes follow it (plan had a model of its own)`.
 pub fn followed(own: &[&str]) -> String {
     let names = match own {
         [] => return String::new(),
@@ -141,19 +141,10 @@ impl Pulse {
 /// Everything the draw path needs.
 #[derive(Debug, Clone)]
 pub struct View {
-    /// The hat the next message goes out in: plan, build, or audit.
+    /// The mode the next message goes out in: plan or build.
     pub mode: ryter_core::Role,
-    /// The primary hat last worn this session: where `Shift+Tab` comes
-    /// back to from the specialists (`docs/specialists-design.md` §3).
-    pub last_primary: ryter_core::Role,
-    /// The specialist last worn this session: where `Shift+Tab` goes.
-    pub last_specialist: ryter_core::Role,
     /// `.ryter/plan.md` as the guard card says it: its heading, or `None`.
     pub plan_file: Option<String>,
-    /// `.ryter/audit.md`, the same way.
-    pub audit_file: Option<String>,
-    /// An audit turn is running: the guard card's `audit.md` row says so.
-    pub audit_writing: bool,
     /// Connection name.
     pub connection: String,
     /// Model id.
@@ -188,10 +179,6 @@ pub struct View {
     pub panel_visible: bool,
     /// Message queued while busy (`R-COMP-16`).
     pub queued_prompt: Option<String>,
-    /// The line Ryter put in the composer for a specialist, while the
-    /// user has not touched it. What is in the composer is Ryter's only
-    /// while it is still this line (`R-COMP-18`).
-    pub seeded: Option<String>,
     /// Resolved speaker name (`R-CHAT-11`).
     pub username: String,
     /// Local UTC offset in seconds.
@@ -287,9 +274,6 @@ pub struct View {
     pub last_tests: Option<String>,
     /// The model edited files after that run.
     pub tests_stale: bool,
-    /// The review hat's last review: the files it read (as a git tree), its
-    /// model, and its verdict. For a commit receipt.
-    pub last_review: Option<(Option<String>, String, Option<bool>)>,
     /// The user's reasoning level per model (`low` / `medium` / `high` /
     /// `default`); a model not listed is "auto".
     pub model_reasoning: BTreeMap<String, String>,
@@ -325,8 +309,6 @@ pub struct View {
     pub spend_rows_conn: BTreeMap<String, SpendRow>,
     /// Calls with unknown price (`R-POP-45`).
     pub unpriced_calls: u32,
-    /// `[spend] audit_usd`: the most one review may spend (0 = no limit).
-    pub audit_usd: f64,
     /// `[limits] rounds`: model rounds one message may use (0 = no cap).
     pub rounds: u32,
     /// `rounds` came from `--rounds`, for this run: a save of the settings
@@ -521,7 +503,6 @@ impl View {
             history: History::default(),
             panel_visible: true,
             queued_prompt: None,
-            seeded: None,
             username: "you".into(),
             tz_offset: 0,
             busy: false,
@@ -563,7 +544,6 @@ impl View {
             last_checkpoint: None,
             last_tests: None,
             tests_stale: false,
-            last_review: None,
             model_reasoning: BTreeMap::new(),
             price_out: None,
             hats: BTreeMap::new(),
@@ -582,7 +562,6 @@ impl View {
             spend_rows_role: BTreeMap::new(),
             spend_rows_conn: BTreeMap::new(),
             unpriced_calls: 0,
-            audit_usd: 0.0,
             rounds: 150,
             rounds_from_flag: false,
             sandbox_profile: "off".into(),
@@ -610,11 +589,7 @@ impl View {
             rack: ryter_core::rack::Rack::default(),
             uncommitted: None,
             workspace: None,
-            last_primary: ryter_core::Role::Build,
-            last_specialist: ryter_core::Role::Audit,
             plan_file: None,
-            audit_file: None,
-            audit_writing: false,
             screen: std::cell::Cell::new((0, 0)),
             pulse: Pulse::default(),
             sessions_count: 0,
@@ -742,7 +717,6 @@ impl View {
 
     /// Start a turn from user text: push the message, anchor, mark busy.
     pub fn submit_user(&mut self, shown: String, expanded: String) -> Action {
-        self.seeded = None;
         if self.busy {
             self.queued_prompt = Some(expanded);
             self.system("queued · sent when the current turn completes");
@@ -844,72 +818,13 @@ impl View {
             let plan = root.join(".ryter/plan.md");
             self.plan_file = file_label(&plan);
             self.plan_steps = plan_steps(&plan);
-            self.audit_file = file_label(&root.join(".ryter/audit.md"));
         }
     }
 
-    /// Put on `role`, remembering it as the last hat worn in its row, so
-    /// `Shift+Tab` comes back to it.
+    /// Put on `role`: plan or build. A session saved in a mode that is
+    /// gone opens in the one it maps to.
     pub fn set_mode(&mut self, role: ryter_core::Role) {
-        self.mode = role;
-        match role.row() {
-            ryter_core::role::Row::Primary => self.last_primary = role.hat(),
-            ryter_core::role::Row::Specialist => self.last_specialist = role,
-        }
-    }
-
-    /// Open the composer on the line of the hat just chosen
-    /// ([`ryter_core::Role::opening`]): "Audit this project", "Document
-    /// this project". Choosing a specialist and pressing Enter is the
-    /// whole request. What the user has typed is theirs and stays; a line
-    /// Ryter put there and nobody touched goes with the hat it was for.
-    /// Nothing is put there while a follow-up is queued: the composer's
-    /// `queued` badge is about that message, and Enter would replace it.
-    pub fn open_composer_on(&mut self, role: ryter_core::Role) {
-        if self.composer.mode != crate::composer::Mode::Normal
-            || !self.panels.is_empty()
-            || self.queued_prompt.is_some()
-        {
-            return;
-        }
-        let typed = self.composer.text();
-        // Ryter's line is the one it put there, still as it was: the same
-        // words typed by hand are the user's.
-        let ours = self.seeded.as_deref() == Some(typed);
-        if !typed.is_empty() && !ours {
-            self.seeded = None;
-            return;
-        }
-        match role.opening() {
-            Some(line) => {
-                self.composer.set_text(line);
-                self.seeded = Some(line.to_string());
-            }
-            None => {
-                self.composer.clear();
-                self.seeded = None;
-            }
-        }
-    }
-
-    /// The prompt's text has been touched by something other than
-    /// [`View::open_composer_on`]: a key, a paste, a panel taking the
-    /// prompt. Ryter's line is its own only while it stands untouched, so
-    /// once the words differ the line is let go, and the same words typed
-    /// again later are the user's.
-    pub fn note_composer_edited(&mut self) {
-        if self.seeded.as_deref() != Some(self.composer.text()) {
-            self.seeded = None;
-        }
-    }
-
-    /// The hat `Shift+Tab` puts on: the last worn in the other row, or that
-    /// row's default when none was.
-    pub fn other_row_hat(&self) -> ryter_core::Role {
-        match self.mode.row() {
-            ryter_core::role::Row::Primary => self.last_specialist,
-            ryter_core::role::Row::Specialist => self.last_primary,
-        }
+        self.mode = role.hat();
     }
 
     /// Mark the last running tool row with its result.
@@ -1026,7 +941,7 @@ pub fn role_label(role: &str) -> &str {
 }
 
 /// The hats that can have a model of their own, in the order the work goes.
-pub const HAT_ROLES: &[&str] = &["plan", "build", "audit", "scribe"];
+pub const HAT_ROLES: &[&str] = &["plan", "build"];
 
 /// Checkbox lines of a plan file, in file order. Anything that is not a
 /// task line is left out.

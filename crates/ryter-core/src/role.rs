@@ -1,4 +1,6 @@
-//! The hats: what the model may do in a turn.
+//! The modes: what the model may do in a turn. Two since 2026-11-26: plan
+//! and build. The audit and scribe modes were removed (`DECISIONS.md`, "A
+//! coding harness, not a budgeting machine"); their names still load.
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -6,24 +8,25 @@ use std::str::FromStr;
 
 use crate::error::Error;
 
-/// The hat a turn is in.
+/// The mode a turn is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
-    /// Plan hat: reading and proposing in the user's tree. Writes notes and
+    /// Plan mode: reading and proposing in the user's tree. Writes notes and
     /// memory only.
     #[serde(rename = "plan")]
     Plan,
-    /// Build hat: changing the user's tree directly, behind the permission
-    /// gate (edits and non-read-only commands ask).
+    /// Build mode: changing the user's tree directly, behind the permission
+    /// gate.
     #[serde(rename = "build")]
     Build,
-    /// Audit hat: critiquing what changed. Runs tests and linters; edits
-    /// nothing. It was the review hat until 0.16, and loads under that name.
+    /// The audit mode, removed 2026-11-26 (the review hat until 0.16).
+    /// Nothing runs as it: a session saved in it names it in its spend and
+    /// its mode, so those still load under their own name, and the session
+    /// opens in plan.
     #[serde(rename = "audit", alias = "review")]
     Audit,
-    /// Scribe hat: documentation only. Reads everything, writes `.md`,
-    /// `.txt` and their kind, runs read-only commands; changes no code.
+    /// The scribe mode, removed 2026-11-26, kept as [`Role::Audit`] is.
     #[serde(rename = "scribe")]
     Scribe,
     /// A role from crew mode, which was removed, or the test hat, which
@@ -40,75 +43,36 @@ pub enum Role {
     Crew,
 }
 
-/// The two rows of the hat rack (`docs/specialists-design.md` §2): the
-/// primary hats the work is done in, and the specialists reached for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Row {
-    /// Plan and build.
-    Primary,
-    /// Audit, and the specialists after it.
-    Specialist,
-}
-
-impl Row {
-    /// The hat the other row opens on when none of its hats has been worn:
-    /// build for the primary row, audit for the specialists.
-    pub fn default_hat(self) -> Role {
-        match self {
-            Self::Primary => Role::Build,
-            Self::Specialist => Role::Audit,
-        }
-    }
-
-    /// The other row.
-    pub fn other(self) -> Self {
-        match self {
-            Self::Primary => Self::Specialist,
-            Self::Specialist => Self::Primary,
-        }
-    }
-}
+/// The modes a turn can be in, in the order `Tab` goes through them.
+pub const MODES: [Role; 2] = [Role::Plan, Role::Build];
 
 impl Role {
-    /// The row of the rack this hat is in.
-    pub fn row(self) -> Row {
-        match self {
-            Self::Plan | Self::Build | Self::Crew => Row::Primary,
-            Self::Audit | Self::Scribe => Row::Specialist,
-        }
-    }
-
-    /// The hat `Tab` moves to: the next in this hat's row. Plan and build
-    /// trade places; the specialists go round their own row.
-    pub fn next_in_row(self) -> Self {
-        match self {
+    /// The mode `Tab` moves to: plan and build trade places.
+    pub fn next(self) -> Self {
+        match self.hat() {
             Self::Plan => Self::Build,
-            Self::Build | Self::Crew => Self::Plan,
-            Self::Audit => Self::Scribe,
-            Self::Scribe => Self::Audit,
+            _ => Self::Plan,
         }
     }
 
-    /// The hat the other row opens on when nothing there was worn yet.
-    pub fn other_row_default(self) -> Self {
-        self.row().other().default_hat()
-    }
-
-    /// Whether this hat may change the project's files.
+    /// Whether this mode may change the project's files.
     pub fn writes_source(self) -> bool {
         self == Self::Build
     }
 
-    /// A hat a turn can be in: everything but [`Role::Crew`] (a role name
-    /// left from crew mode, which only still loads).
+    /// A mode a turn can be in: plan or build. The rest are names that only
+    /// still load.
     pub fn is_hat(self) -> bool {
-        self != Self::Crew
+        matches!(self, Self::Plan | Self::Build)
     }
 
-    /// The hat a saved session opens in: its own, or build for a session
-    /// from crew mode.
+    /// The mode a saved session opens in: its own, plan for one saved in
+    /// the audit or scribe mode, build for one from crew mode.
     pub fn hat(self) -> Self {
-        if self.is_hat() { self } else { Self::Build }
+        match self {
+            Self::Plan | Self::Audit | Self::Scribe => Self::Plan,
+            Self::Build | Self::Crew => Self::Build,
+        }
     }
 
     /// What follows the opening of a mode's note in front of a message:
@@ -120,13 +84,13 @@ impl Role {
             .or_else(|| content.strip_prefix("[hat: "))
     }
 
-    /// The line put in front of each message in a hat, so the model knows
+    /// The line put in front of each message in a mode, so the model knows
     /// what it may do this turn without the system prompt (and the prompt
     /// cache) changing on every switch.
     pub fn hat_note(self) -> Option<&'static str> {
         match self {
-            // What the hat allows, not orders: a directive here made the model
-            // start working on "are you there?".
+            // What the mode allows, not orders: a directive here made the
+            // model start working on "are you there?".
             Self::Build => Some(
                 "[mode: build — you may change files and run commands when the request calls for it]",
             ),
@@ -138,38 +102,15 @@ impl Role {
                  paths and lines. When you have a plan, show it with present_plan: goal, steps, \
                  files, risks, and how to verify]",
             ),
-            Self::Audit => Some(
-                "[mode: audit — nothing may change; read, run the tests and the product, and \
-                 ask check_package what is known against the dependencies; a question that \
-                 takes reading several files goes to scout. When asked for an audit, end with \
-                 findings, blocking ones first, then your verdict]",
-            ),
-            Self::Scribe => Some(
-                "[mode: scribe — write documentation only: .md, .txt and their kind. Read \
-                 anything; change no code. Say what you read]",
-            ),
-            Self::Crew => None,
+            Self::Audit | Self::Scribe | Self::Crew => None,
         }
     }
 
-    /// The line a specialist's composer opens on when the hat is chosen:
-    /// choosing the hat and pressing Enter is the whole request. The hats
-    /// above the line are told what to do in the user's own words.
-    pub fn opening(self) -> Option<&'static str> {
-        match self {
-            Self::Audit => Some("Audit this project"),
-            Self::Scribe => Some("Document this project"),
-            Self::Plan | Self::Build | Self::Crew => None,
-        }
-    }
-
-    /// What the hat does, in a few words, for the screen's lists.
+    /// What the mode does, in a few words, for the screen's lists.
     pub fn describe(self) -> &'static str {
-        match self {
+        match self.hat() {
             Self::Plan => "reads and proposes, changes nothing",
-            Self::Build | Self::Crew => "makes the changes",
-            Self::Audit => "checks the work, may run it",
-            Self::Scribe => "writes the docs, changes no code",
+            _ => "makes the changes",
         }
     }
 
@@ -192,15 +133,14 @@ impl fmt::Display for Role {
 }
 
 /// What `[ui] start_hat` may say.
-pub const START_HATS: &[&str] = &["plan", "build", "audit", "last"];
+pub const START_HATS: &[&str] = &["plan", "build", "last"];
 
-/// The hat a new session opens in, from `[ui] start_hat` and the hat this
+/// The mode a new session opens in, from `[ui] start_hat` and the mode this
 /// project's latest session ended in. `last` with no earlier session is
-/// plan; so is a value that isn't one of [`START_HATS`].
+/// plan; so is a value that isn't one of [`START_HATS`], `audit` included.
 pub fn start_hat(setting: &str, last: Option<Role>) -> Role {
     match setting.trim().to_ascii_lowercase().as_str() {
         "build" => Role::Build,
-        "audit" | "review" => Role::Audit,
         "last" => last.map_or(Role::Plan, Role::hat),
         _ => Role::Plan,
     }
@@ -213,10 +153,11 @@ impl FromStr for Role {
         match s.trim().to_ascii_lowercase().as_str() {
             "plan" => Ok(Self::Plan),
             "build" => Ok(Self::Build),
-            "audit" | "review" => Ok(Self::Audit),
-            "scribe" => Ok(Self::Scribe),
+            other @ ("audit" | "review" | "scribe") => Err(Error::Config(format!(
+                "the {other} mode was removed in 0.47.3: the modes are build and plan"
+            ))),
             other => Err(Error::Config(format!(
-                "unknown mode {other:?}: build, plan, audit, or scribe"
+                "unknown mode {other:?}: build or plan"
             ))),
         }
     }
@@ -239,31 +180,30 @@ mod tests {
             Some("plan — x]\n\nhi")
         );
         assert_eq!(Role::note_rest("hat: plan"), None);
-        for role in [Role::Build, Role::Plan, Role::Audit, Role::Scribe] {
+        for role in MODES {
             let note = role.hat_note().unwrap();
             assert!(note.starts_with(&format!("[mode: {role} ")), "{note}");
         }
     }
 
     #[test]
-    fn a_new_session_opens_in_the_hat_the_setting_names() {
+    fn a_new_session_opens_in_the_mode_the_setting_names() {
         for (setting, last, want) in [
             ("plan", None, Role::Plan),
-            ("build", Some(Role::Audit), Role::Build),
-            ("audit", None, Role::Audit),
-            // The audit hat's old name still names it.
-            ("review", None, Role::Audit),
+            ("build", Some(Role::Plan), Role::Build),
             (" Build ", None, Role::Build),
             ("last", None, Role::Plan),
             ("last", Some(Role::Build), Role::Build),
-            ("last", Some(Role::Audit), Role::Audit),
-            ("last", Some(Role::Scribe), Role::Scribe),
-            // The scribe is not a hat to start in; `last` may say it.
+            // A project last left in a mode that is gone opens in plan.
+            ("last", Some(Role::Audit), Role::Plan),
+            ("last", Some(Role::Scribe), Role::Plan),
+            // A setting that named a removed mode is plan.
+            ("audit", None, Role::Plan),
+            ("review", None, Role::Plan),
             ("scribe", None, Role::Plan),
             // A session from crew mode, or one left in the test hat that
             // was, opens in build.
             ("last", Some(Role::Crew), Role::Build),
-            // Test is no hat, and neither is a typo.
             ("test", Some(Role::Build), Role::Plan),
             ("bulid", None, Role::Plan),
             ("", None, Role::Plan),
@@ -273,18 +213,17 @@ mod tests {
     }
 
     #[test]
-    fn only_the_build_hat_writes_source() {
+    fn only_build_writes_source() {
         assert!(Role::Build.writes_source());
-        assert!(!Role::Plan.writes_source() && !Role::Audit.writes_source());
-        assert!(!Role::Scribe.writes_source());
-        assert!(!Role::Crew.writes_source());
+        for role in [Role::Plan, Role::Audit, Role::Scribe, Role::Crew] {
+            assert!(!role.writes_source(), "{role}");
+        }
     }
 
-    /// A session saved in crew mode, or in the test hat, names roles that
-    /// are gone. Its spend and its mode still load, and it opens in the
-    /// build hat.
+    /// A session saved in a mode or role that is gone still loads under
+    /// that name, and opens in a mode that is here.
     #[test]
-    fn roles_from_crew_mode_still_load() {
+    fn removed_modes_and_crew_roles_still_load() {
         for old in [
             "orchestrator",
             "architect",
@@ -299,47 +238,38 @@ mod tests {
             assert_eq!(role.hat(), Role::Build);
             assert!(!role.is_hat());
         }
-        assert_eq!(Role::Audit.hat(), Role::Audit);
+        for (old, role) in [
+            ("audit", Role::Audit),
+            ("review", Role::Audit),
+            ("scribe", Role::Scribe),
+        ] {
+            let loaded: Role = serde_json::from_str(&format!("\"{old}\"")).unwrap();
+            assert_eq!(loaded, role, "{old}");
+            assert_eq!(loaded.hat(), Role::Plan);
+            assert!(!loaded.is_hat());
+            // Its spend keeps its own name.
+            assert_eq!(
+                serde_json::to_string(&loaded).unwrap(),
+                format!("\"{role}\"")
+            );
+        }
         // Nobody can ask for one.
-        assert!("builder".parse::<Role>().is_err());
-        assert!("crew".parse::<Role>().is_err());
-        assert!("test".parse::<Role>().is_err());
+        for gone in ["builder", "crew", "test", "audit", "review", "scribe"] {
+            assert!(gone.parse::<Role>().is_err(), "{gone}");
+        }
+        let said = "audit".parse::<Role>().unwrap_err().to_string();
+        assert!(said.contains("removed"), "{said}");
     }
 
-    /// `Tab` moves within a row, `Shift+Tab` between rows
-    /// (`docs/specialists-design.md` §3).
+    /// `Tab` trades plan and build; from a mode that is gone it goes on
+    /// from the one that session opened in.
     #[test]
-    fn tab_moves_within_a_row() {
-        assert_eq!(Role::Plan.row(), Row::Primary);
-        assert_eq!(Role::Build.row(), Row::Primary);
-        assert_eq!(Role::Audit.row(), Row::Specialist);
-        assert_eq!(Role::Scribe.row(), Row::Specialist);
-        assert_eq!(Role::Crew.row(), Row::Primary);
-        // Plan and build trade places.
-        assert_eq!(Role::Plan.next_in_row(), Role::Build);
-        assert_eq!(Role::Build.next_in_row(), Role::Plan);
-        // The specialists go round their own row.
-        assert_eq!(Role::Audit.next_in_row(), Role::Scribe);
-        assert_eq!(Role::Scribe.next_in_row(), Role::Audit);
-        assert_eq!(Role::Scribe.other_row_default(), Role::Build);
-        assert_eq!("scribe".parse::<Role>().unwrap(), Role::Scribe);
-        assert_eq!(serde_json::to_string(&Role::Scribe).unwrap(), "\"scribe\"");
-        // A role from crew mode is build.
-        assert_eq!(Role::Crew.next_in_row(), Role::Plan);
-        // The other row opens on build, or on audit.
-        assert_eq!(Role::Plan.other_row_default(), Role::Audit);
-        assert_eq!(Role::Build.other_row_default(), Role::Audit);
-        assert_eq!(Role::Audit.other_row_default(), Role::Build);
-        assert_eq!(Row::Primary.other(), Row::Specialist);
-        assert_eq!(Row::Specialist.default_hat(), Role::Audit);
-        // Round-trips as the hat name, in logs and sessions; the old name
-        // still loads.
-        assert_eq!(serde_json::to_string(&Role::Audit).unwrap(), "\"audit\"");
-        let old: Role = serde_json::from_str("\"review\"").unwrap();
-        assert_eq!(old, Role::Audit);
-        assert_eq!("review".parse::<Role>().unwrap(), Role::Audit);
-        assert_eq!("audit".parse::<Role>().unwrap(), Role::Audit);
-        assert_eq!(Role::Audit.as_str(), "audit");
+    fn tab_trades_plan_and_build() {
+        assert_eq!(Role::Plan.next(), Role::Build);
+        assert_eq!(Role::Build.next(), Role::Plan);
+        assert_eq!(Role::Audit.next(), Role::Build);
+        assert_eq!(Role::Crew.next(), Role::Plan);
         assert_eq!("plan".parse::<Role>().unwrap(), Role::Plan);
+        assert_eq!("build".parse::<Role>().unwrap(), Role::Build);
     }
 }

@@ -178,12 +178,11 @@ fn lang_for(tool: &str, summary: &str) -> Option<String> {
 
 impl PermissionModal {
     /// A yes/no question, with no "allow for this session": the model asking
-    /// to switch hats (`request_hat`), or Ryter asking before a review spends
-    /// money. Its title and the words for yes and no.
+    /// to switch modes (`request_hat`). Its title and the words for yes and
+    /// no.
     fn question(&self) -> Option<(&'static str, &'static str, &'static str)> {
         match self.tool.as_str() {
             "switch mode" => Some(("switch mode?", "switch", "stay")),
-            "audit" => Some(("audit?", "audit", "not now")),
             _ => None,
         }
     }
@@ -440,15 +439,6 @@ impl Panel for PermissionModal {
 
     fn docked(&self) -> bool {
         true
-    }
-
-    /// Ryter asking before an audit spends money: the card is in the audit
-    /// hat's color.
-    fn offers(&self) -> Option<ryter_core::Role> {
-        match self.tool.as_str() {
-            "audit" => Some(ryter_core::Role::Audit),
-            _ => None,
-        }
     }
 
     fn render(&self, _view: &View, width: u16, height: u16, theme: Theme) -> Body {
@@ -1405,22 +1395,6 @@ mod tests {
         );
     }
 
-    /// Asked for with /audit: yes or no, with no "allow for the session",
-    /// since each audit spends money.
-    #[test]
-    fn an_audit_asks_yes_or_no_only() {
-        use crossterm::event::{KeyEvent, KeyModifiers};
-        let mut v = crate::view::View::new("openrouter".into(), "m".into(), "/tmp".into());
-        let mut m = PermissionModal::new("audit".into(), "x".into());
-        assert_eq!(m.title(&v), "audit?");
-        assert_eq!(m.legend(&v), "⏎ audit · n not now");
-        let press = |m: &mut PermissionModal, v: &mut crate::view::View, c: char| {
-            m.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE), v)
-        };
-        assert!(matches!(press(&mut m, &mut v, 'a'), Outcome::Stay));
-        assert!(matches!(press(&mut m, &mut v, 's'), Outcome::Stay));
-        assert_eq!(m.offers(), Some(ryter_core::Role::Audit));
-    }
     use crossterm::event::KeyModifiers;
 
     fn view() -> View {

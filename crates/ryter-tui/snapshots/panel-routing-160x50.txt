@@ -9,14 +9,14 @@
                       routing · openrouter                                                       ┃                  ┊ ┃ Build
                       ORDER OF HOSTS                                                             ┃                  ┊   grok-4.6
                      › sort hosts by           ‹ price ›                                     set ┃                  ┊   asks when risky
-                         price: the cheapest host; throughput: the fastest; latency: the soonest ┃                  ┊ ● Audit  grok-4.6
-                         to answer. A sort turns OpenRouter's load balancing off                 ┃                  ┊ ● Scribe follows all modes
-                       sort within             ‹ default ›                               default ┃                  ┊
-                       try first                                                         default ┃                  ┊
-                       fallbacks past them     ‹ default ›                               default ┃                  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                       only these hosts                                                  default ┃                  ┊ Context
-                       never these hosts                                                 default ┃                  ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-                                                                                                 ┃                  ┊ 12k of 256k                           5%
+                         price: the cheapest host; throughput: the fastest; latency: the soonest ┃                  ┊
+                         to answer. A sort turns OpenRouter's load balancing off                 ┃                  ┊
+                       sort within             ‹ default ›                               default ┃                  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                       try first                                                         default ┃                  ┊ Context
+                       fallbacks past them     ‹ default ›                               default ┃                  ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                       only these hosts                                                  default ┃                  ┊ 12k of 256k                           5%
+                       never these hosts                                                 default ┃                  ┊
+                                                                                                 ┃                  ┊
                       WHAT A HOST MUST OFFER                                                     ┃                  ┊
                        quantizations           fp8, bf16, fp16                               set ┃                  ┊
                        every parameter         ‹ default ›                               default ┃                  ┊

@@ -8,23 +8,23 @@
   ‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥  ┊ ┃ Build
          ●  dusty                                                       ┊   deepseek-pro-latest
          ┆  fix the blocking finding                                    ┊   asks when risky2 turns
-         ┆                                                              ┊ ● Audit  claude-opus-5…
-         ├─ write  app/server.js                                 +1 −1  ┊ ● Scribe follows all m…
+         ┆                                                              ┊
+         ├─ write  app/server.js                                 +1 −1  ┊ Turns ●●●●
          ┆    1   app.get('/search', (req, res) => {                    ┊
-         ┆    2 -   const q = (req.query.q || '').trim()                ┊ Turns ●●●●
-         ┆    2 +   const q = String(req.query.q ?? '').trim()          ┊
-         ┆    3     if (!q) return res.json([])                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-         ┆    4     res.json(find(q))                                   ┊ Context
-         ├─ write  test/search.test.js                           +4 −0  ┊ ━━━━━━━━╸╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-         ┆     5     assert.deepEqual(await search(''), [])             ┊ 97k of 256k          38%
-         ┆     6   })                                                   ┊
-         ┆     7 +                                                      ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-         ┆     8 + test('a missing query finds nothing', async () => {  ┊ Changes · 2
-         ┆     9 +   assert.deepEqual(await search(), [])               ┊ app/server.js      +2 −1
-         ┆    10 + })                                                   ┊ test/search.test.js  +10
+         ┆    2 -   const q = (req.query.q || '').trim()                ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+         ┆    2 +   const q = String(req.query.q ?? '').trim()          ┊ Context
+         ┆    3     if (!q) return res.json([])                         ┊ ━━━━━━━━╸╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+         ┆    4     res.json(find(q))                                   ┊ 97k of 256k          38%
+         ├─ write  test/search.test.js                           +4 −0  ┊
+         ┆     5     assert.deepEqual(await search(''), [])             ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+         ┆     6   })                                                   ┊ Changes · 2
+         ┆     7 +                                                      ┊ app/server.js      +2 −1
+         ┆     8 + test('a missing query finds nothing', async () => {  ┊ test/search.test.js  +10
+         ┆     9 +   assert.deepEqual(await search(), [])               ┊
+         ┆    10 + })                                                   ┊
          ╰─ ✓ answered · 2 files (2 changed, +5 −1) · 1.2s              ┊
   ╭──────────────────────────────────────────────────────────────────╮  ┊
   │ Build  › what should change?                                     │  ┊
   ╰──────────────────────────────────────────────────────────────────╯  ┊
                                                                         ┊
- tab mode  ⇧tab specialists  / commands  f2 rail
+ tab mode  / commands  f2 rail

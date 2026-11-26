@@ -9,14 +9,14 @@
                                                                                         ┊ ┃ Build
                                                                                         ┊   grok-4.6
      ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖     ┊   asks when risky
-       connections                                                              2       ┊ ● Audit  grok-4.6
-      ›● spacexsi  spacexsi · grok-4.6                                    key set       ┊ ● Scribe follows all modes
-       ○ openrouter  openrouter · claude-sonnet-4.6                        no key       ┊
-                                                                                        ┊
-       ◇ web search  not set up · enter to choose                                       ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+       connections                                                              2       ┊
+      ›● spacexsi  spacexsi · grok-4.6                                    key set       ┊
+       ○ openrouter  openrouter · claude-sonnet-4.6                        no key       ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                                                                                         ┊ Context
-       + add connection                                                                 ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-       ⚙ test connection  live GET /models on the highlighted row                       ┊ 12k of 256k               5%
+       ◇ web search  not set up · enter to choose                                       ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                                                                                        ┊ 12k of 256k               5%
+       + add connection                                                                 ┊
+       ⚙ test connection  live GET /models on the highlighted row                       ┊
                                                                                         ┊
                                                                                         ┊
        enter use   k set key   t test   d remove   esc                                  ┊

@@ -3,7 +3,6 @@
 //! Each panel module owns its state, key handling, and rendering. The
 //! framework draws the shared chrome, dims what is behind, and drops a shadow.
 
-pub mod audit;
 pub mod benchmark;
 pub mod changes;
 pub mod chrome;
@@ -349,10 +348,8 @@ pub fn on_notice(view: &mut View, n: &Notice) {
     view.panels.stack = stack;
 }
 
-/// Keep the composer's field mode in step with the focused panel. A panel
-/// that takes the prompt takes Ryter's line with it.
+/// Keep the composer's field mode in step with the focused panel.
 pub fn sync_composer(view: &mut View) {
-    view.note_composer_edited();
     let want = view.panels.wants_input(view);
     match (&view.composer.mode, want) {
         (crate::composer::Mode::Field { label }, Some(l)) if *label == l => {}

@@ -68,7 +68,6 @@ fn select(id: &'static str, label: &str, options: &[&str], cur: &str, default: &
 fn start_hat_note(value: &str) -> &'static str {
     match value {
         "build" => "straight to work",
-        "audit" | "review" => "open on an audit",
         "last" => "the mode this project closed in",
         _ => "read and propose first",
     }
@@ -101,16 +100,6 @@ impl Settings {
                 10.0,
                 true,
                 150.0,
-            ),
-            num(
-                "review",
-                "audit $ (0 = off)",
-                view.audit_usd,
-                0.0,
-                1_000.0,
-                0.5,
-                false,
-                0.0,
             ),
             Field::new("g_tools", "tools", Kind::Header),
             select(
@@ -225,9 +214,6 @@ impl Settings {
             }
         };
         let sel = |id: &str| -> Option<String> { f.get(id).map(Field::value_text) };
-        if let Some(v) = number("review") {
-            view.audit_usd = v;
-        }
         if let Some(v) = number("rounds") {
             let v = v.max(0.0) as u32;
             if v != view.rounds {
@@ -639,30 +625,6 @@ mod tests {
 
     fn view() -> View {
         View::new("c".into(), "m".into(), "/tmp".into())
-    }
-
-    fn set(s: &mut Settings, id: &str, to: f64) {
-        match &mut s.form.get_mut(id).unwrap().kind {
-            Kind::Number { value, .. } => *value = to,
-            other => panic!("{id} is not a number: {other:?}"),
-        }
-    }
-
-    /// The most a review may spend is set here; 0 is no limit.
-    #[test]
-    fn the_review_limit_is_set_here() {
-        let mut v = view();
-        v.audit_usd = 2.0;
-        let mut s = Settings::new(&v);
-        let field = s.form.get("review").unwrap();
-        assert_eq!(field.label, "audit $ (0 = off)");
-        assert!(field.label.chars().count() <= 25);
-        assert_eq!(field.value_text(), "2.00");
-        s.apply(&mut v);
-        assert_eq!(v.audit_usd, 2.0);
-        set(&mut s, "review", 0.0);
-        s.apply(&mut v);
-        assert_eq!(v.audit_usd, 0.0);
     }
 
     fn rows(s: &Settings, v: &View, width: u16, height: u16) -> Vec<String> {
