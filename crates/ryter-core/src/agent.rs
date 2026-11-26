@@ -221,6 +221,20 @@ const MAX_CUTOFFS: usize = 3;
 /// The same call with the same result this many times in a turn: tell the
 /// model it is going round in circles.
 const REPEAT_NUDGE: u32 = 3;
+/// The tools that only look. A reply's run of these, each one the gate
+/// allows as it stands, runs at once (#125): five files read in one reply
+/// used to be five reads one after another.
+const LOOKS: &[&str] = &[
+    "read_file",
+    "list_dir",
+    "grep",
+    "glob",
+    "web_fetch",
+    "web_search",
+    "check_package",
+];
+/// The most calls of a run that look at once.
+const LOOKS_AT_ONCE: usize = 8;
 /// …and this many times: stop the turn. Without either, a model retrying a
 /// failing edit ran every one of the turn's rounds.
 const REPEAT_STOP: u32 = 5;
@@ -808,6 +822,10 @@ impl Agent {
                 });
             }
 
+            // What a run of looking calls came to, run at once before the
+            // first of them is answered; each is answered in its own place.
+            let mut ready: Vec<Option<(Result<crate::tools::ToolOutput>, std::time::Duration)>> =
+                (0..call_list.len()).map(|_| None).collect();
             for (i, call) in call_list.iter().enumerate() {
                 if self.ctx.cancel.is_cancelled() {
                     self.answer_unrun(&call_list[i..], crate::session::UNANSWERED)?;
@@ -815,22 +833,30 @@ impl Agent {
                 }
                 let parsed = serde_json::from_str::<Value>(&call.arguments);
                 let args = parsed.as_ref().cloned().unwrap_or(Value::Null);
-                *tools += 1;
-                self.emit(AgentEvent::ToolCall {
-                    id: call.id.clone(),
-                    name: call.name.clone(),
-                    args: args.clone(),
-                    role: self.role,
-                    // For the project's own commands, the command itself:
-                    // the call only says "start", or a filter.
-                    summary: Some(if crate::tools::is_project_verb(&call.name) {
-                        self.run_summary(&call.name, &args)
-                    } else {
-                        tool_summary(&call.name, &args)
-                    }),
-                    turn: self.turn,
-                    at: crate::event::now_ms(),
-                })?;
+                let ran = ready[i].is_some();
+                if !ran {
+                    let run = self.looking_run(&call_list[i..]);
+                    if run > 1 {
+                        // The whole run is on the screen at once, as it runs.
+                        for c in &call_list[i..i + run] {
+                            let a =
+                                serde_json::from_str::<Value>(&c.arguments).unwrap_or(Value::Null);
+                            *tools += 1;
+                            self.emit_tool_call(c, &a)?;
+                        }
+                        for (k, done) in self
+                            .look_at_once(&call_list[i..i + run])
+                            .into_iter()
+                            .enumerate()
+                        {
+                            ready[i + k] = Some(done);
+                        }
+                    }
+                }
+                if ready[i].is_none() {
+                    *tools += 1;
+                    self.emit_tool_call(call, &args)?;
+                }
                 let t0 = std::time::Instant::now();
                 if self.role == Role::Build && !checkpointed && self.would_change(&call.name, &args)
                 {
@@ -858,7 +884,13 @@ impl Agent {
                 // A long `bash` (or a `run_project`/`test` command) looks alive:
                 // newest lines go to the screen while it runs.
                 self.listen_for_live(&call.id, &call.name);
+                let looked = ready[i].take();
+                let took = looked.as_ref().map(|(_, took)| *took);
                 let out = match &parsed {
+                    _ if looked.is_some() => looked.map_or_else(
+                        || Ok(crate::tools::ToolOutput::err("not run")),
+                        |(out, _)| out,
+                    ),
                     // Run with `null` arguments, the call was refused as
                     // "outside policy" and the model resent the same JSON.
                     Err(e) => Ok(crate::tools::ToolOutput::err(format!(
@@ -977,7 +1009,10 @@ impl Agent {
                     id: call.id.clone(),
                     output: out.text.clone(),
                     is_error: out.is_error,
-                    duration_ms: Some(u64::try_from(t0.elapsed().as_millis()).unwrap_or(u64::MAX)),
+                    duration_ms: Some(
+                        u64::try_from(took.unwrap_or_else(|| t0.elapsed()).as_millis())
+                            .unwrap_or(u64::MAX),
+                    ),
                     diff: out.diff.clone().map(Box::new),
                 })?;
                 self.session.push_message(Message {
@@ -1036,6 +1071,80 @@ impl Agent {
             reason: StopReason::MaxTurns,
             text: last_text,
         })
+    }
+
+    /// Say a call is starting: its row on the screen and in the log.
+    fn emit_tool_call(&mut self, call: &AssistantToolCall, args: &Value) -> Result<()> {
+        self.emit(AgentEvent::ToolCall {
+            id: call.id.clone(),
+            name: call.name.clone(),
+            args: args.clone(),
+            role: self.role,
+            // For the project's own commands, the command itself: the call
+            // only says "start", or a filter.
+            summary: Some(if crate::tools::is_project_verb(&call.name) {
+                self.run_summary(&call.name, args)
+            } else {
+                tool_summary(&call.name, args)
+            }),
+            turn: self.turn,
+            at: crate::event::now_ms(),
+        })
+    }
+
+    /// How many of `calls`, from the first, only look and are allowed as
+    /// they stand: a run that may go at once. A call that would ask, one the
+    /// gate refuses, and anything that changes or runs a thing ends the run,
+    /// so a read after an edit still sees the edit, and no two questions
+    /// are on the screen at once.
+    fn looking_run(&self, calls: &[AssistantToolCall]) -> usize {
+        calls
+            .iter()
+            .take_while(|c| {
+                LOOKS.contains(&c.name.as_str())
+                    && serde_json::from_str::<Value>(&c.arguments).is_ok_and(|args| {
+                        args.is_object()
+                            && crate::tools::decide(&c.name, &args, &self.ctx)
+                                == crate::tools::Decision::Allow
+                    })
+            })
+            .count()
+    }
+
+    /// Run `calls` at once, [`LOOKS_AT_ONCE`] at a time, each through the
+    /// gate and its hooks as it would run alone: what each came to, and how
+    /// long it took, in the order asked.
+    fn look_at_once(
+        &self,
+        calls: &[AssistantToolCall],
+    ) -> Vec<(Result<crate::tools::ToolOutput>, std::time::Duration)> {
+        let mut done = Vec::with_capacity(calls.len());
+        for chunk in calls.chunks(LOOKS_AT_ONCE) {
+            std::thread::scope(|scope| {
+                let running: Vec<_> = chunk
+                    .iter()
+                    .map(|c| {
+                        let ctx = &self.ctx;
+                        scope.spawn(move || {
+                            let args =
+                                serde_json::from_str::<Value>(&c.arguments).unwrap_or(Value::Null);
+                            let t0 = std::time::Instant::now();
+                            let out = gated_execute(&c.name, &args, ctx);
+                            (out, t0.elapsed())
+                        })
+                    })
+                    .collect();
+                for run in running {
+                    done.push(run.join().unwrap_or_else(|_| {
+                        (
+                            Ok(crate::tools::ToolOutput::err("the tool failed")),
+                            std::time::Duration::ZERO,
+                        )
+                    }));
+                }
+            });
+        }
+        done
     }
 
     /// Answer calls that will not run, so the transcript stays one every
@@ -5141,6 +5250,113 @@ mod tests {
             },
             StreamDelta::Done,
         ]
+    }
+
+    /// One reply that makes several calls, in this order.
+    fn at_once(calls: &[(&str, serde_json::Value)]) -> Vec<StreamDelta> {
+        let mut reply: Vec<StreamDelta> = calls
+            .iter()
+            .enumerate()
+            .map(|(k, (name, args))| StreamDelta::ToolCall {
+                stream_key: Some(k.to_string()),
+                id: format!("c{k}"),
+                name: (*name).into(),
+                arguments: args.to_string(),
+            })
+            .collect();
+        reply.push(StreamDelta::Done);
+        reply
+    }
+
+    /// What each tool call came back with, in the transcript's order.
+    fn answers(agent: &Agent) -> Vec<(String, String)> {
+        agent
+            .session
+            .transcript
+            .iter()
+            .filter(|m| m.role == "tool")
+            .map(|m| {
+                (
+                    m.tool_call_id.clone().unwrap_or_default(),
+                    m.content.clone(),
+                )
+            })
+            .collect()
+    }
+
+    /// A reply's reads run at once: four files, each held up by a hook for
+    /// 0.4 s, take about one hold and not four, and each answer is in its
+    /// own place, in the order asked (#125).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_replys_reads_run_at_once_and_answer_in_order() {
+        let reads: Vec<(&str, serde_json::Value)> = ["a", "b", "c", "d"]
+            .iter()
+            .map(|f| ("read_file", serde_json::json!({"path": format!("{f}.txt")})))
+            .collect();
+        let (home, cwd, mut agent) = setup(ReplayProvider::scripted(vec![
+            at_once(&reads),
+            say("read them"),
+        ]));
+        for f in ["a", "b", "c", "d"] {
+            std::fs::write(cwd.path().join(format!("{f}.txt")), format!("file {f}\n")).unwrap();
+        }
+        let slow = home.path().join("slow.sh");
+        crate::testing::write_executable(&slow, "#!/bin/sh\nsleep 0.4\n", 0o755);
+        agent.ctx.hooks = Some(Arc::new(crate::hooks::HookSet::from_config(&[
+            crate::config::HookConfig {
+                event: "PreToolUse".into(),
+                command: Some(slow.to_string_lossy().into_owned()),
+                url: None,
+                matcher: Some("read_file".into()),
+            },
+        ])));
+        let t0 = std::time::Instant::now();
+        agent.turn("read the four files").await.unwrap();
+        let took = t0.elapsed();
+        assert!(
+            took < std::time::Duration::from_millis(1_200),
+            "four reads held 0.4 s each took {took:?}: one after another"
+        );
+        let got = answers(&agent);
+        assert_eq!(
+            got.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+            ["c0", "c1", "c2", "c3"]
+        );
+        for ((_, text), f) in got.iter().zip(["a", "b", "c", "d"]) {
+            assert!(text.contains(&format!("file {f}")), "{f}: {text}");
+        }
+    }
+
+    /// A run of reads never goes past an edit: a read after a write in the
+    /// same reply sees what the write made.
+    #[tokio::test]
+    async fn a_read_after_an_edit_in_the_same_reply_sees_the_edit() {
+        let reply = at_once(&[
+            ("read_file", serde_json::json!({"path": "a.txt"})),
+            ("read_file", serde_json::json!({"path": "b.txt"})),
+            (
+                "write",
+                serde_json::json!({"path": "a.txt", "content": "new\n"}),
+            ),
+            ("read_file", serde_json::json!({"path": "a.txt"})),
+            ("read_file", serde_json::json!({"path": "b.txt"})),
+        ]);
+        let (_home, cwd, mut agent) = setup(ReplayProvider::scripted(vec![reply, say("done")]));
+        agent.role = Role::Build;
+        agent.ctx.role = Role::Build;
+        std::fs::write(cwd.path().join("a.txt"), "old\n").unwrap();
+        std::fs::write(cwd.path().join("b.txt"), "other\n").unwrap();
+        agent.turn("change a").await.unwrap();
+        let got = answers(&agent);
+        assert_eq!(got.len(), 5, "{got:?}");
+        assert!(got[0].1.contains("old"), "{:?}", got[0]);
+        assert!(
+            got[3].1.contains("new") && !got[3].1.contains("old"),
+            "{:?}",
+            got[3]
+        );
+        assert!(got[4].1.contains("other"), "{:?}", got[4]);
     }
 
     /// Plan offers build with `request_hat`; the user answers `answer`.
