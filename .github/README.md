@@ -8,7 +8,7 @@ Ryter is Zypher Systems’ terminal AI coding harness.
 
 One model works in your project, with you, and `Tab` switches between its two modes, **plan** and **build**, or hands both to Ryter in **auto**. Each mode can run on a model of its own: a strong one to plan, a cheaper one to build. Bring your own keys: **SpaceXSI**, **OpenRouter**, **Anthropic** and **OpenAI** are built in, and local model servers (Ollama, LM Studio, llama.cpp) work without one.
 
-![Ryter in build mode: the conversation holds the request, the diff of app/server.js and the new test file, and the reply; the rail at the right has the modes with their models, the plan on record, the context gauge and the two uncommitted files.](https://codevault.sh/zypher-systems/Ryter/raw/HEAD/docs/screenshots/build.png)
+![Ryter in build mode: the conversation holds the request, the diff of app/server.js and the new test file, and the reply; the rail at the right has the modes with their models and auto below them, the plan on record, the context gauge, the two uncommitted files and the model's todo list, every step done.](https://codevault.sh/zypher-systems/Ryter/raw/HEAD/docs/screenshots/build.png)
 
 Linux first. The current release is 0.47.0. Apache-2.0.
 
