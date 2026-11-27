@@ -647,7 +647,7 @@ Ryter keeps your standing rules in two plain Markdown files, and puts both into 
 - **`~/.ryter/RYTER.md`:** your rules for every project. How you like work reported, what to ask before doing, spelling, tone.
 - **`RYTER.md` at the top of a project** (or `AGENTS.md` when there's no `RYTER.md`): rules for that project.
 
-Your rules come first, and where the two differ the project's win. You can edit either file by hand at any time. Ryter loads up to 32 KB of the every-project file.
+Your rules come first, and where the two differ the project's win. You can edit either file by hand at any time. Ryter loads up to 32 KB of the every-project file. `~/.ryter/RYTER.md` may be a link to a rules file you keep elsewhere (a dotfiles or rules repository): Ryter reads it, and a change saved from `/rules` or the chat is written to that file, the link left as it is.
 
 **Claude Code's rules file.** While there is no `~/.ryter/RYTER.md`, Ryter reads Claude Code's `~/.claude/CLAUDE.md` as your every-project rules, so one file can serve both; the 32 KB holds for it too. Other tools read that file, so Ryter doesn't change it: `/rules` shows it read-only (`e` opens it in your editor), and the model tells you what to change instead of saving. Starting `~/.ryter/RYTER.md` gives Ryter rules of its own, which are then read instead. A `RYTER.md` that links to the same file is read once. `read ~/.claude files` in `/settings` turns this off.
 

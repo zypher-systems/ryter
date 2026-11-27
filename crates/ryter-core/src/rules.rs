@@ -171,15 +171,44 @@ fn cut(text: &str) -> Option<String> {
 
 /// Replace the file with `text` (ending in one newline). Written beside it
 /// and renamed into place, so a crash can't leave half a file.
+///
+/// A `RYTER.md` that links to a rules file kept elsewhere is written
+/// through (#163): the change goes to the file the user keeps, and the
+/// link stays. A link into Ryter's own folder, or to nothing, is replaced
+/// by a file of its own, as [`read`] never follows it.
 pub fn save(home: &Path, text: &str) -> Result<()> {
-    let io = |e: std::io::Error| Error::Io(format!("{}: {e}", path(home).display()));
+    let target = write_target(home);
+    let io = |e: std::io::Error| Error::Io(format!("{}: {e}", target.display()));
     std::fs::create_dir_all(home).map_err(io)?;
-    let tmp = home.join(format!(".{FILE}.{}", std::process::id()));
+    let dir = target.parent().unwrap_or(home);
+    let name = target
+        .file_name()
+        .map_or_else(|| FILE.into(), |n| n.to_string_lossy().into_owned());
+    let tmp = dir.join(format!(".{name}.{}", std::process::id()));
     std::fs::write(&tmp, format!("{}\n", text.trim_end())).map_err(io)?;
-    std::fs::rename(&tmp, path(home)).map_err(|e| {
+    std::fs::rename(&tmp, &target).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         io(e)
     })
+}
+
+/// The file a save writes: a link's target when it leads to a file
+/// outside Ryter's home, else `RYTER.md` itself.
+fn write_target(home: &Path) -> PathBuf {
+    let file = path(home);
+    if !file
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_symlink())
+    {
+        return file;
+    }
+    let (Ok(target), Ok(own)) = (std::fs::canonicalize(&file), std::fs::canonicalize(home)) else {
+        return file;
+    };
+    if target.starts_with(&own) || !target.is_file() {
+        return file;
+    }
+    target
 }
 
 #[cfg(test)]
@@ -250,6 +279,38 @@ mod tests {
         std::fs::write(elsewhere.path().join("mine.md"), "- from my dotfiles\n").unwrap();
         std::os::unix::fs::symlink(elsewhere.path().join("mine.md"), path(home.path())).unwrap();
         assert_eq!(load(home.path()).as_deref(), Some("- from my dotfiles"));
+        // And written through (#163): the kept file gets the change, and
+        // the link stays a link.
+        save(home.path(), "- from my dotfiles\n- and a new one").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(elsewhere.path().join("mine.md")).unwrap(),
+            "- from my dotfiles\n- and a new one\n"
+        );
+        assert!(
+            path(home.path())
+                .symlink_metadata()
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        let left: Vec<_> = std::fs::read_dir(elsewhere.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(left, ["mine.md"], "no temporary file left beside it");
+        // A link to nothing is replaced by a file of its own.
+        std::fs::remove_file(path(home.path())).unwrap();
+        std::os::unix::fs::symlink(elsewhere.path().join("gone.md"), path(home.path())).unwrap();
+        save(home.path(), "- fresh").unwrap();
+        assert!(
+            path(home.path())
+                .symlink_metadata()
+                .unwrap()
+                .file_type()
+                .is_file()
+        );
+        assert!(!elsewhere.path().join("gone.md").exists());
     }
 
     /// What a screen can't show as it is.
