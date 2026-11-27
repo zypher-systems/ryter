@@ -402,8 +402,11 @@ const LOOKS: &[&str] = &[
     "web_search",
     "check_package",
 ];
-/// Auto mode (#129): a message that has gone this many rounds with no todo
-/// list is told to decide: write the steps, or finish and say why not.
+/// Auto mode (#129): a message that has gone this many rounds in a row with
+/// no todo list and no file changed is told to decide: write the steps, or
+/// finish and say why not. A round that changes files is the model acting
+/// (a change of a few lines is made without a list, as the mode's note
+/// says): the count starts again after it.
 const AUTO_LIST_BY: u32 = 3;
 /// …and this many rounds after that with none still: the turn stops.
 const AUTO_GRACE: u32 = 2;
@@ -430,6 +433,9 @@ const AUTO_NOTE: &str = "[mode: plan — auto: you plan and build on your own, w
 struct AutoWatch {
     /// Rounds of this message that called tools.
     rounds: u32,
+    /// Rounds in a row with no todo list that changed no file: what the
+    /// list's deadline counts. A round that changes a file sets it to 0.
+    idle: u32,
     /// The list as the last round left it, and rounds since it changed.
     last: Vec<crate::todo::Todo>,
     still: u32,
@@ -465,6 +471,7 @@ impl AutoWatch {
     fn new(list: &[crate::todo::Todo]) -> Self {
         Self {
             rounds: 0,
+            idle: 0,
             last: list.to_vec(),
             still: 0,
             told: None,
@@ -480,8 +487,19 @@ impl AutoWatch {
         }
     }
 
-    fn after_round(&mut self, list: &[crate::todo::Todo]) -> AutoRound {
+    /// After a round of tool calls; `changed` says whether it changed a
+    /// file.
+    fn after_round(&mut self, list: &[crate::todo::Todo], changed: bool) -> AutoRound {
         self.rounds += 1;
+        if changed {
+            // Acting is a decision as a list is: the count starts again.
+            self.idle = 0;
+            if matches!(self.told, Some((AutoTold::List, _))) {
+                self.told = None;
+            }
+        } else if list.is_empty() {
+            self.idle += 1;
+        }
         if list == self.last.as_slice() {
             self.still += 1;
         } else {
@@ -492,7 +510,7 @@ impl AutoWatch {
         }
         if list.is_empty() {
             return match self.told {
-                Some((AutoTold::List, at)) if self.rounds >= at + AUTO_GRACE => {
+                Some((AutoTold::List, at)) if self.idle >= at + AUTO_GRACE => {
                     AutoRound::Stop(format!(
                         "auto · stopped: {} rounds and no todo list, {AUTO_GRACE} after the \
                          model was asked to make one or finish. Say how to go on, or Tab to \
@@ -500,8 +518,8 @@ impl AutoWatch {
                         self.rounds
                     ))
                 }
-                None if self.rounds >= AUTO_LIST_BY => {
-                    self.told = Some((AutoTold::List, self.rounds));
+                None if self.idle >= AUTO_LIST_BY => {
+                    self.told = Some((AutoTold::List, self.idle));
                     AutoRound::Decide(format!(
                         "[Ryter] Auto mode: {} rounds into this message and you have no todo \
                          list. Decide now. If the work takes more steps, write them with \
@@ -1494,7 +1512,7 @@ impl Agent {
                 })?;
             }
             if self.auto() {
-                match watch.after_round(&self.session.meta.todos) {
+                match watch.after_round(&self.session.meta.todos, !edited.is_empty()) {
                     AutoRound::Fine => {}
                     AutoRound::Decide(note) => {
                         self.emit(AgentEvent::Notice {
@@ -6183,6 +6201,37 @@ mod tests {
         }
     }
 
+    /// A round that changed files is work, not wandering: it does not count
+    /// toward the list's deadline. Seen live on DeepSeek Flash before the
+    /// 0.56.2 release: a scout, a read and the move to build used the
+    /// three rounds, and the turn was stopped at round five with the
+    /// change made and its tests passing, before the model's answer.
+    #[test]
+    fn auto_mode_lets_a_small_change_be_made_without_a_list() {
+        let mut w = AutoWatch::new(&[]);
+        assert!(matches!(w.after_round(&[], false), AutoRound::Fine));
+        assert!(matches!(w.after_round(&[], false), AutoRound::Fine));
+        assert!(matches!(w.after_round(&[], false), AutoRound::Decide(_)));
+        // The change is the decision, and the count starts again: finding
+        // how the project tests itself and running the tests take rounds.
+        assert!(matches!(w.after_round(&[], true), AutoRound::Fine));
+        assert!(matches!(w.after_round(&[], false), AutoRound::Fine));
+        assert!(matches!(w.after_round(&[], false), AutoRound::Fine));
+        // Three idle rounds in a row after it: asked again…
+        assert!(matches!(w.after_round(&[], false), AutoRound::Decide(_)));
+        assert!(matches!(w.after_round(&[], false), AutoRound::Fine));
+        // …and a model that only wanders is still stopped.
+        let AutoRound::Stop(said) = w.after_round(&[], false) else {
+            panic!("not stopped after two idle rounds past the note");
+        };
+        assert!(said.contains("no todo list"), "{said}");
+        // Editing all along, nothing is asked at all.
+        let mut w = AutoWatch::new(&[]);
+        for _ in 0..10 {
+            assert!(matches!(w.after_round(&[], true), AutoRound::Fine));
+        }
+    }
+
     /// Auto mode's watch on one message (#129): no list by the third round
     /// and the model is told to decide, two more and it stops; a list that
     /// does not move the same; a list left open at the end is put to it
@@ -6191,41 +6240,41 @@ mod tests {
     fn auto_mode_makes_the_model_decide() {
         use crate::todo::Status::{Completed, InProgress, Pending};
         let mut w = AutoWatch::new(&[]);
-        assert!(matches!(w.after_round(&[]), AutoRound::Fine));
-        assert!(matches!(w.after_round(&[]), AutoRound::Fine));
-        let AutoRound::Decide(note) = w.after_round(&[]) else {
+        assert!(matches!(w.after_round(&[], false), AutoRound::Fine));
+        assert!(matches!(w.after_round(&[], false), AutoRound::Fine));
+        let AutoRound::Decide(note) = w.after_round(&[], false) else {
             panic!("no decision asked at round 3");
         };
         assert!(note.contains("3 rounds into this message"), "{note}");
-        assert!(matches!(w.after_round(&[]), AutoRound::Fine));
-        let AutoRound::Stop(said) = w.after_round(&[]) else {
+        assert!(matches!(w.after_round(&[], false), AutoRound::Fine));
+        let AutoRound::Stop(said) = w.after_round(&[], false) else {
             panic!("not stopped at round 5");
         };
         assert!(said.contains("no todo list"), "{said}");
         // A list made after the note is the decision.
         let mut w = AutoWatch::new(&[]);
         for _ in 0..3 {
-            w.after_round(&[]);
+            w.after_round(&[], false);
         }
         let list = vec![step("a", InProgress), step("b", Pending)];
-        assert!(matches!(w.after_round(&list), AutoRound::Fine));
+        assert!(matches!(w.after_round(&list, false), AutoRound::Fine));
         // …and then it has to move: AUTO_STALL rounds as it is, a note.
         for _ in 1..AUTO_STALL {
-            assert!(matches!(w.after_round(&list), AutoRound::Fine));
+            assert!(matches!(w.after_round(&list, false), AutoRound::Fine));
         }
-        let AutoRound::Decide(note) = w.after_round(&list) else {
+        let AutoRound::Decide(note) = w.after_round(&list, false) else {
             panic!("no decision asked after {AUTO_STALL} still rounds");
         };
         assert!(note.contains("has moved in 8 rounds"), "{note}");
         // A step closed is the decision: the count starts again.
         let moved = vec![step("a", Completed), step("b", InProgress)];
-        assert!(matches!(w.after_round(&moved), AutoRound::Fine));
+        assert!(matches!(w.after_round(&moved, false), AutoRound::Fine));
         for _ in 1..AUTO_STALL {
-            assert!(matches!(w.after_round(&moved), AutoRound::Fine));
+            assert!(matches!(w.after_round(&moved, false), AutoRound::Fine));
         }
-        assert!(matches!(w.after_round(&moved), AutoRound::Decide(_)));
-        assert!(matches!(w.after_round(&moved), AutoRound::Fine));
-        assert!(matches!(w.after_round(&moved), AutoRound::Stop(_)));
+        assert!(matches!(w.after_round(&moved, false), AutoRound::Decide(_)));
+        assert!(matches!(w.after_round(&moved, false), AutoRound::Fine));
+        assert!(matches!(w.after_round(&moved, false), AutoRound::Stop(_)));
         // The end: done is done; open steps are put to it once.
         let mut w = AutoWatch::new(&[]);
         assert!(matches!(w.at_end(&[], false), AutoEnd::Done));

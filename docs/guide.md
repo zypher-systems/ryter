@@ -255,7 +255,7 @@ One model works in your project, in plan mode to start with. There are two modes
 
 There is no round cap in auto: the `rounds` a message may use (`/settings`, `[limits] rounds`, `--rounds`) holds in plan and build only. Instead the model is made to decide:
 
-- **A todo list by the third round.** A message that has gone three rounds with no list (none written, none from a plan) gets a line from Ryter: write the steps, or finish and say what you found or what is in the way. Two more rounds without one and the turn stops, saying why. An answer that takes a round or two needs no list.
+- **A todo list by the third round.** A message that goes three rounds in a row with no list (none written, none from a plan) and no file changed gets a line from Ryter: write the steps, or finish and say what you found or what is in the way. Two more such rounds and the turn stops, saying why. A round that changes files starts the count again: a change of a few lines is made without a list, as the mode's own note tells the model, and finding how to test it and running the tests take rounds of their own.
 - **A list that moves.** Eight rounds with no step closed, added or split get the same line; two more without a change stop the turn.
 - **Done is the list done.** A model that stops with steps still open is told which and asked to go on; stopping again with the list as it was ends the turn, and the chat says how many steps are open. A line starting `Blocked:` ends it at once. In build, the project's check after edits still has to pass.
 
