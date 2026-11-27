@@ -380,8 +380,29 @@ fn spec(name: &str) -> Option<ToolSpec> {
         "search_replace" => (
             "Edit a file by replacing old_string with new_string. old_string must \
              match exactly once, so include enough surrounding lines to make it \
-             unique. Read the file first.",
-            json!({"type":"object","properties":{"path":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"}},"required":["path","old_string","new_string"]}),
+             unique. Several changes to one file: pass edits, a list of \
+             {old_string, new_string}, made in order, each on what the one before \
+             left; all are made or none is. Read the file first.",
+            json!({"type":"object","properties":{
+                "path":{"type":"string"},
+                "old_string":{"type":"string"},
+                "new_string":{"type":"string"},
+                "edits":{"type":"array","maxItems":fs::MAX_EDITS,"items":EDIT_ITEM.clone()}
+            },"required":["path"]}),
+        ),
+        "patch" => (
+            "Change several files in one call: for each, its path and its edits, a \
+             list of {old_string, new_string} as search_replace takes them. Every edit \
+             is checked first, and the change is made only if all of them apply: if \
+             one does not, or a file is refused, no file is changed and you are told \
+             which edit and why. For a change that spans files (a rename, a signature \
+             and its callers). New files: write.",
+            json!({"type":"object","properties":{
+                "files":{"type":"array","maxItems":MAX_PATCH_FILES,"items":{"type":"object","properties":{
+                    "path":{"type":"string"},
+                    "edits":{"type":"array","maxItems":fs::MAX_EDITS,"items":EDIT_ITEM.clone()}
+                },"required":["path","edits"]}}
+            },"required":["files"]}),
         ),
         "bash" => (
             "Run a shell command in the workspace. Default timeout 120s; pass \
@@ -618,6 +639,7 @@ pub fn tools_for(role: Role) -> &'static [&'static str] {
             "glob",
             "write",
             "search_replace",
+            "patch",
             "bash",
             "ask_user",
             "request_hat",
@@ -763,6 +785,58 @@ pub fn gated_execute(name: &str, args: &Value, ctx: &ToolContext) -> Result<Tool
     }
     ctx.sandboxed(|| gated_execute_inner(name, args, ctx))
 }
+
+/// One file of a patch: its path as the model gave it, and its edits as
+/// `old_string`/`new_string` pairs.
+pub(crate) type PatchFile = (String, Vec<(String, String)>);
+
+/// The files a `patch` call changes and the edits to each, in order, or
+/// what is wrong with the call, for the model.
+pub(crate) fn patch_files(args: &Value) -> std::result::Result<Vec<PatchFile>, String> {
+    let Some(files) = args.get("files").and_then(Value::as_array) else {
+        return Err("files must be a list of {path, edits}".into());
+    };
+    if files.is_empty() {
+        return Err("files is empty: name each file and its edits".into());
+    }
+    if files.len() > MAX_PATCH_FILES {
+        return Err(format!(
+            "{} files in one patch; at most {MAX_PATCH_FILES}. Split it",
+            files.len()
+        ));
+    }
+    let mut out: Vec<PatchFile> = Vec::new();
+    for (i, file) in files.iter().enumerate() {
+        let Some(path) = file
+            .get("path")
+            .and_then(Value::as_str)
+            .filter(|p| !p.trim().is_empty())
+        else {
+            return Err(format!("file {} has no path", i + 1));
+        };
+        if out.iter().any(|(p, _)| p == path) {
+            return Err(format!(
+                "{path} is named twice; give each file once, with all its edits"
+            ));
+        }
+        let edits = fs::edit_list(file).map_err(|why| format!("{path}: {why}"))?;
+        out.push((path.to_string(), edits));
+    }
+    Ok(out)
+}
+
+pub(crate) use fs::{plan_edits, restore};
+
+/// The most files one `patch` changes (#127).
+pub const MAX_PATCH_FILES: usize = 20;
+
+/// One replacement, as `search_replace`'s `edits` and `patch` take it.
+static EDIT_ITEM: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+    json!({"type":"object","properties":{
+        "old_string":{"type":"string"},
+        "new_string":{"type":"string"}
+    },"required":["old_string","new_string"]})
+});
 
 /// The most files one `read_file` call reads (#126).
 pub const MAX_READ_PATHS: usize = 16;
@@ -2269,6 +2343,86 @@ mod edit_tests {
             &c,
         )
         .unwrap()
+    }
+
+    /// Several replacements in one call are made in order, each on what the
+    /// one before left, in one write with one diff (#127).
+    #[test]
+    fn several_edits_to_one_file_go_in_order() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(dir.path().join("f.txt"), "alpha\nbeta\ngamma\n").unwrap();
+        let c = tests::ctx(Role::Build, dir.path());
+        let args = json!({"path": "f.txt", "edits": [
+            {"old_string": "alpha", "new_string": "ALPHA"},
+            {"old_string": "gamma", "new_string": "gamma\ndelta"},
+            // Made on what the first left.
+            {"old_string": "ALPHA\nbeta", "new_string": "ALPHA\nBETA"},
+        ]});
+        assert_eq!(
+            fs::preview("search_replace", &args, &c).map(|d| d.added),
+            Some(3)
+        );
+        let out = execute("search_replace", &args, &c).unwrap();
+        assert!(!out.is_error, "{}", out.text);
+        assert!(out.text.contains("(3 edits)"), "{}", out.text);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("f.txt")).unwrap(),
+            "ALPHA\nBETA\ngamma\ndelta\n"
+        );
+        let diff = out.diff.unwrap();
+        assert_eq!((diff.added, diff.removed), (3, 2));
+        // A lone pair beside edits goes first.
+        let both = json!({"path": "f.txt", "old_string": "BETA", "new_string": "b",
+            "edits": [{"old_string": "ALPHA\nb", "new_string": "a\nb"}]});
+        assert!(!execute("search_replace", &both, &c).unwrap().is_error);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("f.txt")).unwrap(),
+            "a\nb\ngamma\ndelta\n"
+        );
+    }
+
+    /// One edit that does not apply and none is made: the file is as it
+    /// was, and the model is told which edit and why.
+    #[test]
+    fn several_edits_are_all_made_or_none() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(dir.path().join("f.txt"), "one\ntwo\ntwo\n").unwrap();
+        let c = tests::ctx(Role::Build, dir.path());
+        for (edits, said) in [
+            (
+                json!([{"old_string": "one", "new_string": "1"}, {"old_string": "nine", "new_string": "9"}]),
+                "edit 2 of 2: old_string not found",
+            ),
+            (
+                json!([{"old_string": "one", "new_string": "1"}, {"old_string": "two", "new_string": "2"}]),
+                "edit 2 of 2: old_string matched 2 times",
+            ),
+            (
+                json!([{"old_string": "one", "new_string": "one"}]),
+                "the same",
+            ),
+        ] {
+            let out = execute(
+                "search_replace",
+                &json!({"path": "f.txt", "edits": edits}),
+                &c,
+            )
+            .unwrap();
+            assert!(out.is_error);
+            assert!(out.text.contains(said), "{said}: {}", out.text);
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join("f.txt")).unwrap(),
+                "one\ntwo\ntwo\n"
+            );
+        }
+        for bad in [json!([]), json!("x"), json!([{"old_string": "one"}])] {
+            let r = execute(
+                "search_replace",
+                &json!({"path": "f.txt", "edits": bad}),
+                &c,
+            );
+            assert!(r.is_err(), "{bad}");
+        }
     }
 
     /// A miss says where to look, a repeat says which lines, a no-op is

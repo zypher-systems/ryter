@@ -76,6 +76,8 @@ pub fn decide(name: &str, args: &Value, ctx: &ToolContext) -> Decision {
         },
         "read_file" | "list_dir" => decide_read(args, ctx),
         "bash" => decide_bash(args, ctx),
+        // Each file is decided as its own edit when the patch is made.
+        "patch" => Decision::Allow,
         "grep" | "glob" | "search_tool" | "use_tool" | "ask_user" | "request_hat"
         | "load_skill" | "show_page" => Decision::Allow,
         // Each asks the user itself, every time, whatever the session allows.

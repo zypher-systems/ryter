@@ -561,6 +561,19 @@ impl Extract {
                                 x.files.insert(p.to_string());
                             }
                         }
+                        // A patch names each file it changes (#127).
+                        if c.name == "patch" {
+                            for f in v
+                                .get("files")
+                                .and_then(Value::as_array)
+                                .into_iter()
+                                .flatten()
+                            {
+                                if let Some(p) = f.get("path").and_then(Value::as_str) {
+                                    x.files.insert(p.to_string());
+                                }
+                            }
+                        }
                         // A read of several files names each (#126).
                         if c.name == "read_file" {
                             for read in crate::tools::read_entries(&v).unwrap_or_default() {

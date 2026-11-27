@@ -265,6 +265,30 @@ fn ordinal(n: u32) -> String {
     }
 }
 
+/// The files an edit names: a `write`'s or a `search_replace`'s one, each
+/// of a `patch`'s (#127).
+fn edited_paths(name: &str, args: &Value) -> Vec<String> {
+    match name {
+        "write" | "search_replace" => args
+            .get("path")
+            .and_then(Value::as_str)
+            .map(|p| vec![p.to_string()])
+            .unwrap_or_default(),
+        "patch" => args
+            .get("files")
+            .and_then(Value::as_array)
+            .map(|files| {
+                files
+                    .iter()
+                    .filter_map(|f| f.get("path").and_then(Value::as_str))
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
 /// Short human label for a tool call (`read Cargo.toml`, `bash cargo test`).
 pub fn tool_summary(name: &str, args: &Value) -> String {
     if name == "test" {
@@ -284,6 +308,13 @@ pub fn tool_summary(name: &str, args: &Value) -> String {
         } else {
             format!("test {}", parts.join(" · "))
         };
+    }
+    if name == "patch" {
+        let paths: Vec<String> = edited_paths(name, args)
+            .iter()
+            .map(|p| p.chars().take(40).collect())
+            .collect();
+        return format!("patch {}", list(&paths));
     }
     if name == "read_file" {
         if let Some(reads) = crate::tools::read_entries(args) {
@@ -910,6 +941,9 @@ impl Agent {
                     // The scout streams its own rounds: not a closure for
                     // `with_hooks`. Its reads run through the hooks one by one.
                     Ok(_) if call.name == "scout" => self.scout(&call.id, &args).await,
+                    // Each file goes through the gate and the hooks as an
+                    // edit of it alone; not a closure for `with_hooks`.
+                    Ok(_) if call.name == "patch" => self.patch(&call.id, &args),
                     Ok(_)
                         if matches!(
                             call.name.as_str(),
@@ -976,19 +1010,19 @@ impl Agent {
                 }
                 if !out.is_error {
                     self.note_created(&call.name, &args, out.diff.as_ref(), effects);
-                    if matches!(call.name.as_str(), "write" | "search_replace") {
-                        if let Some(p) = args.get("path").and_then(Value::as_str) {
-                            if !edited.iter().any(|e| e == p) {
-                                edited.push(p.to_string());
-                            }
-                            if !self.session_edits.iter().any(|e| e == p) {
-                                self.session_edits.push(p.to_string());
-                            }
+                    for p in edited_paths(&call.name, &args) {
+                        if !edited.contains(&p) {
+                            edited.push(p.clone());
+                        }
+                        if !self.session_edits.contains(&p) {
+                            self.session_edits.push(p);
                         }
                     }
                 }
                 let sig = format!("{}\u{0}{args}\u{0}{}", call.name, out.text);
-                if !out.is_error && matches!(call.name.as_str(), "write" | "search_replace") {
+                if !out.is_error
+                    && matches!(call.name.as_str(), "write" | "search_replace" | "patch")
+                {
                     // The files changed: running the same check again is
                     // fair now. Writing the same thing again is not.
                     repeats.retain(|k, _| *k == sig);
@@ -2694,9 +2728,176 @@ impl Agent {
 
     /// Whether a tool call may change the user's files: an edit, or a command
     /// the gate doesn't pass as read-only. Reads never trigger a checkpoint.
+    /// A change across files (#127). Every file's edits are checked against
+    /// the file as it is, and the gate's word on each is taken, before any
+    /// is written: one that does not apply, or a file the gate refuses,
+    /// and nothing changes. Then each file is made as an edit of it alone,
+    /// through the gate (which may ask), the hooks and the diff card, each
+    /// with its own row under the patch. A file refused at that point (a
+    /// no to its question, a hook) puts back the ones made before it.
+    fn patch(&mut self, id: &str, args: &Value) -> Result<crate::tools::ToolOutput> {
+        use crate::tools::{Decision, ToolOutput};
+        let not_made = |why: String| {
+            Ok(ToolOutput::err(format!(
+                "patch: {why}. No file was changed."
+            )))
+        };
+        let files = match crate::tools::patch_files(args) {
+            Ok(files) => files,
+            Err(why) => return not_made(why),
+        };
+        let mut planned = Vec::with_capacity(files.len());
+        for (raw, edits) in &files {
+            let Some(abs) = crate::tools::resolve(&self.ctx, raw) else {
+                return not_made(format!(
+                    "{raw} is outside the project. A patch changes the project's own files; \
+                     edit one outside it with search_replace, which asks"
+                ));
+            };
+            if planned
+                .iter()
+                .any(|(a, _): &(std::path::PathBuf, String)| *a == abs)
+            {
+                return not_made(format!(
+                    "{raw} is named twice (by another path); give each file once"
+                ));
+            }
+            match crate::tools::decide(
+                "search_replace",
+                &serde_json::json!({ "path": raw }),
+                &self.ctx,
+            ) {
+                Decision::Allow | Decision::Ask => {}
+                _ if self.role == Role::Plan => {
+                    return not_made(format!(
+                        "{raw}: the plan mode changes no project files (its notes and the \
+                         project's memory files only)"
+                    ));
+                }
+                _ => {
+                    return not_made(format!(
+                        "the gate refuses an edit of {raw} (a secret file, or outside what \
+                         the mode may change)"
+                    ));
+                }
+            }
+            let ctx = &self.ctx;
+            match ctx.sandboxed(|| Ok(crate::tools::plan_edits(&abs, edits, ctx)))? {
+                Ok((before, _)) => planned.push((abs, before)),
+                Err(why) => return not_made(format!("{raw}: {why}")),
+            }
+        }
+        // Each file as its own edit, its row under the patch.
+        let calls: Vec<(String, Value)> = files
+            .iter()
+            .enumerate()
+            .map(|(k, (raw, edits))| {
+                let edits: Vec<Value> = edits
+                    .iter()
+                    .map(|(o, n)| serde_json::json!({"old_string": o, "new_string": n}))
+                    .collect();
+                (
+                    format!("{id}/{}", k + 1),
+                    serde_json::json!({"path": raw, "edits": edits}),
+                )
+            })
+            .collect();
+        let mut made: Vec<(usize, ToolOutput, std::time::Duration)> = Vec::new();
+        let mut stop: Option<(usize, std::result::Result<String, Error>)> = None;
+        for (k, (sub, one)) in calls.iter().enumerate() {
+            if self.ctx.cancel.is_cancelled() {
+                stop = Some((k, Err(Error::Cancelled)));
+                break;
+            }
+            self.emit(AgentEvent::ToolCall {
+                id: sub.clone(),
+                name: "search_replace".into(),
+                args: one.clone(),
+                role: self.role,
+                summary: Some(tool_summary("search_replace", one)),
+                turn: self.turn,
+                at: crate::event::now_ms(),
+            })?;
+            let t0 = std::time::Instant::now();
+            let out = gated_execute("search_replace", one, &self.ctx);
+            self.emit_asked(Some(sub))?;
+            match out {
+                Ok(out) if !out.is_error => made.push((k, out, t0.elapsed())),
+                Ok(out) => {
+                    stop = Some((k, Ok(out.text)));
+                    break;
+                }
+                Err(e) => {
+                    stop = Some((k, Err(e)));
+                    break;
+                }
+            }
+        }
+        let Some((at, why)) = stop else {
+            let mut lines = Vec::with_capacity(made.len());
+            for (k, out, took) in made {
+                lines.push(out.text.clone());
+                self.emit(AgentEvent::ToolResult {
+                    id: calls[k].0.clone(),
+                    output: out.text,
+                    is_error: false,
+                    duration_ms: Some(u64::try_from(took.as_millis()).unwrap_or(u64::MAX)),
+                    diff: out.diff.map(Box::new),
+                })?;
+            }
+            return Ok(ToolOutput::ok(format!(
+                "patched {} files:\n{}",
+                lines.len(),
+                lines.join("\n")
+            )));
+        };
+        // Put back what was made, newest first, and say so on every row.
+        let ctx = &self.ctx;
+        for (k, _, _) in made.iter().rev() {
+            let (abs, before) = &planned[*k];
+            ctx.sandboxed(|| crate::tools::restore(abs, before, ctx))?;
+        }
+        let raw = &files[at].0;
+        // Only the rows up to the one that stopped it are on the screen.
+        for (k, (sub, _)) in calls.iter().enumerate().take(at + 1) {
+            let output = if k == at {
+                match &why {
+                    Ok(text) => text.clone(),
+                    Err(e) => format!("not made: {e}"),
+                }
+            } else {
+                format!("put back: the patch stopped at {raw}")
+            };
+            let _ = self.emit(AgentEvent::ToolResult {
+                id: sub.clone(),
+                output,
+                is_error: true,
+                duration_ms: None,
+                diff: None,
+            });
+        }
+        match why {
+            Err(e) => Err(e),
+            Ok(text) => Ok(ToolOutput::err(format!(
+                "patch not made: {raw}: {text}. {}No file was changed.",
+                if made.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "The {} file{} made before it {} back as {} were. ",
+                        made.len(),
+                        if made.len() == 1 { "" } else { "s" },
+                        if made.len() == 1 { "is" } else { "are" },
+                        if made.len() == 1 { "it" } else { "they" },
+                    )
+                }
+            ))),
+        }
+    }
+
     fn would_change(&self, name: &str, args: &Value) -> bool {
         match name {
-            "write" | "search_replace" | "format" => true,
+            "write" | "search_replace" | "patch" | "format" => true,
             "bash" => crate::tools::decide(name, args, &self.ctx) != crate::tools::Decision::Allow,
             _ => false,
         }
@@ -2774,13 +2975,14 @@ impl Agent {
     /// Snapshots skip ignored files, so without this `/undo` couldn't put
     /// the file back.
     fn save_ignored(&mut self, name: &str, args: &Value) -> Result<()> {
-        if !matches!(name, "write" | "search_replace") {
-            return Ok(());
+        for raw in edited_paths(name, args) {
+            self.save_ignored_one(&raw)?;
         }
+        Ok(())
+    }
+
+    fn save_ignored_one(&mut self, raw: &str) -> Result<()> {
         let Some(start) = self.session.meta.turn_checkpoint.clone() else {
-            return Ok(());
-        };
-        let Some(raw) = args.get("path").and_then(Value::as_str) else {
             return Ok(());
         };
         let Some(abs) = crate::tools::resolve(&self.ctx, raw) else {
@@ -5292,6 +5494,191 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    /// A build agent with `files` written in its project, run on `reply`
+    /// then "done", its events kept.
+    async fn patched(
+        files: &[(&str, &str)],
+        call: serde_json::Value,
+        hooks: Option<&str>,
+    ) -> (TempDir, Agent, Vec<AgentEvent>) {
+        let (home, cwd, mut agent) = setup(ReplayProvider::scripted(vec![
+            at_once(&[("patch", call)]),
+            say("done"),
+        ]));
+        agent.role = Role::Build;
+        agent.ctx.role = Role::Build;
+        for (name, body) in files {
+            std::fs::write(cwd.path().join(name), body).unwrap();
+        }
+        if let Some(body) = hooks {
+            let script = home.path().join("hook.sh");
+            crate::testing::write_executable(&script, body, 0o755);
+            agent.ctx.hooks = Some(Arc::new(crate::hooks::HookSet::from_config(&[
+                crate::config::HookConfig {
+                    event: "PreToolUse".into(),
+                    command: Some(script.to_string_lossy().into_owned()),
+                    url: None,
+                    matcher: Some("search_replace".into()),
+                },
+            ])));
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        agent.sink = Some(tx);
+        agent.turn("change them").await.unwrap();
+        let events = rx.try_iter().collect();
+        (cwd, agent, events)
+    }
+
+    fn file_rows(events: &[AgentEvent]) -> Vec<(String, bool, Option<String>)> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::ToolResult {
+                    id, is_error, diff, ..
+                } if id.contains('/') => {
+                    Some((id.clone(), *is_error, diff.as_ref().map(|d| d.path.clone())))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A patch changes every file it names, each as its own edit with its
+    /// own row and diff under the patch's call (#127).
+    #[tokio::test]
+    async fn a_patch_changes_each_file_with_its_own_row() {
+        let call = serde_json::json!({"files": [
+            {"path": "a.rs", "edits": [
+                {"old_string": "fn old()", "new_string": "fn new()"},
+                {"old_string": "old();", "new_string": "new();"},
+            ]},
+            {"path": "b.rs", "edits": [{"old_string": "a::old()", "new_string": "a::new()"}]},
+        ]});
+        let (cwd, agent, events) = patched(
+            &[
+                ("a.rs", "fn old() {}\nfn x() { old(); }\n"),
+                ("b.rs", "fn y() { a::old() }\n"),
+            ],
+            call,
+            None,
+        )
+        .await;
+        let read = |f: &str| std::fs::read_to_string(cwd.path().join(f)).unwrap();
+        assert_eq!(read("a.rs"), "fn new() {}\nfn x() { new(); }\n");
+        assert_eq!(read("b.rs"), "fn y() { a::new() }\n");
+        let got = answers(&agent);
+        assert!(got[0].1.starts_with("patched 2 files:"), "{got:?}");
+        assert_eq!(
+            file_rows(&events),
+            [
+                ("c0/1".into(), false, Some("a.rs".into())),
+                ("c0/2".into(), false, Some("b.rs".into())),
+            ]
+        );
+        // Both files are this round's edits, for the check and the session.
+        assert_eq!(agent.session_edits, ["a.rs", "b.rs"]);
+    }
+
+    /// An edit that does not apply, anywhere in the patch, and no file is
+    /// changed: everything is checked before anything is written.
+    #[tokio::test]
+    async fn a_patch_with_an_edit_that_misses_changes_nothing() {
+        let call = serde_json::json!({"files": [
+            {"path": "a.rs", "edits": [{"old_string": "one", "new_string": "1"}]},
+            {"path": "b.rs", "edits": [{"old_string": "nine", "new_string": "9"}]},
+        ]});
+        let (cwd, agent, events) =
+            patched(&[("a.rs", "one\n"), ("b.rs", "two\n")], call, None).await;
+        assert_eq!(
+            std::fs::read_to_string(cwd.path().join("a.rs")).unwrap(),
+            "one\n"
+        );
+        let got = answers(&agent);
+        assert!(got[0].1.contains("b.rs: old_string not found"), "{got:?}");
+        assert!(got[0].1.contains("No file was changed"), "{got:?}");
+        assert!(file_rows(&events).is_empty());
+        assert!(agent.session_edits.is_empty());
+    }
+
+    /// A file refused once the patch is under way (here a hook's no) puts
+    /// back the files made before it, and every row says so.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_patch_refused_part_way_puts_back_what_it_made() {
+        let call = serde_json::json!({"files": [
+            {"path": "a.rs", "edits": [{"old_string": "one", "new_string": "1"}]},
+            {"path": "b.rs", "edits": [{"old_string": "two", "new_string": "2"}]},
+            {"path": "c.rs", "edits": [{"old_string": "three", "new_string": "3"}]},
+        ]});
+        let (cwd, agent, events) = patched(
+            &[("a.rs", "one\n"), ("b.rs", "two\n"), ("c.rs", "three\n")],
+            call,
+            Some("#!/bin/sh\nif grep -q b.rs; then echo not-b; exit 2; fi\n"),
+        )
+        .await;
+        for (f, body) in [("a.rs", "one\n"), ("b.rs", "two\n"), ("c.rs", "three\n")] {
+            assert_eq!(
+                std::fs::read_to_string(cwd.path().join(f)).unwrap(),
+                body,
+                "{f}"
+            );
+        }
+        let got = answers(&agent);
+        assert!(
+            got[0].1.contains("patch not made: b.rs: hook denied"),
+            "{got:?}"
+        );
+        assert!(
+            got[0].1.contains("The 1 file made before it is back"),
+            "{got:?}"
+        );
+        assert_eq!(
+            file_rows(&events),
+            [("c0/1".into(), true, None), ("c0/2".into(), true, None)]
+        );
+        assert!(agent.session_edits.is_empty());
+    }
+
+    /// The gate's word on each file is taken first: a secret, a file outside
+    /// the project, a file named twice, or the plan mode, and nothing is
+    /// written.
+    #[tokio::test]
+    async fn a_patch_the_gate_refuses_changes_nothing() {
+        for (call, said) in [
+            (
+                serde_json::json!({"files": [
+                    {"path": "a.rs", "edits": [{"old_string": "one", "new_string": "1"}]},
+                    {"path": ".env", "edits": [{"old_string": "K", "new_string": "J"}]},
+                ]}),
+                "the gate refuses an edit of .env",
+            ),
+            (
+                serde_json::json!({"files": [
+                    {"path": "a.rs", "edits": [{"old_string": "one", "new_string": "1"}]},
+                    {"path": "/etc/hostname", "edits": [{"old_string": "x", "new_string": "y"}]},
+                ]}),
+                "outside the project",
+            ),
+            (
+                serde_json::json!({"files": [
+                    {"path": "a.rs", "edits": [{"old_string": "one", "new_string": "1"}]},
+                    {"path": "a.rs", "edits": [{"old_string": "1", "new_string": "2"}]},
+                ]}),
+                "named twice",
+            ),
+            (serde_json::json!({"files": []}), "files is empty"),
+        ] {
+            let (cwd, agent, _) =
+                patched(&[("a.rs", "one\n"), (".env", "K=1\n")], call, None).await;
+            assert_eq!(
+                std::fs::read_to_string(cwd.path().join("a.rs")).unwrap(),
+                "one\n"
+            );
+            let got = answers(&agent);
+            assert!(got[0].1.contains(said), "{said}: {got:?}");
+        }
     }
 
     /// A reply's reads run at once: four files, each held up by a hook for

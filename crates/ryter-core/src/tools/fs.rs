@@ -219,18 +219,56 @@ pub fn write_file(args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
     .with_diff(diff))
 }
 
-pub fn search_replace(args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
-    let path = require_path(args, ctx)?;
-    let old = args
-        .get("old_string")
-        .and_then(Value::as_str)
-        .ok_or_else(|| Error::Config("search_replace: missing old_string".into()))?;
-    let new = args
-        .get("new_string")
-        .and_then(Value::as_str)
-        .ok_or_else(|| Error::Config("search_replace: missing new_string".into()))?;
-    let text = edit_text(&path)?
-        .ok_or_else(|| Error::Config("file is missing or is not UTF-8 text".into()))?;
+/// The most replacements one `search_replace` call makes (#127).
+pub const MAX_EDITS: usize = 50;
+
+/// The replacements a `search_replace` call asks for, in order: `edits`,
+/// with an `old_string`/`new_string` beside it first. `Err`: what is wrong
+/// with them, for the model.
+pub fn edit_list(args: &Value) -> std::result::Result<Vec<(String, String)>, String> {
+    let pair = |v: &Value, at: &str| -> std::result::Result<(String, String), String> {
+        let old = v.get("old_string").and_then(Value::as_str);
+        let new = v.get("new_string").and_then(Value::as_str);
+        match (old, new) {
+            (Some(o), Some(n)) => Ok((o.to_string(), n.to_string())),
+            (None, _) => Err(format!("{at}missing old_string")),
+            (_, None) => Err(format!("{at}missing new_string")),
+        }
+    };
+    let mut list = Vec::new();
+    if args.get("old_string").is_some() || args.get("edits").is_none() {
+        list.push(pair(args, "")?);
+    }
+    match args.get("edits") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(items)) => {
+            for (i, item) in items.iter().enumerate() {
+                list.push(pair(item, &format!("edit {}: ", i + 1))?);
+            }
+        }
+        Some(_) => return Err("edits must be a list of {old_string, new_string}".into()),
+    }
+    if list.is_empty() {
+        return Err("edits is empty: give at least one {old_string, new_string}".into());
+    }
+    if list.len() > MAX_EDITS {
+        return Err(format!(
+            "{} replacements in one call; at most {MAX_EDITS}. Split them between calls",
+            list.len()
+        ));
+    }
+    Ok(list)
+}
+
+/// `text` with one replacement made, or why it can't be: the same rules
+/// for a lone edit, each of several, and each file of a patch.
+fn replace_once(
+    text: &str,
+    old: &str,
+    new: &str,
+    path: &std::path::Path,
+    ctx: &ToolContext,
+) -> std::result::Result<String, String> {
     if new.len() > MAX_EDIT_BYTES
         || text
             .len()
@@ -238,19 +276,15 @@ pub fn search_replace(args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
             .saturating_add(new.len())
             > MAX_EDIT_BYTES
     {
-        return Ok(ToolOutput::err(
-            "replacement exceeds the 2000000-byte edit limit; split the change",
-        ));
+        return Err("replacement exceeds the 2000000-byte edit limit; split the change".into());
     }
     if old.is_empty() {
-        return Ok(ToolOutput::err(
-            "old_string is empty; quote the lines to replace (or use write for a new file)",
-        ));
+        return Err(
+            "old_string is empty; quote the lines to replace (or use write for a new file)".into(),
+        );
     }
     if old == new {
-        return Ok(ToolOutput::err(
-            "old_string and new_string are the same, so nothing would change",
-        ));
+        return Err("old_string and new_string are the same, so nothing would change".into());
     }
     // `read_file` shows lines without their `\r`, so a multi-line quote of
     // a CRLF file never matched, and the model tried again forever.
@@ -264,14 +298,14 @@ pub fn search_replace(args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
     let count = text.matches(old).count();
     if count == 0 {
         // Seen, but not as it is now: say so, instead of "may have changed".
-        if seen_current(ctx, &path) == Some(false) {
-            return Ok(ToolOutput::err(format!(
+        if seen_current(ctx, path) == Some(false) {
+            return Err(format!(
                 "old_string not found: {} changed since you last read it (a command, a \
                  formatter or the user). Read it again and quote the current lines exactly.",
-                shown(&path, ctx)
-            )));
+                shown(path, ctx)
+            ));
         }
-        return Ok(ToolOutput::err(not_found(&text, old)));
+        return Err(not_found(text, old));
     }
     if count > 1 {
         let at: Vec<String> = text
@@ -279,24 +313,80 @@ pub fn search_replace(args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
             .take(6)
             .map(|(i, _)| (text[..i].matches('\n').count() + 1).to_string())
             .collect();
-        return Ok(ToolOutput::err(format!(
+        return Err(format!(
             "old_string matched {count} times (lines {}); quote enough of the lines around \
              the one you mean to make it unique",
             at.join(", ")
-        )));
+        ));
     }
-    let updated = text.replacen(old, new, 1);
+    Ok(text.replacen(old, new, 1))
+}
+
+/// A file's text now and after `edits`, each made on what the one before
+/// it left, without writing anything. `Err`: why not, naming the edit when
+/// there are several; nothing of the file is changed then.
+pub fn plan_edits(
+    path: &std::path::Path,
+    edits: &[(String, String)],
+    ctx: &ToolContext,
+) -> std::result::Result<(String, String), String> {
+    let text = match edit_text(path) {
+        Ok(Some(text)) => text,
+        Ok(None) => return Err("file is missing or is not UTF-8 text".into()),
+        Err(e) => return Err(e.to_string()),
+    };
+    let mut now = text.clone();
+    for (i, (old, new)) in edits.iter().enumerate() {
+        now = replace_once(&now, old, new, path, ctx).map_err(|why| {
+            if edits.len() == 1 {
+                why
+            } else {
+                format!(
+                    "edit {} of {}: {why}. None of the {} edits was made",
+                    i + 1,
+                    edits.len(),
+                    edits.len()
+                )
+            }
+        })?;
+    }
+    Ok((text, now))
+}
+
+pub fn search_replace(args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
+    let path = require_path(args, ctx)?;
+    let edits = match edit_list(args) {
+        Ok(edits) => edits,
+        Err(why) => return Err(Error::Config(format!("search_replace: {why}"))),
+    };
+    let (text, updated) = match plan_edits(&path, &edits, ctx) {
+        Ok(done) => done,
+        Err(why) if why.starts_with("file is missing") => return Err(Error::Config(why)),
+        Err(why) => return Ok(ToolOutput::err(why)),
+    };
     fs::write(&path, &updated).map_err(|e| Error::Config(e.to_string()))?;
     note_seen(ctx, &path);
-    let (removed, added) = changed_lines(old, new);
     let diff = FileDiff::new(shown(&path, ctx), Some(&text), &updated);
+    let made = if edits.len() == 1 {
+        String::new()
+    } else {
+        format!(" ({} edits)", edits.len())
+    };
     Ok(ToolOutput::ok(format!(
-        "updated {} · −{} +{} lines",
+        "updated {}{made} · −{} +{} lines",
         path.display(),
-        removed.len(),
-        added.len()
+        diff.removed,
+        diff.added
     ))
     .with_diff(diff))
+}
+
+/// Put a file back as it was before a patch that could not be finished
+/// changed it. It counts as seen as it is now: the model was told.
+pub fn restore(path: &std::path::Path, text: &str, ctx: &ToolContext) -> Result<()> {
+    fs::write(path, text).map_err(|e| Error::Config(e.to_string()))?;
+    note_seen(ctx, path);
+    Ok(())
 }
 
 /// What an edit would do, measured without doing it, for the person asked
@@ -313,20 +403,9 @@ pub fn preview(name: &str, args: &Value, ctx: &ToolContext) -> Option<FileDiff> 
             content.to_string()
         }
         "search_replace" | "propose_edit" => {
-            let text = old.as_deref()?;
-            let from = args.get("old_string")?.as_str()?;
-            let to = args.get("new_string")?.as_str()?;
-            if from.is_empty()
-                || text.matches(from).count() != 1
-                || text
-                    .len()
-                    .saturating_sub(from.len())
-                    .saturating_add(to.len())
-                    > MAX_EDIT_BYTES
-            {
-                return None;
-            }
-            text.replacen(from, to, 1)
+            old.as_deref()?;
+            let edits = edit_list(args).ok()?;
+            plan_edits(&path, &edits, ctx).ok()?.1
         }
         _ => return None,
     };

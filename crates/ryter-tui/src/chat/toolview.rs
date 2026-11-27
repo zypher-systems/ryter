@@ -16,6 +16,7 @@ pub fn verb(tool: &str) -> &str {
     match tool {
         "write" => "write",
         "search_replace" => "edit",
+        "patch" => "patch",
         "bash" => "run",
         "read_file" => "read",
         "grep" => "search",
@@ -93,6 +94,23 @@ pub fn target(tool: &str, args: &Value) -> String {
             [a, rest @ ..] => format!("{a} and {} more files", rest.len()),
         };
     }
+    if tool == "patch" {
+        let paths: Vec<&str> = args
+            .get("files")
+            .and_then(Value::as_array)
+            .map(|f| {
+                f.iter()
+                    .filter_map(|f| f.get("path").and_then(Value::as_str))
+                    .collect()
+            })
+            .unwrap_or_default();
+        return match paths.as_slice() {
+            [] => String::new(),
+            [a] => (*a).to_string(),
+            [a, b] => format!("{a} and {b}"),
+            [a, rest @ ..] => format!("{a} and {} more files", rest.len()),
+        };
+    }
     let t = match tool {
         "bash" => arg(args, &["command"]),
         "grep" | "glob" => arg(args, &["pattern"]),
@@ -119,12 +137,26 @@ pub fn edit_preview(tool: &str, args: &Value) -> String {
         return String::new();
     }
     const EACH: usize = 3;
+    // Every replacement the call makes: the one beside `edits`, then each
+    // of them (#127).
+    let mut pairs: Vec<&Value> = Vec::new();
+    if args.get("old_string").is_some() || args.get("edits").is_none() {
+        pairs.push(args);
+    }
+    if let Some(edits) = args.get("edits").and_then(Value::as_array) {
+        pairs.extend(edits);
+    }
     // Only what changes: unchanged lines the model quoted around the edit
     // for context aren't shown as removed and added again.
-    let (gone, come) = ryter_core::tools::changed_lines(
-        arg(args, &["old_string"]).unwrap_or(""),
-        arg(args, &["new_string"]).unwrap_or(""),
-    );
+    let (mut gone, mut come) = (Vec::new(), Vec::new());
+    for pair in pairs {
+        let (g, c) = ryter_core::tools::changed_lines(
+            arg(pair, &["old_string"]).unwrap_or(""),
+            arg(pair, &["new_string"]).unwrap_or(""),
+        );
+        gone.extend(g);
+        come.extend(c);
+    }
     let side = |lines: &[&str], mark: &str| -> Vec<String> {
         let lines: Vec<&str> = lines
             .iter()
@@ -693,6 +725,24 @@ mod tests {
         // From a real run: the model quoted two unchanged lines to add one.
         let ctx = json!({"old_string": "target/\n.DS_Store\n", "new_string": "target/\n.DS_Store\ndata/\n"});
         assert_eq!(edit_preview("search_replace", &ctx), "+ data/");
+    }
+
+    /// An edit's preview shows every replacement it makes, and a patch's
+    /// row names its files (#127).
+    #[test]
+    fn several_edits_preview_and_a_patch_names_its_files() {
+        let args = json!({"path": "a.rs", "edits": [
+            {"old_string": "fn old()", "new_string": "fn new()"},
+            {"old_string": "old();", "new_string": "new();"},
+        ]});
+        assert_eq!(
+            edit_preview("search_replace", &args),
+            "- fn old()\n- old();\n+ fn new()\n+ new();"
+        );
+        let patch =
+            json!({"files": [{"path": "a.rs", "edits": []}, {"path": "b.rs"}, {"path": "c.rs"}]});
+        assert_eq!(target("patch", &patch), "a.rs and 2 more files");
+        assert_eq!(verb("patch"), "patch");
     }
 
     /// A read of several files is that many reads on the folded row, and
