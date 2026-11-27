@@ -128,6 +128,157 @@ struct CheckOutcome {
     report: String,
 }
 
+/// A scout's rounds, until it answers without a call, one of its caps
+/// stops it, or its request fails. What it read and spent is in `run`
+/// whichever way it ends. It reads under `ctx`, the asking mode's gate:
+/// the same secrets refused, the same files in reach.
+async fn scout_rounds(
+    ctx: &crate::tools::ToolContext,
+    sink: Option<&std::sync::mpsc::Sender<AgentEvent>>,
+    id: &str,
+    call: &ScoutCall,
+    run: &mut ScoutRun,
+) -> Result<()> {
+    use crate::tools::ToolOutput;
+    let cap = call.cfg.rounds.max(1);
+    loop {
+        if ctx.cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        if run.rounds >= cap {
+            run.stopped = Some(format!(
+                "stopped after {cap} rounds ([scout] rounds in config.toml)"
+            ));
+            return Ok(());
+        }
+        run.rounds += 1;
+        let req = CompletionRequest {
+            model: call.model.clone(),
+            system: Some(call.system.clone()),
+            messages: run.messages.clone(),
+            tools: call.tools.clone(),
+            max_tokens: Some(Agent::output_allowance(call.window).min(SCOUT_MAX_OUTPUT)),
+            reasoning: call.reasoning.clone(),
+        };
+        crate::compact::ensure_fits(&req, call.window)?;
+        let mut stream = tokio::select! {
+            biased;
+            () = ctx.cancel.cancelled() => return Err(Error::Cancelled),
+            s = call.provider.stream(req) => s?,
+        };
+        let mut text = String::new();
+        let mut calls = ToolCallAccumulator::default();
+        let mut echo = MessagesEchoAccumulator::default();
+        let mut reasoned = ReasoningDetailsAccumulator::default();
+        let mut usage = Usage::default();
+        let mut reported_cost: Option<f64> = None;
+        let mut host: Option<String> = None;
+        let mut saw_usage = false;
+        let mut saw_done = false;
+        let received: Result<()> = async {
+            loop {
+                let delta = tokio::select! {
+                    biased;
+                    () = ctx.cancel.cancelled() => return Err(Error::Cancelled),
+                    d = stream.next() => d,
+                };
+                let Some(delta) = delta else { break };
+                let delta = delta?;
+                echo.push(&delta);
+                reasoned.push(&delta);
+                match delta {
+                    StreamDelta::Text(t) => text.push_str(&t),
+                    StreamDelta::ToolCall {
+                        stream_key,
+                        id,
+                        name,
+                        arguments,
+                    } => calls.push_keyed(stream_key.as_deref(), &id, &name, &arguments),
+                    StreamDelta::Usage(u) => {
+                        usage = usage.merge(u);
+                        saw_usage = true;
+                    }
+                    StreamDelta::ReportedCost(c) => reported_cost = Some(c),
+                    StreamDelta::Host(h) => host = Some(h),
+                    StreamDelta::Done => saw_done = true,
+                    _ => {}
+                }
+            }
+            Ok(())
+        }
+        .await;
+        run.charges.push(ScoutCharge {
+            usage,
+            reported_cost,
+            host,
+            saw_usage,
+            complete: received.is_ok() && saw_done,
+        });
+        received?;
+        let call_list = calls.finish();
+        run.messages.push(Message {
+            role: "assistant".into(),
+            content: text.clone(),
+            tool_call_id: None,
+            tool_calls: if call_list.is_empty() {
+                None
+            } else {
+                Some(call_list.clone())
+            },
+            messages_blocks: echo.finish(),
+            reasoning_details: reasoned.finish(&call.model),
+        });
+        run.answer = text;
+        if call_list.is_empty() {
+            return Ok(());
+        }
+        for tc in &call_list {
+            if ctx.cancel.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            let out = match serde_json::from_str::<Value>(&tc.arguments) {
+                Err(e) => ToolOutput::err(format!(
+                    "not run: the arguments were not valid JSON ({e}). Send the call \
+                     again with the arguments as one JSON object."
+                )),
+                Ok(_) if !crate::tools::SCOUT_TOOLS.contains(&tc.name.as_str()) => {
+                    ToolOutput::err(format!(
+                        "{} is not the scout's: it has read_file, list_dir, grep and glob \
+                         only. Answer from what you can read.",
+                        tc.name
+                    ))
+                }
+                Ok(a) => {
+                    match tc.name.as_str() {
+                        "read_file" => run.reads += 1,
+                        "list_dir" => run.listings += 1,
+                        _ => run.searches += 1,
+                    }
+                    run.tail.push(tool_summary(&tc.name, &a));
+                    if run.tail.len() > 3 {
+                        run.tail.remove(0);
+                    }
+                    if let Some(sink) = sink {
+                        let _ = sink.send(AgentEvent::ToolLive {
+                            id: id.to_string(),
+                            tail: run.tail.clone(),
+                        });
+                    }
+                    gated_execute(&tc.name, &a, ctx)?
+                }
+            };
+            run.messages.push(Message {
+                role: "tool".into(),
+                content: out.text,
+                tool_call_id: Some(tc.id.clone()),
+                tool_calls: None,
+                messages_blocks: None,
+                reasoning_details: None,
+            });
+        }
+    }
+}
+
 /// The line by which the model says it cannot make the check pass
 /// (`Blocked: the fixture needs a database`), which ends the turn.
 fn blocked_line(text: &str) -> Option<&str> {
@@ -156,6 +307,21 @@ struct ScoutCall {
     system: String,
     tools: Vec<crate::llm::ToolSpec>,
     cfg: crate::config::ScoutConfig,
+    reasoning: Option<String>,
+}
+
+/// The most scouts out at once: a reply's run of scout calls beyond it
+/// waits for the first to answer.
+const SCOUTS_AT_ONCE: usize = 4;
+
+/// One of a scout's requests, to be charged once the scout is done: scouts
+/// out together share nothing that writes, so each keeps what it spent.
+struct ScoutCharge {
+    usage: Usage,
+    reported_cost: Option<f64>,
+    host: Option<String>,
+    saw_usage: bool,
+    complete: bool,
 }
 
 /// What one question has come to so far: counted as the scout reads, and
@@ -172,6 +338,7 @@ struct ScoutRun {
     tail: Vec<String>,
     answer: String,
     stopped: Option<String>,
+    charges: Vec<ScoutCharge>,
 }
 
 impl ScoutRun {
@@ -1097,6 +1264,26 @@ impl Agent {
                             ready[i + k] = Some(done);
                         }
                     }
+                    // Questions to scouts, one after another in the reply,
+                    // go out together and are answered in their places.
+                    let scouts = self.scout_run(&call_list[i..]);
+                    if scouts > 1 {
+                        let asked: Vec<(String, Value)> = call_list[i..i + scouts]
+                            .iter()
+                            .map(|c| {
+                                let a = serde_json::from_str::<Value>(&c.arguments)
+                                    .unwrap_or(Value::Null);
+                                (c.id.clone(), a)
+                            })
+                            .collect();
+                        for (c, (_, a)) in call_list[i..i + scouts].iter().zip(&asked) {
+                            *tools += 1;
+                            self.emit_tool_call(c, a)?;
+                        }
+                        for (k, done) in self.scouts(&asked).await.into_iter().enumerate() {
+                            ready[i + k] = Some(done);
+                        }
+                    }
                 }
                 if ready[i].is_none() {
                     *tools += 1;
@@ -1373,6 +1560,22 @@ impl Agent {
             .iter()
             .take_while(|c| {
                 LOOKS.contains(&c.name.as_str())
+                    && serde_json::from_str::<Value>(&c.arguments).is_ok_and(|args| {
+                        args.is_object()
+                            && crate::tools::decide(&c.name, &args, &self.ctx)
+                                == crate::tools::Decision::Allow
+                    })
+            })
+            .count()
+    }
+
+    /// How many of `calls`, from the first, are questions to the scout this
+    /// mode may send: those go out together.
+    fn scout_run(&self, calls: &[AssistantToolCall]) -> usize {
+        calls
+            .iter()
+            .take_while(|c| {
+                c.name == "scout"
                     && serde_json::from_str::<Value>(&c.arguments).is_ok_and(|args| {
                         args.is_object()
                             && crate::tools::decide(&c.name, &args, &self.ctx)
@@ -4136,18 +4339,85 @@ impl Agent {
     }
 
     /// One question sent to the scout: a fresh model with the read tools
-    /// alone, reading under this hat's gate, whose rounds stay out of this
+    /// alone, reading under this mode's gate, whose rounds stay out of this
     /// conversation. The tool's result is its answer and a line saying what
     /// the question cost, which the chat shows on the row. A failure of the
     /// scout's own request (the provider, a window too small for what it
-    /// read) comes back the same way, with what it had, and the hat's turn
-    /// goes on; Esc ends the turn as ever.
+    /// read) comes back the same way, with what it had, and the turn goes
+    /// on; Esc ends the turn as ever.
     async fn scout(&mut self, id: &str, args: &Value) -> Result<crate::tools::ToolOutput> {
+        let asked = [(id.to_string(), args.clone())];
+        self.scouts(&asked)
+            .await
+            .pop()
+            .map_or_else(|| Ok(crate::tools::ToolOutput::err("not run")), |(o, _)| o)
+    }
+
+    /// Several questions to scouts, sent out together ([`SCOUTS_AT_ONCE`]
+    /// at a time) and answered in the order asked, each with how long it
+    /// took. Each scout's spend is recorded as it ends, cancelled or not.
+    async fn scouts(
+        &mut self,
+        asked: &[(String, Value)],
+    ) -> Vec<(Result<crate::tools::ToolOutput>, std::time::Duration)> {
+        use futures_util::StreamExt;
+        let mut done: Vec<Option<(Result<crate::tools::ToolOutput>, std::time::Duration)>> =
+            asked.iter().map(|_| None).collect();
+        let mut going = Vec::new();
+        for (i, (_, args)) in asked.iter().enumerate() {
+            match self.scout_call(args) {
+                Ok(call) => going.push((i, call)),
+                Err(refused) => done[i] = Some((Ok(refused), std::time::Duration::ZERO)),
+            }
+        }
+        let mut ctx = self.ctx.clone();
+        // What a scout streams is its lookups, under its own row.
+        ctx.live = None;
+        // A scout's reads are its own: what it read stays in its
+        // transcript, so the mode has not seen the file and may not
+        // rewrite it on the scout's summary.
+        ctx.seen = Default::default();
+        let sink = self.sink.clone();
+        let ran: Vec<_> = futures_util::stream::iter(going.into_iter().map(|(i, (call, run))| {
+            let ctx = ctx.clone();
+            let sink = sink.clone();
+            let id = asked[i].0.clone();
+            async move {
+                let mut run = run;
+                let t0 = std::time::Instant::now();
+                let r = scout_rounds(&ctx, sink.as_ref(), &id, &call, &mut run).await;
+                (i, call, run, r, t0.elapsed())
+            }
+        }))
+        .buffered(SCOUTS_AT_ONCE)
+        .collect()
+        .await;
+        for (i, call, mut run, r, took) in ran {
+            let out = self.scout_answer(&call, &mut run, r);
+            done[i] = Some((out, took));
+        }
+        done.into_iter()
+            .map(|d| {
+                d.unwrap_or_else(|| {
+                    (
+                        Ok(crate::tools::ToolOutput::err("not run")),
+                        std::time::Duration::ZERO,
+                    )
+                })
+            })
+            .collect()
+    }
+
+    /// The question as it is sent, or the answer to a call that is no
+    /// question.
+    fn scout_call(
+        &self,
+        args: &Value,
+    ) -> std::result::Result<(ScoutCall, ScoutRun), crate::tools::ToolOutput> {
         use crate::tools::ToolOutput;
-        if self.role != Role::Plan {
-            return Ok(ToolOutput::err(format!(
-                "denied: scout is the plan mode's tool; the {} mode reads for itself. Tell \
-                 the user, who can press Tab for plan.",
+        if !matches!(self.role, Role::Plan | Role::Build) {
+            return Err(ToolOutput::err(format!(
+                "denied: scout is not the {} mode's tool",
                 self.role
             )));
         }
@@ -4157,7 +4427,7 @@ impl Agent {
             .map(str::trim)
             .filter(|q| !q.is_empty())
         else {
-            return Ok(ToolOutput::err(
+            return Err(ToolOutput::err(
                 "scout needs a question: one thing to find out, and what the answer is for",
             ));
         };
@@ -4173,6 +4443,7 @@ impl Agent {
             .unwrap_or_default();
         let (provider, model, connection) = self.scout_stack(&cfg);
         let window = self.model_window(&model, &connection);
+        let reasoning = crate::config::reasoning_effort(self.cfg.as_ref(), self.role, &model);
         let call = ScoutCall {
             provider,
             model,
@@ -4189,6 +4460,7 @@ impl Agent {
             },
             tools: crate::tools::scout_specs(),
             cfg,
+            reasoning,
         };
         let mut run = ScoutRun::default();
         run.messages.push(Message {
@@ -4202,7 +4474,36 @@ impl Agent {
             messages_blocks: None,
             reasoning_details: None,
         });
-        let failed = match self.scout_rounds(id, &call, &mut run).await {
+        Ok((call, run))
+    }
+
+    /// Charge what a scout spent, to this mode, as the question was asked
+    /// in it, and marked the scout's: its prompt is not the conversation's
+    /// size, and its model has not read the conversation. Then its answer,
+    /// whichever way it ended.
+    fn scout_answer(
+        &mut self,
+        call: &ScoutCall,
+        run: &mut ScoutRun,
+        ended: Result<()>,
+    ) -> Result<crate::tools::ToolOutput> {
+        use crate::tools::ToolOutput;
+        for c in std::mem::take(&mut run.charges) {
+            match self.record_call(
+                &call.connection,
+                &call.model,
+                c.usage,
+                c.reported_cost,
+                c.host,
+                c.saw_usage,
+                c.complete,
+                true,
+            )? {
+                Some(usd) => run.spent += usd,
+                None => run.unpriced = true,
+            }
+        }
+        let failed = match ended {
             Ok(()) => None,
             Err(e @ Error::Cancelled) => return Err(e),
             Err(e) => Some(e.to_string()),
@@ -4223,173 +4524,6 @@ impl Agent {
             )),
             (None, None) => ToolOutput::ok(format!("{answer}\n\n{footer}")),
         })
-    }
-
-    /// The scout's rounds, until it answers without a call, one of its
-    /// caps stops it, or its request fails. What it read and spent is in
-    /// `run` whichever way it ends.
-    async fn scout_rounds(&mut self, id: &str, call: &ScoutCall, run: &mut ScoutRun) -> Result<()> {
-        use crate::tools::ToolOutput;
-        // The scout reads as this hat: the same secrets refused, the same
-        // files in reach. Nothing it does streams to the screen but its
-        // lookups, under the scout's own row.
-        let mut ctx = self.ctx.clone();
-        ctx.live = None;
-        // The scout's reads are its own: what it read stays in its
-        // transcript, so the hat has not seen the file and may not rewrite
-        // it on the scout's summary.
-        ctx.seen = Default::default();
-        let cap = call.cfg.rounds.max(1);
-        loop {
-            if self.ctx.cancel.is_cancelled() {
-                return Err(Error::Cancelled);
-            }
-            if run.rounds >= cap {
-                run.stopped = Some(format!(
-                    "stopped after {cap} rounds ([scout] rounds in config.toml)"
-                ));
-                return Ok(());
-            }
-            run.rounds += 1;
-            let req = CompletionRequest {
-                model: call.model.clone(),
-                system: Some(call.system.clone()),
-                messages: run.messages.clone(),
-                tools: call.tools.clone(),
-                max_tokens: Some(Self::output_allowance(call.window).min(SCOUT_MAX_OUTPUT)),
-                reasoning: crate::config::reasoning_effort(
-                    self.cfg.as_ref(),
-                    self.role,
-                    &call.model,
-                ),
-            };
-            crate::compact::ensure_fits(&req, call.window)?;
-            let mut stream = tokio::select! {
-                biased;
-                () = self.ctx.cancel.cancelled() => return Err(Error::Cancelled),
-                s = call.provider.stream(req) => s?,
-            };
-            let mut text = String::new();
-            let mut calls = ToolCallAccumulator::default();
-            let mut echo = MessagesEchoAccumulator::default();
-            let mut reasoned = ReasoningDetailsAccumulator::default();
-            let mut usage = Usage::default();
-            let mut reported_cost: Option<f64> = None;
-            let mut host: Option<String> = None;
-            let mut saw_usage = false;
-            let mut saw_done = false;
-            let received: Result<()> = async {
-                loop {
-                    let delta = tokio::select! {
-                        biased;
-                        () = self.ctx.cancel.cancelled() => return Err(Error::Cancelled),
-                        d = stream.next() => d,
-                    };
-                    let Some(delta) = delta else { break };
-                    let delta = delta?;
-                    echo.push(&delta);
-                    reasoned.push(&delta);
-                    match delta {
-                        StreamDelta::Text(t) => text.push_str(&t),
-                        StreamDelta::ToolCall {
-                            stream_key,
-                            id,
-                            name,
-                            arguments,
-                        } => calls.push_keyed(stream_key.as_deref(), &id, &name, &arguments),
-                        StreamDelta::Usage(u) => {
-                            usage = usage.merge(u);
-                            saw_usage = true;
-                        }
-                        StreamDelta::ReportedCost(c) => reported_cost = Some(c),
-                        StreamDelta::Host(h) => host = Some(h),
-                        StreamDelta::Done => saw_done = true,
-                        _ => {}
-                    }
-                }
-                Ok(())
-            }
-            .await;
-            // Charged to this hat, as the question was asked in it, and
-            // marked the scout's: its prompt is not the conversation's
-            // size, and its model has not read the conversation.
-            let charged = self.record_call(
-                &call.connection,
-                &call.model,
-                usage,
-                reported_cost,
-                host,
-                saw_usage,
-                received.is_ok() && saw_done,
-                true,
-            );
-            match charged? {
-                Some(c) => run.spent += c,
-                None => run.unpriced = true,
-            }
-            received?;
-            let call_list = calls.finish();
-            run.messages.push(Message {
-                role: "assistant".into(),
-                content: text.clone(),
-                tool_call_id: None,
-                tool_calls: if call_list.is_empty() {
-                    None
-                } else {
-                    Some(call_list.clone())
-                },
-                messages_blocks: echo.finish(),
-                reasoning_details: reasoned.finish(&call.model),
-            });
-            run.answer = text;
-            if call_list.is_empty() {
-                return Ok(());
-            }
-            for tc in &call_list {
-                if self.ctx.cancel.is_cancelled() {
-                    return Err(Error::Cancelled);
-                }
-                let out = match serde_json::from_str::<Value>(&tc.arguments) {
-                    Err(e) => ToolOutput::err(format!(
-                        "not run: the arguments were not valid JSON ({e}). Send the call \
-                         again with the arguments as one JSON object."
-                    )),
-                    Ok(_) if !crate::tools::SCOUT_TOOLS.contains(&tc.name.as_str()) => {
-                        ToolOutput::err(format!(
-                            "{} is not the scout's: it has read_file, list_dir, grep and glob \
-                             only. Answer from what you can read.",
-                            tc.name
-                        ))
-                    }
-                    Ok(a) => {
-                        match tc.name.as_str() {
-                            "read_file" => run.reads += 1,
-                            "list_dir" => run.listings += 1,
-                            _ => run.searches += 1,
-                        }
-                        run.tail.push(tool_summary(&tc.name, &a));
-                        if run.tail.len() > 3 {
-                            run.tail.remove(0);
-                        }
-                        if let Some(sink) = &self.sink {
-                            let _ = sink.send(AgentEvent::ToolLive {
-                                id: id.to_string(),
-                                tail: run.tail.clone(),
-                            });
-                        }
-                        gated_execute(&tc.name, &a, &ctx)?
-                    }
-                };
-                run.messages.push(Message {
-                    role: "tool".into(),
-                    content: out.text,
-                    tool_call_id: Some(tc.id.clone()),
-                    tool_calls: None,
-                    messages_blocks: None,
-                    reasoning_details: None,
-                });
-            }
-        }
     }
 
     pub(crate) fn system_prompt(&self) -> Result<String> {
@@ -5188,14 +5322,16 @@ mod tests {
         assert!(agent.session.meta.spend_incomplete);
     }
 
-    /// The build hat is refused the scout and told who has it; the scout
-    /// itself is held to its four tools.
+    /// Build sends the scout as plan does (#130); the scout itself is held
+    /// to its four tools.
     #[tokio::test]
-    async fn the_build_hat_is_refused_the_scout_and_the_scout_has_no_shell() {
+    async fn build_sends_the_scout_and_the_scout_has_no_shell() {
         let (_home, _cwd, mut agent) = setup(ReplayProvider::scripted(vec![
             call("scout", serde_json::json!({"question": "where is main?"})),
+            say("main is in src/main.rs."),
             say("noted"),
         ]));
+        assert_eq!(agent.role, Role::Build);
         agent.turn("find main").await.unwrap();
         let result = agent
             .session
@@ -5204,9 +5340,7 @@ mod tests {
             .find(|m| m.role == "tool")
             .unwrap();
         assert!(
-            result
-                .content
-                .starts_with("denied: scout is the plan mode's tool"),
+            result.content.starts_with("main is in src/main.rs."),
             "{}",
             result.content
         );
@@ -5804,6 +5938,89 @@ mod tests {
             .collect();
         reply.push(StreamDelta::Done);
         reply
+    }
+
+    /// A provider whose scouts wait for each other: each scout's request
+    /// is held until another has arrived (or three seconds pass), and
+    /// answers its own question. The conversation's replies are scripted.
+    struct MeetingScouts {
+        main: std::sync::Mutex<std::collections::VecDeque<Vec<StreamDelta>>>,
+        arrived: std::sync::atomic::AtomicUsize,
+        met: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl Provider for MeetingScouts {
+        async fn stream(&self, req: CompletionRequest) -> Result<crate::llm::DeltaStream> {
+            use std::sync::atomic::Ordering::SeqCst;
+            let scout = req
+                .system
+                .as_deref()
+                .is_some_and(|s| s.starts_with("You are a scout"));
+            let deltas = if scout {
+                self.arrived.fetch_add(1, SeqCst);
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+                while self.arrived.load(SeqCst) < 2 && std::time::Instant::now() < until {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+                if self.arrived.load(SeqCst) >= 2 {
+                    self.met.fetch_add(1, SeqCst);
+                }
+                let asked = req.messages.first().map_or("", |m| m.content.as_str());
+                say(&format!("answer to {asked}"))
+            } else {
+                self.main.lock().unwrap().pop_front().unwrap_or_default()
+            };
+            Ok(Box::pin(futures_util::stream::iter(
+                deltas.into_iter().map(Ok),
+            )))
+        }
+
+        async fn list_models(&self) -> Result<Vec<crate::llm::ModelInfo>> {
+            Ok(Vec::new())
+        }
+    }
+
+    /// Two scouts in one reply are out at the same time, and each answer
+    /// comes back in its own call's place (#130).
+    #[tokio::test]
+    async fn scouts_asked_in_one_reply_go_out_together() {
+        let (_home, _cwd, mut agent) = setup(ReplayProvider::scripted(vec![]));
+        let provider = Arc::new(MeetingScouts {
+            main: std::sync::Mutex::new(
+                vec![
+                    at_once(&[
+                        ("scout", serde_json::json!({"question": "where is main?"})),
+                        (
+                            "scout",
+                            serde_json::json!({"question": "where are the tests?"}),
+                        ),
+                    ]),
+                    say("both answered"),
+                ]
+                .into(),
+            ),
+            arrived: Default::default(),
+            met: Default::default(),
+        });
+        agent.provider = provider.clone();
+        agent.turn("look around").await.unwrap();
+        assert_eq!(
+            provider.met.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "a scout waited alone: they went out one after another"
+        );
+        let got = answers(&agent);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(got[0].1.starts_with("answer to where is main?"), "{got:?}");
+        assert!(
+            got[1].1.starts_with("answer to where are the tests?"),
+            "{got:?}"
+        );
+        assert!(
+            got[1].1.contains("[scout: nothing read · 1 round"),
+            "{got:?}"
+        );
     }
 
     /// What each tool call came back with, in the transcript's order.

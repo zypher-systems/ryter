@@ -86,7 +86,8 @@ catalog = true
 # [limits]
 # rounds = 150
 
-# The scout: the plan mode sends it one question at a time, and it
+# The scout: plan and build send it one question a call (several calls in
+# one reply go out together), and it
 # reads (read_file, list_dir, grep, glob) under the asking mode's gate and
 # answers with paths and lines; its reading stays out of the conversation.
 # It runs on the asking mode's model unless one is named here; a cheap one

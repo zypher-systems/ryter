@@ -614,7 +614,8 @@ fn spec(name: &str) -> Option<ToolSpec> {
              with its conclusion and the file paths and lines it rests on. Its reading stays \
              out of this conversation, so use it for a question that takes reading several \
              files (where something is defined and used, how a flow works, what a module \
-             does). Say what the answer is for. For the plan mode.",
+             does). Say what the answer is for. Several scout calls in one reply go out \
+             together, so ask separate questions at once.",
             json!({"type":"object","properties":{
                 "question":{"type":"string","description":"one question, with what the answer is for"},
                 "hint":{"type":"string","description":"where to start: paths, names, a symbol"}
@@ -1108,8 +1109,7 @@ fn gated_execute_inner(name: &str, args: &Value, ctx: &ToolContext) -> Result<To
         // The looking hats send a scout; the hats that build and document
         // read for themselves.
         Decision::Deny if name == "scout" => Ok(ToolOutput::err(format!(
-            "denied: scout is the plan mode's tool; the {} mode reads for itself. Tell the \
-             user, who can press Tab for plan.",
+            "denied: scout is the plan and build modes' tool, not the {} mode's",
             ctx.role
         ))),
         // Say which gate refused. "not allowed for <role>" on every denial

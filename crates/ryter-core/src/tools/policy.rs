@@ -110,10 +110,10 @@ pub fn decide(name: &str, args: &Value, ctx: &ToolContext) -> Decision {
                 Decision::Deny
             }
         }
-        // A question sent to the scout, which reads under this hat's own
-        // gate: the looking hats' tool, like `check_package`.
+        // A question sent to the scout, which reads under this mode's own
+        // gate: plan's and build's (#130).
         "scout" => {
-            if ctx.role == Role::Plan {
+            if matches!(ctx.role, Role::Plan | Role::Build) {
                 Decision::Allow
             } else {
                 Decision::Deny
@@ -13467,29 +13467,23 @@ mod tests {
         }
     }
 
-    /// `scout` is the plan and audit hats' tool, as `check_package` is: the
-    /// build and scribe hats read for themselves.
+    /// `scout` is plan's and build's (#130); a mode that is gone sends none.
     #[test]
-    fn the_looking_hats_send_a_scout_and_the_others_do_not() {
+    fn plan_and_build_send_a_scout() {
         let dir = TempDir::new().unwrap();
         let d = dir.path();
         let args = json!({"question": "where is the route resolved?"});
-        {
-            let role = Role::Plan;
+        for role in [Role::Plan, Role::Build] {
             assert_eq!(
                 decide("scout", &args, &ctx_for(role, d)),
                 Decision::Allow,
                 "{role:?}"
             );
         }
-        {
-            let role = Role::Build;
-            assert_eq!(
-                decide("scout", &args, &ctx_for(role, d)),
-                Decision::Deny,
-                "{role:?}"
-            );
-        }
+        assert_eq!(
+            decide("scout", &args, &ctx_for(Role::Audit, d)),
+            Decision::Deny
+        );
     }
 
     /// Inside the project, the build hat's deletions are a question for
