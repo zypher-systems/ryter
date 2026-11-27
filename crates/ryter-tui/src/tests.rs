@@ -3537,6 +3537,7 @@ fn the_benchmark_panel_starts_a_run_and_follows_it() {
         "tasks",
         "standard",
         "sandbox",
+        "runs of each",
         "start the run",
     ] {
         assert!(shown.contains(word), "{word}: {shown}");
@@ -3545,9 +3546,10 @@ fn the_benchmark_panel_starts_a_run_and_follows_it() {
     press(&mut v, KeyCode::Down);
     press(&mut v, KeyCode::Down);
     press(&mut v, KeyCode::Right);
-    // sandbox → off; then start.
+    // sandbox → off; one run each; then start.
     press(&mut v, KeyCode::Down);
     press(&mut v, KeyCode::Right);
+    press(&mut v, KeyCode::Down);
     press(&mut v, KeyCode::Down);
     let act = press(&mut v, KeyCode::Enter);
     assert_eq!(

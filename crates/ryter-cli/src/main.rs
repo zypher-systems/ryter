@@ -142,6 +142,10 @@ enum Command {
         /// Seconds per task.
         #[arg(long, default_value_t = 600)]
         timeout: u64,
+        /// Run every model this many times on the same tasks, to see how
+        /// far its runs agree (1–10).
+        #[arg(long, default_value_t = 1)]
+        repeat: usize,
         /// The build mode's sandbox: off, workspace (default on Linux), read-only.
         #[arg(long)]
         sandbox: Option<String>,
@@ -409,6 +413,7 @@ fn main() -> ExitCode {
             connection,
             models,
             timeout,
+            repeat,
             sandbox,
             output,
             list,
@@ -418,6 +423,7 @@ fn main() -> ExitCode {
             connection,
             models,
             timeout,
+            repeat,
             sandbox,
             output,
             list,
@@ -779,6 +785,7 @@ struct BenchArgs {
     connection: Option<String>,
     models: Vec<String>,
     timeout: u64,
+    repeat: usize,
     sandbox: Option<String>,
     output: Option<std::path::PathBuf>,
     list: bool,
@@ -803,6 +810,9 @@ fn bench_cmd(args: BenchArgs) -> ryter_core::Result<bool> {
             println!("{:<22} {:<9} {}", t.name, t.level, t.title);
         }
         return Ok(false);
+    }
+    if !(1..=10).contains(&args.repeat) {
+        return Err(Error::Config("--repeat takes 1 to 10".into()));
     }
     ryter_bench::guard_available().map_err(Error::Config)?;
     let home = config::home_dir();
@@ -848,6 +858,7 @@ fn bench_cmd(args: BenchArgs) -> ryter_core::Result<bool> {
             seats.push(seat);
         }
     }
+    let seats = ryter_bench::repeated(&seats, args.repeat);
     let sandbox = match args.sandbox {
         Some(s) => s.parse::<SandboxProfile>()?.to_string(),
         None => ryter_bench::default_sandbox().to_string(),
@@ -898,6 +909,16 @@ fn bench_cmd(args: BenchArgs) -> ryter_core::Result<bool> {
     };
     let on = match seats.as_slice() {
         [one] => format!("{} ({})", one.model, one.connection),
+        _ if args.repeat > 1 => format!(
+            "{} model{} {} times",
+            seats.len() / args.repeat,
+            if seats.len() / args.repeat == 1 {
+                ""
+            } else {
+                "s"
+            },
+            args.repeat
+        ),
         _ => format!("{} models", seats.len()),
     };
     println!(

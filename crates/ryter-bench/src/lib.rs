@@ -16,7 +16,9 @@ pub mod report;
 pub mod run;
 pub mod task;
 
-pub use compare::{Comparison, ModelRow, Seat, folder, model_folders, run_models, slug};
+pub use compare::{
+    Comparison, ModelRow, Seat, Stability, folder, model_folders, repeated, run_models, slug,
+};
 pub use lead::{adopt_orphans, end_orphans, guard_available, lead};
 pub use report::{Check, Report, Summary, TaskResult};
 pub use run::{

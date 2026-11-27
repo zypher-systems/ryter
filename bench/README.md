@@ -117,7 +117,15 @@ same tasks on their own model and key without a checkout:
 ryter bench --list                               # the tasks and their levels
 ryter bench --level hard                         # the hard tasks on the default route
 ryter bench --task slugify --connection anthropic -m claude-sonnet-4-5
+ryter bench --level hard --repeat 3              # the same run three times: how far it agrees
 ```
+
+`--repeat N` (and `runs of each` on the panel) runs every model N times on the
+same tasks, a round of every model at a time. The table then has a stability
+section: for each model, the tasks solved in each run, how many tasks came out
+the same in every run, which did not, and each run's median minutes. With the
+tasks solved (accuracy) and the median minutes (speed), that is the third
+figure the 1.0 thresholds are read against.
 
 `/benchmark` in the TUI is the same run from a form: connection, models (picked
 from the connection's list, with context and prices), level and

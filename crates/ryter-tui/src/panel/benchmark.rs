@@ -24,6 +24,9 @@ use crate::view::View;
 
 const LEVELS: [&str; 3] = ["standard", "hard", "all"];
 
+/// How many times each model may be run, on the form.
+const RUNS: [usize; 4] = [1, 2, 3, 5];
+
 /// One task's row while a run is going.
 #[derive(Debug, Clone, PartialEq)]
 struct Row {
@@ -158,6 +161,16 @@ impl Benchmark {
                 Kind::Select {
                     options: vec!["workspace".into(), "off".into()],
                     idx: usize::from(view.bench_sandbox != "workspace"),
+                },
+            ),
+            // The same models again on the same tasks, to see how far
+            // their runs agree (#132).
+            Field::new(
+                "runs",
+                "runs of each",
+                Kind::Select {
+                    options: RUNS.iter().map(|n| n.to_string()).collect(),
+                    idx: 0,
                 },
             ),
             Field::new("start", "start the run", Kind::Action),
@@ -424,8 +437,9 @@ impl Benchmark {
             view.error("no task at that level");
             return Outcome::Stay;
         }
+        let runs = RUNS.get(self.select_idx("runs")).copied().unwrap_or(1);
         Outcome::Act(Action::StartBench {
-            seats: self.seats.clone(),
+            seats: ryter_bench::repeated(&self.seats, runs),
             level: self.level(),
             sandbox: if self.select_idx("sandbox") == 0 {
                 "workspace"
@@ -792,8 +806,9 @@ impl Panel for Benchmark {
                 }
                 lines.extend(self.form.render(w, theme, true));
                 lines.push(widgets::blank(theme));
-                let prose = "each task runs in a fresh copy under the build mode with its own session \
-                             cap, then its hidden tests score it; the cost is what the model charges. \
+                let prose = "each task runs in a fresh copy under the build mode, with a time limit \
+                             and no spend cap, then its hidden tests score it; the cost is what the \
+                             model charges. \
                              the sandbox is the build mode's (Landlock, Linux only; off where it \
                              can't apply). the table goes to ~/.ryter/bench/.";
                 for row in wrap::wrap_plain(prose, w.saturating_sub(2)) {
@@ -1308,6 +1323,32 @@ mod tests {
                 vec![
                     Seat::new("spacexsi", "grok-4.6"),
                     Seat::new("openrouter", "minimax/minimax-m2.7")
+                ]
+            ),
+            _ => panic!("the start carries the seats"),
+        }
+    }
+
+    /// "runs of each" runs the model again on the same tasks (#132).
+    #[test]
+    fn runs_of_each_repeats_the_models() {
+        let mut v = two_connections();
+        let mut p = Benchmark::new(&v);
+        lists(&mut p, &mut v);
+        while p.form.current().is_some_and(|f| f.id != "runs") {
+            p.form.step(1);
+        }
+        assert!(text(&p, &v).contains("runs of each"));
+        key(&mut p, &mut v, KeyCode::Right);
+        while p.form.current().is_some_and(|f| f.id != "start") {
+            p.form.step(1);
+        }
+        match key(&mut p, &mut v, KeyCode::Enter) {
+            Outcome::Act(Action::StartBench { seats, .. }) => assert_eq!(
+                seats,
+                vec![
+                    Seat::new("spacexsi", "grok-4.6"),
+                    Seat::new("spacexsi", "grok-4.6")
                 ]
             ),
             _ => panic!("the start carries the seats"),
