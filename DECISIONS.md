@@ -2,6 +2,19 @@
 
 Why, not what. Non-obvious choices are recorded here, newest first.
 
+### 2026-11-26 — Auto mode: no round cap; a todo list early, or a decision
+
+**What the user said.** Asked the two open questions of the entry below (a guard against a model that loops without progress, and whether the 12-round cap holds), the user ruled: auto mode has no hard cap, but it must make its todo list within a set number of rounds, or be made to decide.
+
+**Decision.**
+
+- **No round cap in auto mode.** The `rounds` a message may use (`/settings`, `[limits] rounds`, `--rounds`) holds in plan and build and does not apply in auto. Esc stops it, as ever.
+- **A list by the third round.** A message in auto that has gone three rounds with no todo list (none written with `todo_write`, none from a plan it presented) gets a line from Ryter: decide now, write the steps or finish and say what you found or what is in the way. Two more rounds without a list and the turn stops, saying why. An answer in one or two rounds needs no list.
+- **A list that does not move** (Claude's addition, flagged to the user, not part of the ruling): eight rounds with no step closed, added or split gets the same line, and two more without a change stop the turn. Without it, a model with a list could go round forever with no cap.
+- **Done means the list is done.** A model that stops with steps still open is told which and asked to go on, update the list, or say `Blocked:`; stopping again with the list as it was ends the turn and says how many steps are open. The build mode's check after edits still has to pass, as in build.
+- **It plans and builds on its own.** Each message starts in plan. A plan it presents is taken without a question, saved as an approved plan is, its steps become the todo list when there is none, and the turn goes on in build. It moves between plan and build with `request_hat` without a question, a small change straight to build. The gate is unchanged: a question waits for the user, or `/yolo` answers it.
+- **Where it is chosen.** `Tab` goes plan, build, auto; `/auto`; `[ui] start_mode = "auto"` and its row in `/settings`; `ryter -p --mode auto`. A session left in auto opens in auto.
+
 ### 2026-11-26 — A coding harness, not a budgeting machine: limits out, two modes, auto mode, concurrency
 
 **What the user said.** Looking back over the project, three things were wrong: the budget should never have been built (track cost, yes, but out of sight, on a screen to review spend); the audit and scribe modes should have been left out to keep the process simple; and the work should have gone to speed, accuracy and stability, including the concurrency Ryter lacks (reading files at once and the like). Asked whether unattended runs should keep a spend cap (`--max-usd`), the user said remove the limits. The user also wants an auto mode, in which Ryter moves between plan and build on its own.
