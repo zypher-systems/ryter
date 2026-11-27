@@ -334,9 +334,21 @@ pub fn specs_for_opts(role: Role, web: bool) -> Vec<ToolSpec> {
 fn spec(name: &str) -> Option<ToolSpec> {
     let (description, parameters) = match name {
         "read_file" => (
-            "Read a file. Path is relative to the workspace. Long files come back \
-             truncated; pass offset (1-based line) and limit to page through one.",
-            json!({"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["path"]}),
+            "Read files. Paths are relative to the workspace. One file: path. Several: \
+             paths, up to 16, each with its own offset and limit if it needs them; they \
+             are read together and come back in one answer, each under ==> its path <==, \
+             so five files are one call, not five. Long files come back truncated; pass \
+             offset (1-based line) and limit to page through one.",
+            json!({"type":"object","properties":{
+                "path":{"type":"string"},
+                "offset":{"type":"integer"},
+                "limit":{"type":"integer"},
+                "paths":{"type":"array","maxItems":MAX_READ_PATHS,"items":{"type":"object","properties":{
+                    "path":{"type":"string"},
+                    "offset":{"type":"integer"},
+                    "limit":{"type":"integer"}
+                },"required":["path"]}}
+            }}),
         ),
         "list_dir" => (
             "List a directory.",
@@ -744,7 +756,146 @@ fn ask_user(args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
 
 /// Decide then execute. Deny/Ask do not run. PreToolUse hooks can still deny.
 pub fn gated_execute(name: &str, args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
+    if name == "read_file" {
+        if let Some(reads) = read_entries(args) {
+            return read_many(&reads, ctx);
+        }
+    }
     ctx.sandboxed(|| gated_execute_inner(name, args, ctx))
+}
+
+/// The most files one `read_file` call reads (#126).
+pub const MAX_READ_PATHS: usize = 16;
+
+/// What one call that reads several files may come to, shared between
+/// them: two lone reads' worth, so no file's share is under 4 KB.
+const MANY_READ_BYTES: usize = 2 * MAX_TOOL_OUTPUT_BYTES;
+
+/// The argument a read of several files gives each of them: its share of
+/// the reply, in bytes. A lone read has the whole of [`MAX_TOOL_OUTPUT_BYTES`].
+pub(crate) const BYTE_SHARE: &str = "byte_share";
+
+/// The files a `read_file` call names with `paths`, each as a call for that
+/// one file would have it (`path`, `offset`, `limit`); a `path` beside
+/// `paths` comes first, with the call's own offset and limit. `None`: the
+/// call names one file, the old way.
+pub fn read_entries(args: &Value) -> Option<Vec<Value>> {
+    let many = args.get("paths")?;
+    let one = |from: &serde_json::Map<String, Value>| {
+        let mut read = serde_json::Map::new();
+        if let Some(p) = from.get("path").or_else(|| from.get("target_file")) {
+            read.insert("path".into(), p.clone());
+        }
+        for key in ["offset", "limit"] {
+            if let Some(v) = from.get(key) {
+                read.insert(key.into(), v.clone());
+            }
+        }
+        Value::Object(read)
+    };
+    let mut reads = Vec::new();
+    if let Some(call) = args
+        .as_object()
+        .filter(|a| a.get("path").is_some_and(Value::is_string))
+    {
+        reads.push(one(call));
+    }
+    match many {
+        Value::Array(items) => {
+            for item in items {
+                reads.push(match item {
+                    Value::Object(m) => one(m),
+                    other => serde_json::json!({ "path": other }),
+                });
+            }
+        }
+        Value::Null => {}
+        other => reads.push(serde_json::json!({ "path": other })),
+    }
+    Some(reads)
+}
+
+/// The path one of [`read_entries`]' reads names, when it names one.
+pub fn read_path(read: &Value) -> Option<&str> {
+    read.get("path")
+        .and_then(Value::as_str)
+        .filter(|p| !p.trim().is_empty())
+}
+
+/// Read several files in one call (#126): each through the gate and the
+/// hooks as a call for it alone would go, all at once, and the answers in
+/// the order asked, each under its path. A file the gate refuses, or one
+/// that is not there, says so in its place and the rest are read. The call
+/// failed only when every file did.
+fn read_many(reads: &[Value], ctx: &ToolContext) -> Result<ToolOutput> {
+    if reads.is_empty() {
+        return Ok(ToolOutput::err(
+            "read_file: paths is empty. Name the files to read.",
+        ));
+    }
+    if reads.len() > MAX_READ_PATHS {
+        return Ok(ToolOutput::err(format!(
+            "read_file reads at most {MAX_READ_PATHS} files in one call; this one named {}. \
+             Split them between calls in the same reply: those run at once too.",
+            reads.len()
+        )));
+    }
+    // Every file gets its share before any is read, so none is marked as
+    // read (for the rewrite guard) without its text in the answer.
+    let share = (MANY_READ_BYTES / reads.len()).min(MAX_TOOL_OUTPUT_BYTES);
+    let mut done: Vec<Result<ToolOutput>> = Vec::with_capacity(reads.len());
+    for chunk in reads.chunks(8) {
+        std::thread::scope(|scope| {
+            let running: Vec<_> = chunk
+                .iter()
+                .map(|read| {
+                    scope.spawn(move || {
+                        if read_path(read).is_none() {
+                            return Ok(ToolOutput::err(
+                                "not read: each entry in paths needs a path, as a string",
+                            ));
+                        }
+                        let mut one = read.clone();
+                        one[BYTE_SHARE] = Value::from(share);
+                        gated_execute("read_file", &one, ctx)
+                    })
+                })
+                .collect();
+            for run in running {
+                done.push(
+                    run.join()
+                        .unwrap_or_else(|_| Ok(ToolOutput::err("the read failed"))),
+                );
+            }
+        });
+    }
+    let mut text = String::new();
+    let mut failed = 0;
+    for (read, out) in reads.iter().zip(done) {
+        let out = match out {
+            Ok(out) => out,
+            Err(crate::error::Error::Cancelled) => return Err(crate::error::Error::Cancelled),
+            Err(e) => ToolOutput::err(format!("read_file failed: {e}")),
+        };
+        if out.is_error {
+            failed += 1;
+        }
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        let path = read_path(read).unwrap_or("?");
+        text.push_str(&format!("==> {path} <=="));
+        if out.is_error {
+            text.push_str(" not read");
+        }
+        text.push('\n');
+        text.push_str(&out.text);
+    }
+    Ok(ToolOutput {
+        text,
+        is_error: failed == reads.len(),
+        diff: None,
+    })
 }
 
 fn gated_execute_inner(name: &str, args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
@@ -1069,6 +1220,18 @@ pub fn with_hooks(
     ctx: &ToolContext,
     run: impl FnOnce() -> Result<ToolOutput>,
 ) -> Result<ToolOutput> {
+    // A hook sees the call as the model made it: a file's share of a read
+    // of several is Ryter's, not the model's.
+    let shared;
+    let args = match args.as_object().filter(|a| a.contains_key(BYTE_SHARE)) {
+        Some(a) => {
+            let mut a = a.clone();
+            a.remove(BYTE_SHARE);
+            shared = Value::Object(a);
+            &shared
+        }
+        None => args,
+    };
     if let Some(hooks) = &ctx.hooks {
         if let crate::hooks::HookDecision::Deny(msg) =
             ctx.sandboxed(|| Ok(hooks.pre_tool(name, args, &ctx.workspace, ctx.role)))?
@@ -1332,6 +1495,129 @@ mod tests {
         assert_eq!(decide("write", &args, &c), Decision::Allow);
         gated_execute("write", &args, &c).unwrap();
         assert!(note.exists());
+    }
+
+    /// One call reads several files (#126): each in its place under its
+    /// path, each at its own offset, a missing one and a secret one saying
+    /// so where they stand while the rest are read.
+    #[test]
+    fn one_call_reads_several_files_each_in_its_place() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "alpha\n").unwrap();
+        std::fs::write(dir.path().join("b.txt"), "one\ntwo\nthree\n").unwrap();
+        std::fs::write(dir.path().join(".env"), "SECRET=hunter2\n").unwrap();
+        let c = ctx(Role::Plan, dir.path());
+        let args = json!({"paths": [
+            {"path": "a.txt"},
+            {"path": "b.txt", "offset": 2, "limit": 1},
+            "gone.txt",
+            {"path": ".env"},
+        ]});
+        let out = gated_execute("read_file", &args, &c).unwrap();
+        assert!(!out.is_error, "{}", out.text);
+        let at = |needle: &str| {
+            out.text
+                .find(needle)
+                .unwrap_or_else(|| panic!("no {needle:?} in {}", out.text))
+        };
+        assert!(at("==> a.txt <==") < at("alpha"));
+        assert!(at("alpha") < at("==> b.txt <=="));
+        assert!(at("==> b.txt <==") < at("   2|two"));
+        assert!(!out.text.contains("|one") && !out.text.contains("|three"));
+        assert!(at("   2|two") < at("==> gone.txt <== not read"));
+        assert!(at("==> gone.txt <== not read") < at("==> .env <== not read"));
+        assert!(!out.text.contains("hunter2"), "{}", out.text);
+        // A path beside paths is read first, with the call's offset.
+        let out = gated_execute(
+            "read_file",
+            &json!({"path": "b.txt", "offset": 3, "paths": ["a.txt"]}),
+            &c,
+        )
+        .unwrap();
+        assert!(
+            out.text.starts_with("==> b.txt <==\n   3|three"),
+            "{}",
+            out.text
+        );
+        assert!(
+            out.text.contains("==> a.txt <==\n   1|alpha"),
+            "{}",
+            out.text
+        );
+    }
+
+    /// The call failed only when every file did; none named, or more than
+    /// it takes, is said plainly.
+    #[test]
+    fn a_read_of_several_fails_only_when_every_file_does() {
+        let dir = TempDir::new().unwrap();
+        let c = ctx(Role::Plan, dir.path());
+        let out = gated_execute("read_file", &json!({"paths": ["x", "y"]}), &c).unwrap();
+        assert!(out.is_error);
+        assert_eq!(out.text.matches("not read").count(), 2, "{}", out.text);
+        let out = gated_execute("read_file", &json!({"paths": []}), &c).unwrap();
+        assert!(out.is_error && out.text.contains("empty"), "{}", out.text);
+        let many: Vec<String> = (0..=MAX_READ_PATHS).map(|i| format!("f{i}")).collect();
+        let out = gated_execute("read_file", &json!({ "paths": many }), &c).unwrap();
+        assert!(
+            out.is_error && out.text.contains("at most 16"),
+            "{}",
+            out.text
+        );
+        let out = gated_execute("read_file", &json!({"paths": [{"offset": 2}, 7]}), &c).unwrap();
+        assert!(out.is_error, "{}", out.text);
+        assert_eq!(out.text.matches("needs a path").count(), 2, "{}", out.text);
+    }
+
+    /// The gate's word on a read of several is the strictest of theirs, so a
+    /// run of reads at once never carries a file it would refuse.
+    #[test]
+    fn a_read_of_several_is_decided_as_its_strictest_file() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join(".env"), "SECRET=1").unwrap();
+        let c = ctx(Role::Build, dir.path());
+        let fine = json!({"paths": ["a.txt", {"path": "src/b.rs"}]});
+        assert_eq!(decide("read_file", &fine, &c), Decision::Allow);
+        let secret = json!({"paths": ["a.txt", ".env"]});
+        assert_eq!(decide("read_file", &secret, &c), Decision::Deny);
+        assert_eq!(
+            decide("read_file", &json!({"paths": []}), &c),
+            Decision::Deny
+        );
+        assert_eq!(
+            decide("read_file", &json!({"paths": [{}]}), &c),
+            Decision::Deny
+        );
+    }
+
+    /// Long files share one answer: each gets its part and says where to go
+    /// on, and each one read counts as read for the rewrite guard.
+    #[test]
+    fn long_files_read_together_share_the_answer() {
+        let dir = TempDir::new().unwrap();
+        let body: String = (0..4_000)
+            .map(|i| format!("line {i} of the file\n"))
+            .collect();
+        let names = ["a", "b", "c", "d"];
+        for f in names {
+            std::fs::write(dir.path().join(format!("{f}.txt")), &body).unwrap();
+        }
+        let c = ctx(Role::Build, dir.path());
+        let paths: Vec<String> = names.iter().map(|f| format!("{f}.txt")).collect();
+        let out = gated_execute("read_file", &json!({ "paths": paths }), &c).unwrap();
+        assert!(!out.is_error);
+        let share = MANY_READ_BYTES / names.len();
+        let sections: Vec<&str> = out.text.split("==> ").skip(1).collect();
+        assert_eq!(sections.len(), 4, "{}", out.text);
+        for section in sections {
+            assert!(section.len() < share + 200, "{} bytes", section.len());
+            assert!(section.contains("more lines; read again with offset"));
+        }
+        for f in names {
+            let rewrite = json!({"path": format!("{f}.txt"), "content": "new\n"});
+            let out = gated_execute("write", &rewrite, &c).unwrap();
+            assert!(!out.is_error, "{f}: {}", out.text);
+        }
     }
 
     #[test]

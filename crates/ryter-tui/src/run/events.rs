@@ -453,10 +453,18 @@ fn on_tool_call(
     // Reads and searches fold into one row while they keep coming; the
     // chat is for the work.
     if speaker && toolview::is_lookup(name) {
+        // A read of several files counts each, and the row ends on the last.
+        let (n, last) = match toolview::read_paths(name, args) {
+            Some(paths) => (
+                paths.len().max(1),
+                paths.last().cloned().unwrap_or_default(),
+            ),
+            None => (1, target.clone()),
+        };
         let last_id = view.messages.last().map(|m| m.id);
         match &mut view.lookups {
             Some((mid, l)) if Some(*mid) == last_id => {
-                l.add(name, &target);
+                l.add_many(name, &last, n);
                 let label = l.label();
                 let mid = *mid;
                 if let Some(m) = view.messages.iter_mut().rev().find(|m| m.id == mid) {
@@ -469,7 +477,7 @@ fn on_tool_call(
             }
             _ => {
                 let mut l = toolview::Lookups::default();
-                l.add(name, &target);
+                l.add_many(name, &last, n);
                 let label = l.label();
                 let m = view.push(
                     MessageKind::Tool {

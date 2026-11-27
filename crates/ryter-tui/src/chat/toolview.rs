@@ -67,8 +67,32 @@ fn arg<'a>(args: &'a Value, keys: &[&str]) -> Option<&'a str> {
         .find_map(|k| args.get(*k).and_then(Value::as_str))
 }
 
+/// The files a `read_file` call names, when it names several with `paths`
+/// (#126). `None`: a read of one file, or another tool.
+pub fn read_paths(tool: &str, args: &Value) -> Option<Vec<String>> {
+    if tool != "read_file" {
+        return None;
+    }
+    let reads = ryter_core::tools::read_entries(args)?;
+    Some(
+        reads
+            .iter()
+            .filter_map(ryter_core::tools::read_path)
+            .map(str::to_string)
+            .collect(),
+    )
+}
+
 /// What the step touched: a path, a command, a pattern.
 pub fn target(tool: &str, args: &Value) -> String {
+    if let Some(paths) = read_paths(tool, args) {
+        return match paths.as_slice() {
+            [] => String::new(),
+            [a] => a.clone(),
+            [a, b] => format!("{a} and {b}"),
+            [a, rest @ ..] => format!("{a} and {} more files", rest.len()),
+        };
+    }
     let t = match tool {
         "bash" => arg(args, &["command"]),
         "grep" | "glob" => arg(args, &["pattern"]),
@@ -373,12 +397,18 @@ pub struct Lookups {
 impl Lookups {
     /// Count one lookup.
     pub fn add(&mut self, tool: &str, target: &str) {
+        self.add_many(tool, target, 1);
+    }
+
+    /// Count a lookup that looked at `n` things: a read of several files
+    /// is that many reads (#126), `last` the last of them.
+    pub fn add_many(&mut self, tool: &str, last: &str, n: usize) {
         match tool {
-            "read_file" => self.reads += 1,
+            "read_file" => self.reads += n,
             "list_dir" => self.listings += 1,
             _ => self.searches += 1,
         }
-        self.last = target.to_string();
+        self.last = last.to_string();
     }
 
     /// Lookups counted so far.
@@ -663,6 +693,27 @@ mod tests {
         // From a real run: the model quoted two unchanged lines to add one.
         let ctx = json!({"old_string": "target/\n.DS_Store\n", "new_string": "target/\n.DS_Store\ndata/\n"});
         assert_eq!(edit_preview("search_replace", &ctx), "+ data/");
+    }
+
+    /// A read of several files is that many reads on the folded row, and
+    /// its target names them (#126).
+    #[test]
+    fn a_read_of_several_files_counts_each() {
+        let args = json!({"paths": ["src/a.rs", {"path": "src/b.rs", "offset": 4}, "c.md"]});
+        assert_eq!(
+            read_paths("read_file", &args).unwrap(),
+            ["src/a.rs", "src/b.rs", "c.md"]
+        );
+        assert_eq!(target("read_file", &args), "src/a.rs and 2 more files");
+        assert_eq!(
+            target("read_file", &json!({"paths": ["a", "b"]})),
+            "a and b"
+        );
+        assert_eq!(read_paths("read_file", &json!({"path": "a"})), None);
+        let mut l = Lookups::default();
+        l.add_many("read_file", "c.md", 3);
+        l.add("grep", "TODO");
+        assert_eq!(l.label(), "read 3 files · 1 search  (TODO)");
     }
 
     #[test]

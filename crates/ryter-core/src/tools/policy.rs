@@ -65,6 +65,15 @@ pub fn decide(name: &str, args: &Value, ctx: &ToolContext) -> Decision {
     }
     match name {
         "write" | "search_replace" => decide_write(name, args, ctx),
+        // Several files: as the strictest of them would be alone. The call
+        // still reads each under its own decision (`read_many`); this is
+        // what a run of reads at once goes by.
+        "read_file" if args.get("paths").is_some() => match super::read_entries(args) {
+            Some(reads) if !reads.is_empty() && reads.len() <= super::MAX_READ_PATHS => reads
+                .iter()
+                .fold(Decision::Allow, |d, read| d.and(decide_read(read, ctx))),
+            _ => Decision::Deny,
+        },
         "read_file" | "list_dir" => decide_read(args, ctx),
         "bash" => decide_bash(args, ctx),
         "grep" | "glob" | "search_tool" | "use_tool" | "ask_user" | "request_hat"

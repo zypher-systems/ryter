@@ -561,6 +561,14 @@ impl Extract {
                                 x.files.insert(p.to_string());
                             }
                         }
+                        // A read of several files names each (#126).
+                        if c.name == "read_file" {
+                            for read in crate::tools::read_entries(&v).unwrap_or_default() {
+                                if let Some(p) = crate::tools::read_path(&read) {
+                                    x.files.insert(p.to_string());
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -874,6 +882,26 @@ mod tests {
         };
         assert!(exact.render().contains(" 1000/10000"));
         assert!(!exact.render().contains("~1000"));
+    }
+
+    /// A read of several files names each among the files touched (#126).
+    #[test]
+    fn a_read_of_several_files_names_each() {
+        let messages = vec![Message {
+            role: "assistant".into(),
+            content: String::new(),
+            tool_call_id: None,
+            tool_calls: Some(vec![crate::llm::AssistantToolCall {
+                id: "c0".into(),
+                name: "read_file".into(),
+                arguments: r#"{"paths":["src/a.rs",{"path":"src/b.rs","offset":3}]}"#.into(),
+            }]),
+            messages_blocks: None,
+            reasoning_details: None,
+        }];
+        let x = Extract::of(&messages);
+        assert!(x.files.contains("src/a.rs"), "{:?}", x.files);
+        assert!(x.files.contains("src/b.rs"), "{:?}", x.files);
     }
 
     #[test]

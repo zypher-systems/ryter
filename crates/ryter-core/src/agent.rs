@@ -285,6 +285,16 @@ pub fn tool_summary(name: &str, args: &Value) -> String {
             format!("test {}", parts.join(" · "))
         };
     }
+    if name == "read_file" {
+        if let Some(reads) = crate::tools::read_entries(args) {
+            let paths: Vec<String> = reads
+                .iter()
+                .filter_map(crate::tools::read_path)
+                .map(|p| p.chars().take(40).collect())
+                .collect();
+            return format!("read {}", list(&paths));
+        }
+    }
     let arg = match name {
         "read_file" | "list_dir" | "write" | "search_replace" => args
             .get("path")
@@ -5326,6 +5336,73 @@ mod tests {
         for ((_, text), f) in got.iter().zip(["a", "b", "c", "d"]) {
             assert!(text.contains(&format!("file {f}")), "{f}: {text}");
         }
+    }
+
+    /// One `read_file` with several paths reads them at once too, each
+    /// through the hooks as it would go alone, and its row names them
+    /// (#126).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn one_read_of_several_files_reads_them_at_once() {
+        let read = serde_json::json!({"paths": ["a.txt", "b.txt", "c.txt", {"path": "d.txt"}]});
+        let (home, cwd, mut agent) = setup(ReplayProvider::scripted(vec![
+            at_once(&[("read_file", read.clone())]),
+            say("read them"),
+        ]));
+        for f in ["a", "b", "c", "d"] {
+            std::fs::write(cwd.path().join(format!("{f}.txt")), format!("file {f}\n")).unwrap();
+        }
+        let slow = home.path().join("slow.sh");
+        let seen = home.path().join("seen");
+        crate::testing::write_executable(
+            &slow,
+            &format!(
+                "#!/bin/sh\ncat >> '{}'\necho >> '{}'\nsleep 0.4\n",
+                seen.display(),
+                seen.display()
+            ),
+            0o755,
+        );
+        agent.ctx.hooks = Some(Arc::new(crate::hooks::HookSet::from_config(&[
+            crate::config::HookConfig {
+                event: "PreToolUse".into(),
+                command: Some(slow.to_string_lossy().into_owned()),
+                url: None,
+                matcher: Some("read_file".into()),
+            },
+        ])));
+        let t0 = std::time::Instant::now();
+        agent.turn("read the four files").await.unwrap();
+        let took = t0.elapsed();
+        assert!(
+            took < std::time::Duration::from_millis(1_200),
+            "four files held 0.4 s each took {took:?}: one after another"
+        );
+        let got = answers(&agent);
+        assert_eq!(got.len(), 1, "{got:?}");
+        let text = &got[0].1;
+        let mut last = 0;
+        for f in ["a", "b", "c", "d"] {
+            let at = text
+                .find(&format!("==> {f}.txt <==\n   1|file {f}"))
+                .unwrap_or_else(|| panic!("{f}: {text}"));
+            assert!(at >= last, "{text}");
+            last = at;
+        }
+        // The hooks saw each file as a read of it alone.
+        let seen = std::fs::read_to_string(&seen).unwrap();
+        for f in ["a", "b", "c", "d"] {
+            assert!(seen.contains(&format!("\"{f}.txt\"")), "{seen}");
+        }
+        assert!(!seen.contains("paths") && !seen.contains("share"), "{seen}");
+        assert_eq!(
+            tool_summary("read_file", &read),
+            "read a.txt, b.txt and 2 more files"
+        );
+        assert_eq!(
+            tool_summary("read_file", &serde_json::json!({"paths": ["a.txt"]})),
+            "read a.txt"
+        );
     }
 
     /// A run of reads never goes past an edit: a read after a write in the

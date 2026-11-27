@@ -94,14 +94,20 @@ pub fn read_file(args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
         .and_then(Value::as_u64)
         .unwrap_or(DEFAULT_LINE_LIMIT as u64)
         .max(1);
+    // A call that reads several files gives each its share of one reply
+    // (#126); a lone read has the whole of it.
+    let budget = args.get(super::BYTE_SHARE).and_then(Value::as_u64).map_or(
+        super::MAX_TOOL_OUTPUT_BYTES,
+        |b| {
+            usize::try_from(b)
+                .unwrap_or(usize::MAX)
+                .clamp(1_024, super::MAX_TOOL_OUTPUT_BYTES)
+        },
+    );
     let mut number = 0u64;
     let mut out = String::new();
     while number < offset.saturating_add(limit) {
-        let cap = if number < offset {
-            0
-        } else {
-            super::MAX_TOOL_OUTPUT_BYTES
-        };
+        let cap = if number < offset { 0 } else { budget };
         let line = super::bounded::line(&mut reader, cap, &ctx.cancel)
             .map_err(|e| Error::Config(e.to_string()))?;
         let Some(line) = line else {
@@ -130,7 +136,7 @@ pub fn read_file(args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
                 "\n… this line exceeds the byte limit; its remaining bytes were skipped …",
             );
         }
-        if out.len() >= super::MAX_TOOL_OUTPUT_BYTES {
+        if out.len() >= budget {
             break;
         }
     }
