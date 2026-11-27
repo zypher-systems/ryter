@@ -913,8 +913,8 @@ pub fn run(init: WorkerInit) {
                                 send_err(
                                     &ev_tx,
                                     format!(
-                                        "{name}'s model list didn't come ({e}). Its catalog \
-                                         endpoint is slow right now; /models again in a moment."
+                                        "{name}'s model list didn't come ({e}). Open /models to \
+                                         try again."
                                     ),
                                 );
                             }

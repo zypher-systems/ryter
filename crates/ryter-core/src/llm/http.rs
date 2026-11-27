@@ -314,7 +314,7 @@ impl Provider for HttpProvider {
                     return Err(Error::Provider(why));
                 }
             }
-            last = format!("http {status}: {text}");
+            last = format!("http {status}: {}", body_said(&text));
             if !is_retryable_status(status.as_u16()) || attempt == MAX_RETRIES {
                 return Err(Error::Provider(last));
             }
@@ -385,10 +385,66 @@ impl HttpProvider {
             .await
             .map_err(|e| Error::Provider(e.to_string()))?;
         if !status.is_success() {
-            return Err(Error::Provider(format!("http {status}: {text}")));
+            return Err(Error::Provider(format!(
+                "http {status}: {}",
+                body_said(&text)
+            )));
         }
         parse_models_json(&text)
     }
+}
+
+/// What a failed response's body says, fit for a line in the chat. JSON is
+/// kept whole: what reads the error looks inside it (`{"error":{...}}`). A
+/// web page, the kind a proxy or a server's default handler sends, is its
+/// title, not its markup; other text is one line, cut short.
+pub(crate) fn body_said(text: &str) -> String {
+    const MAX: usize = 200;
+    let t = text.trim();
+    if t.is_empty() {
+        return "no body".into();
+    }
+    if t.starts_with('{') || t.starts_with('[') {
+        return t.to_string();
+    }
+    let one_line = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let cut = |s: String| {
+        if s.chars().count() > MAX {
+            format!("{}…", s.chars().take(MAX).collect::<String>())
+        } else {
+            s
+        }
+    };
+    let lower = t.to_ascii_lowercase();
+    if t.starts_with('<') || lower.contains("<html") {
+        let between = |open: &str, close: &str| {
+            let at = lower.find(open)?;
+            let start = at + lower[at..].find('>')? + 1;
+            let end = start + lower[start..].find(close)?;
+            Some(one_line(&t[start..end])).filter(|s| !s.is_empty())
+        };
+        let said = between("<title", "</title>")
+            .or_else(|| between("<h1", "</h1>"))
+            .unwrap_or_else(|| {
+                // No title: the page's words without its tags.
+                let mut words = String::new();
+                let mut in_tag = false;
+                for c in t.chars() {
+                    match c {
+                        '<' => in_tag = true,
+                        '>' => {
+                            in_tag = false;
+                            words.push(' ');
+                        }
+                        c if !in_tag => words.push(c),
+                        _ => {}
+                    }
+                }
+                one_line(&words)
+            });
+        return format!("a web page: {}", cut(said));
+    }
+    cut(one_line(t))
 }
 
 fn sse_delta_stream<E: std::fmt::Display>(
@@ -1070,6 +1126,32 @@ fn converses(id: &str, m: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    /// A failed response's body, as the chat gets it: JSON whole for what
+    /// reads it, a web page as its title (the 0.52.0 drives showed a whole
+    /// `<!DOCTYPE HTML>` error page in the chat), other text on one line.
+    #[test]
+    fn a_failed_body_is_said_in_a_line() {
+        let page = "<!DOCTYPE HTML>\n<html lang=\"en\">\n    <head>\n        <meta charset=\"utf-8\">\n        \
+                    <title>Error response</title>\n    </head>\n    <body>\n        <h1>Error response</h1>\n        \
+                    <p>Error code: 501</p>\n        <p>Message: Unsupported method ('GET').</p>\n    </body>\n</html>\n";
+        assert_eq!(body_said(page), "a web page: Error response");
+        assert_eq!(
+            body_said("<html><body><h1> Bad   Gateway </h1></body></html>"),
+            "a web page: Bad Gateway"
+        );
+        assert_eq!(
+            body_said("<html><body><p>upstream</p><p>timed out</p></body></html>"),
+            "a web page: upstream timed out"
+        );
+        let json = r#"{"error":{"message":"Insufficient credits"}}"#;
+        assert_eq!(body_said(json), json);
+        assert_eq!(body_said("  \n"), "no body");
+        assert_eq!(body_said("rate\n  limited"), "rate limited");
+        let long = "x ".repeat(400);
+        let said = body_said(&long);
+        assert!(said.ends_with('…') && said.chars().count() == 201, "{said}");
+    }
 
     mod stream {
         use super::super::*;
