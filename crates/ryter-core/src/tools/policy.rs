@@ -12978,46 +12978,27 @@ mod tests {
         assert_eq!(sh("cp x.rs /opt/ryter-g1.txt"), Decision::AskOutside);
     }
 
-    /// Kept replay harness for live-session `events.jsonl` (tunes / fiscus).
-    /// Run with `cargo test -p ryter-core --lib replay_live_session_asks -- --ignored`
-    /// after dropping a recording at the path below (ROADMAP item 2).
-    #[test]
-    #[ignore = "needs a recorded events.jsonl from a live session"]
-    fn replay_live_session_asks_through_the_gate() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/gate-replay/events.jsonl");
-        let log = std::fs::read_to_string(&path).unwrap_or_else(|e| {
-            panic!(
-                "drop a session events.jsonl at {} ({e}); see ROADMAP item 2 / G1",
-                path.display()
-            )
-        });
-        let dir = TempDir::new().unwrap();
-        let d = dir.path();
-        std::fs::write(d.join("x.rs"), "fn main() {}\n").unwrap();
-        let mut ctx = ctx_for(Role::Build, d);
-        let mut asks = Vec::new();
-        for line in log.lines() {
-            let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
-                continue;
+    /// The commands of a gate replay corpus (#133) that the gate decides
+    /// otherwise than marked: those marked `free` it asks about or refuses,
+    /// with its decision, and those marked `ask` it lets run. Each runs in
+    /// its line's mode, and what earlier lines made is credited as a live
+    /// turn would credit it, so cleaning up one's own files stays free.
+    fn replay_corpus(text: &str, d: &Path) -> (Vec<(String, Decision)>, Vec<String>) {
+        let mut build = ctx_for(Role::Build, d);
+        let mut plan = ctx_for(Role::Plan, d);
+        let mut unwanted = Vec::new();
+        let mut unasked = Vec::new();
+        for line in text.lines().filter(|l| !l.trim().is_empty()) {
+            let v: serde_json::Value = serde_json::from_str(line)
+                .unwrap_or_else(|e| panic!("not a corpus line ({e}): {line}"));
+            let cmd = v["command"].as_str().expect("a command").to_string();
+            let ctx = match v["role"].as_str() {
+                Some("plan") => &mut plan,
+                _ => &mut build,
             };
-            if v.get("kind").and_then(|k| k.as_str()) != Some("tool_call") {
-                continue;
-            }
-            if v.get("name").and_then(|n| n.as_str()) != Some("bash") {
-                continue;
-            }
-            let Some(cmd) = v
-                .pointer("/args/command")
-                .or_else(|| v.pointer("/arguments/command"))
-                .and_then(|c| c.as_str())
-            else {
-                continue;
-            };
-            // Credit what earlier commands in the recording made, as a live
-            // turn would, so own-turn deletes stay free.
-            let fx = effects(&json!({"command": cmd}), &ctx);
-            let decision = decide("bash", &json!({"command": cmd}), &ctx);
+            let args = json!({"command": cmd});
+            let fx = effects(&args, ctx);
+            let decision = decide("bash", &args, ctx);
             for p in fx.made {
                 if !ctx.created.contains(&p) {
                     ctx.created.push(p);
@@ -13028,33 +13009,67 @@ mod tests {
                     ctx.kept.push(p);
                 }
             }
-            if matches!(
-                decision,
-                Decision::Ask | Decision::AskOutside | Decision::AskSecret | Decision::AskRoot
-            ) {
-                asks.push((cmd.to_string(), decision));
+            match (v["expect"].as_str(), decision) {
+                (Some("ask"), Decision::Allow) => unasked.push(cmd),
+                (Some("ask"), _) | (_, Decision::Allow) => {}
+                (_, other) => unwanted.push((cmd, other)),
             }
         }
-        // G1 false-ask traps: own-turn `rm` of credited paths, and
-        // AskOutside for a path under scratch space.
-        for (cmd, d) in &asks {
-            if *d == Decision::AskOutside && (cmd.contains("/tmp/") || cmd.contains("/var/tmp/")) {
-                panic!("scratch write must stay free; got AskOutside for {cmd}");
-            }
-            if cmd.split_whitespace().any(|w| matches!(w, "rm" | "rmdir")) {
-                let credited = ctx.created.iter().any(|p| {
-                    let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                    !name.is_empty() && cmd.contains(name)
-                });
-                assert!(!credited, "own-turn cleanup asked ({d:?}): {cmd}");
-            }
+        (unwanted, unasked)
+    }
+
+    /// The replay counts the two ways a gate goes wrong apart: a question
+    /// nobody wanted, and a command that should have asked and ran.
+    #[test]
+    fn the_gate_replay_counts_unwanted_asks_and_unasked_commands() {
+        let dir = TempDir::new().unwrap();
+        let corpus = [
+            r#"{"command": "cargo test", "role": "build", "asked": false, "expect": "free"}"#,
+            r#"{"command": "git push origin main", "role": "build", "asked": true, "expect": "free"}"#,
+            r#"{"command": "mkdir -p out && rm -rf out", "role": "build", "asked": false, "expect": "free"}"#,
+            r#"{"command": "ls", "role": "build", "asked": false, "expect": "ask"}"#,
+        ]
+        .join("\n");
+        let (unwanted, unasked) = replay_corpus(&corpus, dir.path());
+        assert_eq!(
+            unwanted.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>(),
+            ["git push origin main"],
+            "{unwanted:?}"
+        );
+        assert_eq!(unasked, ["ls"]);
+    }
+
+    /// The user's own corpus (#133): every command a normal build ran, with
+    /// what should have asked marked. Drafted by `scripts/gate_corpus.py`
+    /// from the user's sessions and read by the user before it is committed;
+    /// until it is, there is nothing to replay.
+    #[test]
+    fn the_gate_replay_corpus_asks_only_where_it_should() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/gate-replay/commands.jsonl");
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            eprintln!(
+                "no gate replay corpus at {}: scripts/gate_corpus.py drafts one",
+                path.display()
+            );
+            return;
+        };
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join("x.rs"), "fn main() {}\n").unwrap();
+        let (unwanted, unasked) = replay_corpus(&text, dir.path());
+        let total = text.lines().filter(|l| !l.trim().is_empty()).count();
+        let mut said = format!(
+            "{total} commands: {} asked or refused unwanted, {} ran that should have asked",
+            unwanted.len(),
+            unasked.len()
+        );
+        for (cmd, d) in &unwanted {
+            said.push_str(&format!("\n  unwanted {d:?}: {cmd}"));
         }
-        // A recording that asks only for real destroy/publish/outside/.env
-        // should land near zero here after G1; print for the operator.
-        eprintln!("gate replay asks: {}", asks.len());
-        for (cmd, d) in &asks {
-            eprintln!("  {d:?}: {cmd}");
+        for cmd in &unasked {
+            said.push_str(&format!("\n  unasked: {cmd}"));
         }
+        assert!(unwanted.is_empty() && unasked.is_empty(), "{said}");
     }
 
     /// The review of 0.20.0 found seven ways round the free deletion and the

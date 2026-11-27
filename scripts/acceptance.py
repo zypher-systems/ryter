@@ -7,6 +7,9 @@ import tempfile
 import unittest
 
 from simulated_provider import Fixture, Provider, reply
+# The gate corpus draft's own tests (#133) run in this step: it needs no
+# binary, and a step of its own would change the workflow.
+from test_gate_corpus import GateCorpus  # noqa: F401
 
 
 class Acceptance(unittest.TestCase):

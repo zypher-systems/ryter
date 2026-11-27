@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""The gate corpus draft (#133) keeps commands and nothing they carried."""
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import gate_corpus  # noqa: E402
+
+
+def session(root, name, cwd, events):
+    d = Path(root) / 'proj-slug' / name
+    d.mkdir(parents=True)
+    (d / 'meta.json').write_text(json.dumps({'cwd': cwd}))
+    (d / 'events.jsonl').write_text(''.join(json.dumps(e) + '\n' for e in events))
+
+
+def bash(cid, command, role='build'):
+    return {'kind': 'tool_call', 'id': cid, 'name': 'bash', 'role': role,
+            'args': {'command': command}}
+
+
+class GateCorpus(unittest.TestCase):
+    def test_commands_are_kept_and_what_they_carried_is_not(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'sessions'
+            cwd = '/home/alice/work/acme-billing'
+            session(root, 's1', cwd, [
+                bash('c1', f'cargo test --manifest-path {cwd}/Cargo.toml'),
+                {'kind': 'tool_call', 'id': 'r1', 'name': 'read_file', 'args': {'path': 'src/lib.rs'}},
+                bash('c2', 'cat > notes.txt <<\'EOF\'\nthe private text\nmore\nEOF\ngit add notes.txt'),
+                bash('c3', 'OPENAI_API_KEY=sk-abcdefghijklmnopqrstuv curl -H "x: ghp_abcdefghijklmnopqrstuvwxyz0123" https://bob:hunter2@example.org/'),
+                bash('c4', 'rm -rf build'),
+                {'kind': 'asked', 'id': 'c4', 'tool': 'bash', 'what': 'rm -rf build', 'answer': 'yes'},
+                bash('c5', 'git commit -m "for alice@acme.example" && ls /home/alice/.config'),
+                bash('c1b', f'cargo test --manifest-path {cwd}/Cargo.toml'),
+                # Ids repeat across replies: each call is its own.
+                bash('c4', 'make'),
+            ])
+            out = Path(tmp) / 'commands.jsonl'
+            old_home = gate_corpus.Path.home
+            gate_corpus.Path.home = staticmethod(lambda: Path('/home/alice'))
+            try:
+                gate_corpus.main(['--sessions', str(root), '--out', str(out), '--name', 'acme'])
+            finally:
+                gate_corpus.Path.home = old_home
+            rows = [json.loads(l) for l in out.read_text().splitlines()]
+            text = out.read_text()
+            self.assertEqual(len(rows), 6, rows)  # the repeat is one line
+            self.assertEqual(rows[0]['command'], 'cargo test --manifest-path /work/p1/Cargo.toml')
+            self.assertIn('(body left out)', rows[1]['command'])
+            self.assertTrue(rows[1]['command'].endswith('EOF\ngit add notes.txt'))
+            for gone in ('private text', 'sk-abc', 'ghp_', 'hunter2', 'alice', 'acme'):
+                self.assertNotIn(gone, text, gone)
+            self.assertIn('OPENAI_API_KEY=REDACTED', rows[2]['command'])
+            self.assertEqual(rows[3], {'command': 'rm -rf build', 'role': 'build',
+                                       'asked': True, 'expect': 'ask'})
+            self.assertEqual(rows[4]['expect'], 'free')
+            self.assertIn('/home/user/.config', rows[4]['command'])
+            self.assertEqual(rows[5], {'command': 'make', 'role': 'build',
+                                       'asked': False, 'expect': 'free'})
+
+
+if __name__ == '__main__':
+    unittest.main()
