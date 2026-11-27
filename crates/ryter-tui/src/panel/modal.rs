@@ -5,7 +5,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ryter_core::Permission;
 
-use super::{Body, ModalKind, Outcome, Panel, widgets};
+use super::{Body, ModalKind, Outcome, Panel, TypedUnder, widgets};
 use crate::action::Action;
 use crate::chat::{highlight, wrap};
 use crate::theme::Theme;
@@ -435,6 +435,12 @@ impl Panel for PermissionModal {
 
     fn modal(&self) -> Option<ModalKind> {
         Some(ModalKind::Permission)
+    }
+
+    fn typed_under(&self) -> TypedUnder {
+        TypedUnder::Keep {
+            answers: "yYnNaArR",
+        }
     }
 
     fn docked(&self) -> bool {
@@ -1168,6 +1174,10 @@ impl Panel for Confirm {
         Some(ModalKind::Ask)
     }
 
+    fn typed_under(&self) -> TypedUnder {
+        TypedUnder::Keep { answers: "yYnN" }
+    }
+
     fn render(&self, _view: &View, width: u16, _height: u16, theme: Theme) -> Body {
         let w = usize::from(width);
         let mut lines: Vec<Line<'static>> = Vec::new();
@@ -1229,6 +1239,10 @@ impl Panel for StopModal {
 
     fn modal(&self) -> Option<ModalKind> {
         Some(ModalKind::Ask)
+    }
+
+    fn typed_under(&self) -> TypedUnder {
+        TypedUnder::Keep { answers: "yYnN" }
     }
 
     fn render(&self, view: &View, _width: u16, _height: u16, theme: Theme) -> Body {
@@ -1312,6 +1326,10 @@ impl Panel for TrustModal {
 
     fn modal(&self) -> Option<ModalKind> {
         Some(ModalKind::Ask)
+    }
+
+    fn typed_under(&self) -> TypedUnder {
+        TypedUnder::Keep { answers: "yYnN" }
     }
 
     fn render(&self, view: &View, width: u16, _height: u16, theme: Theme) -> Body {

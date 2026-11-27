@@ -808,6 +808,9 @@ fn loop_ui(
         if !event::poll(wait).map_err(io_err)? {
             continue;
         }
+        // The clock moves on with each frame drawn; after a pause none was,
+        // and a key is timed against its cards and the last one typed.
+        view.tick(Instant::now().duration_since(epoch).as_millis() as u64);
         // Coalesce all pending terminal events before the next draw.
         loop {
             let ev = event::read().map_err(io_err)?;

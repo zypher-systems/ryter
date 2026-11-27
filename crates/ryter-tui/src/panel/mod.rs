@@ -60,6 +60,67 @@ pub enum Outcome {
     PushAct(Box<dyn Panel>, Action),
 }
 
+/// What a question card does with keys typed under it
+/// ([`Panel::typed_under`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypedUnder {
+    /// The panel owns every key.
+    No,
+    /// A key that arrives amid typing (within [`TYPING_GAP_MS`] of the last
+    /// typed key) goes to the prompt, never to the card; the rest are the
+    /// card's.
+    Guard,
+    /// As [`TypedUnder::Guard`], and a character that is none of the
+    /// card's `answers` (its letter keys) goes to the prompt too, where it
+    /// was meant, instead of nowhere.
+    Keep {
+        /// The letters the card answers to.
+        answers: &'static str,
+    },
+}
+
+/// Keys closer together than this are one run of typing. Typing runs at
+/// 100–300 ms a key; a deliberate answer comes after a look at the card.
+pub const TYPING_GAP_MS: u64 = 500;
+
+/// A key that edits a message: a character, or Backspace. Enter is no edit
+/// but is held back amid typing too.
+enum TypedKey {
+    Char(char),
+    Backspace,
+    Enter,
+}
+
+fn typed_key(key: KeyEvent) -> Option<TypedKey> {
+    use crossterm::event::KeyModifiers;
+    if key
+        .modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+    {
+        return None;
+    }
+    match key.code {
+        KeyCode::Char(c) if !c.is_control() => Some(TypedKey::Char(c)),
+        KeyCode::Backspace => Some(TypedKey::Backspace),
+        KeyCode::Enter => Some(TypedKey::Enter),
+        _ => None,
+    }
+}
+
+/// Put a key typed under a card on the prompt. Enter is dropped: the
+/// message waits on the prompt until the card is answered.
+fn type_under(view: &mut View, typed: &TypedKey) {
+    if !matches!(view.composer.mode, crate::composer::Mode::Normal) {
+        return;
+    }
+    match typed {
+        TypedKey::Char(c) => view.composer.insert_char(*c),
+        TypedKey::Backspace => view.composer.backspace(),
+        TypedKey::Enter => return,
+    }
+    view.last_typed_ms = Some(view.now_ms);
+}
+
 /// Rendered body.
 #[derive(Debug, Default)]
 pub struct Body {
@@ -161,6 +222,13 @@ pub trait Panel {
     /// holds a field the composer never sees (a password).
     fn takes_text(&self) -> bool {
         false
+    }
+    /// How a question card takes what is typed at the prompt under it
+    /// (#160). A card can open while a message is being typed, and its
+    /// letters are answers: the `n` of "and" must not skip, nor the `a` of
+    /// "also" allow for the session.
+    fn typed_under(&self) -> TypedUnder {
+        TypedUnder::No
     }
     /// Pasted text, for a panel that [`Self::takes_text`]. `true`: taken.
     fn paste(&mut self, _text: &str) -> bool {
@@ -289,10 +357,34 @@ pub fn handle_key(view: &mut View, key: KeyEvent) -> Action {
     let Some(mut top) = view.panels.stack.pop() else {
         return Action::None;
     };
+    let under = top.typed_under();
+    let typed = (under != TypedUnder::No).then(|| typed_key(key)).flatten();
+    if let Some(t) = &typed {
+        let typing = view
+            .last_typed_ms
+            .is_some_and(|at| view.now_ms < at + TYPING_GAP_MS);
+        if typing {
+            type_under(view, t);
+            view.panels.stack.push(top);
+            return Action::None;
+        }
+    }
     if key.code == KeyCode::Char('?') && top.input(view).is_none() && !top.takes_text() {
         view.panels.stack.push(top);
         view.panels.show_keys = !view.panels.show_keys;
         return Action::None;
+    }
+    if let (TypedUnder::Keep { answers }, Some(t)) = (under, &typed) {
+        let stray = match t {
+            TypedKey::Char(c) => !answers.contains(*c),
+            TypedKey::Backspace => true,
+            TypedKey::Enter => false,
+        };
+        if stray {
+            type_under(view, t);
+            view.panels.stack.push(top);
+            return Action::None;
+        }
     }
     let out = top.key(key, view);
     match out {

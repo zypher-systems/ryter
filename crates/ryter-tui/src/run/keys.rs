@@ -314,6 +314,7 @@ fn composer_key(view: &mut View, key: KeyEvent) -> Action {
         }
         Some(KeyAction::Backspace) => {
             view.composer.backspace();
+            view.last_typed_ms = Some(view.now_ms);
             Action::None
         }
         Some(KeyAction::Delete) => {
@@ -327,6 +328,7 @@ fn composer_key(view: &mut View, key: KeyEvent) -> Action {
                     .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
             {
                 view.composer.insert_char(c);
+                view.last_typed_ms = Some(view.now_ms);
                 Action::None
             }
             KeyCode::Tab => {

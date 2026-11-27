@@ -335,6 +335,8 @@ pub struct View {
     pub last_export: Option<String>,
     /// Monotonic clock in ms, advanced by the loop.
     pub now_ms: u64,
+    /// When a key last went into a message ([`crate::panel::TYPING_GAP_MS`]).
+    pub last_typed_ms: Option<u64>,
     /// `Ctrl+C` armed for quit until this time (`R-COMP-14`).
     pub quit_armed_until: Option<u64>,
     /// Text being selected with the mouse: the button is down.
@@ -582,6 +584,7 @@ impl View {
             conn_tests: BTreeMap::new(),
             last_export: None,
             now_ms: 0,
+            last_typed_ms: None,
             quit_armed_until: None,
             selection: None,
             flash: None,

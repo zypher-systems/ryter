@@ -285,16 +285,16 @@ def main():
                                         capture_output=True, text=True).stdout
 
         def typed(s):
-            # Keys sent while the screen is still opening are lost: type,
-            # and look for the whole text on the prompt before going on.
-            for _ in range(10):
-                subprocess.run(tmux + ['send-keys', '-t', 't', '-l', s], check=True)
-                time.sleep(0.5)
-                if s in screen():
-                    return
-                keys('C-u')
-                time.sleep(0.5)
-            sys.exit(f'the prompt never took {s!r}')
+            subprocess.run(tmux + ['send-keys', '-t', 't', '-l', s], check=True)
+            time.sleep(0.8)
+            if s not in screen():
+                sys.exit(f'the prompt never took {s!r}')
+
+        # The project has a .ryter/ folder: Ryter asks whether to trust it.
+        if "trust this project's .ryter/?" not in screen():
+            sys.exit('the trust question never came')
+        keys('Enter')
+        time.sleep(0.5)
 
         typed('add a ?q= filter to the search route, and test it')
         keys('Enter')

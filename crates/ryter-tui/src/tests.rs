@@ -4745,3 +4745,123 @@ fn storage_previews_a_cleanup_before_it_is_done() {
         "refs/ryter/undo/left-over"
     );
 }
+
+/// #160: a question card open while a message is typed. What is typed is
+/// kept on the prompt, and no letter of it answers the card.
+fn typed(v: &mut View, s: &str) -> Vec<Action> {
+    s.chars()
+        .map(|c| crate::run_keys_handle(v, key(KeyCode::Char(c))))
+        .collect()
+}
+
+#[test]
+fn typing_under_the_trust_card_keeps_the_message_and_answers_nothing() {
+    let mut v = idle();
+    v.now_ms = 10_000;
+    v.panels.push(Box::new(crate::panel::modal::TrustModal));
+    // The first key is no answer to the card: it is the message's.
+    let acts = typed(&mut v, "add a ?q= filter, and test it");
+    assert!(acts.iter().all(|a| matches!(a, Action::None)), "{acts:?}");
+    assert_eq!(v.composer.text(), "add a ?q= filter, and test it");
+    assert!(v.panels.has_modal(), "the n of \"and\" skipped the card");
+    assert!(!v.panels.show_keys, "the ? of ?q= opened the keys");
+    // Enter amid typing sends nothing and trusts nothing.
+    let a = crate::run_keys_handle(&mut v, key(KeyCode::Enter));
+    assert!(matches!(a, Action::None), "{a:?}");
+    assert!(v.panels.has_modal());
+    // A mistake is put right under the card too.
+    let _ = crate::run_keys_handle(&mut v, key(KeyCode::Backspace));
+    assert_eq!(v.composer.text(), "add a ?q= filter, and test i");
+    // After a look at the card, n is its answer, and the message waits.
+    v.now_ms += crate::panel::TYPING_GAP_MS;
+    let a = crate::run_keys_handle(&mut v, key(KeyCode::Char('n')));
+    assert!(matches!(a, Action::TrustProject(false)), "{a:?}");
+    assert!(!v.panels.has_modal());
+    assert_eq!(v.composer.text(), "add a ?q= filter, and test i");
+}
+
+#[test]
+fn a_permission_card_that_opens_mid_message_takes_none_of_its_letters() {
+    let mut v = idle();
+    v.now_ms = 10_000;
+    let _ = typed(&mut v, "then ");
+    // The card opens under the typing: `a` would allow for the session.
+    v.panels.push(Box::new(PermissionModal::new(
+        "bash".into(),
+        "rm -rf build".into(),
+    )));
+    let acts = typed(&mut v, "also run the tests");
+    assert!(acts.iter().all(|a| matches!(a, Action::None)), "{acts:?}");
+    assert_eq!(v.composer.text(), "then also run the tests");
+    assert!(v.panels.has_modal());
+    // Its own letters answer once the typing has stopped.
+    v.now_ms += crate::panel::TYPING_GAP_MS;
+    let a = crate::run_keys_handle(&mut v, key(KeyCode::Char('n')));
+    assert!(
+        matches!(a, Action::PermissionReply(ryter_core::Permission::Deny)),
+        "{a:?}"
+    );
+    // Without typing first, a letter that is no answer still goes to the
+    // prompt, and an answer letter answers.
+    v.composer.clear();
+    v.now_ms += crate::panel::TYPING_GAP_MS;
+    v.panels
+        .push(Box::new(PermissionModal::new("bash".into(), "ls".into())));
+    let _ = typed(&mut v, "q");
+    assert_eq!(v.composer.text(), "q");
+    v.now_ms += crate::panel::TYPING_GAP_MS;
+    let a = crate::run_keys_handle(&mut v, key(KeyCode::Char('y')));
+    assert!(
+        matches!(a, Action::PermissionReply(ryter_core::Permission::Allow)),
+        "{a:?}"
+    );
+}
+
+#[test]
+fn a_plan_that_opens_mid_message_is_not_rejected_by_it() {
+    let mut v = idle();
+    v.now_ms = 10_000;
+    let _ = typed(&mut v, "a");
+    v.panels.push(Box::new(crate::panel::plan::PlanModal::new(
+        "Plan".into(),
+        "1. one step\n".into(),
+        v.now_ms,
+    )));
+    // `n` rejects a plan and `e` clears the prompt for a change: amid
+    // typing both are the message's.
+    let acts = typed(&mut v, "nd then edit");
+    assert!(acts.iter().all(|a| matches!(a, Action::None)), "{acts:?}");
+    assert_eq!(v.composer.text(), "and then edit");
+    assert!(v.panels.has_modal());
+    // The card's own keys are its once the typing stops.
+    v.now_ms += crate::panel::TYPING_GAP_MS;
+    let a = crate::run_keys_handle(&mut v, key(KeyCode::Char('n')));
+    assert!(!matches!(a, Action::None), "{a:?}");
+}
+
+/// The plan file's checkboxes are on the rail until the model keeps a
+/// list of its own; then only its list is, not two counts of one plan.
+#[test]
+fn the_rail_shows_the_plans_steps_until_the_model_keeps_a_list() {
+    use ryter_core::todo::{Status, Todo};
+    let mut view = idle();
+    view.plan_steps = vec![
+        (false, "filter the search route".into()),
+        (false, "test the filter".into()),
+    ];
+    let frame = render_to_string(&view, 160, 45);
+    assert!(frame.contains("Plan · 0 of 2"), "{frame}");
+    view.todos = vec![
+        Todo {
+            content: "filter the search route".into(),
+            status: Status::Completed,
+        },
+        Todo {
+            content: "test the filter".into(),
+            status: Status::InProgress,
+        },
+    ];
+    let frame = render_to_string(&view, 160, 45);
+    assert!(frame.contains("Todo · 1 of 2"), "{frame}");
+    assert!(!frame.contains("Plan · "), "{frame}");
+}

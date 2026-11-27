@@ -746,14 +746,20 @@ fn draw_conv_inspector(
         rule(frame, area, &mut y, theme);
         y = draw_todos(frame, area, y, view, theme);
     }
-    if !view.plan_steps.is_empty() {
+    // The plan's checkboxes, while the model keeps no list of its own:
+    // once it does, that list is the one kept up, and the plan's ticks
+    // beside it would say another count of the same steps.
+    let plan_steps = if view.todos.is_empty() {
+        &view.plan_steps[..]
+    } else {
+        &[]
+    };
+    if !plan_steps.is_empty() {
         rule(frame, area, &mut y, theme);
-    }
-    if !view.plan_steps.is_empty() {
-        let done = view.plan_steps.iter().filter(|(d, _)| *d).count();
-        let title = format!("Plan · {done} of {}", view.plan_steps.len());
+        let done = plan_steps.iter().filter(|(d, _)| *d).count();
+        let title = format!("Plan · {done} of {}", plan_steps.len());
         if section(frame, &mut y, &title) {
-            for (done, text) in view.plan_steps.iter().take(6) {
+            for (done, text) in plan_steps.iter().take(6) {
                 if y >= area.height {
                     break;
                 }
