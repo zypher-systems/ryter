@@ -378,7 +378,8 @@ pub fn search_replace(args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
         diff.removed,
         diff.added
     ))
-    .with_diff(diff))
+    .with_diff(diff)
+    .with_wrote(text, updated))
 }
 
 /// Put a file back as it was before a patch that could not be finished

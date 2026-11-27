@@ -77,6 +77,12 @@ class GateCorpus(unittest.TestCase):
             'tool --api-key=abc123 run': 'tool --api-key=REDACTED run',
             'gh auth login --with-token': 'gh auth login --with-token',
             'PGPASSWORD=a=b=c psql': 'PGPASSWORD=REDACTED psql',
+            'curl -ubob:hunter2 https://x': 'curl -uREDACTED https://x',
+            "curl -H 'X-Api-Key: abc123' x": "curl -H 'X-Api-Key: REDACTED' x",
+            'curl -H "Private-Token: abc" -H "Cookie: sid=1" x':
+                'curl -H "Private-Token: REDACTED" -H "Cookie: REDACTED" x',
+            'mysql -u root -phunter2 db': 'mysql -u root -pREDACTED db',
+            'mkdir -p build && cp -p a b': 'mkdir -p build && cp -p a b',
         }
         for raw, want in cases.items():
             self.assertEqual(redact(raw, ''), want, raw)

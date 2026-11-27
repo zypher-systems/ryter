@@ -1918,6 +1918,7 @@ impl Agent {
                 text: format!("already in {to} mode"),
                 is_error: false,
                 diff: None,
+                wrote: None,
             });
         }
         // Auto mode moves between plan and build on its own (#129).
@@ -1963,6 +1964,7 @@ impl Agent {
                     ),
                     is_error: false,
                     diff: None,
+                    wrote: None,
                 })
             }
             crate::user_io::Permission::TimedOut => Ok(ToolOutput::err(
@@ -3343,11 +3345,12 @@ impl Agent {
             })
             .collect();
         let mut made: Vec<(usize, ToolOutput, std::time::Duration)> = Vec::new();
-        // What each file made holds once the patch wrote it: a file that
-        // holds something else when the patch is put back was changed since
-        // (by the user while a later file's question was open, a hook,
-        // another program), and is left as it is.
-        let mut wrote: Vec<Option<String>> = vec![None; calls.len()];
+        // Each file made as it was and as the patch left it, taken at the
+        // write itself, before any hook ran: putting back writes the first,
+        // and only over the second. A file that holds anything else was
+        // changed since (the user while a later file's question was open, a
+        // hook, another program), and is left as it is.
+        let mut wrote: Vec<Option<(String, String)>> = vec![None; calls.len()];
         let mut stop: Option<(usize, std::result::Result<String, Error>)> = None;
         for (k, (sub, one)) in calls.iter().enumerate() {
             if self.ctx.cancel.is_cancelled() {
@@ -3368,9 +3371,7 @@ impl Agent {
             self.emit_asked(Some(sub))?;
             match out {
                 Ok(out) if !out.is_error => {
-                    let abs = &planned[k].0;
-                    let ctx = &self.ctx;
-                    wrote[k] = ctx.sandboxed(|| Ok(std::fs::read_to_string(abs).ok()))?;
+                    wrote[k] = out.wrote.clone();
                     made.push((k, out, t0.elapsed()));
                 }
                 Ok(out) => {
@@ -3406,12 +3407,13 @@ impl Agent {
         let ctx = &self.ctx;
         let mut kept: Vec<usize> = Vec::new();
         for (k, _, _) in made.iter().rev() {
-            let (abs, before) = &planned[*k];
+            let abs = &planned[*k].0;
             let now = ctx.sandboxed(|| Ok(std::fs::read_to_string(abs).ok()))?;
-            if wrote[*k].is_some() && now == wrote[*k] {
-                ctx.sandboxed(|| crate::tools::restore(abs, before, ctx))?;
-            } else {
-                kept.push(*k);
+            match &wrote[*k] {
+                Some((before, after)) if now.as_ref() == Some(after) => {
+                    ctx.sandboxed(|| crate::tools::restore(abs, before, ctx))?;
+                }
+                _ => kept.push(*k),
             }
         }
         kept.reverse();
@@ -4449,7 +4451,7 @@ impl Agent {
         for (i, (_, args)) in asked.iter().enumerate() {
             match self.scout_call(args) {
                 Ok(call) => going.push((i, call)),
-                Err(refused) => done[i] = Some((Ok(refused), std::time::Duration::ZERO)),
+                Err(refused) => done[i] = Some((Ok(*refused), std::time::Duration::ZERO)),
             }
         }
         let mut ctx = self.ctx.clone();
@@ -4495,13 +4497,13 @@ impl Agent {
     fn scout_call(
         &self,
         args: &Value,
-    ) -> std::result::Result<(ScoutCall, ScoutRun), crate::tools::ToolOutput> {
+    ) -> std::result::Result<(ScoutCall, ScoutRun), Box<crate::tools::ToolOutput>> {
         use crate::tools::ToolOutput;
         if !matches!(self.role, Role::Plan | Role::Build) {
-            return Err(ToolOutput::err(format!(
+            return Err(Box::new(ToolOutput::err(format!(
                 "denied: scout is not the {} mode's tool",
                 self.role
-            )));
+            ))));
         }
         let Some(question) = args
             .get("question")
@@ -4509,9 +4511,9 @@ impl Agent {
             .map(str::trim)
             .filter(|q| !q.is_empty())
         else {
-            return Err(ToolOutput::err(
+            return Err(Box::new(ToolOutput::err(
                 "scout needs a question: one thing to find out, and what the answer is for",
-            ));
+            )));
         };
         let hint = args
             .get("hint")
@@ -6427,6 +6429,16 @@ mod tests {
         call: serde_json::Value,
         hooks: Option<&str>,
     ) -> (TempDir, Agent, Vec<AgentEvent>) {
+        let hooks: Vec<(&str, &str)> = hooks.map(|h| ("PreToolUse", h)).into_iter().collect();
+        patched_with(files, call, &hooks).await
+    }
+
+    /// [`patched`] with hooks on any events: `(event, script)`.
+    async fn patched_with(
+        files: &[(&str, &str)],
+        call: serde_json::Value,
+        hooks: &[(&str, &str)],
+    ) -> (TempDir, Agent, Vec<AgentEvent>) {
         let (home, cwd, mut agent) = setup(ReplayProvider::scripted(vec![
             at_once(&[("patch", call)]),
             say("done"),
@@ -6436,17 +6448,19 @@ mod tests {
         for (name, body) in files {
             std::fs::write(cwd.path().join(name), body).unwrap();
         }
-        if let Some(body) = hooks {
-            let script = home.path().join("hook.sh");
-            crate::testing::write_executable(&script, body, 0o755);
-            agent.ctx.hooks = Some(Arc::new(crate::hooks::HookSet::from_config(&[
-                crate::config::HookConfig {
-                    event: "PreToolUse".into(),
+        if !hooks.is_empty() {
+            let mut config = Vec::new();
+            for (i, (event, body)) in hooks.iter().enumerate() {
+                let script = home.path().join(format!("hook{i}.sh"));
+                crate::testing::write_executable(&script, body, 0o755);
+                config.push(crate::config::HookConfig {
+                    event: (*event).into(),
                     command: Some(script.to_string_lossy().into_owned()),
                     url: None,
                     matcher: Some("search_replace".into()),
-                },
-            ])));
+                });
+            }
+            agent.ctx.hooks = Some(Arc::new(crate::hooks::HookSet::from_config(&config)));
         }
         let (tx, rx) = std::sync::mpsc::channel();
         agent.sink = Some(tx);
@@ -6608,6 +6622,63 @@ mod tests {
             })
             .collect();
         assert!(rows[0].starts_with("left as it is"), "{rows:?}");
+    }
+
+    /// What a patch puts back is measured at the write itself, not after
+    /// the hooks (the release review's second round): a `PostToolUse` hook
+    /// that edits the file it was told about keeps its edit, and a change
+    /// made while a file's own question waited (here its `PreToolUse` hook)
+    /// is in what is put back, not erased by it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_patch_put_back_is_measured_at_the_write() {
+        let call = || {
+            serde_json::json!({"files": [
+                {"path": "a.rs", "edits": [{"old_string": "one", "new_string": "1"}]},
+                {"path": "b.rs", "edits": [{"old_string": "two", "new_string": "2"}]},
+            ]})
+        };
+        let deny_b = "#!/bin/sh\nif grep -q b.rs; then echo not-b; exit 2; fi\n";
+        // A hook after a.rs's write edits it.
+        let (cwd, agent, _) = patched_with(
+            &[("a.rs", "one\n"), ("b.rs", "two\n")],
+            call(),
+            &[
+                ("PreToolUse", deny_b),
+                (
+                    "PostToolUse",
+                    "#!/bin/sh\nif grep -q a.rs; then echo hooked >> a.rs; fi\n",
+                ),
+            ],
+        )
+        .await;
+        assert_eq!(
+            std::fs::read_to_string(cwd.path().join("a.rs")).unwrap(),
+            "1\nhooked\n",
+            "the hook's edit is kept"
+        );
+        assert!(answers(&agent)[0].1.contains("Left as it is now: a.rs"));
+        // a.rs changed while its own question waited, before the write.
+        let (cwd, agent, _) = patched_with(
+            &[("a.rs", "one\n"), ("b.rs", "two\n")],
+            call(),
+            &[(
+                "PreToolUse",
+                "#!/bin/sh\nin=$(cat)\ncase \"$in\" in *a.rs*) echo early >> a.rs ;; esac\n\
+                 case \"$in\" in *b.rs*) echo not-b; exit 2 ;; esac\n",
+            )],
+        )
+        .await;
+        assert_eq!(
+            std::fs::read_to_string(cwd.path().join("a.rs")).unwrap(),
+            "one\nearly\n",
+            "put back to what the write found, the early change in it"
+        );
+        assert!(
+            answers(&agent)[0]
+                .1
+                .contains("The 1 file made before it is back")
+        );
     }
 
     /// The gate's word on each file is taken first: a secret, a file outside

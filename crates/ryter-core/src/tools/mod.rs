@@ -228,6 +228,10 @@ pub struct ToolOutput {
     pub is_error: bool,
     /// What an edit did to the file, for the chat. Never sent to the model.
     pub diff: Option<crate::diff::FileDiff>,
+    /// An edit's file as it was and as the edit left it, taken at the
+    /// write, before any hook ran: what a patch put back is measured by.
+    /// Never sent to the model.
+    pub wrote: Option<(String, String)>,
 }
 
 /// Ceiling on one tool result, in bytes (~8k tokens at the bytes/4 estimate).
@@ -280,6 +284,7 @@ impl ToolOutput {
             text: cap_output(text.into()),
             is_error: false,
             diff: None,
+            wrote: None,
         }
     }
 
@@ -288,11 +293,17 @@ impl ToolOutput {
         self
     }
 
+    fn with_wrote(mut self, before: String, after: String) -> Self {
+        self.wrote = Some((before, after));
+        self
+    }
+
     pub(crate) fn err(text: impl Into<String>) -> Self {
         Self {
             text: cap_output(text.into()),
             is_error: true,
             diff: None,
+            wrote: None,
         }
     }
 }
@@ -985,6 +996,7 @@ fn read_many(reads: &[Value], ctx: &ToolContext) -> Result<ToolOutput> {
         text,
         is_error: failed == reads.len(),
         diff: None,
+        wrote: None,
     })
 }
 

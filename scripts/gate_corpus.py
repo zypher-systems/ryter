@@ -14,9 +14,10 @@ Only commands are kept, never what a tool read or wrote. In each command:
   home folder `/home/user`, your login name and each `--name` word `user`,
   and an email address `user@example.com`;
 - a value that looks like a key or a token, the value of a variable named
-  like one (`API_KEY=…`), an `Authorization:` or `Bearer` header's value,
-  `-u user:pass`, and a credential given as its own word (`--password …`,
-  `--token=…`) are `REDACTED`;
+  like one (`API_KEY=…`), an `Authorization:`, `Bearer` or other key,
+  token or cookie header's value, `-u user:pass` (attached too),
+  `mysql -pSECRET`, and a credential given as its own word (`--password
+  …`, `--token=…`) are `REDACTED`;
 - the body of a here-document (`cat <<EOF … EOF`), which is a file's text,
   is one line, `(body left out)`.
 
@@ -59,8 +60,16 @@ AUTH_HEADER = re.compile(
     r'|\b(bearer\s+)[A-Za-z0-9._~+/=-]{8,}',
     re.IGNORECASE,
 )
-# `-u user:pass` / `--user=user:pass` (curl and the like).
-USER_PASS = re.compile(r'(\s(?:-u|--user)(?:\s+|=)([\'"]?))[^\s:\'"]+:[^\s\'"]+(\2)')
+# `-u user:pass`, `-uuser:pass`, `--user=user:pass` (curl and the like).
+USER_PASS = re.compile(r'(\s(?:-u|--user)(?:\s+|=)?([\'"]?))[^\s:\'"]+:[^\s\'"]+(\2)')
+# Any other header that carries a credential: `X-Api-Key: …`,
+# `Private-Token: …`, `Cookie: …`.
+KEY_HEADER = re.compile(
+    r'\b([\w-]*(?:key|token|secret|cookie|session)[\w-]*:\s*)[^\s\'"]+',
+    re.IGNORECASE,
+)
+# MySQL's password glued to its flag: `mysql -pSECRET`.
+MYSQL_PASS = re.compile(r'(\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\n]*?\s-p)(\S+)')
 # A credential passed as its own word: `--password VALUE`, `--token=VALUE`.
 SECRET_FLAG = re.compile(
     r'(--(?:[a-z0-9]+-)*(?:password|passwd|pass|token|secret|api-?key|key|auth|credentials?)'
@@ -112,6 +121,8 @@ class Redactor:
         text = URL_CREDS.sub(r'\1REDACTED@', text)
         text = AUTH_HEADER.sub(lambda m: (m.group(1) or m.group(2)) + 'REDACTED', text)
         text = USER_PASS.sub(r'\1REDACTED\3', text)
+        text = KEY_HEADER.sub(r'\1REDACTED', text)
+        text = MYSQL_PASS.sub(r'\1REDACTED', text)
         text = SECRET_FLAG.sub(r'\1REDACTED', text)
         text = SECRET_VAR.sub(lambda m: f'{m.group(1)}=REDACTED', text)
         text = KEYLIKE.sub('REDACTED', text)
