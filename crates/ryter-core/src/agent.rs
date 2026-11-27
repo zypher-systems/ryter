@@ -5780,9 +5780,53 @@ mod tests {
         }
     }
 
-    /// A reply's reads run at once: four files, each held up by a hook for
-    /// 0.4 s, take about one hold and not four, and each answer is in its
-    /// own place, in the order asked (#125).
+    /// A `PreToolUse` hook on `read_file` that proves calls overlap, however
+    /// slow the machine: each marks that it started and waits (under the
+    /// hooks' 5 s limit) to see `n` started, and marks that it met them if
+    /// it did. Calls run one after another never meet. `first` runs before.
+    fn meeting_hook(
+        home: &std::path::Path,
+        n: usize,
+        first: &str,
+    ) -> (Arc<crate::hooks::HookSet>, std::path::PathBuf) {
+        let dir = home.join("meet");
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = home.join("meet.sh");
+        crate::testing::write_executable(
+            &script,
+            &format!(
+                "#!/bin/sh\n{first}d='{}'\n: > \"$d/started.$$\"\ni=0\nwhile [ $i -lt 40 ]; do\n  \
+                 set -- \"$d\"/started.*\n  if [ $# -ge {n} ]; then : > \"$d/met.$$\"; exit 0; fi\n  \
+                 sleep 0.1\n  i=$((i+1))\ndone\n",
+                dir.display()
+            ),
+            0o755,
+        );
+        let hooks = crate::hooks::HookSet::from_config(&[crate::config::HookConfig {
+            event: "PreToolUse".into(),
+            command: Some(script.to_string_lossy().into_owned()),
+            url: None,
+            matcher: Some("read_file".into()),
+        }]);
+        (Arc::new(hooks), dir)
+    }
+
+    /// How many of a [`meeting_hook`]'s calls met the others.
+    fn met(dir: &std::path::Path) -> usize {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("met.")
+            })
+            .count()
+    }
+
+    /// A reply's reads run at once, each hook meeting the other three under
+    /// way, and each answer is in its own place, in the order asked (#125).
     #[cfg(unix)]
     #[tokio::test]
     async fn a_replys_reads_run_at_once_and_answer_in_order() {
@@ -5797,23 +5841,11 @@ mod tests {
         for f in ["a", "b", "c", "d"] {
             std::fs::write(cwd.path().join(format!("{f}.txt")), format!("file {f}\n")).unwrap();
         }
-        let slow = home.path().join("slow.sh");
-        crate::testing::write_executable(&slow, "#!/bin/sh\nsleep 0.4\n", 0o755);
-        agent.ctx.hooks = Some(Arc::new(crate::hooks::HookSet::from_config(&[
-            crate::config::HookConfig {
-                event: "PreToolUse".into(),
-                command: Some(slow.to_string_lossy().into_owned()),
-                url: None,
-                matcher: Some("read_file".into()),
-            },
-        ])));
-        let t0 = std::time::Instant::now();
+        let (hooks, meet) = meeting_hook(home.path(), 4, "");
+        agent.ctx.hooks = Some(hooks);
         agent.turn("read the four files").await.unwrap();
-        let took = t0.elapsed();
-        assert!(
-            took < std::time::Duration::from_millis(1_200),
-            "four reads held 0.4 s each took {took:?}: one after another"
-        );
+        // Each read's hook saw the other three under way: they overlapped.
+        assert_eq!(met(&meet), 4, "the four reads ran one after another");
         let got = answers(&agent);
         assert_eq!(
             got.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
@@ -5838,32 +5870,15 @@ mod tests {
         for f in ["a", "b", "c", "d"] {
             std::fs::write(cwd.path().join(format!("{f}.txt")), format!("file {f}\n")).unwrap();
         }
-        let slow = home.path().join("slow.sh");
         let seen = home.path().join("seen");
-        crate::testing::write_executable(
-            &slow,
-            &format!(
-                "#!/bin/sh\ncat >> '{}'\necho >> '{}'\nsleep 0.4\n",
-                seen.display(),
-                seen.display()
-            ),
-            0o755,
+        let (hooks, meet) = meeting_hook(
+            home.path(),
+            4,
+            &format!("cat >> '{0}'\necho >> '{0}'\n", seen.display()),
         );
-        agent.ctx.hooks = Some(Arc::new(crate::hooks::HookSet::from_config(&[
-            crate::config::HookConfig {
-                event: "PreToolUse".into(),
-                command: Some(slow.to_string_lossy().into_owned()),
-                url: None,
-                matcher: Some("read_file".into()),
-            },
-        ])));
-        let t0 = std::time::Instant::now();
+        agent.ctx.hooks = Some(hooks);
         agent.turn("read the four files").await.unwrap();
-        let took = t0.elapsed();
-        assert!(
-            took < std::time::Duration::from_millis(1_200),
-            "four files held 0.4 s each took {took:?}: one after another"
-        );
+        assert_eq!(met(&meet), 4, "the four files were read one after another");
         let got = answers(&agent);
         assert_eq!(got.len(), 1, "{got:?}");
         let text = &got[0].1;
