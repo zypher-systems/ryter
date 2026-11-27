@@ -29,6 +29,18 @@ Limits by decision, not work to do. Each is said in the guide.
 
 ## Done
 
+### 0.56.2 — Auto mode, tools at once, the todo list, steering, and no spend limits (2026-11-27)
+
+Released 2026-11-27 (PR #165, five rounds: both rejected `19cad38`; Release gate approved and Security rejected `0e5d921`; both approved `0d29465`; after the live test's change to auto mode, Security approved and Release gate rejected `068b465`; both approved `0f2b2e1`; the notes after went in without review). Everything in dev since 0.47.0, the patches 0.47.1 to 0.56.2, built and signed by codevault's release workflow and published the same day. The work is in milestone 0.56.2 (20 issues) and the release notes, `docs/releases/v0.56.2.md`.
+
+- **The direction of 2026-11-26** (a coding harness, not a budgeting machine): no spend limits (#122), two modes (#123), read-only calls at once (#125), several files in one read (#126), several edits in one call and a patch across files (#127), a todo list (#128), auto mode (#129), the scout in build mode and several at once (#130), steering a turn (#131), Claude Code's rules and skills (#121).
+- **Measured and tooled:** the bench's stability figure (`--repeat`, #162), the gate replay corpus's draft script and replay test (#164).
+- **Fixes:** keys typed under a question card (#160), the rail's one count of the plan (#161), a provider's error page on one line (#157), a linked `RYTER.md` written through (#163), the intermittent core tests (#124), `url` 2.5.9 (#155); the removed features' design documents deleted (#159) and the README's screenshots retaken (#158).
+- **From the reviews:** a refused patch puts back only what it wrote, measured at the write, leaving a file changed since (by the user, a hook) as it is; a `RYTER.md` that is Claude Code's file too is read and never written; the write-through keeps the file's permissions; the persisted fixture holds the todo list and auto mode; auto mode's edits without a list are bounded at twelve rounds.
+- **From the live test** (DeepSeek 4.1 Flash, about $0.03): auto mode's no-list deadline counts idle rounds in a row, a round that changes files starting it again; the first auto run had been stopped with its change made and tested.
+
+Open after it: the GitHub mirror is still not set up (codevault lists no push mirror), so Ryters before 0.44.5, which read GitHub's releases, are not offered it; the provider proof by hand was run on OpenRouter (DeepSeek) only, not on Anthropic, OpenAI or SpaceXSI (#134); the corpus script's redaction notes (#166); the 1.0 thresholds and paid bench run (#132); macOS and WSL2 hand passes (#135, #136, #156).
+
 ### 0.47.0 — Modes, a budget that asks, and releases from codevault (2026-11-11)
 
 Released 2026-11-11 (PR #118, three rounds: both rejected `545c179`, one approved and one rejected `84339e3`, both approved `d3f76ef` with no findings; the notes line after went in without review). Everything in dev since 0.44.3: the move to codevault (0.44.4 to 0.44.6) and the five patches that followed the 2026-11-11 review of the budget and the screen (0.45.0 to 0.47.0; the reasons are the DECISIONS entries of that day). The first release built, signed and drafted by `.codevault/workflows/release.yml`.
