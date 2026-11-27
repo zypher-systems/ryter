@@ -385,6 +385,9 @@ pub struct View {
     pub ryter_home: Option<std::path::PathBuf>,
     /// Checkbox lines of `.ryter/plan.md`, in order.
     pub plan_steps: Vec<(bool, String)>,
+    /// Auto mode (#129): Ryter goes between plan and build on its own;
+    /// `mode` is the one it is in or starts the next message in.
+    pub auto: bool,
     /// The model's todo list, as it last saved it (#128).
     pub todos: Vec<ryter_core::todo::Todo>,
     /// A step with no row of its own went by since the model last wrote:
@@ -601,6 +604,7 @@ impl View {
             ryter_home: None,
             plan_steps: Vec::new(),
             todos: Vec::new(),
+            auto: false,
             text_parted: false,
         }
     }

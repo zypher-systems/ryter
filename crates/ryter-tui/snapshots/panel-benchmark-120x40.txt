@@ -9,13 +9,13 @@
     models         grok-4.6                                                             ┊ ┃ Build
     tasks          ‹ standard ›                                                         ┊   grok-4.6
     sandbox        ‹ workspace ›                                                        ┊   asks when risky
-    start the run                                                                       ┊
+    start the run                                                                       ┊ ◇ Auto  plans and builds
                                                                                         ┊
-   each task runs in a fresh copy under the build mode with its own session cap, then   ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-   its hidden tests score it; the cost is what the model charges. the sandbox is the    ┊ Context
-   build mode's (Landlock, Linux only; off where it can't apply). the table goes to     ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-   ~/.ryter/bench/.                                                                     ┊ 12k of 256k               5%
-                                                                                        ┊
+   each task runs in a fresh copy under the build mode with its own session cap, then   ┊
+   its hidden tests score it; the cost is what the model charges. the sandbox is the    ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+   build mode's (Landlock, Linux only; off where it can't apply). the table goes to     ┊ Context
+   ~/.ryter/bench/.                                                                     ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                                                                                        ┊ 12k of 256k               5%
                                                                                         ┊
                                                                                         ┊
                                                                                         ┊

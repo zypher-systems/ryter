@@ -233,11 +233,180 @@ const LOOKS: &[&str] = &[
     "web_search",
     "check_package",
 ];
+/// Auto mode (#129): a message that has gone this many rounds with no todo
+/// list is told to decide: write the steps, or finish and say why not.
+const AUTO_LIST_BY: u32 = 3;
+/// …and this many rounds after that with none still: the turn stops.
+const AUTO_GRACE: u32 = 2;
+/// Auto mode: this many rounds with no step of the list moved, and the
+/// model is told to decide; [`AUTO_GRACE`] more and the turn stops.
+const AUTO_STALL: u32 = 8;
 /// The most calls of a run that look at once.
 const LOOKS_AT_ONCE: usize = 8;
 /// …and this many times: stop the turn. Without either, a model retrying a
 /// failing edit ran every one of the turn's rounds.
 const REPEAT_STOP: u32 = 5;
+
+/// The note in front of a message in auto mode (#129). It starts as plan's
+/// does, so whatever reads a saved message's mode reads plan.
+const AUTO_NOTE: &str = "[mode: plan — auto: you plan and build on your own, without asking. \
+     Read first. For a change of a few lines, move to build with request_hat and make it; for \
+     more, present_plan: it is taken without a question, its steps become your todo list, and \
+     you go on in build. Keep the list with todo_write as you work, mark each step as you \
+     finish it, and go back to plan with request_hat if the plan turns out wrong. A question \
+     the gate asks still waits for the user]";
+
+/// What auto mode keeps an eye on in one message (#129): no round cap, but
+/// a list early and a list that moves, or the model is made to decide.
+struct AutoWatch {
+    /// Rounds of this message that called tools.
+    rounds: u32,
+    /// The list as the last round left it, and rounds since it changed.
+    last: Vec<crate::todo::Todo>,
+    still: u32,
+    /// What the model was told to decide about, and in which round.
+    told: Option<(AutoTold, u32)>,
+    /// The list it stopped with, steps open, when it was asked to go on.
+    end_told: Option<Vec<crate::todo::Todo>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AutoTold {
+    List,
+    Stall,
+}
+
+/// What a round of auto mode comes to.
+enum AutoRound {
+    Fine,
+    /// Tell the model this, and go on.
+    Decide(String),
+    /// Stop the turn, saying this.
+    Stop(String),
+}
+
+/// What auto mode makes of a model that stopped calling tools.
+enum AutoEnd {
+    Done,
+    GoOn(String),
+    Stop(String),
+}
+
+impl AutoWatch {
+    fn new(list: &[crate::todo::Todo]) -> Self {
+        Self {
+            rounds: 0,
+            last: list.to_vec(),
+            still: 0,
+            told: None,
+            end_told: None,
+        }
+    }
+
+    /// What the last note was about, for the screen.
+    fn why(&self) -> String {
+        match self.told {
+            Some((AutoTold::List, _)) => format!("{} rounds and no todo list", self.rounds),
+            _ => format!("no step moved in {} rounds", self.still),
+        }
+    }
+
+    fn after_round(&mut self, list: &[crate::todo::Todo]) -> AutoRound {
+        self.rounds += 1;
+        if list == self.last.as_slice() {
+            self.still += 1;
+        } else {
+            self.last = list.to_vec();
+            self.still = 0;
+            // A list made, or one that moved, is the decision.
+            self.told = None;
+        }
+        if list.is_empty() {
+            return match self.told {
+                Some((AutoTold::List, at)) if self.rounds >= at + AUTO_GRACE => {
+                    AutoRound::Stop(format!(
+                        "auto · stopped: {} rounds and no todo list, {AUTO_GRACE} after the \
+                         model was asked to make one or finish. Say how to go on, or Tab to \
+                         plan or build.",
+                        self.rounds
+                    ))
+                }
+                None if self.rounds >= AUTO_LIST_BY => {
+                    self.told = Some((AutoTold::List, self.rounds));
+                    AutoRound::Decide(format!(
+                        "[Ryter] Auto mode: {} rounds into this message and you have no todo \
+                         list. Decide now. If the work takes more steps, write them with \
+                         todo_write (or present_plan) and go on. If it doesn't, finish: say \
+                         what you found or did, or what is in the way.",
+                        self.rounds
+                    ))
+                }
+                _ => AutoRound::Fine,
+            };
+        }
+        match self.told {
+            Some((AutoTold::Stall, at)) if self.rounds >= at + AUTO_GRACE => {
+                AutoRound::Stop(format!(
+                    "auto · stopped: no step of the todo list moved in {} rounds, {AUTO_GRACE} \
+                     after the model was asked to decide. Say how to go on.",
+                    self.still
+                ))
+            }
+            None if self.still >= AUTO_STALL => {
+                self.told = Some((AutoTold::Stall, self.rounds));
+                AutoRound::Decide(format!(
+                    "[Ryter] Auto mode: no step of your todo list has moved in {} rounds. \
+                     Decide now: mark the step you are on completed if it is done, split it \
+                     (todo_write) if it is too big, go back to plan with request_hat if the \
+                     plan is wrong, or say what is in the way in one line starting with \
+                     `Blocked:` and stop.",
+                    self.still
+                ))
+            }
+            _ => AutoRound::Fine,
+        }
+    }
+
+    fn at_end(&mut self, list: &[crate::todo::Todo], blocked: bool) -> AutoEnd {
+        use crate::todo::Status;
+        let open: Vec<&str> = list
+            .iter()
+            .filter(|t| t.status != Status::Completed)
+            .map(|t| t.content.as_str())
+            .collect();
+        if open.is_empty() {
+            return AutoEnd::Done;
+        }
+        let n = open.len();
+        let of = format!(
+            "{n} of {} step{}",
+            list.len(),
+            if list.len() == 1 { "" } else { "s" }
+        );
+        if blocked {
+            return AutoEnd::Stop(format!("auto · stopped, blocked, with {of} open"));
+        }
+        if self.end_told.as_deref() == Some(list) {
+            return AutoEnd::Stop(format!(
+                "auto · stopped with {of} open: asked to go on, the model stopped again with \
+                 the list as it was. Say how to go on."
+            ));
+        }
+        self.end_told = Some(list.to_vec());
+        AutoEnd::GoOn(format!(
+            "[Ryter] Auto mode: {of} of your todo list {} still open: {}. Go on with the \
+             next. Mark steps completed that are done and take out the ones no longer needed \
+             (todo_write). If you can't go on, say what is in the way in one line starting \
+             with `Blocked:` and stop.",
+            if n == 1 { "is" } else { "are" },
+            open.iter()
+                .take(5)
+                .map(|s| format!("\"{s}\""))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))
+    }
+}
 
 static TURN_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -418,6 +587,11 @@ impl Agent {
         if !self.role.is_hat() {
             self.put_on(self.role.hat())?;
         }
+        // Auto mode starts each message in plan: it reads before it builds,
+        // and moves to build on its own (#129).
+        if self.auto() && self.role != Role::Plan {
+            self.put_on(Role::Plan)?;
+        }
         // A plan approved in an earlier session, or put there by hand:
         // `.ryter/plan.md` is the plan when this session has none on record
         // (`docs/specialists-design.md` R-PLAN-02).
@@ -558,7 +732,12 @@ impl Agent {
         }
         // Say which hat this message is in, per message, so a Tab never
         // changes the system prompt or the tools (or the cache).
-        let content = match self.role.hat_note() {
+        let note = if self.auto() {
+            Some(AUTO_NOTE)
+        } else {
+            self.role.hat_note()
+        };
+        let content = match note {
             Some(note) => format!("{note}\n\n{user}"),
             None => user.to_string(),
         };
@@ -595,7 +774,14 @@ impl Agent {
         // turn, and how many times the turn has gone on past "done".
         let mut last_check: Option<CheckOutcome> = None;
         let mut continued = 0u32;
-        for _round in 0..self.max_turns {
+        // Auto mode has no round cap; what it has instead (#129).
+        let mut watch = AutoWatch::new(&self.session.meta.todos);
+        let cap = if self.auto() {
+            u32::MAX
+        } else {
+            self.max_turns
+        };
+        for _round in 0..cap {
             if self.ctx.cancel.is_cancelled() {
                 return self.finish_cancelled(last_text).await;
             }
@@ -851,6 +1037,25 @@ impl Agent {
                         }
                     }
                 }
+                // Auto mode is done when its list is: steps still open are
+                // put to it once; the same list left open again ends it.
+                if self.auto() && !truncated {
+                    match watch.at_end(&self.session.meta.todos, blocked_line(&last_text).is_some())
+                    {
+                        AutoEnd::Done => {}
+                        AutoEnd::GoOn(note) => {
+                            self.emit(AgentEvent::Notice {
+                                message: "auto · steps are still open: the model is asked to go on"
+                                    .into(),
+                            })?;
+                            self.push_ryter(note)?;
+                            continue;
+                        }
+                        AutoEnd::Stop(message) => {
+                            self.emit(AgentEvent::Notice { message })?;
+                        }
+                    }
+                }
                 // "No tool calls" used to mean success even when the provider
                 // had cut the answer off at `max_tokens`.
                 return Ok(TurnResult {
@@ -1093,6 +1298,27 @@ impl Agent {
                     messages_blocks: None,
                     reasoning_details: None,
                 })?;
+            }
+            if self.auto() {
+                match watch.after_round(&self.session.meta.todos) {
+                    AutoRound::Fine => {}
+                    AutoRound::Decide(note) => {
+                        self.emit(AgentEvent::Notice {
+                            message: format!(
+                                "auto · {}: the model is asked to decide",
+                                watch.why()
+                            ),
+                        })?;
+                        self.push_ryter(note)?;
+                    }
+                    AutoRound::Stop(message) => {
+                        self.emit(AgentEvent::Notice { message })?;
+                        return Ok(TurnResult {
+                            reason: StopReason::Stuck,
+                            text: last_text,
+                        });
+                    }
+                }
             }
             if self.role == Role::Build && !edited.is_empty() {
                 match self.check_after_edits(&edited).await {
@@ -1455,6 +1681,19 @@ impl Agent {
                 diff: None,
             });
         }
+        // Auto mode moves between plan and build on its own (#129).
+        if self.auto() && to.is_hat() {
+            let from = self.role;
+            self.put_on(to)?;
+            self.emit(AgentEvent::ModeChanged { role: to })?;
+            let now = match to {
+                Role::Build => "you may change files and run commands",
+                _ => "nothing may change; read and plan",
+            };
+            return Ok(ToolOutput::ok(format!(
+                "auto mode: you are in {to} mode now (was {from}); {now}. Carry on in this turn."
+            )));
+        }
         let Some(io) = self.ctx.user_io.clone() else {
             return Ok(ToolOutput::err(format!(
                 "nobody can answer here (headless). Tell the user to run again with --mode {to}"
@@ -1532,22 +1771,29 @@ impl Agent {
                 crate::plan::MAX_BYTES / 1024
             )));
         }
-        let Some(io) = self.ctx.user_io.clone() else {
-            // Headless: the plan hat answers with the plan; the build hat was
-            // asked for the change itself, and a plan nobody approves is not it.
-            return Ok(ToolOutput::err(if self.role == Role::Build {
-                "nobody can approve a plan here (headless), so nothing was saved. You are in \
-                 build mode and were asked for the change: make it now, then say what \
-                 you did."
-            } else {
-                "nobody can approve a plan here (headless), so nothing was saved. Give the \
-                 plan as your answer instead."
-            }));
+        let auto = self.auto();
+        let answer = if auto {
+            // Auto mode takes its own plan (#129).
+            PlanAnswer::Approve
+        } else {
+            let Some(io) = self.ctx.user_io.clone() else {
+                // Headless: the plan hat answers with the plan; the build hat was
+                // asked for the change itself, and a plan nobody approves is not it.
+                return Ok(ToolOutput::err(if self.role == Role::Build {
+                    "nobody can approve a plan here (headless), so nothing was saved. You are \
+                     in build mode and were asked for the change: make it now, then say what \
+                     you did."
+                } else {
+                    "nobody can approve a plan here (headless), so nothing was saved. Give \
+                     the plan as your answer instead."
+                }));
+            };
+            let answer = io.present_plan(title, plan, &self.ctx.cancel);
+            if self.ctx.cancel.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            answer
         };
-        let answer = io.present_plan(title, plan, &self.ctx.cancel);
-        if self.ctx.cancel.is_cancelled() {
-            return Err(Error::Cancelled);
-        }
         match answer {
             PlanAnswer::Approve => {
                 let root = self
@@ -1576,10 +1822,26 @@ impl Agent {
                 if let Ok(mut allowed) = self.ctx.allowed.lock() {
                     allowed.insert("edit".into());
                 }
+                // Auto mode works the plan's steps as its todo list, unless
+                // it has one already.
+                let mut seeded = false;
+                if auto && self.session.meta.todos.is_empty() {
+                    let steps = crate::todo::from_plan(plan);
+                    if !steps.is_empty() {
+                        self.session.set_todos(steps.clone())?;
+                        self.emit(AgentEvent::Todos { items: steps })?;
+                        seeded = true;
+                    }
+                }
                 self.emit(AgentEvent::Notice {
                     message: format!(
-                        "plan · approved and saved to {shown} and {} · edits to the project's \
+                        "plan · {} and saved to {shown} and {} · edits to the project's \
                          files won't ask for the rest of this session",
+                        if auto {
+                            "taken in auto mode"
+                        } else {
+                            "approved"
+                        },
                         crate::plan::FILE
                     ),
                 })?;
@@ -1589,17 +1851,28 @@ impl Agent {
                     self.emit(AgentEvent::ModeChanged { role: Role::Build })?;
                 }
                 Ok(ToolOutput::ok(format!(
-                    "The user approved the plan. It is saved at `{shown}`, and you are in the \
-                     build mode{}: you may change files and run commands. Carry the plan out \
+                    "{} It is saved at `{shown}`, and you are in the \
+                     build mode{}: you may change files and run commands.{} Carry the plan out \
                      now, in this turn, a step at a time, and check each step the way the \
                      plan says. Where the work has to differ from the plan and still meets \
                      its goal, record the difference with record_decision before you build \
                      it. If the plan's goal or a whole step can't be done, stop and say so: \
                      don't improvise a different plan.",
+                    if auto {
+                        "Auto mode took the plan."
+                    } else {
+                        "The user approved the plan."
+                    },
                     if from == Role::Build {
                         String::new()
                     } else {
                         format!(" now (was {from})")
+                    },
+                    if seeded {
+                        " Its steps are your todo list now: mark each in_progress and \
+                         completed with todo_write as you go."
+                    } else {
+                        ""
                     }
                 )))
             }
@@ -2722,14 +2995,34 @@ impl Agent {
 
     /// Put on `role`: the hat, what its tools may do, where the session was
     /// left, and the conversation it works in.
+    /// Whether this session is in auto mode (#129).
+    pub fn auto(&self) -> bool {
+        self.session.meta.auto
+    }
+
+    /// Turn auto mode on or off. On, the next message starts in plan.
+    pub fn set_auto(&mut self, on: bool) -> Result<()> {
+        self.session.set_auto(on)
+    }
+
+    /// A line from Ryter to the model, as the next message.
+    fn push_ryter(&mut self, content: String) -> Result<()> {
+        self.session.push_message(Message {
+            role: "user".into(),
+            content,
+            tool_call_id: None,
+            tool_calls: None,
+            messages_blocks: None,
+            reasoning_details: None,
+        })
+    }
+
     pub fn put_on(&mut self, role: Role) -> Result<()> {
         self.role = role;
         self.ctx.role = role;
         self.session.set_mode(role)
     }
 
-    /// Whether a tool call may change the user's files: an edit, or a command
-    /// the gate doesn't pass as read-only. Reads never trigger a checkpoint.
     /// A change across files (#127). Every file's edits are checked against
     /// the file as it is, and the gate's word on each is taken, before any
     /// is written: one that does not apply, or a file the gate refuses,
@@ -2897,6 +3190,8 @@ impl Agent {
         }
     }
 
+    /// Whether a tool call may change the user's files: an edit, or a command
+    /// the gate doesn't pass as read-only. Reads never trigger a checkpoint.
     fn would_change(&self, name: &str, args: &Value) -> bool {
         match name {
             "write" | "search_replace" | "patch" | "format" => true,
@@ -5526,6 +5821,185 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    fn step(content: &str, status: crate::todo::Status) -> crate::todo::Todo {
+        crate::todo::Todo {
+            content: content.into(),
+            status,
+        }
+    }
+
+    /// Auto mode's watch on one message (#129): no list by the third round
+    /// and the model is told to decide, two more and it stops; a list that
+    /// does not move the same; a list left open at the end is put to it
+    /// once.
+    #[test]
+    fn auto_mode_makes_the_model_decide() {
+        use crate::todo::Status::{Completed, InProgress, Pending};
+        let mut w = AutoWatch::new(&[]);
+        assert!(matches!(w.after_round(&[]), AutoRound::Fine));
+        assert!(matches!(w.after_round(&[]), AutoRound::Fine));
+        let AutoRound::Decide(note) = w.after_round(&[]) else {
+            panic!("no decision asked at round 3");
+        };
+        assert!(note.contains("3 rounds into this message"), "{note}");
+        assert!(matches!(w.after_round(&[]), AutoRound::Fine));
+        let AutoRound::Stop(said) = w.after_round(&[]) else {
+            panic!("not stopped at round 5");
+        };
+        assert!(said.contains("no todo list"), "{said}");
+        // A list made after the note is the decision.
+        let mut w = AutoWatch::new(&[]);
+        for _ in 0..3 {
+            w.after_round(&[]);
+        }
+        let list = vec![step("a", InProgress), step("b", Pending)];
+        assert!(matches!(w.after_round(&list), AutoRound::Fine));
+        // …and then it has to move: AUTO_STALL rounds as it is, a note.
+        for _ in 1..AUTO_STALL {
+            assert!(matches!(w.after_round(&list), AutoRound::Fine));
+        }
+        let AutoRound::Decide(note) = w.after_round(&list) else {
+            panic!("no decision asked after {AUTO_STALL} still rounds");
+        };
+        assert!(note.contains("has moved in 8 rounds"), "{note}");
+        // A step closed is the decision: the count starts again.
+        let moved = vec![step("a", Completed), step("b", InProgress)];
+        assert!(matches!(w.after_round(&moved), AutoRound::Fine));
+        for _ in 1..AUTO_STALL {
+            assert!(matches!(w.after_round(&moved), AutoRound::Fine));
+        }
+        assert!(matches!(w.after_round(&moved), AutoRound::Decide(_)));
+        assert!(matches!(w.after_round(&moved), AutoRound::Fine));
+        assert!(matches!(w.after_round(&moved), AutoRound::Stop(_)));
+        // The end: done is done; open steps are put to it once.
+        let mut w = AutoWatch::new(&[]);
+        assert!(matches!(w.at_end(&[], false), AutoEnd::Done));
+        assert!(matches!(
+            w.at_end(&[step("a", Completed)], false),
+            AutoEnd::Done
+        ));
+        let AutoEnd::GoOn(note) = w.at_end(&moved, false) else {
+            panic!("open steps not put to it");
+        };
+        assert!(
+            note.contains("1 of 2 steps of your todo list is still open: \"b\""),
+            "{note}"
+        );
+        let AutoEnd::Stop(said) = w.at_end(&moved, false) else {
+            panic!("the same open list again did not stop");
+        };
+        assert!(said.contains("1 of 2 steps open"), "{said}");
+        // Blocked is an answer.
+        let mut w = AutoWatch::new(&[]);
+        assert!(matches!(w.at_end(&moved, true), AutoEnd::Stop(_)));
+    }
+
+    /// Auto mode takes its own plan without a question (nobody can be
+    /// asked here), works its steps as the todo list in build, and goes past
+    /// the round cap the other modes have.
+    #[tokio::test]
+    async fn auto_mode_takes_its_plan_and_works_the_list() {
+        let plan = serde_json::json!({
+            "title": "Fix the pager",
+            "plan": "## Steps\n\n1. Fix the off-by-one\n2. Add a test\n",
+        });
+        let done = |n: usize| {
+            let steps = ["Fix the off-by-one", "Add a test"];
+            serde_json::json!({"todos": steps.iter().enumerate().map(|(i, s)| serde_json::json!({
+                "content": s,
+                "status": if i < n { "completed" } else if i == n { "in_progress" } else { "pending" },
+            })).collect::<Vec<_>>()})
+        };
+        let (_home, cwd, mut agent) = setup(ReplayProvider::scripted(vec![
+            at_once(&[("present_plan", plan)]),
+            at_once(&[("todo_write", done(0))]),
+            at_once(&[("read_file", serde_json::json!({"path": "a.txt"}))]),
+            at_once(&[("todo_write", done(1))]),
+            at_once(&[("todo_write", done(2))]),
+            say("Both steps are done."),
+        ]));
+        std::fs::write(cwd.path().join("a.txt"), "a\n").unwrap();
+        agent.put_on(Role::Plan).unwrap();
+        agent.set_auto(true).unwrap();
+        agent.max_turns = 2;
+        let (tx, rx) = std::sync::mpsc::channel();
+        agent.sink = Some(tx);
+        let out = agent.turn("fix the pager").await.unwrap();
+        assert_eq!(out.reason, StopReason::Completed, "{out:?}");
+        assert_eq!(agent.role, Role::Build);
+        assert!(agent.auto(), "auto stays on");
+        let first = &agent.session.transcript[0].content;
+        assert!(first.starts_with("[mode: plan — auto:"), "{first}");
+        let got = answers(&agent);
+        assert!(got[0].1.starts_with("Auto mode took the plan."), "{got:?}");
+        assert!(
+            got[0].1.contains("Its steps are your todo list now"),
+            "{got:?}"
+        );
+        assert!(agent.session.meta.plan_file.is_some());
+        let events: Vec<AgentEvent> = rx.try_iter().collect();
+        let seeded = events.iter().find_map(|e| match e {
+            AgentEvent::Todos { items } => Some(items.clone()),
+            _ => None,
+        });
+        assert_eq!(seeded.map(|s| s.len()), Some(2));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, AgentEvent::ModeChanged { role: Role::Build }))
+        );
+        assert!(
+            agent
+                .session
+                .meta
+                .todos
+                .iter()
+                .all(|t| t.status == crate::todo::Status::Completed)
+        );
+    }
+
+    /// Auto mode with no list, three rounds in, is told to decide, and two
+    /// rounds on it is stopped; it switches mode without a question.
+    #[tokio::test]
+    async fn auto_mode_without_a_list_is_made_to_decide_then_stopped() {
+        let read = || at_once(&[("read_file", serde_json::json!({"path": "a.txt"}))]);
+        let (_home, cwd, mut agent) = setup(ReplayProvider::scripted(vec![
+            at_once(&[(
+                "request_hat",
+                serde_json::json!({"hat": "build", "reason": "small"}),
+            )]),
+            read(),
+            read(),
+            read(),
+            read(),
+            say("never reached"),
+        ]));
+        std::fs::write(cwd.path().join("a.txt"), "a\n").unwrap();
+        agent.put_on(Role::Plan).unwrap();
+        agent.set_auto(true).unwrap();
+        let out = agent.turn("look around").await.unwrap();
+        assert_eq!(out.reason, StopReason::Stuck);
+        assert_eq!(
+            agent.role,
+            Role::Build,
+            "request_hat switched without a question"
+        );
+        let got = answers(&agent);
+        assert!(
+            got[0].1.starts_with("auto mode: you are in build mode now"),
+            "{got:?}"
+        );
+        let told: Vec<&str> = agent
+            .session
+            .transcript
+            .iter()
+            .filter(|m| m.role == "user" && m.content.starts_with("[Ryter] Auto mode"))
+            .map(|m| m.content.as_str())
+            .collect();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0].contains("3 rounds into this message"), "{told:?}");
     }
 
     /// The model's todo list is kept with the session, shown, kept when a

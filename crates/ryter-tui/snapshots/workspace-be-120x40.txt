@@ -9,19 +9,19 @@
          ●  build the plan                    ✓ answered · 2 files (1 new, 1 chang…  ▸  ┊ ┃ Build
          ●  review it                                                    ✓ answered  ▸  ┊   deepseek-pro-latest
                                                                                         ┊   asks when risky    2 turns
-         ●  dusty                                                                       ┊
-         ┆  fix the blocking finding                                                    ┊ Turns ●●●●
-         ┆                                                                              ┊
-         ├─ write  app/server.js                                                 +1 −1  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-         ┆    1   app.get('/search', (req, res) => {                                    ┊ Context
-         ┆    2 -   const q = (req.query.q || '').trim()                                ┊ ━━━━━━━━━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-         ┆    2 +   const q = String(req.query.q ?? '').trim()                          ┊ 97k of 256k              38%
-         ┆    3     if (!q) return res.json([])                                         ┊
-         ┆    4     res.json(find(q))                                                   ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-         ├─ write  test/search.test.js                                           +4 −0  ┊ Changes · 2
-         ┆     5     assert.deepEqual(await search(''), [])                             ┊ app/server.js          +2 −1
-         ┆     6   })                                                                   ┊ test/search.test.js      +10
-         ┆     7 +                                                                      ┊
+         ●  dusty                                                                       ┊ ◇ Auto  plans and builds
+         ┆  fix the blocking finding                                                    ┊
+         ┆                                                                              ┊ Turns ●●●●
+         ├─ write  app/server.js                                                 +1 −1  ┊
+         ┆    1   app.get('/search', (req, res) => {                                    ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+         ┆    2 -   const q = (req.query.q || '').trim()                                ┊ Context
+         ┆    2 +   const q = String(req.query.q ?? '').trim()                          ┊ ━━━━━━━━━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+         ┆    3     if (!q) return res.json([])                                         ┊ 97k of 256k              38%
+         ┆    4     res.json(find(q))                                                   ┊
+         ├─ write  test/search.test.js                                           +4 −0  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+         ┆     5     assert.deepEqual(await search(''), [])                             ┊ Changes · 2
+         ┆     6   })                                                                   ┊ app/server.js          +2 −1
+         ┆     7 +                                                                      ┊ test/search.test.js      +10
          ┆     8 + test('a missing query finds nothing', async () => {                  ┊
          ┆     9 +   assert.deepEqual(await search(), [])                               ┊
          ┆    10 + })                                                                   ┊

@@ -221,6 +221,17 @@ pub const COMMANDS: &[CommandSpec] = &[
         |_, _| Action::SetMode(ryter_core::Role::Plan),
     ),
     spec(
+        "auto",
+        &[],
+        Category::Hats,
+        "Auto mode: plan and build on its own, working down a todo list",
+        None,
+        false,
+        None,
+        false,
+        |_, _| Action::SetAuto,
+    ),
+    spec(
         "undo",
         &[],
         Category::Session,
@@ -393,19 +404,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         true,
         |_, _| Action::SetTools {
             mode: ryter_core::ToolsMode::Ask,
-        },
-    ),
-    spec(
-        "auto",
-        &[],
-        Category::Config,
-        "Tools: auto-approve",
-        None,
-        false,
-        None,
-        true,
-        |_, _| Action::SetTools {
-            mode: ryter_core::ToolsMode::Always,
         },
     ),
     spec(

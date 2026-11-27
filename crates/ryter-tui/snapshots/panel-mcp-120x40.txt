@@ -9,13 +9,13 @@
                                                                                         ┊ ┃ Build
      ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖     ┊   grok-4.6
        mcp                                                                 0/0 up       ┊   asks when risky
-      ›○ inbound  let other agents drive this session   enabled · restart to bind       ┊
+      ›○ inbound  let other agents drive this session   enabled · restart to bind       ┊ ◇ Auto  plans and builds
                                                                                         ┊
-       outbound servers                                                                 ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-         none configured                                                                ┊ Context
-       + add server  stdio command → ~/.ryter/mcp.toml                                  ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+       outbound servers                                                                 ┊
+         none configured                                                                ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+       + add server  stdio command → ~/.ryter/mcp.toml                                  ┊ Context
+                                                                                        ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
                                                                                         ┊ 12k of 256k               5%
-                                                                                        ┊
                                                                                         ┊
                                                                                         ┊
                                                                                         ┊

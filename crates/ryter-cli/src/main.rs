@@ -35,9 +35,10 @@ struct Cli {
     #[arg(short = 'c', long = "continue")]
     resume: bool,
 
-    /// build | plan. With `-p` the default is build, or the
+    /// build | plan | auto. With `-p` the default is build, or the
     /// mode a continued session was left in; the TUI opens in `[ui]
-    /// start_mode`. `--hat`, the flag's name until 0.47, still works.
+    /// start_mode`. Auto plans and builds on its own. `--hat`, the flag's
+    /// name until 0.47, still works.
     #[arg(long = "mode", alias = "hat", value_name = "MODE")]
     hat: Option<String>,
 
@@ -236,13 +237,14 @@ fn headless_hat(asked: Option<Role>, left_in: Option<Role>) -> Role {
     asked.unwrap_or_else(|| left_in.map_or(Role::Build, Role::hat))
 }
 
-/// `--hat` for the TUI: the hat to open in, over `[ui] start_hat`.
-fn tui_hat(hat: Option<&str>) -> Result<Option<Role>, Error> {
+/// `--mode` for the TUI: the mode to open in, over `[ui] start_mode`, and
+/// whether that is auto.
+fn tui_hat(hat: Option<&str>) -> Result<Option<(Role, bool)>, Error> {
     match hat {
         Some("crew" | "lead") => Err(Error::Config(
-            "crew mode was removed: --mode takes build or plan".into(),
+            "crew mode was removed: --mode takes build, plan or auto".into(),
         )),
-        Some(h) => Ok(Some(h.parse::<Role>()?)),
+        Some(h) => Ok(Some(ryter_core::role::parse_choice(h)?)),
         None => Ok(None),
     }
 }
@@ -516,10 +518,10 @@ async fn run_prompt(
     let hat = match cli.hat.as_deref() {
         Some("crew" | "lead") => {
             return Err(Error::Config(
-                "crew mode was removed: --mode takes build or plan".into(),
+                "crew mode was removed: --mode takes build, plan or auto".into(),
             ));
         }
-        Some(h) => Some(h.parse::<Role>()?),
+        Some(h) => Some(ryter_core::role::parse_choice(h)?),
         None => None,
     };
     let mut session = if cli.resume {
@@ -562,8 +564,12 @@ async fn run_prompt(
         }
     });
     // A session left in crew mode, before it was removed, opens in build.
-    let role = headless_hat(hat, session.meta.mode);
+    let role = headless_hat(hat.map(|(role, _)| role), session.meta.mode);
     let _ = session.set_mode(role);
+    // `--mode auto`, or a continued session left in it (#129).
+    if let Some((_, auto)) = hat {
+        let _ = session.set_auto(auto);
+    }
     let last_input_tokens = session.last_input_tokens();
     let mut agent = Agent {
         provider: Arc::new(provider),
@@ -1502,8 +1508,9 @@ mod tests {
     #[test]
     fn the_hat_flag_names_a_hat_or_is_refused() {
         assert_eq!(tui_hat(None).unwrap(), None);
-        assert_eq!(tui_hat(Some("plan")).unwrap(), Some(Role::Plan));
-        assert_eq!(tui_hat(Some("build")).unwrap(), Some(Role::Build));
+        assert_eq!(tui_hat(Some("plan")).unwrap(), Some((Role::Plan, false)));
+        assert_eq!(tui_hat(Some("build")).unwrap(), Some((Role::Build, false)));
+        assert_eq!(tui_hat(Some("auto")).unwrap(), Some((Role::Plan, true)));
         // A mode that is gone is refused, and says so.
         for gone in ["audit", "review", "scribe"] {
             let said = tui_hat(Some(gone)).unwrap_err().to_string();

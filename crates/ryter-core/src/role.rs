@@ -133,7 +133,33 @@ impl fmt::Display for Role {
 }
 
 /// What `[ui] start_hat` may say.
-pub const START_HATS: &[&str] = &["plan", "build", "last"];
+pub const START_HATS: &[&str] = &["plan", "build", "auto", "last"];
+
+/// What a person may choose with `--mode` or a setting: a mode, or auto,
+/// which starts in plan and goes between the two on its own (#129).
+pub fn parse_choice(s: &str) -> Result<(Role, bool), Error> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "auto" => Ok((Role::Plan, true)),
+        other => match other.parse::<Role>() {
+            Ok(role) => Ok((role, false)),
+            Err(Error::Config(why)) => Err(Error::Config(
+                why.replace("build or plan", "build, plan or auto")
+                    .replace("build and plan", "build, plan and auto"),
+            )),
+            Err(e) => Err(e),
+        },
+    }
+}
+
+/// Whether a new session opens in auto mode, from `[ui] start_hat` and
+/// whether this project's latest session was left in it.
+pub fn start_auto(setting: &str, last_auto: bool) -> bool {
+    match setting.trim().to_ascii_lowercase().as_str() {
+        "auto" => true,
+        "last" => last_auto,
+        _ => false,
+    }
+}
 
 /// The mode a new session opens in, from `[ui] start_hat` and the mode this
 /// project's latest session ended in. `last` with no earlier session is
@@ -210,6 +236,33 @@ mod tests {
         ] {
             assert_eq!(start_hat(setting, last), want, "{setting:?} {last:?}");
         }
+    }
+
+    /// `auto` is a choice for a person, not a mode a turn is in: it starts
+    /// in plan, and the model can't ask for it.
+    #[test]
+    fn auto_is_chosen_not_worn() {
+        assert_eq!(parse_choice("auto").unwrap(), (Role::Plan, true));
+        assert_eq!(parse_choice(" Build ").unwrap(), (Role::Build, false));
+        assert!(
+            parse_choice("bulid")
+                .unwrap_err()
+                .to_string()
+                .contains("build, plan or auto")
+        );
+        assert!(
+            parse_choice("audit")
+                .unwrap_err()
+                .to_string()
+                .contains("removed")
+        );
+        assert!("auto".parse::<Role>().is_err());
+        assert!(START_HATS.contains(&"auto"));
+        assert_eq!(start_hat("auto", Some(Role::Build)), Role::Plan);
+        assert!(start_auto("auto", false));
+        assert!(start_auto("last", true));
+        assert!(!start_auto("last", false));
+        assert!(!start_auto("build", true));
     }
 
     #[test]

@@ -8,13 +8,13 @@
    durable allows without yolo · ~/.ryter/permissions.toml · can't ope  ┊ ┃ Build
                                                                         ┊   grok-4.6
   › edit of project files          default (allow)                      ┊   asks when risky
-                                                                        ┊
+                                                                        ┊ ◇ Auto  plans and builds
     No bash rules yet. a adds one (e.g. rm -rf target, or git push*     ┊
-    = allow). The most specific pattern wins.                           ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+    = allow). The most specific pattern wins.                           ┊
+                                                                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                                                                         ┊ Context
                                                                         ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
                                                                         ┊ 12k of 256k           5%
-                                                                        ┊
                                                                         ┊
                                                                         ┊
    ↑↓ move   ←→/space answer   a add   d remove   esc close             ┊

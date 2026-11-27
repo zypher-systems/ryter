@@ -2,7 +2,7 @@
   New session                                          ● Idle · asks when risky
   0.2.0-patch
    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
-     Commands                                                       8 of 30
+     Commands                                                       9 of 31
      mo
      MODEL & PROVIDERS
     ›/models         Choose models: one for every mode, or one each for… ▸
@@ -11,13 +11,13 @@
      /permissions    Durable allow/ask/deny bash rules from the TUI      ▸
 
      MODES
+     /auto           Auto mode: plan and build on its own, working down …
      /build          Build mode: make changes in your files
      /plan           Plan mode: read and propose, change nothing
 
      MODEL & PROVIDERS
      /benchmark      Run the bench's tasks on a model and see tasks sol… ▸
-
-  ╭  CONTEXT                                                                 ╮
+  ╭                                                                          ╮
   │  ↑↓ move  enter run  esc close                                           │
   ╰▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘╯
 

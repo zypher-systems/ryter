@@ -8,13 +8,13 @@
    total  $0                                                            ┊ ┃ Build
                                                                         ┊   grok-4.6
    by mode                                                              ┊   asks when risky
-     nothing spent yet                                                  ┊
+     nothing spent yet                                                  ┊ ◇ Auto  plans and builds
                                                                         ┊
-   by connection                                                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-     nothing spent yet                                                  ┊ Context
+   by connection                                                        ┊
+     nothing spent yet                                                  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                                                                        ┊ Context
                                                                         ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
                                                                         ┊ 12k of 256k           5%
-                                                                        ┊
                                                                         ┊
                                                                         ┊
    p project   e export csv   ↑↓ scroll   esc                           ┊

@@ -560,8 +560,8 @@ mod tests {
             );
         }
         // Hidden aliases are runnable but not listed.
-        assert!(!all.iter().any(|m| m.entry.name == "auto"));
-        assert!(registry::find("auto").is_some());
+        assert!(!all.iter().any(|m| m.entry.name == "always"));
+        assert!(registry::find("always").is_some());
     }
 
     /// `/yolo` is not listed, so the palette has nothing to highlight;

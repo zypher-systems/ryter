@@ -8,13 +8,13 @@
    doctor                            running… · trusted · sandbox off   ┊ ┃ Build
    ⠋ running checks…                                                    ┊   grok-4.6
                                                                         ┊   asks when risky
+                                                                        ┊ ◇ Auto  plans and builds
                                                                         ┊
                                                                         ┊
                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                                                                         ┊ Context
-                                                                        ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-   ↑↓ move   enter details   c copy/save report   esc                   ┊ 12k of 256k           5%
- ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊
+   ↑↓ move   enter details   c copy/save report   esc                   ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊ 12k of 256k           5%
                                                                         ┊
                                                                         ┊
                                                                         ┊

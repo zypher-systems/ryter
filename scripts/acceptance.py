@@ -59,6 +59,29 @@ class Acceptance(unittest.TestCase):
         self.assertIn('removed', result.stderr)
         self.assertEqual(len(self.provider.requests), before)
 
+    def test_auto_mode_headless_plans_then_builds_without_asking(self):
+        plan = {'title': 'Write it', 'plan': '- [ ] Write source.txt\n'}
+        done = {'todos': [{'content': 'Write source.txt', 'status': 'completed'}]}
+        self.provider.responses.extend([
+            reply('', [('present_plan', plan)]),
+            reply('', [('write', {'path': 'source.txt', 'content': 'made\n'})]),
+            reply('', [('todo_write', done)]),
+            reply('Wrote it.'),
+        ])
+        events = self.successful('--mode', 'auto', '-p', 'write source.txt')
+        self.assertEqual((self.fixture.project / 'source.txt').read_text(), 'made\n')
+        self.assertTrue(str(self.provider.requests[0]['messages'][-1]['content'])
+                        .startswith('[mode: plan — auto:'))
+        changed = [e for e in events if e['kind'] == 'mode_changed']
+        self.assertEqual([e['role'] for e in changed], ['build'])
+        todos = [e for e in events if e['kind'] == 'todos']
+        self.assertEqual(todos[-1]['items'][0]['status'], 'completed')
+        # Continued, it is still auto.
+        self.provider.responses.append(reply('still here'))
+        self.successful('-c', '-p', 'anything else?')
+        self.assertTrue(str(self.provider.requests[-1]['messages'][-1]['content'])
+                        .startswith('[mode: plan — auto:'))
+
     def test_interrupted_usage_is_kept_and_the_session_goes_on(self):
         # No spend limits since 0.47.2: an old budget key loads and is
         # ignored, and an incomplete bill is a floor, never a stop.

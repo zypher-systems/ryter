@@ -9,13 +9,13 @@
           price: the cheapest host; throughput: the fastest; latency: the soonest ┃     ┊ ┃ Build
           to answer. A sort turns OpenRouter's load balancing off                 ┃     ┊   grok-4.6
         sort within             ‹ default ›                               default ┃     ┊   asks when risky
-        try first                                                         default ┃     ┊
+        try first                                                         default ┃     ┊ ◇ Auto  plans and builds
         fallbacks past them     ‹ default ›                               default ┃     ┊
-        only these hosts                                                  default ┃     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-        never these hosts                                                 default ┃     ┊ Context
-                                                                                  ┃     ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-       WHAT A HOST MUST OFFER                                                     ┃     ┊ 12k of 256k               5%
-        quantizations           fp8, bf16, fp16                               set ┃     ┊
+        only these hosts                                                  default ┃     ┊
+        never these hosts                                                 default ┃     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                                                                                  ┃     ┊ Context
+       WHAT A HOST MUST OFFER                                                     ┃     ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+        quantizations           fp8, bf16, fp16                               set ┃     ┊ 12k of 256k               5%
         every parameter         ‹ default ›                               default ┃     ┊
         data collection         ‹ default ›                               default ┃     ┊
         zero data retention     ‹ default ›                               default ┃     ┊

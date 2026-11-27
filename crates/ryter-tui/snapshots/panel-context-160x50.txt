@@ -9,13 +9,13 @@
                                                                                                                     ┊ ┃ Build
                                                                                                                     ┊   grok-4.6
                                                                                                                     ┊   asks when risky
-      What are we building?                                                                                         ┊
+      What are we building?                                                                                         ┊ ◇ Auto  plans and builds
                                                                                                                     ┊
-                    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                      context                                                                 5%                    ┊ Context
-                      used ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌  5%  12.4k / 256k tokens                                        ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-                      asking the agent…                                                                             ┊ 12k of 256k                           5%
-                                                                                                                    ┊
+                    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                  ┊
+                      context                                                                 5%                    ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                      used ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌  5%  12.4k / 256k tokens                                        ┊ Context
+                      asking the agent…                                                                             ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                                                                                                                    ┊ 12k of 256k                           5%
                       no breakdown yet · r to refresh                                                               ┊
                                                                                                                     ┊
                       c compact · summarizes older turns                                                            ┊

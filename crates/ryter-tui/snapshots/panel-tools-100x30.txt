@@ -8,13 +8,13 @@
   ›● ask     current                                                    ┊ ┃ Build
       what the gate asks about (deleting, publishing, writing outside   ┊   grok-4.6
       the project, the project's .env) pauses for a y/n.                ┊   asks when risky
-                                                                        ┊
+                                                                        ┊ ◇ Auto  plans and builds
    ○ always                                                             ┊
-      a yes to everything inside the project; writes outside it and     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-      to the project's .env still ask.                                  ┊ Context
-                                                                        ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-   ○ yolo                                                               ┊ 12k of 256k           5%
-      a yes to every question, outside the project too. Root still      ┊
+      a yes to everything inside the project; writes outside it and     ┊
+      to the project's .env still ask.                                  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                                                                        ┊ Context
+   ○ yolo                                                               ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+      a yes to every question, outside the project too. Root still      ┊ 12k of 256k           5%
       asks; what is refused (secrets, the disk) stays refused.          ┊
    ↑↓ move   enter apply   esc   changes apply immediately              ┊
  ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊

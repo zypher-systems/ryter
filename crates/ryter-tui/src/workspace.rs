@@ -140,6 +140,7 @@ pub fn chrome_key(view: &mut View, key: KeyEvent) -> Option<Action> {
 pub fn click(kind: WorkspaceClick) -> Action {
     match kind {
         WorkspaceClick::Wear(role) => Action::SetMode(role),
+        WorkspaceClick::Auto => Action::SetAuto,
     }
 }
 
@@ -250,6 +251,41 @@ fn draw_hats_block(
             },
         ));
         y += rows;
+    }
+    // Auto mode, below the two it moves between (#129).
+    if y < area.height {
+        let on = view.auto;
+        let color = if on { theme.mode(view.mode) } else { theme.dim };
+        let mut name = sty(color, bg);
+        if on {
+            name = name.add_modifier(Modifier::BOLD);
+        }
+        put(
+            frame,
+            area,
+            y,
+            Line::from(vec![
+                Span::styled(if on { " ◆ " } else { " ◇ " }, sty(color, bg)),
+                Span::styled("Auto", name),
+                Span::styled(
+                    if on {
+                        "  on · plans and builds"
+                    } else {
+                        "  plans and builds"
+                    },
+                    sty(theme.faint, bg),
+                ),
+            ]),
+        );
+        clicks.push((
+            WorkspaceClick::Auto,
+            Rect {
+                y: area.y + y,
+                height: 1,
+                ..area
+            },
+        ));
+        y += 1;
     }
     let y = draw_side_foot(frame, area, y, view, theme);
     (y + 1).min(area.height)
@@ -863,7 +899,7 @@ fn draw_hint(frame: &mut Frame, area: Rect, view: &View, theme: Theme) {
     // With the rail folded away, the mode sits at the right; with it up,
     // it is on the rail and nothing is said twice. Cost is on `/spend`.
     let focus_s = if columns(area.width, view.panel_visible).1 == 0 {
-        glyphs::hat_label(view.mode).to_string()
+        glyphs::mode_label(view)
     } else {
         String::new()
     };
@@ -1136,8 +1172,14 @@ mod tests {
         v.set_mode(Role::Build);
         assert!(matches!(
             crate::run_keys_handle(&mut v, press(KeyCode::BackTab, KeyModifiers::NONE)),
+            Action::SetAuto
+        ));
+        v.auto = true;
+        assert!(matches!(
+            crate::run_keys_handle(&mut v, press(KeyCode::Tab, KeyModifiers::NONE)),
             Action::SetMode(Role::Plan)
         ));
+        v.auto = false;
         // A digit is typed, not a mode.
         v.composer.clear();
         let a = crate::run_keys_handle(&mut v, press(KeyCode::Char('1'), KeyModifiers::NONE));
@@ -1313,7 +1355,7 @@ mod tests {
         assert!(
             hit.clicks
                 .iter()
-                .all(|(c, _)| matches!(c, WorkspaceClick::Wear(_))),
+                .all(|(c, _)| matches!(c, WorkspaceClick::Wear(_) | WorkspaceClick::Auto)),
             "only mode clicks remain: {:?}",
             hit.clicks
         );

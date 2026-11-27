@@ -7,15 +7,16 @@
                                                                                                                     ┊ MODES
            ·  welcome · /help for keys                                                                              ┊ ● Plan   grok-4.6
                      ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                   ┊ ┃ Build
-                       Commands                                                         8 of 30                     ┊   grok-4.6
+                       Commands                                                         9 of 31                     ┊   grok-4.6
                        mo                                                                                           ┊   asks when risky
-      What are we bui  MODEL & PROVIDERS                                                                            ┊
+      What are we bui  MODEL & PROVIDERS                                                                            ┊ ◇ Auto  plans and builds
                       ›/models         Choose models: one for every mode, or one each for p… ▸                      ┊
-      Describe a chan                                                                                               ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-      left off.        CONFIGURATION                                                                                ┊ Context
-                       /permissions    Durable allow/ask/deny bash rules from the TUI        ▸                      ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-      / commands                                                                                                    ┊ 12k of 256k                           5%
-                       MODES                                                                                        ┊
+      Describe a chan                                                                                               ┊
+      left off.        CONFIGURATION                                                                                ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                       /permissions    Durable allow/ask/deny bash rules from the TUI        ▸                      ┊ Context
+      / commands                                                                                                    ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                       MODES                                                                                        ┊ 12k of 256k                           5%
+                       /auto           Auto mode: plan and build on its own, working down a …                       ┊
                        /build          Build mode: make changes in your files                                       ┊
                        /plan           Plan mode: read and propose, change nothing                                  ┊
                                                                                                                     ┊
@@ -25,7 +26,6 @@
                        CONTEXT                                                                                      ┊
                        /spend          Spend by mode, connection, and turn                   ▸                      ┊
                                                                                                                     ┊
-                       CONFIGURATION                                                                                ┊
                        ↑↓ move  enter run  esc close                                                                ┊
                      ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘                   ┊
                                                                                                                     ┊

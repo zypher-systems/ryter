@@ -213,6 +213,7 @@ pub fn perform(view: &mut View, cx: &mut Ctx, action: Action) {
             cx.notice(Notice::SessionsChanged);
         }
         Action::SetMode(role) => set_mode(view, cx, role),
+        Action::SetAuto => set_auto(view, cx),
         Action::SetModelReasoning { model, level } => {
             match &level {
                 Some(l) => {
@@ -621,6 +622,7 @@ fn hat_of_note(content: &str) -> Option<ryter_core::Role> {
 
 pub fn fill_view_from_session(view: &mut View, session: &Session) {
     view.reset_transcript();
+    view.auto = session.meta.auto;
     view.session_id = session.meta.id.to_string();
     view.session_title = session.meta.title.clone();
     // A session left in crew mode, before it was removed, opens in build.
@@ -1090,7 +1092,26 @@ fn set_mode(view: &mut View, cx: &mut Ctx, role: ryter_core::Role) {
     view.set_mode(role);
     let role = view.mode;
     view.hats_pending += 1;
-    cx.send(Work::SetRole(role));
+    if std::mem::take(&mut view.auto) {
+        view.system(format!("auto off · {role} mode"));
+    }
+    cx.send(Work::SetRole(role, false));
+}
+
+/// Auto mode on (#129): the next message starts in plan, and Ryter goes on
+/// to build by itself.
+fn set_auto(view: &mut View, cx: &mut Ctx) {
+    if view.auto {
+        return;
+    }
+    view.auto = true;
+    view.set_mode(ryter_core::Role::Plan);
+    view.hats_pending += 1;
+    view.system(
+        "auto · Ryter plans and builds on its own: it takes its own plan, keeps a todo list, \
+         and stops when the list is done, on a question, or on Esc · Tab leaves it",
+    );
+    cx.send(Work::SetRole(ryter_core::Role::Plan, true));
 }
 
 fn test_connection(view: &mut View, cx: &mut Ctx, name: &str) {

@@ -9,13 +9,13 @@
                       settings                                                                   ┃                  ┊ ┃ Build
                       STARTUP                                                                    ┃                  ┊   grok-4.6
                      › start in                 ‹ plan ›                                 default ┃                  ┊   asks when risky
-                         read and propose first                                                  ┃                  ┊
+                         read and propose first                                                  ┃                  ┊ ◇ Auto  plans and builds
                                                                                                  ┃                  ┊
-                      TURNS                                                                      ┃                  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                       rounds a turn (0 = off)  ‹ 150 ›                                  default ┃                  ┊ Context
-                                                                                                 ┃                  ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-                      TOOLS                                                                      ┃                  ┊ 12k of 256k                           5%
-                       permission mode          ‹ ask ›                                  default ┃                  ┊
+                      TURNS                                                                      ┃                  ┊
+                       rounds a turn (0 = off)  ‹ 150 ›                                  default ┃                  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                                                                                                 ┃                  ┊ Context
+                      TOOLS                                                                      ┃                  ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                       permission mode          ‹ ask ›                                  default ┃                  ┊ 12k of 256k                           5%
                        web tools                [ off ]                                  default ┃                  ┊
                                                                                                  ┃                  ┊
                       SANDBOX                                                                    ┃                  ┊

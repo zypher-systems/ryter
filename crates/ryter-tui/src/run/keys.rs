@@ -226,14 +226,27 @@ fn reasoning_scroll(view: &mut View, dir: i32) {
     view.activity.scroll = Some(next);
 }
 
+/// What `Tab` moves to: plan, build, auto, plan.
+pub(crate) fn tab(view: &View) -> Action {
+    use ryter_core::Role;
+    if view.auto {
+        Action::SetMode(Role::Plan)
+    } else if view.mode == Role::Build {
+        Action::SetAuto
+    } else {
+        Action::SetMode(view.mode.next())
+    }
+}
+
 /// Composer editing and submit (`R-COMP-09..13`).
 fn composer_key(view: &mut View, key: KeyEvent) -> Action {
-    // Tab trades plan and build. Shift+Tab, which went between the two
-    // rows of modes until the audit and scribe were removed, does the same.
+    // Tab goes plan, build, auto (#129), and back to plan. Shift+Tab,
+    // which went between the two rows of modes until the audit and scribe
+    // were removed, does the same.
     if matches!(view.composer.mode, crate::composer::Mode::Normal)
         && matches!(key.code, KeyCode::Tab | KeyCode::BackTab)
     {
-        return Action::SetMode(view.mode.next());
+        return tab(view);
     }
     let action = keymap::lookup(Ctx::Composer, key);
     let mut edited = true;

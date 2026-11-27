@@ -9,13 +9,13 @@
                                                                                                                     ┊ ┃ Build
                                                                                                                     ┊   grok-4.6
                                                                                                                     ┊   asks when risky
-      What are we building?                                                                                         ┊
+      What are we building?                                                                                         ┊ ◇ Auto  plans and builds
                     ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                  ┊
-                      spend · session                                                         $0                    ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                      total  $0                                                                                     ┊ Context
-                                                                                                                    ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-                      by mode                                                                                       ┊ 12k of 256k                           5%
-                        nothing spent yet                                                                           ┊
+                      spend · session                                                         $0                    ┊
+                      total  $0                                                                                     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                                                                                                                    ┊ Context
+                      by mode                                                                                       ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                        nothing spent yet                                                                           ┊ 12k of 256k                           5%
                                                                                                                     ┊
                       by connection                                                                                 ┊
                         nothing spent yet                                                                           ┊

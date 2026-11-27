@@ -9,13 +9,13 @@
                                                                                         ┊ ┃ Build
                                                                                         ┊   grok-4.6
      ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖     ┊   asks when risky
-       context                                                                 5%       ┊
+       context                                                                 5%       ┊ ◇ Auto  plans and builds
        used ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌  5%  12.4k / 256k tokens                           ┊
-       asking the agent…                                                                ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                                        ┊ Context
-       no breakdown yet · r to refresh                                                  ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-                                                                                        ┊ 12k of 256k               5%
-       c compact · summarizes older turns                                               ┊
+       asking the agent…                                                                ┊
+                                                                                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+       no breakdown yet · r to refresh                                                  ┊ Context
+                                                                                        ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+       c compact · summarizes older turns                                               ┊ 12k of 256k               5%
                                                                                         ┊
                                                                                         ┊
        c compact   r refresh   esc                                                      ┊

@@ -8,13 +8,13 @@
   ‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥‥  ┊ ┃ Build
          ●  dusty                                                       ┊   grok-4.6
          ┆  now implement step one                                      ┊   asks when risky
-         ┆                                                              ┊
+         ┆                                                              ┊ ◇ Auto  plans and builds
          ├─ read   crates/ryter-tui/src/run/mod.rs                      ┊
-         ┆                                                              ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-         ◆  grok-4.6                                                    ┊ Context
-         ┆  Reading the loop now. The event loop drains                 ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-         ┆  ◲ writing · 0:12 · 59 tokens                                ┊ 12k of 256k           5%
-   ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖   ┊
+         ┆                                                              ┊
+         ◆  grok-4.6                                                    ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+         ┆  Reading the loop now. The event loop drains                 ┊ Context
+         ┆  ◲ writing · 0:12 · 59 tokens                                ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+   ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖   ┊ 12k of 256k           5%
      allow? · edit  app/server.js                             build     ┊
      what    edit  app/server.js                                        ┊
      risk    changes a file in your project · /undo puts it back        ┊

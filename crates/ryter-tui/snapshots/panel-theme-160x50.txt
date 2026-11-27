@@ -9,13 +9,13 @@
                                                                                                                     ┊ ┃ Build
                                                                                                                     ┊   grok-4.6
                                                                                                                     ┊   asks when risky
-      What are we building?                                                                                         ┊
+      What are we building?                                                                                         ┊ ◇ Auto  plans and builds
                                                                                                                     ┊
-      Describe a change, ask a question, or pick up where you                                                       ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                             ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                           ┊ Context
-                               theme                                                  3                             ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-                              ›◆ dark  built-in                                 current                             ┊ 12k of 256k                           5%
-                               ◆ light  built-in                                                                    ┊
+      Describe a change, ask a question, or pick up where you                                                       ┊
+                             ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                           ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                               theme                                                  3                             ┊ Context
+                              ›◆ dark  built-in                                 current                             ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                               ◆ light  built-in                                                                    ┊ 12k of 256k                           5%
                                ◆ default-16  built-in                                                               ┊
                                                                                                                     ┊
                                ██████████████████████████  truecolor                                                ┊

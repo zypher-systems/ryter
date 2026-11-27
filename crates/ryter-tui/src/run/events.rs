@@ -239,6 +239,12 @@ fn apply_inner(view: &mut View, ev: &AgentEvent) {
         }
         // Taken in `apply`, before anything is routed.
         AgentEvent::HatSet { .. } => {}
+        AgentEvent::ModeChanged { role } if view.auto => {
+            // Auto mode moved itself: the chip and the rail follow, and it
+            // is still auto.
+            view.set_mode(*role);
+            view.system(format!("auto · now in {role} mode"));
+        }
         AgentEvent::ModeChanged { role } => {
             view.set_mode(*role);
             // A hat on a model of its own says which: the next message

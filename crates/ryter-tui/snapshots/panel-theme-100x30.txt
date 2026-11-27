@@ -8,13 +8,13 @@
       ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖      ┊ ┃ Build
         theme                                                  3        ┊   grok-4.6
        ›◆ dark  built-in                                 current        ┊   asks when risky
-        ◆ light  built-in                                               ┊
+        ◆ light  built-in                                               ┊ ◇ Auto  plans and builds
         ◆ default-16  built-in                                          ┊
-                                                                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-        ██████████████████████████  truecolor                           ┊ Context
-                                                                        ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-        ↑↓ preview   enter apply   esc revert                           ┊ 12k of 256k           5%
-      ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘      ┊
+                                                                        ┊
+        ██████████████████████████  truecolor                           ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                                                                        ┊ Context
+        ↑↓ preview   enter apply   esc revert                           ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+      ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘      ┊ 12k of 256k           5%
                                                                         ┊
                                                                         ┊
                                                                         ┊

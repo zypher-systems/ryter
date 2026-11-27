@@ -167,6 +167,8 @@ pub enum Action {
     },
     /// Switch hats.
     SetMode(ryter_core::Role),
+    /// Auto mode: plan and build on its own (#129).
+    SetAuto,
     /// `/undo [force]`: put back what the last build turn changed.
     Undo {
         /// Even over the user's later edits to those files.

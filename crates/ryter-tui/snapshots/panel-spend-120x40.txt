@@ -9,13 +9,13 @@
                                                                                         ┊ ┃ Build
      ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖     ┊   grok-4.6
        spend · session                                                         $0       ┊   asks when risky
-       total  $0                                                                        ┊
+       total  $0                                                                        ┊ ◇ Auto  plans and builds
                                                                                         ┊
-       by mode                                                                          ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-         nothing spent yet                                                              ┊ Context
-                                                                                        ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-       by connection                                                                    ┊ 12k of 256k               5%
-         nothing spent yet                                                              ┊
+       by mode                                                                          ┊
+         nothing spent yet                                                              ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                                                                                        ┊ Context
+       by connection                                                                    ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+         nothing spent yet                                                              ┊ 12k of 256k               5%
                                                                                         ┊
                                                                                         ┊
                                                                                         ┊

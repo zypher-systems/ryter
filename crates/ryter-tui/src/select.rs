@@ -43,6 +43,8 @@ pub enum Click {
 pub enum WorkspaceClick {
     /// Wear this hat, in place.
     Wear(ryter_core::Role),
+    /// Auto mode on (#129).
+    Auto,
 }
 
 /// A drag in progress.

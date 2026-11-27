@@ -8,13 +8,13 @@
       read and propose first                                          ┃ ┊ ┃ Build
                                                                       ┃ ┊   grok-4.6
    TURNS                                                              ┆ ┊   asks when risky
-    rounds a turn (0 = off)  ‹ 150 ›                          default ┆ ┊
+    rounds a turn (0 = off)  ‹ 150 ›                          default ┆ ┊ ◇ Auto  plans and builds
                                                                       ┆ ┊
-   TOOLS                                                              ┆ ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-    permission mode          ‹ ask ›                          default ┆ ┊ Context
-    web tools                [ off ]                          default ┆ ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-                                                                      ┆ ┊ 12k of 256k           5%
-   SANDBOX                                                            ┆ ┊
+   TOOLS                                                              ┆ ┊
+    permission mode          ‹ ask ›                          default ┆ ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+    web tools                [ off ]                          default ┆ ┊ Context
+                                                                      ┆ ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+   SANDBOX                                                            ┆ ┊ 12k of 256k           5%
     profile                  ‹ off ›                          default ┆ ┊
                                                                       ┆ ┊
                    OFF           workspace     read-only              ┆ ┊

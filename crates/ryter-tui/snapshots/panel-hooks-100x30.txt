@@ -8,13 +8,13 @@
    hooks                                                            0   ┊ ┃ Build
    no hooks configured                                                  ┊   grok-4.6
                                                                         ┊   asks when risky
-  ›+ add hook  a add · appended to ~/.ryter/hooks.toml                  ┊
+  ›+ add hook  a add · appended to ~/.ryter/hooks.toml                  ┊ ◇ Auto  plans and builds
+                                                                        ┊
                                                                         ┊
                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                                                                         ┊ Context
                                                                         ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-                                                                        ┊ 12k of 256k           5%
-   enter details   a add   d remove   esc                               ┊
+   enter details   a add   d remove   esc                               ┊ 12k of 256k           5%
  ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊
                                                                         ┊
                                                                         ┊

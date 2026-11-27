@@ -9,13 +9,13 @@
                                                                                                                     ┊ ┃ Build
                                                                                                                     ┊   grok-4.6
                                                                                                                     ┊   asks when risky
-      What are we building?                                                                                         ┊
+      What are we building?                                                                                         ┊ ◇ Auto  plans and builds
                                                                                                                     ┊
-      Describe a change, ask a question, or pick up where you                                                       ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-      left off.                                                                                                     ┊ Context
-                                                                                                                    ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-      / commands                                                                                                    ┊ 12k of 256k                           5%
-                                                                                                                    ┊
+      Describe a change, ask a question, or pick up where you                                                       ┊
+      left off.                                                                                                     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                                                                                                                    ┊ Context
+      / commands                                                                                                    ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                                                                                                                    ┊ 12k of 256k                           5%
                                                                                                                     ┊
                                                                                                                     ┊
                                                                                                                     ┊

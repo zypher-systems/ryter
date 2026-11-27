@@ -9,13 +9,13 @@
                                                                                         ┊ ┃ Build
                                                                                         ┊   grok-4.6
                                                                                         ┊   asks when risky
-              ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖              ┊
+              ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖              ┊ ◇ Auto  plans and builds
                 theme                                                  3                ┊
-               ›◆ dark  built-in                                 current                ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                ◆ light  built-in                                                       ┊ Context
-                ◆ default-16  built-in                                                  ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-                                                                                        ┊ 12k of 256k               5%
-                ██████████████████████████  truecolor                                   ┊
+               ›◆ dark  built-in                                 current                ┊
+                ◆ light  built-in                                                       ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                ◆ default-16  built-in                                                  ┊ Context
+                                                                                        ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                ██████████████████████████  truecolor                                   ┊ 12k of 256k               5%
                                                                                         ┊
                 ↑↓ preview   enter apply   esc revert                                   ┊
               ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘              ┊

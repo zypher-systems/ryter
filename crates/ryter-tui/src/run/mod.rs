@@ -68,9 +68,9 @@ pub struct TuiOpts {
     pub sandbox: Option<String>,
     /// Resume this session id (`latest` = most recent for cwd). `None` creates a new session.
     pub session: Option<String>,
-    /// The hat to open in (`--hat`), whatever `[ui] start_hat` and the
-    /// session say.
-    pub hat: Option<ryter_core::Role>,
+    /// The mode to open in (`--mode`), whatever `[ui] start_mode` and the
+    /// session say, and whether that is auto (#129).
+    pub hat: Option<(ryter_core::Role, bool)>,
 }
 
 #[derive(Default)]
@@ -236,6 +236,7 @@ pub fn run(opts: TuiOpts) -> ryter_core::Result<()> {
 
     // Read before a session is made: the new one would be the latest.
     let last_hat = Session::latest_hat(&home, &cwd);
+    let last_auto = Session::latest_auto(&home, &cwd);
     let (mut session, resumed) = match opts.session.as_deref() {
         Some("latest") | Some("") => match Session::latest(&home, &cwd)? {
             Some(s) => (s, true),
@@ -262,12 +263,16 @@ pub fn run(opts: TuiOpts) -> ryter_core::Result<()> {
     // A new session opens in the hat the setting names; a resumed one in
     // the hat it was left in. `--hat` overrides either, for this run.
     let start = match (opts.hat, resumed) {
-        (Some(hat), _) => Some(hat),
-        (None, false) => Some(ryter_core::role::start_hat(&cfg.ui.start_hat, last_hat)),
+        (Some(choice), _) => Some(choice),
+        (None, false) => Some((
+            ryter_core::role::start_hat(&cfg.ui.start_hat, last_hat),
+            ryter_core::role::start_auto(&cfg.ui.start_hat, last_auto),
+        )),
         (None, true) => None,
     };
-    if let Some(hat) = start {
+    if let Some((hat, auto)) = start {
         session.set_mode(hat)?;
+        session.set_auto(auto)?;
     }
     let key = resolve_secret(&cfg, &ConnectionId::new(&conn_name)).ok();
 
@@ -297,10 +302,11 @@ pub fn run(opts: TuiOpts) -> ryter_core::Result<()> {
     if resumed {
         actions::fill_view_from_session(&mut view, &session);
     }
-    if let Some(hat) = start {
+    if let Some((hat, _)) = start {
         view.set_mode(hat);
         view.agent_hat = hat;
     }
+    view.auto = session.meta.auto;
     for w in cfg.warnings.clone() {
         view.warn(w);
     }

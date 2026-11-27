@@ -583,6 +583,45 @@ fn the_screen_shows_the_hat() {
     }
 }
 
+/// `Tab` goes plan, build, auto and back to plan; auto shows on the chip
+/// with the mode it is working in, and on the rail; a move auto makes
+/// itself keeps it auto (#129).
+#[test]
+fn tab_goes_plan_build_auto_and_auto_shows() {
+    use ryter_core::Role;
+    let mut view = idle();
+    view.set_mode(Role::Plan);
+    assert!(matches!(
+        crate::run::keys::tab(&view),
+        crate::action::Action::SetMode(Role::Build)
+    ));
+    view.set_mode(Role::Build);
+    assert!(matches!(
+        crate::run::keys::tab(&view),
+        crate::action::Action::SetAuto
+    ));
+    view.auto = true;
+    view.set_mode(Role::Plan);
+    assert!(matches!(
+        crate::run::keys::tab(&view),
+        crate::action::Action::SetMode(Role::Plan)
+    ));
+    let frame = render_to_string(&view, 160, 45);
+    assert!(frame.contains(" Auto · Plan "), "{frame}");
+    assert!(frame.contains("◆ Auto  on · plans and builds"), "{frame}");
+    crate::run::events::apply(
+        &mut view,
+        ryter_core::AgentEvent::ModeChanged { role: Role::Build },
+    );
+    assert!(view.auto);
+    assert_eq!(view.mode, Role::Build);
+    let frame = render_to_string(&view, 160, 45);
+    assert!(frame.contains(" Auto · Build "), "{frame}");
+    assert!(frame.contains("auto · now in build mode"), "{frame}");
+    view.auto = false;
+    assert!(render_to_string(&view, 160, 45).contains("◇ Auto  plans and builds"));
+}
+
 /// The model's todo list is on the rail with its count, the step in
 /// progress in view, and no row in the chat for saving it (#128).
 #[test]
@@ -1432,6 +1471,7 @@ fn settings_pick_the_hat_a_session_starts_in() {
     assert!(text.find("STARTUP").unwrap() < text.find("TURNS").unwrap());
     for (want, note) in [
         ("build", "straight to work"),
+        ("auto", "plans and builds on its own"),
         ("last", "the mode this project closed in"),
         ("plan", "read and propose first"),
     ] {
@@ -2141,7 +2181,10 @@ fn tab_and_shift_tab_trade_plan_and_build() {
         v.set_mode(Role::Plan);
         assert!(matches!(press(&mut v, shift), Action::SetMode(Role::Build)));
         v.set_mode(Role::Build);
+        assert!(matches!(press(&mut v, shift), Action::SetAuto));
+        v.auto = true;
         assert!(matches!(press(&mut v, shift), Action::SetMode(Role::Plan)));
+        v.auto = false;
     }
     // A session saved in a mode that is gone opens in plan.
     v.set_mode(Role::Audit);

@@ -80,6 +80,77 @@ pub fn parse(args: &Value) -> Result<Vec<Todo>, String> {
     Ok(list)
 }
 
+/// A plan's steps as a todo list, for auto mode to work from (#129): its
+/// checkboxes (`- [ ]`, `- [x]` done), or else the items under a heading that
+/// names its steps, or else its top-level numbered items. Nothing found:
+/// empty, and the model keeps its own list.
+pub fn from_plan(plan: &str) -> Vec<Todo> {
+    fn item(line: &str) -> Option<&str> {
+        let t = line.trim_start();
+        if line.len() - t.len() > 1 {
+            return None; // a sub-item: part of its step
+        }
+        if let Some(rest) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) {
+            return Some(rest);
+        }
+        let digits = t.chars().take_while(char::is_ascii_digit).count();
+        (digits > 0)
+            .then(|| &t[digits..])
+            .and_then(|r| r.strip_prefix(". ").or_else(|| r.strip_prefix(") ")))
+    }
+    fn step(text: &str, status: Status) -> Option<Todo> {
+        let text = text.replace("**", "").replace("__", "");
+        let text = text.trim();
+        (!text.is_empty()).then(|| Todo {
+            content: text.chars().take(MAX_CHARS).collect(),
+            status,
+        })
+    }
+    let lines: Vec<&str> = plan.lines().collect();
+    let boxes: Vec<Todo> = lines
+        .iter()
+        .filter_map(|l| item(l))
+        .filter_map(|r| {
+            if let Some(rest) = r.strip_prefix("[ ]") {
+                step(rest, Status::Pending)
+            } else if let Some(rest) = r.strip_prefix("[x]").or_else(|| r.strip_prefix("[X]")) {
+                step(rest, Status::Completed)
+            } else {
+                None
+            }
+        })
+        .collect();
+    let mut out = if boxes.is_empty() {
+        let heading = lines.iter().position(|l| {
+            l.trim_start().starts_with('#') && l.to_ascii_lowercase().contains("step")
+        });
+        let under: Vec<Todo> = heading
+            .map(|at| {
+                lines[at + 1..]
+                    .iter()
+                    .take_while(|l| !l.trim_start().starts_with('#'))
+                    .filter_map(|l| item(l))
+                    .filter_map(|r| step(r, Status::Pending))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if under.is_empty() {
+            lines
+                .iter()
+                .filter(|l| l.chars().next().is_some_and(|c| c.is_ascii_digit()))
+                .filter_map(|l| item(l))
+                .filter_map(|r| step(r, Status::Pending))
+                .collect()
+        } else {
+            under
+        }
+    } else {
+        boxes
+    };
+    out.truncate(MAX_ITEMS);
+    out
+}
+
 /// How many steps are done, of how many.
 pub fn counts(list: &[Todo]) -> (usize, usize) {
     (
@@ -168,6 +239,35 @@ mod tests {
             serde_json::to_value(&list[1]).unwrap(),
             json!({"content": "fix the off-by-one", "status": "in_progress"})
         );
+    }
+
+    /// A plan's steps, however it writes them, are the list auto mode
+    /// works from.
+    #[test]
+    fn a_plans_steps_become_the_list() {
+        let words = |list: Vec<Todo>| -> Vec<(String, Status)> {
+            list.into_iter().map(|t| (t.content, t.status)).collect()
+        };
+        let boxes = "# Plan\n\n- [x] read it\n- [ ] **fix** it\n  - [ ] a detail\n- [ ] test it\n";
+        assert_eq!(
+            words(from_plan(boxes)),
+            [
+                ("read it".into(), Status::Completed),
+                ("fix it".into(), Status::Pending),
+                ("test it".into(), Status::Pending)
+            ]
+        );
+        let steps = "## Goal\n\n1. not a step\n\n## Steps\n\n1. Read the pager\n2. Fix it\n   1. sub\n3) Test it\n\n## Risks\n\n- none\n";
+        assert_eq!(
+            words(from_plan(steps))
+                .iter()
+                .map(|(c, _)| c.as_str())
+                .collect::<Vec<_>>(),
+            ["Read the pager", "Fix it", "Test it"]
+        );
+        let numbered = "Goal: x\n\n1. one\n2. two\n- a risk\n";
+        assert_eq!(from_plan(numbered).len(), 2);
+        assert!(from_plan("Just do it.").is_empty());
     }
 
     #[test]

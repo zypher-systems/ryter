@@ -8,13 +8,13 @@
    connections                                                      2   ┊ ┃ Build
   ›● spacexsi  spacexsi · grok-4.6                            key set   ┊   grok-4.6
    ○ openrouter  openrouter · claude-sonnet-4.6                no key   ┊   asks when risky
-                                                                        ┊
+                                                                        ┊ ◇ Auto  plans and builds
    ◇ web search  not set up · enter to choose                           ┊
-                                                                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-   + add connection                                                     ┊ Context
-   ⚙ test connection  live GET /models on the highlighted row           ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-                                                                        ┊ 12k of 256k           5%
                                                                         ┊
+   + add connection                                                     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+   ⚙ test connection  live GET /models on the highlighted row           ┊ Context
+                                                                        ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                                                                        ┊ 12k of 256k           5%
    enter use   k set key   t test   d remove   esc                      ┊
  ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊
                                                                         ┊

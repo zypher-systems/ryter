@@ -52,7 +52,7 @@ fn placeholder(view: &View) -> String {
 /// prompt is taking something other than a message.
 fn chip(view: &View) -> Option<String> {
     matches!(view.composer.mode, Mode::Normal)
-        .then(|| format!(" {} ", crate::glyphs::hat_label(view.mode)))
+        .then(|| format!(" {} ", crate::glyphs::mode_label(view)))
 }
 
 /// Notes for the prompt's edge: a message waiting its turn, and the length

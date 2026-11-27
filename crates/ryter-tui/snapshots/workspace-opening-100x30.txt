@@ -8,13 +8,13 @@
                                                                         ┊ ┃ Build
                                                                         ┊   grok-4.6
     What are we building?                                               ┊   asks when risky
-                                                                        ┊
+                                                                        ┊ ◇ Auto  plans and builds
     Describe a change, ask a question, or pick up where you             ┊
-    left off.                                                           ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                        ┊ Context
-    / commands                                                          ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+    left off.                                                           ┊
+                                                                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+    / commands                                                          ┊ Context
+                                                                        ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
                                                                         ┊ 12k of 256k           5%
-                                                                        ┊
                                                                         ┊
                                                                         ┊
                                                                         ┊

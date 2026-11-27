@@ -6,7 +6,7 @@
 
 Ryter is Zypher Systems’ terminal AI coding harness.
 
-One model works in your project, with you, and `Tab` switches between its two modes, **plan** and **build**. Each mode can run on a model of its own: a strong one to plan, a cheaper one to build. Bring your own keys: **SpaceXSI**, **OpenRouter**, **Anthropic** and **OpenAI** are built in, and local model servers (Ollama, LM Studio, llama.cpp) work without one.
+One model works in your project, with you, and `Tab` switches between its two modes, **plan** and **build**, or hands both to Ryter in **auto**. Each mode can run on a model of its own: a strong one to plan, a cheaper one to build. Bring your own keys: **SpaceXSI**, **OpenRouter**, **Anthropic** and **OpenAI** are built in, and local model servers (Ollama, LM Studio, llama.cpp) work without one.
 
 ![Ryter in build mode: the conversation holds the request, the diff of app/server.js and the new test file, and the reply; the rail at the right has the modes with their models, the plan on record, the context gauge and the two uncommitted files.](https://codevault.sh/zypher-systems/Ryter/raw/HEAD/docs/screenshots/build.png)
 
@@ -50,10 +50,11 @@ One model works in your files. `Tab` cycles its mode, and the message box shows 
 | --- | --- |
 | **plan** | reads and proposes; shows you a plan to approve, adjust or reject; changes nothing |
 | **build** | changes your files; your toolchains and the project's containers run, and edits, deletions and publishing ask first |
+| **auto** | plans and builds on its own: takes its own plan, works down a todo list, and stops when the list is done, on a question, or on `Esc` |
 
 ![Ryter in plan mode. Plan is the filled chip on the prompt and the marked mode on the rail, read only on its own model; the conversation still holds the diff from the build.](https://codevault.sh/zypher-systems/Ryter/raw/HEAD/docs/screenshots/plan.png)
 
-- **A plan is approved in its own panel.** `y` saves it as `.ryter/plan.md` (and a dated copy under `.ryter/plans/`) and the build starts from that file; that is the one mode change Ryter makes on its own. Where the work later differs from it, the difference and the reason are recorded in `.ryter/decisions.md`, which every mode reads.
+- **A plan is approved in its own panel.** `y` saves it as `.ryter/plan.md` (and a dated copy under `.ryter/plans/`) and the build starts from that file; outside auto mode, that is the one mode change Ryter makes on its own. Where the work later differs from it, the difference and the reason are recorded in `.ryter/decisions.md`, which every mode reads.
 - **Each mode can have its own model** (`/models`). The modes share one conversation, and Ryter says how much a different model has to read when it takes over.
 - **Before each build turn Ryter checkpoints your files**, and `/undo` puts them back. `/changes` shows what changed, file by file with diffs, and can undo a single file.
 - **`/commit`** drafts the message from the diff and from what the model said about why, and commits the files you choose. Its receipt trailer records the model, the cost and the test result (`Ryter: deepseek-pro-latest · $0.34 · tests ✓ 13 passed`).

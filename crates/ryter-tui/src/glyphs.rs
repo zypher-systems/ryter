@@ -19,6 +19,16 @@ pub fn hat_label(hat: Role) -> String {
     }
 }
 
+/// What the prompt's chip says: the mode, or `Auto · Plan` while auto
+/// mode is working in it (#129).
+pub fn mode_label(view: &crate::view::View) -> String {
+    if view.auto {
+        format!("Auto · {}", hat_label(view.mode))
+    } else {
+        hat_label(view.mode)
+    }
+}
+
 /// A pill: the padded text on a fill, with round caps when `round`. The
 /// caps are the Powerline half-circles, the one smooth curve a cell grid
 /// has; plain Unicode has no glyph that rounds a cell, so without them

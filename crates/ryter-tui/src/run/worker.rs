@@ -86,7 +86,8 @@ pub enum Work {
         hooks: Vec<ryter_core::HookConfig>,
     },
     /// Switch hats.
-    SetRole(ryter_core::Role),
+    /// The mode, and whether auto mode is on (#129).
+    SetRole(ryter_core::Role, bool),
     /// The user's reasoning levels per model changed.
     SetModelReasoning(std::collections::BTreeMap<String, String>),
     /// `/undo [force]`.
@@ -471,6 +472,7 @@ pub fn run(init: WorkerInit) {
                         Ok(mut s) => {
                             // A new session stays in the mode the user is in.
                             let _ = s.set_mode(a.role);
+                            let _ = s.set_auto(a.auto());
                             swap_session(a, s);
                             let _ = ev_tx.send(session_event(a));
                             let _ = ev_tx.send(a.checkpoint_event());
@@ -571,9 +573,10 @@ pub fn run(init: WorkerInit) {
                     c.model_reasoning = levels;
                 }
             }
-            Ok(Work::SetRole(role)) => {
+            Ok(Work::SetRole(role, auto)) => {
                 if let Some(a) = &mut agent {
                     let _ = a.put_on(role);
+                    let _ = a.set_auto(auto);
                 }
                 let _ = ev_tx.send(AgentEvent::HatSet { role });
             }

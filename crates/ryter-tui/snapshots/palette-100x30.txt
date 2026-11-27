@@ -4,15 +4,16 @@
   New session                                  ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                           ┊
    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖   ┊ MODES
-     Commands                                               8 of 30     ┊ ● Plan   grok-4.6
+     Commands                                               9 of 31     ┊ ● Plan   grok-4.6
      mo                                                                 ┊ ┃ Build
      MODEL & PROVIDERS                                                  ┊   grok-4.6
     ›/models         Choose models: one for every mode, or one … ▸      ┊   asks when risky
-                                                                        ┊
+                                                                        ┊ ◇ Auto  plans and builds
      CONFIGURATION                                                      ┊
-     /permissions    Durable allow/ask/deny bash rules from the… ▸      ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                        ┊ Context
-     MODES                                                              ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+     /permissions    Durable allow/ask/deny bash rules from the… ▸      ┊
+                                                                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+     MODES                                                              ┊ Context
+     /auto           Auto mode: plan and build on its own, worki…       ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
      /build          Build mode: make changes in your files             ┊ 12k of 256k           5%
      /plan           Plan mode: read and propose, change nothing        ┊
                                                                         ┊
@@ -22,7 +23,6 @@
      CONTEXT                                                            ┊
      /spend          Spend by mode, connection, and turn         ▸      ┊
                                                                         ┊
-     CONFIGURATION                                                      ┊
   ╭  ↑↓ move  enter run  esc close                                   ╮  ┊
   │▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘│  ┊
   ╰──────────────────────────────────────────────────────────────────╯  ┊

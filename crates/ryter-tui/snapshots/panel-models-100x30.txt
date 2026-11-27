@@ -8,13 +8,13 @@
      grok-4.6           │ grok-4.7           $2     $6                  ┊ ┃ Build
      Plan               │ grok-4.6           $2     $6                  ┊   grok-4.6
      follows all modes  │ grok-4.5           $2     $6                  ┊   asks when risky
-     Build              │ grok-4.3        $1.25   $2.5                  ┊
+     Build              │ grok-4.3        $1.25   $2.5                  ┊ ◇ Auto  plans and builds
      follows all modes  │ grok-build-0.1     $1     $2                  ┊
+                        │                                               ┊
                         │                                               ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                         │                                               ┊ Context
                         │                                               ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
                         │                                               ┊ 12k of 256k           5%
-                        │                                               ┊
                         │                                               ┊
                         │                                               ┊
                         │                                               ┊

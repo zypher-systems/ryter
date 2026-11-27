@@ -9,13 +9,13 @@
                                                                                         ┊ ┃ Build
      ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖     ┊   grok-4.6
        permissions                                           edit default (allow)       ┊   asks when risky
-       durable allows without yolo · ~/.ryter/permissions.toml · can't open a refu      ┊
+       durable allows without yolo · ~/.ryter/permissions.toml · can't open a refu      ┊ ◇ Auto  plans and builds
                                                                                         ┊
-      › edit of project files          default (allow)                                  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                                        ┊ Context
-        No bash rules yet. a adds one (e.g. rm -rf target, or git push* =               ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-        allow). The most specific pattern wins.                                         ┊ 12k of 256k               5%
-                                                                                        ┊
+      › edit of project files          default (allow)                                  ┊
+                                                                                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+        No bash rules yet. a adds one (e.g. rm -rf target, or git push* =               ┊ Context
+        allow). The most specific pattern wins.                                         ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                                                                                        ┊ 12k of 256k               5%
                                                                                         ┊
                                                                                         ┊
                                                                                         ┊

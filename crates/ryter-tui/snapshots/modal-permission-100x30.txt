@@ -8,13 +8,13 @@
          ●  summarise the plan                           ✓ answered  ▸  ┊ ┃ Build
                                                                         ┊   grok-4.6
          ●  dusty                                                       ┊   asks when risky
-         ┆  now implement step one                                      ┊
+         ┆  now implement step one                                      ┊ ◇ Auto  plans and builds
          ┆                                                              ┊
-         ├─ read   crates/ryter-tui/src/run/mod.rs                      ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-         ┆                                                              ┊ Context
-         ◆  grok-4.6                                                    ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-         ┆  Reading the loop now. The event loop drains                 ┊ 12k of 256k           5%
-         ┆  ◲ writing · 0:12 · 59 tokens                                ┊
+         ├─ read   crates/ryter-tui/src/run/mod.rs                      ┊
+         ┆                                                              ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+         ◆  grok-4.6                                                    ┊ Context
+         ┆  Reading the loop now. The event loop drains                 ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+         ┆  ◲ writing · 0:12 · 59 tokens                                ┊ 12k of 256k           5%
                                                                         ┊
    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖   ┊
      allow? · run                                             build     ┊

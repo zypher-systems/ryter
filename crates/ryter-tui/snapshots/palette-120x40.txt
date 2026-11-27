@@ -6,15 +6,16 @@
   0.2.0-patch                                                                           ┊
                                                                                         ┊ MODES
       ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖      ┊ ● Plan   grok-4.6
-        Commands                                                         8 of 30        ┊ ┃ Build
+        Commands                                                         9 of 31        ┊ ┃ Build
         mo                                                                              ┊   grok-4.6
         MODEL & PROVIDERS                                                               ┊   asks when risky
-    Wh ›/models         Choose models: one for every mode, or one each for p… ▸         ┊
+    Wh ›/models         Choose models: one for every mode, or one each for p… ▸         ┊ ◇ Auto  plans and builds
                                                                                         ┊
-    De  CONFIGURATION                                                                   ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-    le  /permissions    Durable allow/ask/deny bash rules from the TUI        ▸         ┊ Context
-                                                                                        ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-    /   MODES                                                                           ┊ 12k of 256k               5%
+    De  CONFIGURATION                                                                   ┊
+    le  /permissions    Durable allow/ask/deny bash rules from the TUI        ▸         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                                                                                        ┊ Context
+    /   MODES                                                                           ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+        /auto           Auto mode: plan and build on its own, working down a …          ┊ 12k of 256k               5%
         /build          Build mode: make changes in your files                          ┊
         /plan           Plan mode: read and propose, change nothing                     ┊
                                                                                         ┊
@@ -24,7 +25,6 @@
         CONTEXT                                                                         ┊
         /spend          Spend by mode, connection, and turn                   ▸         ┊
                                                                                         ┊
-        CONFIGURATION                                                                   ┊
         ↑↓ move  enter run  esc close                                                   ┊
       ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘      ┊
                                                                                         ┊
