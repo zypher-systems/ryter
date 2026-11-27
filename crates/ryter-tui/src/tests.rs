@@ -583,6 +583,68 @@ fn the_screen_shows_the_hat() {
     }
 }
 
+/// The model's todo list is on the rail with its count, the step in
+/// progress in view, and no row in the chat for saving it (#128).
+#[test]
+fn the_rail_shows_the_models_todo_list() {
+    use ryter_core::todo::{Status, Todo};
+    let mut view = idle();
+    let step = |content: &str, status| Todo {
+        content: content.into(),
+        status,
+    };
+    let mut todos: Vec<Todo> = (1..=9)
+        .map(|i| step(&format!("old step {i}"), Status::Completed))
+        .collect();
+    todos.push(step("fix the pager", Status::InProgress));
+    todos.push(step("add the test", Status::Pending));
+    crate::run::events::apply(
+        &mut view,
+        ryter_core::AgentEvent::ToolCall {
+            id: "t1".into(),
+            name: "todo_write".into(),
+            args: serde_json::json!({}),
+            role: ryter_core::Role::Build,
+            summary: None,
+            turn: 1,
+            at: 0,
+        },
+    );
+    crate::run::events::apply(&mut view, ryter_core::AgentEvent::Todos { items: todos });
+    let frame = render_to_string(&view, 160, 45);
+    assert!(frame.contains("Todo · 9 of 11"), "{frame}");
+    assert!(frame.contains("▸ fix the pager"), "{frame}");
+    assert!(frame.contains("· add the test"), "{frame}");
+    // Eight rows, ending with what is left: the oldest done steps fold.
+    assert!(frame.contains("✓ old step 4"), "{frame}");
+    assert!(frame.contains("… 3 done"), "{frame}");
+    assert!(!frame.contains("old step 3"), "{frame}");
+    assert!(!view.messages.iter().any(|m| matches!(
+        &m.kind,
+        MessageKind::Tool { name, .. } if name.contains("todo")
+    )));
+    // What the model says either side of a save is two paragraphs, not
+    // one run-on line.
+    crate::run::events::apply(
+        &mut view,
+        ryter_core::AgentEvent::Token {
+            text: "Planning.".into(),
+        },
+    );
+    view.text_parted = true;
+    crate::run::events::apply(
+        &mut view,
+        ryter_core::AgentEvent::Token {
+            text: "Done.".into(),
+        },
+    );
+    let said = view.messages.last().unwrap().body.clone();
+    assert_eq!(said, "Planning.\n\nDone.");
+    // A new session's empty list clears the block.
+    crate::run::events::apply(&mut view, ryter_core::AgentEvent::Todos { items: vec![] });
+    assert!(!render_to_string(&view, 160, 45).contains("Todo ·"));
+}
+
 #[test]
 fn empty_cards_are_absent_not_blank() {
     // Principle 1: the conversation gets the space. An empty card used to

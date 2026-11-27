@@ -45,6 +45,7 @@ pub mod storage;
 pub mod sudo;
 #[cfg(all(test, unix))]
 pub(crate) mod testing;
+pub mod todo;
 pub mod tools;
 pub mod trace;
 pub mod update;

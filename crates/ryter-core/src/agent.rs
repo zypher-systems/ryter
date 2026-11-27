@@ -960,6 +960,7 @@ impl Agent {
                                 | "load_skill"
                                 | "show_page"
                                 | "update_rules"
+                                | "todo_write"
                         ) =>
                     {
                         let ctx = self.ctx.clone();
@@ -974,6 +975,7 @@ impl Agent {
                                 "build" | "check" | "lint" | "format" => self.run_verb(&call.name),
                                 "load_skill" => Ok(self.load_skill(&args)),
                                 "update_rules" => self.update_rules(&args),
+                                "todo_write" => self.todo_write(&args),
                                 _ => self.show_page(&args),
                             }
                         })
@@ -3045,6 +3047,30 @@ impl Agent {
     }
 
     /// Where the latest build turn started, for `/changes`.
+    /// The session's todo list, for the screen as a session opens.
+    pub fn todos_event(&self) -> AgentEvent {
+        AgentEvent::Todos {
+            items: self.session.meta.todos.clone(),
+        }
+    }
+
+    /// `todo_write`: keep the model's list with the session and show it.
+    fn todo_write(&mut self, args: &Value) -> Result<crate::tools::ToolOutput> {
+        let list = match crate::todo::parse(args) {
+            Ok(list) => list,
+            Err(why) => {
+                return Ok(crate::tools::ToolOutput::err(format!(
+                    "todo_write: {why}. The list is as it was."
+                )));
+            }
+        };
+        self.session.set_todos(list.clone())?;
+        self.emit(AgentEvent::Todos {
+            items: list.clone(),
+        })?;
+        Ok(crate::tools::ToolOutput::ok(crate::todo::summary(&list)))
+    }
+
     pub fn checkpoint_event(&self) -> AgentEvent {
         AgentEvent::Checkpoint {
             sha: self
@@ -3591,9 +3617,15 @@ impl Agent {
         let sys = self.system_prompt()?;
         let (_, model, connection) = self.hat_stack();
         let before = self.report_for(&sys, &model, &connection);
-        let note = self.session.meta.plan_file.as_deref().map(|f| format!(
+        let plan = self.session.meta.plan_file.as_deref().map(|f| format!(
             "The plan the user approved is in `{f}`. Where the work differs from it is recorded in `{}`.",
-            crate::decisions::FILE)).unwrap_or_default();
+            crate::decisions::FILE));
+        // The list outlives the conversation it was written in (#128).
+        let note = plan
+            .into_iter()
+            .chain(crate::todo::note(&self.session.meta.todos))
+            .collect::<Vec<_>>()
+            .join("\n\n");
         let next = crate::compact::compact(
             &self.session.transcript,
             &note,
@@ -5494,6 +5526,73 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    /// The model's todo list is kept with the session, shown, kept when a
+    /// list it sends is wrong, and read back after a compaction (#128).
+    #[tokio::test]
+    async fn the_todo_list_is_kept_shown_and_survives_compaction() {
+        let list = serde_json::json!({"todos": [
+            {"content": "read the pager", "status": "completed"},
+            {"content": "fix the off-by-one", "status": "in_progress"},
+            {"content": "add a test", "status": "pending"},
+        ]});
+        let bad = serde_json::json!({"todos": [{"status": "pending"}]});
+        let (_home, _cwd, mut agent) = setup(ReplayProvider::scripted(vec![
+            at_once(&[("todo_write", list)]),
+            at_once(&[("todo_write", bad)]),
+            say("on it"),
+        ]));
+        let (tx, rx) = std::sync::mpsc::channel();
+        agent.sink = Some(tx);
+        agent.turn("fix the pager").await.unwrap();
+        let got = answers(&agent);
+        assert_eq!(
+            got[0].1,
+            "todo list saved: 1 of 3 done; now: fix the off-by-one"
+        );
+        assert!(got[1].1.contains("step 1 has no content"), "{got:?}");
+        assert!(got[1].1.contains("The list is as it was"), "{got:?}");
+        let shown: Vec<_> = rx
+            .try_iter()
+            .filter_map(|e| match e {
+                AgentEvent::Todos { items } => Some(items),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].len(), 3);
+        assert_eq!(agent.session.meta.todos, shown[0]);
+        // On disk with the session.
+        let meta: crate::session::Meta =
+            serde_json::from_slice(&std::fs::read(agent.session.dir.join("meta.json")).unwrap())
+                .unwrap();
+        assert_eq!(meta.todos, shown[0]);
+        assert_eq!(
+            agent.todos_event(),
+            AgentEvent::Todos {
+                items: shown[0].clone()
+            }
+        );
+        // Folded into the compaction's note.
+        for i in 0..8 {
+            agent
+                .session
+                .push_message(Message {
+                    role: "user".into(),
+                    content: format!("turn {i} {}", "x".repeat(4_000)),
+                    tool_call_id: None,
+                    tool_calls: None,
+                    messages_blocks: None,
+                    reasoning_details: None,
+                })
+                .unwrap();
+        }
+        let rep = agent.compact_now().unwrap();
+        assert!(rep.compacted);
+        let head = &agent.session.transcript[0].content;
+        assert!(head.contains("[>] fix the off-by-one"), "{head}");
+        assert!(head.contains("[ ] add a test"), "{head}");
     }
 
     /// A build agent with `files` written in its project, run on `reply`

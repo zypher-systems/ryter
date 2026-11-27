@@ -1,0 +1,200 @@
+//! The model's own list of a task's steps (#128): sent whole with
+//! `todo_write` each time it changes, kept with the session, shown on the
+//! rail, and read back to the model after the conversation is compacted.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Where a step stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    /// Not started.
+    #[serde(alias = "todo", alias = "open")]
+    Pending,
+    /// Being worked on.
+    #[serde(alias = "started", alias = "active", alias = "in progress")]
+    InProgress,
+    /// Finished.
+    #[serde(alias = "done", alias = "complete", alias = "finished")]
+    Completed,
+}
+
+/// One step.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Todo {
+    /// What the step is, in the model's words.
+    pub content: String,
+    /// Where it stands.
+    pub status: Status,
+}
+
+/// The most steps one list holds.
+pub const MAX_ITEMS: usize = 30;
+/// The longest a step's words may be, in characters.
+pub const MAX_CHARS: usize = 200;
+
+/// The list a `todo_write` call sends, or what is wrong with it, for the
+/// model. An empty list clears it.
+pub fn parse(args: &Value) -> Result<Vec<Todo>, String> {
+    let Some(items) = args.get("todos").and_then(Value::as_array) else {
+        return Err("todos must be a list of {content, status}".into());
+    };
+    if items.len() > MAX_ITEMS {
+        return Err(format!(
+            "{} steps; at most {MAX_ITEMS}. Group the small ones",
+            items.len()
+        ));
+    }
+    let mut list = Vec::with_capacity(items.len());
+    for (i, item) in items.iter().enumerate() {
+        let at = i + 1;
+        let content = item
+            .get("content")
+            .or_else(|| item.get("text"))
+            .or_else(|| item.get("title"))
+            .or_else(|| item.as_str().map(|_| item))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .ok_or_else(|| format!("step {at} has no content"))?;
+        if content.chars().count() > MAX_CHARS {
+            return Err(format!(
+                "step {at} is longer than {MAX_CHARS} characters; say it in a line"
+            ));
+        }
+        let status = match item.get("status") {
+            None | Some(Value::Null) => Status::Pending,
+            Some(s) => serde_json::from_value::<Status>(Value::String(
+                s.as_str().unwrap_or("").trim().to_ascii_lowercase(),
+            ))
+            .map_err(|_| {
+                format!("step {at}'s status {s} is not one of pending, in_progress, completed")
+            })?,
+        };
+        list.push(Todo {
+            content: content.to_string(),
+            status,
+        });
+    }
+    Ok(list)
+}
+
+/// How many steps are done, of how many.
+pub fn counts(list: &[Todo]) -> (usize, usize) {
+    (
+        list.iter()
+            .filter(|t| t.status == Status::Completed)
+            .count(),
+        list.len(),
+    )
+}
+
+/// The step being worked on: the first in progress.
+pub fn current(list: &[Todo]) -> Option<&Todo> {
+    list.iter().find(|t| t.status == Status::InProgress)
+}
+
+/// What the model is told when it saves its list.
+pub fn summary(list: &[Todo]) -> String {
+    if list.is_empty() {
+        return "todo list cleared".into();
+    }
+    let (done, total) = counts(list);
+    let mut s = format!("todo list saved: {done} of {total} done");
+    match current(list) {
+        Some(t) => s.push_str(&format!("; now: {}", t.content)),
+        None if done < total => {
+            s.push_str("; nothing in progress: mark the step you start in_progress")
+        }
+        None => s.push_str("; every step is done"),
+    }
+    s
+}
+
+/// The list as the model left it, for the note a compaction leaves: the
+/// conversation it was written in is folded away, the list is not.
+pub fn note(list: &[Todo]) -> Option<String> {
+    if list.is_empty() {
+        return None;
+    }
+    let mut s = String::from("Your todo list, as you last saved it (todo_write keeps it):");
+    for t in list {
+        let mark = match t.status {
+            Status::Completed => "[x]",
+            Status::InProgress => "[>]",
+            Status::Pending => "[ ]",
+        };
+        s.push_str(&format!("\n{mark} {}", t.content));
+    }
+    Some(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_list_reads_in_the_words_models_use() {
+        let list = parse(&json!({"todos": [
+            {"content": "read the parser", "status": "completed"},
+            {"content": "  fix the off-by-one ", "status": "in_progress"},
+            {"content": "add a test"},
+            {"text": "run the suite", "status": "Done"},
+            {"content": "write it up", "status": "todo"},
+        ]}))
+        .unwrap();
+        assert_eq!(list[1].content, "fix the off-by-one");
+        assert_eq!(
+            list.iter().map(|t| t.status).collect::<Vec<_>>(),
+            [
+                Status::Completed,
+                Status::InProgress,
+                Status::Pending,
+                Status::Completed,
+                Status::Pending
+            ]
+        );
+        assert_eq!(counts(&list), (2, 5));
+        assert_eq!(
+            summary(&list),
+            "todo list saved: 2 of 5 done; now: fix the off-by-one"
+        );
+        let note = note(&list).unwrap();
+        assert!(note.contains("[x] read the parser\n[>] fix the off-by-one\n[ ] add a test"));
+        // Saved under the canonical words.
+        assert_eq!(
+            serde_json::to_value(&list[1]).unwrap(),
+            json!({"content": "fix the off-by-one", "status": "in_progress"})
+        );
+    }
+
+    #[test]
+    fn what_is_wrong_with_a_list_is_said() {
+        assert!(parse(&json!({})).unwrap_err().contains("todos must be"));
+        assert!(
+            parse(&json!({"todos": [{"status": "pending"}]}))
+                .unwrap_err()
+                .contains("step 1 has no content")
+        );
+        assert!(
+            parse(&json!({"todos": [{"content": "x", "status": "maybe"}]}))
+                .unwrap_err()
+                .contains("not one of")
+        );
+        let many: Vec<Value> = (0..=MAX_ITEMS)
+            .map(|i| json!({"content": i.to_string()}))
+            .collect();
+        assert!(
+            parse(&json!({ "todos": many }))
+                .unwrap_err()
+                .contains("at most")
+        );
+        let empty = parse(&json!({"todos": []})).unwrap();
+        assert_eq!(summary(&empty), "todo list cleared");
+        assert_eq!(note(&empty), None);
+        let idle = parse(&json!({"todos": [{"content": "a"}]})).unwrap();
+        assert!(summary(&idle).contains("nothing in progress"));
+    }
+}

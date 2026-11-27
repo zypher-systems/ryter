@@ -275,6 +275,12 @@ pub enum AgentEvent {
         #[serde(default)]
         servers: Vec<(String, String)>,
     },
+    /// The model's todo list, whole, as it saved it, or as the session
+    /// opened with it (#128).
+    Todos {
+        /// The steps, in order.
+        items: Vec<crate::todo::Todo>,
+    },
     /// Active session changed (`/new`, `/resume`).
     Session {
         /// Session id.

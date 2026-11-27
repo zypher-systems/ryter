@@ -706,6 +706,10 @@ fn draw_conv_inspector(
             y += 1;
         }
     }
+    if !view.todos.is_empty() {
+        rule(frame, area, &mut y, theme);
+        y = draw_todos(frame, area, y, view, theme);
+    }
     if !view.plan_steps.is_empty() {
         rule(frame, area, &mut y, theme);
     }
@@ -741,6 +745,89 @@ fn draw_conv_inspector(
     }
     // The plan's file is named once, under the hats (`plan.md`): it was
     // here a second time whenever the plan had no steps to show.
+}
+
+/// The most steps of the model's list the rail shows.
+const TODO_ROWS: usize = 8;
+
+/// The steps of the model's list the rail has room for: from the step
+/// before the first one not done, so the one being worked on is in view.
+pub(crate) fn todo_window(todos: &[ryter_core::todo::Todo]) -> std::ops::Range<usize> {
+    use ryter_core::todo::Status;
+    let first_open = todos
+        .iter()
+        .position(|t| t.status != Status::Completed)
+        .unwrap_or(todos.len());
+    let start = first_open
+        .saturating_sub(1)
+        .min(todos.len().saturating_sub(TODO_ROWS));
+    start..(start + TODO_ROWS).min(todos.len())
+}
+
+/// The model's todo list on the rail (#128): `Todo · 2 of 5`, then its
+/// steps, done ones dim with a tick, the one in progress in the mode's
+/// colour.
+fn draw_todos(frame: &mut Frame, area: Rect, mut y: u16, view: &View, theme: Theme) -> u16 {
+    use ryter_core::todo::Status;
+    let bg = side_bg(theme);
+    let w = usize::from(area.width);
+    if y >= area.height {
+        return y;
+    }
+    let (done, total) = ryter_core::todo::counts(&view.todos);
+    put(
+        frame,
+        area,
+        y,
+        Line::from(Span::styled(
+            format!(" Todo · {done} of {total}"),
+            sty(theme.faint, bg),
+        )),
+    );
+    y += 1;
+    let shown = todo_window(&view.todos);
+    let (before, after) = (shown.start, total - shown.end);
+    let more = |frame: &mut Frame, y: &mut u16, n: usize, what: &str| {
+        if n > 0 && *y < area.height {
+            put(
+                frame,
+                area,
+                *y,
+                Line::from(Span::styled(
+                    format!("   … {n} {what}"),
+                    sty(theme.faint, bg),
+                )),
+            );
+            *y += 1;
+        }
+    };
+    more(frame, &mut y, before, "done");
+    for t in &view.todos[shown] {
+        if y >= area.height {
+            break;
+        }
+        let (mark, mark_color, text_color) = match t.status {
+            Status::Completed => ("✓", theme.dim, theme.dim),
+            Status::InProgress => ("▸", theme.mode(view.mode), theme.fg),
+            Status::Pending => ("·", theme.faint, theme.fg),
+        };
+        let mut text = Style::default().fg(text_color).bg(bg);
+        if t.status == Status::InProgress {
+            text = text.add_modifier(Modifier::BOLD);
+        }
+        put(
+            frame,
+            area,
+            y,
+            Line::from(vec![
+                Span::styled(format!(" {mark} "), sty(mark_color, bg)),
+                Span::styled(wrap::truncate(&t.content, w.saturating_sub(4)), text),
+            ]),
+        );
+        y += 1;
+    }
+    more(frame, &mut y, after, "more");
+    y + 1
 }
 
 fn draw_hint(frame: &mut Frame, area: Rect, view: &View, theme: Theme) {

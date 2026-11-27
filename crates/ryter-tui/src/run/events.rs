@@ -199,6 +199,7 @@ fn apply_inner(view: &mut View, ev: &AgentEvent) {
                 *scout,
             );
         }
+        AgentEvent::Todos { items } => view.todos.clone_from(items),
         AgentEvent::Session { id, title } => {
             view.session_id = id.clone();
             view.session_title = title.clone();
@@ -440,6 +441,13 @@ fn on_tool_call(
     summary: Option<&str>,
 ) {
     use crate::chat::toolview;
+    // The list is on the rail; a row for each save would fill the chat.
+    if name == "todo_write" {
+        view.tool_calls
+            .insert(id.to_string(), (name.to_string(), String::new()));
+        view.text_parted = true;
+        return;
+    }
     let label = summary
         .map(str::to_string)
         .unwrap_or_else(|| guess_summary(name, args));
@@ -555,7 +563,7 @@ fn on_tool_result(
     if view.starting_product.as_deref() == Some(id) {
         view.starting_product = None;
     }
-    if toolview::is_lookup(&tool) {
+    if toolview::is_lookup(&tool) || tool == "todo_write" {
         if is_error {
             let body = wrap::truncate(output.trim(), TOOL_ERROR_CHARS);
             view.error(if body.is_empty() {

@@ -385,6 +385,11 @@ pub struct View {
     pub ryter_home: Option<std::path::PathBuf>,
     /// Checkbox lines of `.ryter/plan.md`, in order.
     pub plan_steps: Vec<(bool, String)>,
+    /// The model's todo list, as it last saved it (#128).
+    pub todos: Vec<ryter_core::todo::Todo>,
+    /// A step with no row of its own went by since the model last wrote:
+    /// what it writes next starts a new paragraph.
+    pub text_parted: bool,
 }
 
 /// The `/spend` row a call goes in under "by connection": the connection,
@@ -595,6 +600,8 @@ impl View {
             sessions_count: 0,
             ryter_home: None,
             plan_steps: Vec::new(),
+            todos: Vec::new(),
+            text_parted: false,
         }
     }
 
@@ -699,8 +706,16 @@ impl View {
         // The model that is answering: the one of the hat the agent is in,
         // which a Tab during the turn does not change.
         let model = self.model_of(self.agent_hat).to_string();
+        // A step that put no row in the chat (a todo list saved) still
+        // parts what the model said before it from what it says after.
+        let parted = std::mem::take(&mut self.text_parted);
         match self.messages.last_mut() {
-            Some(m) if matches!(m.kind, MessageKind::Assistant { .. }) => m.append(text),
+            Some(m) if matches!(m.kind, MessageKind::Assistant { .. }) => {
+                if parted && !m.body.trim().is_empty() {
+                    m.append("\n\n");
+                }
+                m.append(text);
+            }
             _ => {
                 self.push(MessageKind::Assistant { model }, text);
             }

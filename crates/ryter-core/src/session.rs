@@ -117,6 +117,9 @@ pub struct Meta {
     /// mode (sessions from before it was removed), means build.
     #[serde(default)]
     pub mode: Option<crate::role::Role>,
+    /// The model's own list of the task's steps (#128), as it last saved it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub todos: Vec<crate::todo::Todo>,
 }
 
 impl Meta {
@@ -270,6 +273,7 @@ impl Session {
             redo: Vec::new(),
             turn_checkpoint: None,
             mode: None,
+            todos: Vec::new(),
         };
         let s = Self {
             dir,
@@ -712,6 +716,12 @@ impl Session {
         let c = self.meta.checkpoints.pop();
         self.touch()?;
         Ok(c)
+    }
+
+    /// Keep the model's todo list.
+    pub fn set_todos(&mut self, todos: Vec<crate::todo::Todo>) -> Result<()> {
+        self.meta.todos = todos;
+        self.touch()
     }
 
     /// Remember the plan the user approved.

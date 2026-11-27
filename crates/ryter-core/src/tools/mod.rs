@@ -411,6 +411,20 @@ fn spec(name: &str) -> Option<ToolSpec> {
              check a server, start it, test it, and finish in the same command.",
             json!({"type":"object","properties":{"command":{"type":"string"},"timeout_secs":{"type":"integer"}},"required":["command"]}),
         ),
+        "todo_write" => (
+            "Keep your own list of a task's steps, for one that takes several (three \
+             or more). Send the whole list each time it changes, each step with its \
+             status: pending, in_progress or completed. Mark a step in_progress as you \
+             start it and completed as soon as it is done, not all at the end; keep one \
+             in progress. The user sees the list beside the conversation, and it is \
+             kept when the conversation is compacted. Not for a one-step request.",
+            json!({"type":"object","properties":{
+                "todos":{"type":"array","maxItems":crate::todo::MAX_ITEMS,"items":{"type":"object","properties":{
+                    "content":{"type":"string","description":"the step, in a line"},
+                    "status":{"type":"string","enum":["pending","in_progress","completed"]}
+                },"required":["content","status"]}}
+            },"required":["todos"]}),
+        ),
         "search_tool" => (
             "Search connected MCP servers for tools.",
             json!({"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}),
@@ -642,6 +656,7 @@ pub fn tools_for(role: Role) -> &'static [&'static str] {
             "patch",
             "bash",
             "ask_user",
+            "todo_write",
             "request_hat",
             "present_plan",
             "record_decision",

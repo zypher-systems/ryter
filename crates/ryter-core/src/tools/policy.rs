@@ -78,6 +78,8 @@ pub fn decide(name: &str, args: &Value, ctx: &ToolContext) -> Decision {
         "bash" => decide_bash(args, ctx),
         // Each file is decided as its own edit when the patch is made.
         "patch" => Decision::Allow,
+        // The model's own list, kept with the session; no file is touched.
+        "todo_write" => Decision::Allow,
         "grep" | "glob" | "search_tool" | "use_tool" | "ask_user" | "request_hat"
         | "load_skill" | "show_page" => Decision::Allow,
         // Each asks the user itself, every time, whatever the session allows.

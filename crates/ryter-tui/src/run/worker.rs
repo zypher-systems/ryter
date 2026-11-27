@@ -364,6 +364,7 @@ pub fn run(init: WorkerInit) {
         emit_mcp_status(&a, &ev_tx);
         refresh_live(&a, &live_status, &live_spend, &live_transcript);
         let _ = ev_tx.send(a.checkpoint_event());
+        let _ = ev_tx.send(a.todos_event());
         let mut a = a;
         // A product an earlier session left running is still Ryter's to stop.
         let _ = a.announce_product();
@@ -473,6 +474,7 @@ pub fn run(init: WorkerInit) {
                             swap_session(a, s);
                             let _ = ev_tx.send(session_event(a));
                             let _ = ev_tx.send(a.checkpoint_event());
+                            let _ = ev_tx.send(a.todos_event());
                         }
                         Err(e) => send_err(&ev_tx, e.to_string()),
                     }
@@ -496,6 +498,7 @@ pub fn run(init: WorkerInit) {
                             refresh_live(a, &live_status, &live_spend, &live_transcript);
                             let _ = ev_tx.send(session_event(a));
                             let _ = ev_tx.send(a.checkpoint_event());
+                            let _ = ev_tx.send(a.todos_event());
                         }
                         Err(e) => send_err(&ev_tx, e.to_string()),
                     }
