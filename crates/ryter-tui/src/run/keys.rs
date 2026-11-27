@@ -178,6 +178,11 @@ fn esc(view: &mut View) -> Action {
         view.system("cancelled");
         return Action::None;
     }
+    if !view.steering.is_empty() {
+        view.steering.clear();
+        view.system("steering message dropped");
+        return Action::DropSteer;
+    }
     if view.queued_prompt.take().is_some() {
         view.system("queued message dropped");
         return Action::None;
@@ -252,6 +257,7 @@ fn composer_key(view: &mut View, key: KeyEvent) -> Action {
     let mut edited = true;
     let result = match action {
         Some(KeyAction::Send) => return submit(view),
+        Some(KeyAction::Queue) => return queue(view),
         Some(KeyAction::Newline) => {
             view.composer.newline();
             Action::None
@@ -367,6 +373,18 @@ fn submit(view: &mut View) -> Action {
     }
     let shown = trimmed.to_string();
     view.submit_user(shown, text.trim().to_string())
+}
+
+/// `Ctrl+N` in the composer: the message waits for the turn under way to
+/// end instead of steering it.
+fn queue(view: &mut View) -> Action {
+    let trimmed = view.composer.text().trim().to_string();
+    if view.palette.is_some() || trimmed.is_empty() || trimmed.starts_with('/') {
+        return submit(view);
+    }
+    view.composer.take();
+    view.history.reset();
+    view.queue_user(trimmed.clone(), trimmed)
 }
 
 #[cfg(test)]

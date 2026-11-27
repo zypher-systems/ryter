@@ -64,6 +64,8 @@ pub struct Agent {
     pub told_dearer: Vec<String>,
     /// Optional live event subscriber (TUI / `--json`).
     pub sink: Option<Sender<AgentEvent>>,
+    /// Messages typed while a turn runs, taken at each round (#131).
+    pub steer: crate::steer::Steer,
     /// `~/.ryter` (or `RYTER_HOME`) for prompt overrides.
     pub home: PathBuf,
     /// Project root for `.ryter/prompts`.
@@ -950,6 +952,12 @@ impl Agent {
         for _round in 0..cap {
             if self.ctx.cancel.is_cancelled() {
                 return self.finish_cancelled(last_text).await;
+            }
+            // What the user typed since the last round goes in before this
+            // one is asked (#131).
+            for text in self.steer.take() {
+                self.emit(AgentEvent::Steered { text: text.clone() })?;
+                self.push_ryter(crate::steer::as_sent(&text))?;
             }
             // Files this round's edits landed in: the check runs after it.
             let mut edited: Vec<String> = Vec::new();
@@ -4889,6 +4897,7 @@ mod tests {
             max_turns: 8,
             told_dearer: Vec::new(),
             sink: None,
+            steer: Default::default(),
             home: home.to_path_buf(),
             project_root: Some(cwd.to_path_buf()),
             trusted: false,
@@ -5979,6 +5988,54 @@ mod tests {
         async fn list_models(&self) -> Result<Vec<crate::llm::ModelInfo>> {
             Ok(Vec::new())
         }
+    }
+
+    /// A message typed while the model works goes in at its next round,
+    /// after the round's tool results, said to have come mid-turn; the
+    /// screen is told (#131). One typed after the last round waits.
+    #[tokio::test]
+    async fn a_message_sent_mid_turn_steers_the_next_round() {
+        let steer = crate::steer::Steer::default();
+        let typed = steer.clone();
+        let provider = ReplayProvider::scripted(vec![
+            call("read_file", serde_json::json!({"path": "hello.txt"})),
+            say("using v2"),
+        ])
+        .between(move |i| {
+            if i == 0 {
+                typed.push("use the v2 endpoint");
+            }
+            if i == 1 {
+                typed.push("and keep the old one");
+            }
+        });
+        let (_home, _cwd, mut agent) = setup(provider);
+        agent.steer = steer.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        agent.sink = Some(tx);
+        agent.turn("update the client").await.unwrap();
+        let roles: Vec<(&str, &str)> = agent
+            .session
+            .transcript
+            .iter()
+            .map(|m| (m.role.as_str(), m.content.as_str()))
+            .collect();
+        let tool = roles.iter().position(|(r, _)| *r == "tool").unwrap();
+        let (role, said) = roles[tool + 1];
+        assert_eq!(role, "user", "{roles:?}");
+        assert_eq!(said, crate::steer::as_sent("use the v2 endpoint"));
+        assert_eq!(roles.last().unwrap(), &("assistant", "using v2"));
+        let steered: Vec<String> = rx
+            .try_iter()
+            .filter_map(|e| match e {
+                AgentEvent::Steered { text } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(steered, ["use the v2 endpoint"]);
+        // Typed while the last round answered: still held, for the screen
+        // to send as the next message.
+        assert_eq!(steer.take(), ["and keep the old one"]);
     }
 
     /// Two scouts in one reply are out at the same time, and each answer

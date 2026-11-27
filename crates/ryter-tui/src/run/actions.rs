@@ -28,6 +28,8 @@ pub struct Ctx {
     pub notice_tx: mpsc::Sender<Notice>,
     /// Shared cancel flag.
     pub cancel: Arc<ryter_core::Cancel>,
+    /// Messages for the turn under way, shared with the agent (#131).
+    pub steer: ryter_core::steer::Steer,
     /// The `/benchmark` run going, to stop it.
     pub bench: Option<ryter_bench::Cancel>,
     /// Its thread, waited for before the TUI quits: a paid build hat is
@@ -200,7 +202,12 @@ pub fn perform(view: &mut View, cx: &mut Ctx, action: Action) {
                 view.system("cancelling…");
             }
         }
-        Action::New => new_session(view, cx),
+        Action::New => {
+            cx.steer.clear();
+            new_session(view, cx);
+        }
+        Action::Steer(text) => cx.steer.push(text),
+        Action::DropSteer => cx.steer.clear(),
         Action::OpenPanel(id) => open_panel(view, cx, id),
         Action::Resume(id) => resume(view, cx, &id),
         Action::DeleteSession(id) => delete_session(view, cx, &id),
@@ -714,6 +721,12 @@ fn fill_chat(view: &mut View, messages: &[ryter_core::Message], model: &str) {
                 }
                 view.turn += 1;
                 view.system(said);
+            }
+            // A message sent while the turn ran (#131): in the turn it
+            // steered, as typed.
+            "user" if m.content.starts_with(ryter_core::steer::NOTE) => {
+                let typed = m.content[ryter_core::steer::NOTE.len()..].trim_start();
+                view.push(MessageKind::User, typed.to_string());
             }
             "user" if !m.content.trim().is_empty() => {
                 view.turn += 1;
@@ -1487,6 +1500,39 @@ pub fn display_home_path(cwd: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A resumed session shows a message sent mid-turn as it was typed,
+    /// inside the turn it steered (#131).
+    #[test]
+    fn a_resumed_steer_reads_as_typed_in_its_turn() {
+        let msg = |role: &str, content: String| ryter_core::Message {
+            role: role.into(),
+            content,
+            tool_call_id: None,
+            tool_calls: None,
+            messages_blocks: None,
+            reasoning_details: None,
+        };
+        let mut v = View::new("c".into(), "m".into(), "/tmp".into());
+        fill_chat(
+            &mut v,
+            &[
+                msg("user", "update the client".into()),
+                msg("assistant", "Reading it.".into()),
+                msg("user", ryter_core::steer::as_sent("use the v2 endpoint")),
+                msg("assistant", "Using v2.".into()),
+            ],
+            "m",
+        );
+        let users: Vec<&str> = v
+            .messages
+            .iter()
+            .filter(|m| matches!(m.kind, MessageKind::User))
+            .map(|m| m.body.as_str())
+            .collect();
+        assert_eq!(users, ["update the client", "use the v2 endpoint"]);
+        assert_eq!(v.turn, 1);
+    }
 
     /// The model picker shows a provider's price; the sidebar must use it
     /// when the built-in book doesn't know the model.

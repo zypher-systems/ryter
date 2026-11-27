@@ -36,7 +36,7 @@ fn glyph(view: &View) -> &'static str {
 
 fn placeholder(view: &View) -> String {
     match &view.composer.mode {
-        Mode::Normal if view.busy => "type to queue the next message, / for commands".into(),
+        Mode::Normal if view.busy => "type to steer this turn · ctrl+n to send after it".into(),
         // The keys are on the hint bar; the prompt asks its question and
         // no more.
         Mode::Normal => match view.mode {
@@ -59,6 +59,15 @@ fn chip(view: &View) -> Option<String> {
 /// of a long one.
 fn edge_notes(view: &View, theme: Theme) -> Vec<Span<'static>> {
     let mut right: Vec<Span<'static>> = Vec::new();
+    if !view.steering.is_empty() {
+        right.push(Span::styled(
+            " steering ",
+            Style::default()
+                .fg(theme.warn)
+                .bg(theme.bg)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
     if view.queued_prompt.is_some() {
         right.push(Span::styled(
             " queued ",

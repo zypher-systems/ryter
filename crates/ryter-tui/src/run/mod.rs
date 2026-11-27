@@ -344,6 +344,7 @@ pub fn run(opts: TuiOpts) -> ryter_core::Result<()> {
     let (work_tx, work_rx) = mpsc::channel::<Work>();
     let (notice_tx, notice_rx) = mpsc::channel::<Notice>();
     let cancel = Cancel::new();
+    let steer = ryter_core::steer::Steer::default();
     let live_status = Arc::new(Mutex::new(StatusSnapshot {
         model: model.clone(),
         connection: conn_name.clone(),
@@ -398,6 +399,7 @@ pub fn run(opts: TuiOpts) -> ryter_core::Result<()> {
         work_rx,
         ev_tx,
         cancel: cancel.clone(),
+        steer: steer.clone(),
         live_status: live_status.clone(),
         live_spend: live_spend.clone(),
         live_transcript: live_transcript.clone(),
@@ -423,6 +425,7 @@ pub fn run(opts: TuiOpts) -> ryter_core::Result<()> {
         work_tx: work_tx.clone(),
         notice_tx,
         cancel,
+        steer,
         bench: None,
         bench_thread: None,
         home: home.clone(),
@@ -712,6 +715,23 @@ fn loop_ui(
         }
         if drain_user_prompts(view, cx, prompt_rx, ev_rx) {
             dirty = true;
+        }
+        // What was typed to steer a turn that ended before its next round
+        // is the next message (#131).
+        if !view.busy {
+            let left = cx.steer.take();
+            if !left.is_empty() {
+                let text = left.join("\n\n");
+                let shown = if view.steering.is_empty() {
+                    text.clone()
+                } else {
+                    view.steering.drain(..).collect::<Vec<_>>().join("\n\n")
+                };
+                let a = view.submit_user(shown, text);
+                actions::perform(view, cx, a);
+                dirty = true;
+            }
+            view.steering.clear();
         }
         if !view.busy {
             if let Some(q) = view.queued_prompt.take() {

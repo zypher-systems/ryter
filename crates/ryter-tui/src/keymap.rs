@@ -83,6 +83,8 @@ pub enum KeyAction {
     ReasoningDown,
     /// Send.
     Send,
+    /// Send once the turn under way is done, instead of steering it.
+    Queue,
     /// Insert newline.
     Newline,
     /// Cursor left.
@@ -251,7 +253,18 @@ pub const KEYMAP: &[Binding] = &[
         "reasoning pane down",
     ),
     // Composer
-    b(Ctx::Composer, "Enter", KeyAction::Send, "send"),
+    b(
+        Ctx::Composer,
+        "Enter",
+        KeyAction::Send,
+        "send (while working: steer)",
+    ),
+    b(
+        Ctx::Composer,
+        "Ctrl+N",
+        KeyAction::Queue,
+        "send when the turn is done",
+    ),
     b(Ctx::Composer, "Shift+Enter", KeyAction::Newline, "newline"),
     b(Ctx::Composer, "Alt+Enter", KeyAction::Newline, "newline"),
     b(Ctx::Composer, "Left", KeyAction::Left, "move left"),

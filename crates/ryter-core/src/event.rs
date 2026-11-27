@@ -281,6 +281,12 @@ pub enum AgentEvent {
         /// The steps, in order.
         items: Vec<crate::todo::Todo>,
     },
+    /// A message typed while the turn ran was handed to the model at the
+    /// start of this round (#131).
+    Steered {
+        /// The message, as typed.
+        text: String,
+    },
     /// Active session changed (`/new`, `/resume`).
     Session {
         /// Session id.

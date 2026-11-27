@@ -200,6 +200,15 @@ fn apply_inner(view: &mut View, ev: &AgentEvent) {
             );
         }
         AgentEvent::Todos { items } => view.todos.clone_from(items),
+        // The message is in the conversation from here: in the chat too.
+        AgentEvent::Steered { text } => {
+            let shown = if view.steering.is_empty() {
+                text.clone()
+            } else {
+                view.steering.remove(0)
+            };
+            view.push(MessageKind::User, shown);
+        }
         AgentEvent::Session { id, title } => {
             view.session_id = id.clone();
             view.session_title = title.clone();

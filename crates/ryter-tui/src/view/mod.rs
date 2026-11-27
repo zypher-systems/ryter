@@ -177,8 +177,12 @@ pub struct View {
     pub history: History,
     /// Info panel visible (session state).
     pub panel_visible: bool,
-    /// Message queued while busy (`R-COMP-16`).
+    /// Message queued while busy (`R-COMP-16`), sent when the turn ends:
+    /// `Ctrl+N`.
     pub queued_prompt: Option<String>,
+    /// Messages sent while busy, as typed, until the model takes them at
+    /// its next round (#131).
+    pub steering: Vec<String>,
     /// Resolved speaker name (`R-CHAT-11`).
     pub username: String,
     /// Local UTC offset in seconds.
@@ -513,6 +517,7 @@ impl View {
             history: History::default(),
             panel_visible: true,
             queued_prompt: None,
+            steering: Vec::new(),
             username: "you".into(),
             tz_offset: 0,
             busy: false,
@@ -739,10 +744,15 @@ impl View {
 
     /// Start a turn from user text: push the message, anchor, mark busy.
     pub fn submit_user(&mut self, shown: String, expanded: String) -> Action {
+        // While the model works, a message steers it: it is handed over at
+        // the model's next round (#131).
         if self.busy {
-            self.queued_prompt = Some(expanded);
-            self.system("queued · sent when the current turn completes");
-            return Action::None;
+            if self.steering.is_empty() {
+                self.system("steering · the model gets this at its next round");
+            }
+            self.history.push(&shown);
+            self.steering.push(shown);
+            return Action::Steer(expanded);
         }
         self.turn += 1;
         let turn = self.turn;
@@ -753,6 +763,18 @@ impl View {
         self.cancelling = false;
         self.activity.start(turn, self.now_ms);
         Action::Submit(expanded)
+    }
+
+    /// Hold a message until the turn under way is done (`Ctrl+N`); with no
+    /// turn under way it is sent now.
+    pub fn queue_user(&mut self, shown: String, expanded: String) -> Action {
+        if !self.busy {
+            return self.submit_user(shown, expanded);
+        }
+        self.history.push(&shown);
+        self.queued_prompt = Some(expanded);
+        self.system("queued · sent when the current turn completes");
+        Action::None
     }
 
     /// What the model said last in this turn, before it asked: its last
@@ -827,6 +849,7 @@ impl View {
         self.scroll = ChatScroll::new();
         self.activity = Activity::new(self.activity.mode);
         self.queued_prompt = None;
+        self.steering.clear();
         self.busy = false;
         self.cancelling = false;
         self.cache.borrow_mut().clear();
@@ -1134,10 +1157,14 @@ mod tests {
         assert_eq!(v.messages.len(), 2);
         assert_eq!(v.messages[1].body, "hello");
         assert_eq!(v.messages[1].rev, 1);
-        // Submitting while busy queues (R-COMP-16).
+        // Submitting while busy steers the turn (#131); Ctrl+N's way
+        // queues it for the turn's end (R-COMP-16).
         let a = v.submit_user("next".into(), "next".into());
+        assert_eq!(a, Action::Steer("next".into()));
+        assert_eq!(v.steering, ["next"]);
+        let a = v.queue_user("later".into(), "later".into());
         assert_eq!(a, Action::None);
-        assert_eq!(v.queued_prompt.as_deref(), Some("next"));
+        assert_eq!(v.queued_prompt.as_deref(), Some("later"));
     }
 
     /// Without a model list from the server, each built-in has a shipped

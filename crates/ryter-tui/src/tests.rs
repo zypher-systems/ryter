@@ -4865,3 +4865,61 @@ fn the_rail_shows_the_plans_steps_until_the_model_keeps_a_list() {
     assert!(frame.contains("Todo · 1 of 2"), "{frame}");
     assert!(!frame.contains("Plan · "), "{frame}");
 }
+
+/// #131: Enter while the model works steers the turn; the message is in
+/// the chat once the model takes it; Esc drops it first; Ctrl+N holds the
+/// next message for the turn's end instead.
+#[test]
+fn a_message_sent_while_the_model_works_steers_it() {
+    let mut v = idle();
+    let _ = v.submit_user("update the client".into(), "update the client".into());
+    assert!(v.busy);
+    let send = |v: &mut View, s: &str| {
+        for c in s.chars() {
+            let _ = crate::run_keys_handle(v, key(KeyCode::Char(c)));
+        }
+        crate::run_keys_handle(v, key(KeyCode::Enter))
+    };
+    let a = send(&mut v, "use the v2 endpoint");
+    assert_eq!(a, Action::Steer("use the v2 endpoint".into()));
+    let shown = render_to_string(&v, 120, 30);
+    assert!(shown.contains("steering"), "{shown}");
+    let before = v
+        .messages
+        .iter()
+        .filter(|m| matches!(m.kind, MessageKind::User))
+        .count();
+    crate::run::events::apply(
+        &mut v,
+        AgentEvent::Steered {
+            text: "use the v2 endpoint".into(),
+        },
+    );
+    assert!(v.steering.is_empty());
+    let users: Vec<&str> = v
+        .messages
+        .iter()
+        .filter(|m| matches!(m.kind, MessageKind::User))
+        .map(|m| m.body.as_str())
+        .collect();
+    assert_eq!(users.len(), before + 1);
+    assert_eq!(users.last(), Some(&"use the v2 endpoint"));
+    assert_eq!(v.turn, 1, "a steer is no new turn");
+    // Esc drops a message not yet taken before it stops the turn.
+    let _ = send(&mut v, "never mind");
+    let a = crate::run_keys_handle(&mut v, key(KeyCode::Esc));
+    assert_eq!(a, Action::DropSteer);
+    assert!(v.steering.is_empty());
+    assert!(v.busy);
+    // Ctrl+N: sent when the turn is done.
+    for c in "then the docs".chars() {
+        let _ = crate::run_keys_handle(&mut v, key(KeyCode::Char(c)));
+    }
+    let a = crate::run_keys_handle(
+        &mut v,
+        KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL),
+    );
+    assert_eq!(a, Action::None);
+    assert_eq!(v.queued_prompt.as_deref(), Some("then the docs"));
+    assert!(v.composer.is_empty());
+}

@@ -181,6 +181,8 @@ pub struct WorkerInit {
     pub ev_tx: mpsc::Sender<AgentEvent>,
     /// Shared cancel flag.
     pub cancel: Arc<Cancel>,
+    /// Messages typed while a turn runs, for the agent's next round (#131).
+    pub steer: ryter_core::steer::Steer,
     /// Status snapshot for inbound MCP.
     pub live_status: Arc<Mutex<StatusSnapshot>>,
     /// Spend text for inbound MCP.
@@ -313,6 +315,7 @@ pub fn run(init: WorkerInit) {
         work_rx,
         ev_tx,
         cancel,
+        steer,
         live_status,
         live_spend,
         live_transcript,
@@ -357,6 +360,7 @@ pub fn run(init: WorkerInit) {
             yolo,
             ev_tx: ev_tx.clone(),
             cancel: cancel.clone(),
+            steer: steer.clone(),
             user_io: user_io.clone(),
         });
         if let Err(e) = a.fire_session_start() {
@@ -837,6 +841,7 @@ pub fn run(init: WorkerInit) {
                         yolo,
                         ev_tx: ev_tx.clone(),
                         cancel: cancel.clone(),
+                        steer: steer.clone(),
                         user_io: user_io.clone(),
                     });
                     if let Err(e) = a.fire_session_start() {
@@ -1105,6 +1110,7 @@ struct BuildAgent<'a> {
     yolo: bool,
     ev_tx: mpsc::Sender<AgentEvent>,
     cancel: Arc<Cancel>,
+    steer: ryter_core::steer::Steer,
     user_io: UserIo,
 }
 
@@ -1154,6 +1160,7 @@ fn build_agent(b: BuildAgent<'_>) -> Agent {
         max_turns: ryter_core::config::rounds_cap(b.cfg.limits.rounds),
         told_dearer: Vec::new(),
         sink: Some(b.ev_tx),
+        steer: b.steer,
         home: b.home.to_path_buf(),
         project_root: Some(b.cwd.to_path_buf()),
         trusted: b.trusted,
@@ -1218,6 +1225,7 @@ mod tests {
             yolo: false,
             ev_tx,
             cancel: Cancel::new(),
+            steer: Default::default(),
             user_io,
         });
         let rules = Box::new(ryter_core::RoutingConfig {

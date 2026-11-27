@@ -34,7 +34,7 @@
                                                                                         ┊
                                                                                         ┊
   ╭──────────────────────────────────────────────────────────────────────────────────╮  ┊
-  │ Build  › type to queue the next message, / for commands                          │  ┊
+  │ Build  › type to steer this turn · ctrl+n to send after it                       │  ┊
   ╰──────────────────────────────────────────────────────────────────────────────────╯  ┊
                                                                                         ┊
  tab mode  / commands  f2 rail

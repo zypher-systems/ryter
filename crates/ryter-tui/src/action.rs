@@ -73,6 +73,10 @@ pub enum Action {
     New,
     /// Submit the user's message.
     Submit(String),
+    /// Hand a message to the turn under way, at its next round (#131).
+    Steer(String),
+    /// Drop the messages held for the turn under way.
+    DropSteer,
     /// Switch and persist the theme.
     SetTheme(String),
     /// Live-preview a theme without persisting.

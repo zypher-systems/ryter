@@ -164,7 +164,7 @@ Every message is a left-aligned block under a speaker header — your name (from
 
 **A rewrite needs a read.** `write` over an existing file is refused unless the model has read the file as it is now: never read this session, or changed since the model last read or edited it (by you in your editor, by a formatter, by a command), and the tool says which and tells it to read the file first or use `search_replace`. A `search_replace` whose quoted lines are not found says plainly when the file changed since the model read it, instead of "may have changed". What the model has seen is remembered by the file's size and modification time, per session, and only once a read has returned some of the file (an offset past the end is an error, not a read); a new session (`/new` too) starts with nothing seen, and what the scout read for a mode does not count as the mode having read it. Your edits between turns are therefore never overwritten unread.
 
-Type a message and press `Enter`. `Shift+Enter` (or `Alt+Enter`) inserts a newline; paste is bracketed so multi-line text lands in one message. While a turn runs, `Enter` queues the next message. `↑`/`↓` on an empty composer walk prompt history.
+Type a message and press `Enter`. `Shift+Enter` (or `Alt+Enter`) inserts a newline; paste is bracketed so multi-line text lands in one message. While a turn runs, `Enter` steers it: the model gets the message at its next round, after the tools it is running, and goes on with it in mind, without the turn ending (the prompt's edge says `steering` until then, and the message shows in the chat where the model took it). A message the model had no round left to take is sent as the next message when the turn ends. `Ctrl+N` instead holds the message until the turn is done and sends it then (`queued`). `Esc` drops a message not yet taken before it stops the turn. `↑`/`↓` on an empty composer walk prompt history.
 
 `/` opens the **command palette**: fuzzy-matched, grouped by category, with a description and keybinding column. `Enter` runs the command, `→` opens its panel, `Tab` completes. Every configuration command opens a **panel** — a bordered popout with a title, status, and legend line — and panels stack: one opened from another sits on top, and `Esc` closes one level.
 
@@ -182,7 +182,7 @@ Type a message and press `Enter`. `Shift+Enter` (or `Alt+Enter`) inserts a newli
 - **risk** in plain words, including whether `/undo` can put it back;
 - **the change**: the diff for an edit, or the command.
 
-Every question Ryter asks takes the same keys: `Enter` is yes, `Shift+Enter` is yes and don't ask again where that answer exists, and `n` is no. The keys are on the card's last row:
+Every question Ryter asks takes the same keys: `Enter` is yes, `Shift+Enter` is yes and don't ask again where that answer exists, and `n` is no. A card can open while you are typing: a key that comes amid typing (within half a second of the last) goes on the prompt and answers nothing, Enter included, and so does a character that is none of the card's answers. Once you stop and look, the card's keys answer it. The keys are on the card's last row:
 - **`⏎`** allows this call. An Enter pressed in the first half-second after the card opens is ignored, since it may have been meant to send a message, and so is an Enter still held down from then: the card answers to a press, not to a key that was down as it opened.
 - **`⇧⏎`** (Shift+Enter) allows the kind of action the card names for the rest of the session: "edits to files in the project", or "`cargo test` commands". Anything else still asks. A terminal that sends a shifted Enter as a plain one allows once instead; `a` gives the same answer on any terminal.
 - **`r`** on a bash ask opens `/permissions` with that command as a draft, so you can save a durable allow without yolo. The card stays until you answer. Outside-project writes, the project's `.env`, and root do not offer `r`.
@@ -205,7 +205,8 @@ If nobody answers for five minutes, the call ends with **timed out waiting for u
 
 | Key | Does |
 | --- | --- |
-| `Enter` / `Shift+Enter` | send / newline |
+| `Enter` / `Shift+Enter` | send (while a turn runs: steer it) / newline |
+| `Ctrl+N` | while a turn runs: send when it is done |
 | `/` | command palette |
 | `Esc` | back one level: close panel → close palette → cancel turn |
 | `^c` | clear composer → cancel turn → quit (press twice within 2 s) |
@@ -260,7 +261,7 @@ There is no round cap in auto: the `rounds` a message may use (`/settings`, `[li
 
 `Esc` stops it any time. `Tab` leaves auto for plan; `/plan` or `/build` leave it for that mode. A session left in auto opens in auto, and `/new` keeps it. Headless: `ryter -p --mode auto` plans and builds the same way, with nobody asked about the plan.
 
-**Switching while a mode works.** A switch during a turn (`Tab`, `/plan`, `/build`) chooses the mode for your next message and nothing else: the mode that started the turn finishes it, on its own model. The prompt's chip and the sidebar's mark move to the mode you chose at once; the spinner stays on the mode working, and the `now` block, the status row and the name over the reply stay its model's. When the turn ends the switch lands, and a message you queued meanwhile goes to the new mode. Two modes working at once is not something Ryter does.
+**Switching while a mode works.** A switch during a turn (`Tab`, `/plan`, `/build`) chooses the mode for your next message and nothing else: the mode that started the turn finishes it, on its own model. The prompt's chip and the sidebar's mark move to the mode you chose at once; the spinner stays on the mode working, and the `now` block, the status row and the name over the reply stay its model's. When the turn ends the switch lands. A message you send meanwhile steers the mode working; one you hold with `Ctrl+N` goes to the new mode. Two modes working at once is not something Ryter does.
 
 **The mode a session starts in** is `[ui] start_mode` (`start_hat`, its name before 0.47, still loads), also *start in* at the top of `/settings`: `plan` (the default: read and propose first), `build` (straight to work), `auto` (plans and builds on its own), or `last` (the mode this project's most recent session ended in; plan when there is none). A resumed session opens in the mode it was left in; one left in the audit or scribe mode, or a setting that names one, opens in plan. `ryter --mode build` opens in that mode for one run, whatever the setting. `/new` keeps the mode you are in. Headless runs (`ryter -p`) are not affected: they are in build mode unless `--mode` says otherwise. A switch applies to your next message. The model can also offer a switch itself: from plan to build, say, it asks with a yes/no prompt, and on `Enter` it carries on in the new mode in the same turn. A plan has its own panel, below.
 

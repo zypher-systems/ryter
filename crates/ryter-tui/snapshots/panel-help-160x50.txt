@@ -31,10 +31,10 @@
        ⌥pgdn      reasoning pane down                                                                            ┆  ┊
                                                                                                                  ┆  ┊
       COMPOSER                                                                                                   ┆  ┊
-       enter      send                                                                                           ┆  ┊
+       enter      send (while working: steer)                                                                    ┆  ┊
+       ^n         send when the turn is done                                                                     ┆  ┊
        ⇧enter     newline                                                                                        ┆  ┊
        ⌥enter     newline                                                                                        ┆  ┊
-       ←          move left                                                                                      ┆  ┊
       ←→ section   ↑↓ scroll   pgup pgdn page   esc close                                                        ┆  ┊
     ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘  ┊
                                                                                                                     ┊
