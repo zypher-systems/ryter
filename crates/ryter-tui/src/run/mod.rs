@@ -33,9 +33,7 @@ use ryter_core::config::{self, resolve_secret};
 use ryter_core::ids::ConnectionId;
 use ryter_core::sandbox::{self, SandboxProfile};
 use ryter_core::session::Session;
-use ryter_core::{
-    AgentEvent, Cancel, HookSet, InboundHost, StatusSnapshot, UserIo, UserRequest, load_catalog,
-};
+use ryter_core::{AgentEvent, Cancel, HookSet, InboundHost, StatusSnapshot, UserIo, UserRequest};
 
 use crate::action::Action;
 use crate::activity::Mode as ActivityMode;
@@ -68,9 +66,9 @@ pub struct TuiOpts {
     pub sandbox: Option<String>,
     /// Resume this session id (`latest` = most recent for cwd). `None` creates a new session.
     pub session: Option<String>,
-    /// The hat to open in (`--hat`), whatever `[ui] start_hat` and the
-    /// session say.
-    pub hat: Option<ryter_core::Role>,
+    /// The mode to open in (`--mode`), whatever `[ui] start_mode` and the
+    /// session say, and whether that is auto (#129).
+    pub hat: Option<(ryter_core::Role, bool)>,
 }
 
 #[derive(Default)]
@@ -236,6 +234,7 @@ pub fn run(opts: TuiOpts) -> ryter_core::Result<()> {
 
     // Read before a session is made: the new one would be the latest.
     let last_hat = Session::latest_hat(&home, &cwd);
+    let last_auto = Session::latest_auto(&home, &cwd);
     let (mut session, resumed) = match opts.session.as_deref() {
         Some("latest") | Some("") => match Session::latest(&home, &cwd)? {
             Some(s) => (s, true),
@@ -262,12 +261,16 @@ pub fn run(opts: TuiOpts) -> ryter_core::Result<()> {
     // A new session opens in the hat the setting names; a resumed one in
     // the hat it was left in. `--hat` overrides either, for this run.
     let start = match (opts.hat, resumed) {
-        (Some(hat), _) => Some(hat),
-        (None, false) => Some(ryter_core::role::start_hat(&cfg.ui.start_hat, last_hat)),
+        (Some(choice), _) => Some(choice),
+        (None, false) => Some((
+            ryter_core::role::start_hat(&cfg.ui.start_hat, last_hat),
+            ryter_core::role::start_auto(&cfg.ui.start_hat, last_auto),
+        )),
         (None, true) => None,
     };
-    if let Some(hat) = start {
+    if let Some((hat, auto)) = start {
         session.set_mode(hat)?;
+        session.set_auto(auto)?;
     }
     let key = resolve_secret(&cfg, &ConnectionId::new(&conn_name)).ok();
 
@@ -297,14 +300,11 @@ pub fn run(opts: TuiOpts) -> ryter_core::Result<()> {
     if resumed {
         actions::fill_view_from_session(&mut view, &session);
     }
-    if let Some(hat) = start {
+    if let Some((hat, _)) = start {
         view.set_mode(hat);
         view.agent_hat = hat;
     }
-    // A session that opens in a specialist's hat (`[ui] start_hat`,
-    // `--hat`, or resumed there) opens on its line, as choosing the hat
-    // does (`R-COMP-18`).
-    view.open_composer_on(view.mode);
+    view.auto = session.meta.auto;
     for w in cfg.warnings.clone() {
         view.warn(w);
     }
@@ -319,7 +319,7 @@ pub fn run(opts: TuiOpts) -> ryter_core::Result<()> {
     open_first_run(&mut view, any_key);
     // Asked first, over the provider list: a folder is trusted before
     // anything else is read from it.
-    if config::asks_for_trust(&cwd) && !trusted {
+    if config::asks_for_trust(&cwd, cfg.features.claude) && !trusted {
         view.panels.push(Box::new(TrustModal));
     }
 
@@ -342,6 +342,7 @@ pub fn run(opts: TuiOpts) -> ryter_core::Result<()> {
     let (work_tx, work_rx) = mpsc::channel::<Work>();
     let (notice_tx, notice_rx) = mpsc::channel::<Notice>();
     let cancel = Cancel::new();
+    let steer = ryter_core::steer::Steer::default();
     let live_status = Arc::new(Mutex::new(StatusSnapshot {
         model: model.clone(),
         connection: conn_name.clone(),
@@ -379,7 +380,7 @@ pub fn run(opts: TuiOpts) -> ryter_core::Result<()> {
 
     let start_mode = start_tools_mode(&opts, &cfg);
     // `--rounds` is for this run: the worker gets it, the loaded config
-    // that `/settings`, `/budget` and `/theme` save does not.
+    // that `/settings` and `/theme` save does not.
     let init = WorkerInit {
         cfg: worker_config(&cfg, opts.rounds),
         conn,
@@ -396,6 +397,7 @@ pub fn run(opts: TuiOpts) -> ryter_core::Result<()> {
         work_rx,
         ev_tx,
         cancel: cancel.clone(),
+        steer: steer.clone(),
         live_status: live_status.clone(),
         live_spend: live_spend.clone(),
         live_transcript: live_transcript.clone(),
@@ -421,6 +423,7 @@ pub fn run(opts: TuiOpts) -> ryter_core::Result<()> {
         work_tx: work_tx.clone(),
         notice_tx,
         cancel,
+        steer,
         bench: None,
         bench_thread: None,
         home: home.clone(),
@@ -509,26 +512,19 @@ pub(crate) fn populate_view(
     view.git_branch = ryter_core::git::branch(cwd).ok();
     view.perm_mode = start_tools_mode(opts, cfg).as_str().into();
     view.permissions = cfg.permissions.clone();
-    view.catalog = load_catalog(home, Some(cwd), trusted);
+    view.catalog =
+        ryter_core::skill::load_catalog_with(home, Some(cwd), trusted, cfg.features.claude);
     view.hooks = cfg.hooks.clone();
     view.theme_names = Theme::list(home);
     view.has_key = has_key;
     view.hats = cfg.hats.clone();
-    view.budget_usd = cfg.spend.session_budget_usd;
-    view.budget_default = cfg.spend.session_budget_usd;
-    view.turn_usd = cfg.spend.turn_usd;
-    view.month_usd = cfg.spend.month_usd;
-    if view.budget_usd > 0.0 {
-        view.budget_last = view.budget_usd;
-    }
-    view.audit_usd = cfg.spend.audit_usd;
     view.rounds = opts.rounds.unwrap_or(cfg.limits.rounds);
     view.rounds_from_flag = opts.rounds.is_some();
     view.model_reasoning = cfg.model_reasoning.clone();
-    view.warn_usd = cfg.spend.warn_usd;
     view.sandbox_profile = cfg.sandbox.profile.clone();
     view.update_mode = cfg.update.mode;
     view.web = cfg.features.web;
+    view.claude = cfg.features.claude;
     view.search = crate::view::SearchRow {
         provider: cfg.search.provider.clone(),
         url: cfg.search.url.clone(),
@@ -720,6 +716,23 @@ fn loop_ui(
         if drain_user_prompts(view, cx, prompt_rx, ev_rx) {
             dirty = true;
         }
+        // What was typed to steer a turn that ended before its next round
+        // is the next message (#131).
+        if !view.busy {
+            let left = cx.steer.take();
+            if !left.is_empty() {
+                let text = left.join("\n\n");
+                let shown = if view.steering.is_empty() {
+                    text.clone()
+                } else {
+                    view.steering.drain(..).collect::<Vec<_>>().join("\n\n")
+                };
+                let a = view.submit_user(shown, text);
+                actions::perform(view, cx, a);
+                dirty = true;
+            }
+            view.steering.clear();
+        }
         if !view.busy {
             if let Some(q) = view.queued_prompt.take() {
                 let a = view.submit_user(q.clone(), q);
@@ -815,6 +828,9 @@ fn loop_ui(
         if !event::poll(wait).map_err(io_err)? {
             continue;
         }
+        // The clock moves on with each frame drawn; after a pause none was,
+        // and a key is timed against its cards and the last one typed.
+        view.tick(Instant::now().duration_since(epoch).as_millis() as u64);
         // Coalesce all pending terminal events before the next draw.
         loop {
             let ev = event::read().map_err(io_err)?;
@@ -828,7 +844,6 @@ fn loop_ui(
                 Event::Key(_) => Action::None,
                 Event::Paste(text) => {
                     on_paste(view, &text);
-                    view.note_composer_edited();
                     Action::None
                 }
                 Event::Mouse(m) => on_mouse(view, m, &hit),
@@ -952,8 +967,7 @@ fn on_mouse(view: &mut View, m: MouseEvent, hit: &Hit) -> Action {
             && m.column >= hit.chat.x
             && m.column < hit.chat.x + hit.chat.width + 1);
     let over_composer = inside(hit.composer);
-    // A panel that is open owns the wheel: three rows a notch, as `↑`/`↓`
-    // (`docs/specialists-design.md` R-PLAN-03).
+    // A panel that is open owns the wheel: three rows a notch, as `↑`/`↓`.
     if !view.panels.is_empty() {
         let code = match m.kind {
             MouseEventKind::ScrollUp => Some(crossterm::event::KeyCode::Up),
@@ -1196,7 +1210,6 @@ fn drain_user_prompts(
 pub fn ask_for(req: &UserRequest) -> &'static str {
     match req {
         UserRequest::Permission { tool, .. } if tool == "audit" => "audit?",
-        UserRequest::Permission { tool, .. } if tool == "budget" => "go on?",
         UserRequest::Permission { .. } => "allow?",
         UserRequest::Plan { .. } => "plan?",
         UserRequest::Run { .. } => "run?",

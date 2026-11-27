@@ -3,7 +3,6 @@
 #![forbid(unsafe_code)]
 
 pub mod agent;
-pub mod audit;
 pub mod cancel;
 pub mod check;
 pub mod clock;
@@ -15,7 +14,6 @@ pub mod doctor;
 pub mod error;
 pub mod event;
 pub mod failures;
-pub mod gate;
 pub mod git;
 pub mod hooks;
 pub mod ids;
@@ -42,9 +40,13 @@ pub mod schema;
 pub mod session;
 pub mod skill;
 pub mod spend;
+pub mod steer;
 pub mod storage;
 #[cfg(unix)]
 pub mod sudo;
+#[cfg(all(test, unix))]
+pub(crate) mod testing;
+pub mod todo;
 pub mod tools;
 pub mod trace;
 pub mod update;

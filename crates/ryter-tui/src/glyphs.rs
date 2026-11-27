@@ -19,6 +19,16 @@ pub fn hat_label(hat: Role) -> String {
     }
 }
 
+/// What the prompt's chip says: the mode, or `Auto · Plan` while auto
+/// mode is working in it (#129).
+pub fn mode_label(view: &crate::view::View) -> String {
+    if view.auto {
+        format!("Auto · {}", hat_label(view.mode))
+    } else {
+        hat_label(view.mode)
+    }
+}
+
 /// A pill: the padded text on a fill, with round caps when `round`. The
 /// caps are the Powerline half-circles, the one smooth curve a cell grid
 /// has; plain Unicode has no glyph that rounds a cell, so without them
@@ -78,7 +88,6 @@ pub enum Mark {
     File,
     Status,
     Waiting,
-    Failed,
 }
 
 /// `nerd` selects the private-use icon. Folder and file have no plain mark:
@@ -89,7 +98,6 @@ pub fn mark(kind: Mark, nerd: bool) -> &'static str {
             Mark::Branch => "⎇",
             Mark::Folder | Mark::File => "",
             Mark::Status | Mark::Waiting => "●",
-            Mark::Failed => "✗",
         };
     }
     match kind {
@@ -98,7 +106,6 @@ pub fn mark(kind: Mark, nerd: bool) -> &'static str {
         Mark::File => "\u{f15b}",
         Mark::Status => "\u{f111}",
         Mark::Waiting => "\u{f128}",
-        Mark::Failed => "\u{f00d}",
     }
 }
 
@@ -125,8 +132,6 @@ mod tests {
     fn hat_labels_are_title_case() {
         assert_eq!(hat_label(Role::Plan), "Plan");
         assert_eq!(hat_label(Role::Build), "Build");
-        assert_eq!(hat_label(Role::Audit), "Audit");
-        assert_eq!(hat_label(Role::Scribe), "Scribe");
     }
 
     #[test]

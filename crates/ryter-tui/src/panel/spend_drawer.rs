@@ -36,7 +36,7 @@ impl Panel for SpendDrawer {
     }
 
     fn legend(&self, _view: &View) -> String {
-        "b set a budget · ⏎ full table · esc close".into()
+        "⏎ full table · esc close".into()
     }
 
     fn size(&self, view: &View) -> (u16, u16) {
@@ -45,7 +45,7 @@ impl Panel for SpendDrawer {
             .project_spend
             .as_ref()
             .map_or(0, |p| p.by_role.len().clamp(1, ROLES));
-        (110, (3 + 2 + roles.max(project_roles) + 2) as u16)
+        (110, (3 + 2 + roles.max(project_roles)) as u16)
     }
 
     fn docked(&self) -> bool {
@@ -189,31 +189,6 @@ impl Panel for SpendDrawer {
             let r = right.get(i).cloned().unwrap_or_else(|| half(""));
             lines.push(Line::from([l, r].concat()));
         }
-        lines.push(Line::from(Span::styled(" ".repeat(w), dim)));
-
-        let mut budget = vec![Span::styled("budget ", dim)];
-        let mark = view.budget_mark();
-        if mark > 0.0 {
-            budget.push(Span::styled(ryter_core::format_usd_fine(mark), fg));
-            if let Some(s) = view.spent() {
-                budget.push(Span::styled(
-                    format!(
-                        " · {} left",
-                        ryter_core::format_usd_fine((mark - s).max(0.0))
-                    ),
-                    dim,
-                ));
-            }
-        } else {
-            budget.push(Span::styled("off", fg));
-        }
-        if view.warn_usd > 0.0 {
-            budget.push(Span::styled(
-                format!("   warn at ${:.2}", view.warn_usd),
-                dim,
-            ));
-        }
-        lines.push(Line::from(budget));
         // One column in from the border.
         let lines = lines
             .into_iter()
@@ -233,7 +208,6 @@ impl Panel for SpendDrawer {
         match key.code {
             KeyCode::Esc | KeyCode::Char('$') | KeyCode::Char('q') => Outcome::Close,
             KeyCode::Enter => Outcome::CloseAct(Action::OpenPanel(PanelId::Spend)),
-            KeyCode::Char('b') => Outcome::CloseAct(Action::OpenPanel(PanelId::Budget)),
             _ => Outcome::Stay,
         }
     }

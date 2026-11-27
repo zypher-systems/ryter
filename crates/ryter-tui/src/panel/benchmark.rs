@@ -1,5 +1,5 @@
 //! `/benchmark` — the bench's tasks on a model of your choice, from inside
-//! the TUI: pick the connection, the model, the level and a budget, and
+//! the TUI: pick the connection, the model and the level, and
 //! watch tasks solved per dollar come in. The run is `ryter bench`'s, in a
 //! thread; its table lands under `~/.ryter/bench/` and its headline in the
 //! chat. The models are picked from each connection's list, with context
@@ -23,6 +23,9 @@ use crate::theme::Theme;
 use crate::view::View;
 
 const LEVELS: [&str; 3] = ["standard", "hard", "all"];
+
+/// How many times each model may be run, on the form.
+const RUNS: [usize; 4] = [1, 2, 3, 5];
 
 /// One task's row while a run is going.
 #[derive(Debug, Clone, PartialEq)]
@@ -76,7 +79,7 @@ enum Phase {
 #[derive(Debug, Clone)]
 pub struct Benchmark {
     form: Form,
-    /// Editing the budget via the composer.
+    /// Editing a text field via the composer.
     editing: bool,
     phase: Phase,
     /// The keyed connections, in the select's order.
@@ -153,22 +156,21 @@ impl Benchmark {
                 },
             ),
             Field::new(
-                "budget",
-                "budget usd",
-                Kind::Number {
-                    value: 5.0,
-                    min: ryter_bench::RESERVE_USD + 0.01,
-                    max: 50.0,
-                    step: 0.5,
-                    int: false,
-                },
-            ),
-            Field::new(
                 "sandbox",
                 "sandbox",
                 Kind::Select {
                     options: vec!["workspace".into(), "off".into()],
                     idx: usize::from(view.bench_sandbox != "workspace"),
+                },
+            ),
+            // The same models again on the same tasks, to see how far
+            // their runs agree (#132).
+            Field::new(
+                "runs",
+                "runs of each",
+                Kind::Select {
+                    options: RUNS.iter().map(|n| n.to_string()).collect(),
+                    idx: 0,
                 },
             ),
             Field::new("start", "start the run", Kind::Action),
@@ -407,13 +409,6 @@ impl Benchmark {
         }
     }
 
-    fn budget(&self) -> f64 {
-        match self.form.get("budget").map(|f| &f.kind) {
-            Some(Kind::Number { value, .. }) => *value,
-            _ => 0.0,
-        }
-    }
-
     /// The action that starts the run, when the form says enough.
     fn start(&self, view: &mut View) -> Outcome {
         if view.bench_running {
@@ -442,10 +437,10 @@ impl Benchmark {
             view.error("no task at that level");
             return Outcome::Stay;
         }
+        let runs = RUNS.get(self.select_idx("runs")).copied().unwrap_or(1);
         Outcome::Act(Action::StartBench {
-            seats: self.seats.clone(),
+            seats: ryter_bench::repeated(&self.seats, runs),
             level: self.level(),
-            budget_usd: self.budget(),
             sandbox: if self.select_idx("sandbox") == 0 {
                 "workspace"
             } else {
@@ -593,10 +588,7 @@ impl Benchmark {
                 .map(|row| widgets::text(row, theme))
                 .collect();
         lines.push(widgets::note(
-            &format!(
-                "{} · budget ${:.2} per model · {} s per task",
-                c.ryter, c.budget_usd, c.timeout_seconds
-            ),
+            &format!("{} · {} s per task", c.ryter, c.timeout_seconds),
             theme,
         ));
         lines.push(widgets::blank(theme));
@@ -662,12 +654,8 @@ impl Benchmark {
                 .collect();
         lines.push(widgets::note(
             &format!(
-                "{} on {} ({}) · budget ${:.2} · {} s per task",
-                report.ryter,
-                report.model,
-                report.connection,
-                report.budget_usd,
-                report.timeout_seconds
+                "{} on {} ({}) · {} s per task",
+                report.ryter, report.model, report.connection, report.timeout_seconds
             ),
             theme,
         ));
@@ -818,8 +806,9 @@ impl Panel for Benchmark {
                 }
                 lines.extend(self.form.render(w, theme, true));
                 lines.push(widgets::blank(theme));
-                let prose = "each task runs in a fresh copy under the build mode with its own session \
-                             cap, then its hidden tests score it; the cost is what the model charges. \
+                let prose = "each task runs in a fresh copy under the build mode, with a time limit \
+                             and no spend cap, then its hidden tests score it; the cost is what the \
+                             model charges. \
                              the sandbox is the build mode's (Landlock, Linux only; off where it \
                              can't apply). the table goes to ~/.ryter/bench/.";
                 for row in wrap::wrap_plain(prose, w.saturating_sub(2)) {
@@ -1334,6 +1323,32 @@ mod tests {
                 vec![
                     Seat::new("spacexsi", "grok-4.6"),
                     Seat::new("openrouter", "minimax/minimax-m2.7")
+                ]
+            ),
+            _ => panic!("the start carries the seats"),
+        }
+    }
+
+    /// "runs of each" runs the model again on the same tasks (#132).
+    #[test]
+    fn runs_of_each_repeats_the_models() {
+        let mut v = two_connections();
+        let mut p = Benchmark::new(&v);
+        lists(&mut p, &mut v);
+        while p.form.current().is_some_and(|f| f.id != "runs") {
+            p.form.step(1);
+        }
+        assert!(text(&p, &v).contains("runs of each"));
+        key(&mut p, &mut v, KeyCode::Right);
+        while p.form.current().is_some_and(|f| f.id != "start") {
+            p.form.step(1);
+        }
+        match key(&mut p, &mut v, KeyCode::Enter) {
+            Outcome::Act(Action::StartBench { seats, .. }) => assert_eq!(
+                seats,
+                vec![
+                    Seat::new("spacexsi", "grok-4.6"),
+                    Seat::new("spacexsi", "grok-4.6")
                 ]
             ),
             _ => panic!("the start carries the seats"),

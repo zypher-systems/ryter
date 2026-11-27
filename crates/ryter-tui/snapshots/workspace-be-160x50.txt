@@ -5,37 +5,37 @@
     empty-query fix                                                                        ● Done · asks when risky ┊ shop  ⎇ search-patch
     search-patch  ·  2 files uncommitted                                                                            ┊
                                                                                                                     ┊ MODES
-           ●  search returns everything for an empty query                                           ✓ answered  ▸  ┊ ● Plan   grok-4.6                 $0.004
-           ●  build the plan                                     ✓ answered · 2 files (1 new, 1 changed, +8 −1)  ▸  ┊ ┃ Build                           $0.021
+           ●  search returns everything for an empty query                                           ✓ answered  ▸  ┊ ● Plan   grok-4.6
+           ●  build the plan                                     ✓ answered · 2 files (1 new, 1 changed, +8 −1)  ▸  ┊ ┃ Build
            ●  review it                                                                              ✓ answered  ▸  ┊   deepseek-pro-latest
                                                                                                                     ┊   asks when risky                2 turns
-           ●  dusty                                                                                                 ┊ ● Audit  claude-opus-5.5          $0.040
-           ┆  fix the blocking finding                                                                              ┊ ● Scribe follows all modes            $0
-           ┆                                                                                                        ┊
-           ├─ write  app/server.js                                                                           +1 −1  ┊ Turns ●●●●
-           ┆    1   app.get('/search', (req, res) => {                                                              ┊
-           ┆    2 -   const q = (req.query.q || '').trim()                                                          ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-           ┆    2 +   const q = String(req.query.q ?? '').trim()                                                    ┊ Context
-           ┆    3     if (!q) return res.json([])                                                                   ┊ ━━━━━━━━━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-           ┆    4     res.json(find(q))                                                                             ┊ 97k of 256k                          38%
-           ├─ write  test/search.test.js                                                                     +4 −0  ┊
-           ┆     5     assert.deepEqual(await search(''), [])                                                       ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-           ┆     6   })                                                                                             ┊ Spend · of $5.00
-           ┆     7 +                                                                                                ┊ $0.065                      1% of budget
-           ┆     8 + test('a missing query finds nothing', async () => {                                            ┊ ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-           ┆     9 +   assert.deepEqual(await search(), [])                                                         ┊ Plan   ╸╌╌╌╌╌╌╌                   $0.004
-           ┆    10 + })                                                                                             ┊ Build  ━━━━╌╌╌╌                   $0.021
-           ╰─ ✓ answered · 2 files (2 changed, +5 −1) · 1.2s · $0.009                                               ┊ Audit  ━━━━━━━━                   $0.040
-                                                                                                                    ┊ Project
-                                                                                                                    ┊ $4.82                              total
-                                                                                                                    ┊ $1.24                         this month
-                                                                                                                    ┊ 3 not in the total
-                                                                                                                    ┊ 12 sessions
+           ●  dusty                                                                                                 ┊ ◇ Auto  plans and builds
+           ┆  fix the blocking finding                                                                              ┊
+           ┆                                                                                                        ┊ Turns ●●●●
+           ├─ write  app/server.js                                                                           +1 −1  ┊
+           ┆    1   app.get('/search', (req, res) => {                                                              ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+           ┆    2 -   const q = (req.query.q || '').trim()                                                          ┊ Context
+           ┆    2 +   const q = String(req.query.q ?? '').trim()                                                    ┊ ━━━━━━━━━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+           ┆    3     if (!q) return res.json([])                                                                   ┊ 97k of 256k                          38%
+           ┆    4     res.json(find(q))                                                                             ┊
+           ├─ write  test/search.test.js                                                                     +4 −0  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+           ┆     5     assert.deepEqual(await search(''), [])                                                       ┊ Changes · 2
+           ┆     6   })                                                                                             ┊ app/server.js                      +2 −1
+           ┆     7 +                                                                                                ┊ test/search.test.js                  +10
+           ┆     8 + test('a missing query finds nothing', async () => {                                            ┊
+           ┆     9 +   assert.deepEqual(await search(), [])                                                         ┊
+           ┆    10 + })                                                                                             ┊
+           ╰─ ✓ answered · 2 files (2 changed, +5 −1) · 1.2s                                                        ┊
                                                                                                                     ┊
-                                                                                                                    ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                                                                    ┊ Changes · 2
-                                                                                                                    ┊ app/server.js                      +2 −1
-                                                                                                                    ┊ test/search.test.js                  +10
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
                                                                                                                     ┊
                                                                                                                     ┊
                                                                                                                     ┊
@@ -47,4 +47,4 @@
     │ Build  › what should change?                                                                               │  ┊
     ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  ┊
                                                                                                                     ┊
- tab mode  ⇧tab specialists  / commands  f2 rail
+ tab mode  / commands  f2 rail

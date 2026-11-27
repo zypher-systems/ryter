@@ -65,7 +65,6 @@ pub fn strict_prompt(name: &str, args: &Value) -> bool {
             .and_then(Value::as_str)
             .is_some_and(policy::destructive_command)
 }
-pub(crate) use policy::own_host;
 pub use policy::{Decision, decide, reads_only, removes_stack_data};
 
 /// How the build and test hats answer their own questions: `ask` a
@@ -157,9 +156,6 @@ pub struct ToolContext {
     /// Variables an earlier part of the same shell command set to a plain
     /// value (`B=http://localhost:8001`), so `$B` later can be read.
     pub vars: Vec<(String, String)>,
-    /// The audit hat with no checkpoint to fall back on (a folder that is
-    /// not a git repository): held to read-only commands for the turn.
-    pub read_only: bool,
     /// Files this turn made (a `write` of a new file, a redirect, `touch`,
     /// `cp`, `mkdir`), which the turn's checkpoint does not hold: deleting
     /// one loses nothing, so it does not ask.
@@ -232,6 +228,10 @@ pub struct ToolOutput {
     pub is_error: bool,
     /// What an edit did to the file, for the chat. Never sent to the model.
     pub diff: Option<crate::diff::FileDiff>,
+    /// An edit's file as it was and as the edit left it, taken at the
+    /// write, before any hook ran: what a patch put back is measured by.
+    /// Never sent to the model.
+    pub wrote: Option<(String, String)>,
 }
 
 /// Ceiling on one tool result, in bytes (~8k tokens at the bytes/4 estimate).
@@ -284,6 +284,7 @@ impl ToolOutput {
             text: cap_output(text.into()),
             is_error: false,
             diff: None,
+            wrote: None,
         }
     }
 
@@ -292,11 +293,17 @@ impl ToolOutput {
         self
     }
 
+    fn with_wrote(mut self, before: String, after: String) -> Self {
+        self.wrote = Some((before, after));
+        self
+    }
+
     pub(crate) fn err(text: impl Into<String>) -> Self {
         Self {
             text: cap_output(text.into()),
             is_error: true,
             diff: None,
+            wrote: None,
         }
     }
 }
@@ -338,9 +345,21 @@ pub fn specs_for_opts(role: Role, web: bool) -> Vec<ToolSpec> {
 fn spec(name: &str) -> Option<ToolSpec> {
     let (description, parameters) = match name {
         "read_file" => (
-            "Read a file. Path is relative to the workspace. Long files come back \
-             truncated; pass offset (1-based line) and limit to page through one.",
-            json!({"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["path"]}),
+            "Read files. Paths are relative to the workspace. One file: path. Several: \
+             paths, up to 16, each with its own offset and limit if it needs them; they \
+             are read together and come back in one answer, each under ==> its path <==, \
+             so five files are one call, not five. Long files come back truncated; pass \
+             offset (1-based line) and limit to page through one.",
+            json!({"type":"object","properties":{
+                "path":{"type":"string"},
+                "offset":{"type":"integer"},
+                "limit":{"type":"integer"},
+                "paths":{"type":"array","maxItems":MAX_READ_PATHS,"items":{"type":"object","properties":{
+                    "path":{"type":"string"},
+                    "offset":{"type":"integer"},
+                    "limit":{"type":"integer"}
+                },"required":["path"]}}
+            }}),
         ),
         "list_dir" => (
             "List a directory.",
@@ -372,8 +391,29 @@ fn spec(name: &str) -> Option<ToolSpec> {
         "search_replace" => (
             "Edit a file by replacing old_string with new_string. old_string must \
              match exactly once, so include enough surrounding lines to make it \
-             unique. Read the file first.",
-            json!({"type":"object","properties":{"path":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"}},"required":["path","old_string","new_string"]}),
+             unique. Several changes to one file: pass edits, a list of \
+             {old_string, new_string}, made in order, each on what the one before \
+             left; all are made or none is. Read the file first.",
+            json!({"type":"object","properties":{
+                "path":{"type":"string"},
+                "old_string":{"type":"string"},
+                "new_string":{"type":"string"},
+                "edits":{"type":"array","maxItems":fs::MAX_EDITS,"items":EDIT_ITEM.clone()}
+            },"required":["path"]}),
+        ),
+        "patch" => (
+            "Change several files in one call: for each, its path and its edits, a \
+             list of {old_string, new_string} as search_replace takes them. Every edit \
+             is checked first, and the change is made only if all of them apply: if \
+             one does not, or a file is refused, no file is changed and you are told \
+             which edit and why. For a change that spans files (a rename, a signature \
+             and its callers). New files: write.",
+            json!({"type":"object","properties":{
+                "files":{"type":"array","maxItems":MAX_PATCH_FILES,"items":{"type":"object","properties":{
+                    "path":{"type":"string"},
+                    "edits":{"type":"array","maxItems":fs::MAX_EDITS,"items":EDIT_ITEM.clone()}
+                },"required":["path","edits"]}}
+            },"required":["files"]}),
         ),
         "bash" => (
             "Run a shell command in the workspace. Default timeout 120s; pass \
@@ -381,6 +421,20 @@ fn spec(name: &str) -> Option<ToolSpec> {
              command starts in the background is stopped when it returns: to \
              check a server, start it, test it, and finish in the same command.",
             json!({"type":"object","properties":{"command":{"type":"string"},"timeout_secs":{"type":"integer"}},"required":["command"]}),
+        ),
+        "todo_write" => (
+            "Keep your own list of a task's steps, for one that takes several (three \
+             or more). Send the whole list each time it changes, each step with its \
+             status: pending, in_progress or completed. Mark a step in_progress as you \
+             start it and completed as soon as it is done, not all at the end; keep one \
+             in progress. The user sees the list beside the conversation, and it is \
+             kept when the conversation is compacted. Not for a one-step request.",
+            json!({"type":"object","properties":{
+                "todos":{"type":"array","maxItems":crate::todo::MAX_ITEMS,"items":{"type":"object","properties":{
+                    "content":{"type":"string","description":"the step, in a line"},
+                    "status":{"type":"string","enum":["pending","in_progress","completed"]}
+                },"required":["content","status"]}}
+            },"required":["todos"]}),
         ),
         "search_tool" => (
             "Search connected MCP servers for tools.",
@@ -422,27 +476,6 @@ fn spec(name: &str) -> Option<ToolSpec> {
                 "rules":{"type":"string","description":"the whole rules file, in Markdown, as it should be after the change"}
             },"required":["rules"]}),
         ),
-        "file_audit" => (
-            "File the audit, once, as your last call in audit mode. `verdict` is pass or \
-             fail, and is fail when any finding failed. `summary` is one line. `findings` are what you checked, worst first, each \
-             with `result` (pass, fail, not_reached), `title`, and for a failure `where` \
-             (path:line), `detail` (what is wrong) and `saw` (what you ran and what came back). \
-             `ran` lists the commands and tools you used. Ryter writes .ryter/audit.md and a \
-             dated copy, shows the user the audit, and hands it to build mode if they say \
-             so. Don't write the audit into the chat instead.",
-            json!({"type":"object","properties":{
-                "verdict":{"type":"string","enum":["pass","fail"]},
-                "summary":{"type":"string","description":"one line: what was found"},
-                "findings":{"type":"array","items":{"type":"object","properties":{
-                    "result":{"type":"string","enum":["pass","fail","not_reached"]},
-                    "title":{"type":"string"},
-                    "where":{"type":"string","description":"path:line, or where it was seen"},
-                    "detail":{"type":"string","description":"what is wrong and why it matters"},
-                    "saw":{"type":"string","description":"what you ran and what came back"}
-                },"required":["result","title"]}},
-                "ran":{"type":"array","items":{"type":"string"},"description":"the commands and tools you used"}
-            },"required":["verdict","summary","findings"]}),
-        ),
         "present_plan" => (
             "Show the user a plan to approve before any work on it starts. Use it whenever \
              the user asks for a plan, and before work that is more than a small change. \
@@ -465,9 +498,8 @@ fn spec(name: &str) -> Option<ToolSpec> {
              another way to the same goal. A choice made in the work (`chose`): a library, a \
              data model, a structure, a workaround, picked among others, and anything the \
              user decided when you asked. One call per decision, when it is decided, before \
-             you build on it. Every mode reads the file at the start of a session, and an \
-             audit reads it: a difference or a choice recorded there is not held against the \
-             work. Don't record work that follows the plan, or routine steps nobody would \
+             you build on it. Every mode reads the file at the start of a session: a \
+             difference or a choice recorded there is not held against the work. Don't record work that follows the plan, or routine steps nobody would \
              decide otherwise.",
             json!({"type":"object","properties":{
                 "title":{"type":"string","description":"a few words: what was decided"},
@@ -510,8 +542,7 @@ fn spec(name: &str) -> Option<ToolSpec> {
              name or to files). `stop` stops what was started \
              (the user usually does this, with /stop: leave the product running when you \
              finish). `status` says whether it is up. With no run file yet, propose one \
-             with propose_run. The build and audit modes run these; the plan mode starts \
-             nothing.",
+             with propose_run. The build mode runs these; the plan mode starts nothing.",
             json!({"type":"object","properties":{
                 "action":{"type":"string","enum":["start","test","check","stop","status"]}
             },"required":["action"]}),
@@ -534,8 +565,7 @@ fn spec(name: &str) -> Option<ToolSpec> {
              the project's manifests (Cargo.toml, package.json, pyproject.toml, go.mod, \
              Makefile), at the top and in the folders under it, and asks the user to approve \
              what it found; only when that finds nothing, propose one with propose_run. The \
-             build and audit modes run \
-             tests; the plan mode starts nothing.",
+             build mode runs tests; the plan mode starts nothing.",
             json!({"type":"object","properties":{
                 "filter":{"type":"string","description":"a test name or pattern, as the runner matches it, without its flag"},
                 "files":{"type":"array","items":{"type":"string"},"description":"paths under the project whose tests should run, e.g. the files you edited"}
@@ -545,36 +575,33 @@ fn spec(name: &str) -> Option<ToolSpec> {
             "Build the product with the project's own build command from the approved \
              `.ryter/run.toml` (with no run file yet, Ryter reads the manifest and asks the \
              user to approve what it found), and get back the compiler's errors, capped, or \
-             that it built. For the build and audit modes.",
+             that it built. For the build mode.",
             json!({"type":"object","properties":{}}),
         ),
         "check" => (
             "Run the project's fast check (`cargo check`, `tsc --noEmit`, `pyright`, `go \
              vet`) from the approved `.ryter/run.toml` and get back its errors, capped. In \
              the build mode Ryter runs it by itself after each round that edited files and \
-             hands you the errors, so call it only when you want it now. For the build and \
-             audit modes.",
+             hands you the errors, so call it only when you want it now. For the build mode.",
             json!({"type":"object","properties":{}}),
         ),
         "lint" => (
             "Run the project's linter from the approved `.ryter/run.toml` and get back what \
-             it found, capped, or that it is clean. For the build and audit modes.",
+             it found, capped, or that it is clean. For the build mode.",
             json!({"type":"object","properties":{}}),
         ),
         "format" => (
             "Run the project's formatter from the approved `.ryter/run.toml` over the \
              project and get back the files it changed. Read a file again before editing \
-             it after a format changed it. For the build mode; the audit mode changes \
-             nothing.",
+             it after a format changed it. For the build mode.",
             json!({"type":"object","properties":{}}),
         ),
         "request_hat" => (
-            "Ask the user to switch your mode, e.g. to build once a plan is ready or once a \
-             review found things to fix. They answer yes or no; on yes you continue in the \
+            "Ask the user to switch your mode, e.g. to build once a plan is ready. They answer yes or no; on yes you continue in the \
              new mode in this same turn. Never ask in plain text whether to switch: the user \
              can't answer that from here.",
             json!({"type":"object","properties":{
-                "hat":{"type":"string","enum":["build","plan","audit","scribe"]},
+                "hat":{"type":"string","enum":["build","plan"]},
                 "reason":{"type":"string","description":"one line the user sees, e.g. 'carry out the plan'"}
             },"required":["hat","reason"]}),
         ),
@@ -585,7 +612,7 @@ fn spec(name: &str) -> Option<ToolSpec> {
         "check_package" => (
             "A dependency's latest release and its known security advisories, from its registry \
              (crates.io, npm, PyPI, the Go module proxy) and OSV.dev. Give the ecosystem, the \
-             package name, and the version in use when you know it. For the plan and audit modes.",
+             package name, and the version in use when you know it. For the plan mode.",
             json!({"type":"object","properties":{
                 "ecosystem":{"type":"string","enum":["crates","npm","pypi","go"]},
                 "name":{"type":"string","description":"the package as its registry names it (`serde`, `@fastify/cookie`, `fastapi`, `github.com/gin-gonic/gin`)"},
@@ -598,20 +625,21 @@ fn spec(name: &str) -> Option<ToolSpec> {
              with its conclusion and the file paths and lines it rests on. Its reading stays \
              out of this conversation, so use it for a question that takes reading several \
              files (where something is defined and used, how a flow works, what a module \
-             does). Say what the answer is for. For the plan and audit modes.",
+             does). Say what the answer is for. Several scout calls in one reply go out \
+             together, so ask separate questions at once.",
             json!({"type":"object","properties":{
                 "question":{"type":"string","description":"one question, with what the answer is for"},
                 "hint":{"type":"string","description":"where to start: paths, names, a symbol"}
             },"required":["question"]}),
         ),
         "web_fetch" => (
-            "HTTP GET a public URL and return its text. For the plan and audit modes. No localhost \
+            "HTTP GET a public URL and return its text. For the plan mode. No localhost \
              or private addresses.",
             json!({"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}),
         ),
         "web_search" => (
             "Search the web through the user's configured provider ([search] in config: tavily or \
-             searxng) and return titles, addresses and snippets. For the plan and audit modes. For \
+             searxng) and return titles, addresses and snippets. For the plan mode. For \
              a dependency's version or advisories use check_package instead.",
             json!({"type":"object","properties":{"query":{"type":"string"},"max_results":{"type":"integer","description":"1 to 10; the configured number by default"}},"required":["query"]}),
         ),
@@ -630,15 +658,17 @@ pub fn tools_for(role: Role) -> &'static [&'static str] {
         // One list for every hat, so switching hats never changes the tool
         // definitions (and never throws away the prompt cache). The gate
         // decides what each hat may run.
-        Role::Plan | Role::Build | Role::Audit | Role::Scribe => &[
+        Role::Plan | Role::Build => &[
             "read_file",
             "list_dir",
             "grep",
             "glob",
             "write",
             "search_replace",
+            "patch",
             "bash",
             "ask_user",
+            "todo_write",
             "request_hat",
             "present_plan",
             "record_decision",
@@ -652,7 +682,6 @@ pub fn tools_for(role: Role) -> &'static [&'static str] {
             "check",
             "lint",
             "format",
-            "file_audit",
             "search_tool",
             "use_tool",
             "check_package",
@@ -660,8 +689,8 @@ pub fn tools_for(role: Role) -> &'static [&'static str] {
             "web_search",
             "scout",
         ],
-        // A role from crew mode, which is gone: nothing runs as it.
-        Role::Crew => &[],
+        // A mode or a role that is gone: nothing runs as it.
+        Role::Audit | Role::Scribe | Role::Crew => &[],
     }
 }
 
@@ -694,7 +723,7 @@ fn execute_inner(name: &str, args: &Value, ctx: &ToolContext) -> Result<ToolOutp
         // The agent loop answers this itself: it changes who the agent is.
         "request_hat" | "present_plan" | "record_decision" | "load_skill" | "show_page"
         | "update_rules" | "propose_run" | "run_project" | "test" | "build" | "check" | "lint"
-        | "format" | "file_audit" | "scout" => Ok(ToolOutput::err(format!(
+        | "format" | "scout" => Ok(ToolOutput::err(format!(
             "{name} is handled by the agent loop"
         ))),
         "check_package" => packages::check_package(args, ctx),
@@ -774,16 +803,201 @@ fn ask_user(args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
     Ok(ToolOutput::ok(answer))
 }
 
-/// What a reviewer may do with containers, for a refusal: a model refused
-/// `docker compose up` otherwise concludes it has no Docker at all.
-const CONTAINER_CHECKS: &str = " Docker is here, and tests and linters do run in the \
-    project's containers: `docker compose run --rm <service> <test command>`, `docker compose \
-    exec <service> <test command>`, and `docker compose ps` / `logs` to look. Building, \
-    starting and stopping the stack are not yours.";
-
 /// Decide then execute. Deny/Ask do not run. PreToolUse hooks can still deny.
 pub fn gated_execute(name: &str, args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
+    if name == "read_file" {
+        if let Some(reads) = read_entries(args) {
+            return read_many(&reads, ctx);
+        }
+    }
     ctx.sandboxed(|| gated_execute_inner(name, args, ctx))
+}
+
+/// One file of a patch: its path as the model gave it, and its edits as
+/// `old_string`/`new_string` pairs.
+pub(crate) type PatchFile = (String, Vec<(String, String)>);
+
+/// The files a `patch` call changes and the edits to each, in order, or
+/// what is wrong with the call, for the model.
+pub(crate) fn patch_files(args: &Value) -> std::result::Result<Vec<PatchFile>, String> {
+    let Some(files) = args.get("files").and_then(Value::as_array) else {
+        return Err("files must be a list of {path, edits}".into());
+    };
+    if files.is_empty() {
+        return Err("files is empty: name each file and its edits".into());
+    }
+    if files.len() > MAX_PATCH_FILES {
+        return Err(format!(
+            "{} files in one patch; at most {MAX_PATCH_FILES}. Split it",
+            files.len()
+        ));
+    }
+    let mut out: Vec<PatchFile> = Vec::new();
+    for (i, file) in files.iter().enumerate() {
+        let Some(path) = file
+            .get("path")
+            .and_then(Value::as_str)
+            .filter(|p| !p.trim().is_empty())
+        else {
+            return Err(format!("file {} has no path", i + 1));
+        };
+        if out.iter().any(|(p, _)| p == path) {
+            return Err(format!(
+                "{path} is named twice; give each file once, with all its edits"
+            ));
+        }
+        let edits = fs::edit_list(file).map_err(|why| format!("{path}: {why}"))?;
+        out.push((path.to_string(), edits));
+    }
+    Ok(out)
+}
+
+pub(crate) use fs::{plan_edits, restore};
+
+/// The most files one `patch` changes (#127).
+pub const MAX_PATCH_FILES: usize = 20;
+
+/// One replacement, as `search_replace`'s `edits` and `patch` take it.
+static EDIT_ITEM: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+    json!({"type":"object","properties":{
+        "old_string":{"type":"string"},
+        "new_string":{"type":"string"}
+    },"required":["old_string","new_string"]})
+});
+
+/// The most files one `read_file` call reads (#126).
+pub const MAX_READ_PATHS: usize = 16;
+
+/// What one call that reads several files may come to, shared between
+/// them: two lone reads' worth, so no file's share is under 4 KB.
+const MANY_READ_BYTES: usize = 2 * MAX_TOOL_OUTPUT_BYTES;
+
+/// The argument a read of several files gives each of them: its share of
+/// the reply, in bytes. A lone read has the whole of [`MAX_TOOL_OUTPUT_BYTES`].
+pub(crate) const BYTE_SHARE: &str = "byte_share";
+
+/// The files a `read_file` call names with `paths`, each as a call for that
+/// one file would have it (`path`, `offset`, `limit`); a `path` beside
+/// `paths` comes first, with the call's own offset and limit. `None`: the
+/// call names one file, the old way.
+pub fn read_entries(args: &Value) -> Option<Vec<Value>> {
+    let many = args.get("paths")?;
+    let one = |from: &serde_json::Map<String, Value>| {
+        let mut read = serde_json::Map::new();
+        if let Some(p) = from.get("path").or_else(|| from.get("target_file")) {
+            read.insert("path".into(), p.clone());
+        }
+        for key in ["offset", "limit"] {
+            if let Some(v) = from.get(key) {
+                read.insert(key.into(), v.clone());
+            }
+        }
+        Value::Object(read)
+    };
+    let mut reads = Vec::new();
+    if let Some(call) = args
+        .as_object()
+        .filter(|a| a.get("path").is_some_and(Value::is_string))
+    {
+        reads.push(one(call));
+    }
+    match many {
+        Value::Array(items) => {
+            for item in items {
+                reads.push(match item {
+                    Value::Object(m) => one(m),
+                    other => serde_json::json!({ "path": other }),
+                });
+            }
+        }
+        Value::Null => {}
+        other => reads.push(serde_json::json!({ "path": other })),
+    }
+    Some(reads)
+}
+
+/// The path one of [`read_entries`]' reads names, when it names one.
+pub fn read_path(read: &Value) -> Option<&str> {
+    read.get("path")
+        .and_then(Value::as_str)
+        .filter(|p| !p.trim().is_empty())
+}
+
+/// Read several files in one call (#126): each through the gate and the
+/// hooks as a call for it alone would go, all at once, and the answers in
+/// the order asked, each under its path. A file the gate refuses, or one
+/// that is not there, says so in its place and the rest are read. The call
+/// failed only when every file did.
+fn read_many(reads: &[Value], ctx: &ToolContext) -> Result<ToolOutput> {
+    if reads.is_empty() {
+        return Ok(ToolOutput::err(
+            "read_file: paths is empty. Name the files to read.",
+        ));
+    }
+    if reads.len() > MAX_READ_PATHS {
+        return Ok(ToolOutput::err(format!(
+            "read_file reads at most {MAX_READ_PATHS} files in one call; this one named {}. \
+             Split them between calls in the same reply: those run at once too.",
+            reads.len()
+        )));
+    }
+    // Every file gets its share before any is read, so none is marked as
+    // read (for the rewrite guard) without its text in the answer.
+    let share = (MANY_READ_BYTES / reads.len()).min(MAX_TOOL_OUTPUT_BYTES);
+    let mut done: Vec<Result<ToolOutput>> = Vec::with_capacity(reads.len());
+    for chunk in reads.chunks(8) {
+        std::thread::scope(|scope| {
+            let running: Vec<_> = chunk
+                .iter()
+                .map(|read| {
+                    scope.spawn(move || {
+                        if read_path(read).is_none() {
+                            return Ok(ToolOutput::err(
+                                "not read: each entry in paths needs a path, as a string",
+                            ));
+                        }
+                        let mut one = read.clone();
+                        one[BYTE_SHARE] = Value::from(share);
+                        gated_execute("read_file", &one, ctx)
+                    })
+                })
+                .collect();
+            for run in running {
+                done.push(
+                    run.join()
+                        .unwrap_or_else(|_| Ok(ToolOutput::err("the read failed"))),
+                );
+            }
+        });
+    }
+    let mut text = String::new();
+    let mut failed = 0;
+    for (read, out) in reads.iter().zip(done) {
+        let out = match out {
+            Ok(out) => out,
+            Err(crate::error::Error::Cancelled) => return Err(crate::error::Error::Cancelled),
+            Err(e) => ToolOutput::err(format!("read_file failed: {e}")),
+        };
+        if out.is_error {
+            failed += 1;
+        }
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        let path = read_path(read).unwrap_or("?");
+        text.push_str(&format!("==> {path} <=="));
+        if out.is_error {
+            text.push_str(" not read");
+        }
+        text.push('\n');
+        text.push_str(&out.text);
+    }
+    Ok(ToolOutput {
+        text,
+        is_error: failed == reads.len(),
+        diff: None,
+        wrote: None,
+    })
 }
 
 fn gated_execute_inner(name: &str, args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
@@ -882,16 +1096,16 @@ fn gated_execute_inner(name: &str, args: &Value, ctx: &ToolContext) -> Result<To
                 format!(
                     "denied: {name} is off ([features] web = false). Tell the user: /settings \
                      turns web on{}.",
-                    if matches!(ctx.role, Role::Plan | Role::Audit) {
+                    if ctx.role == Role::Plan {
                         ""
                     } else {
-                        ", and it is the plan and audit modes' tool"
+                        ", and it is the plan mode's tool"
                     }
                 )
             } else {
                 format!(
-                    "denied: {name} is the plan and audit modes' tool; the {} mode does not use \
-                     it. Tell the user, who can switch to plan or audit.",
+                    "denied: {name} is the plan mode's tool; the {} mode does not use it. Tell \
+                     the user, who can press Tab for plan.",
                     ctx.role
                 )
             }))
@@ -900,15 +1114,14 @@ fn gated_execute_inner(name: &str, args: &Value, ctx: &ToolContext) -> Result<To
         // document do not, and are told who does.
         Decision::Deny if name == "check_package" => Ok(ToolOutput::err(format!(
             "denied: check_package (a dependency's latest release and known advisories) is the \
-             plan and audit modes' question; the {} mode does not ask it. Tell the user, who can \
-             switch to plan or audit.",
+             plan mode's question; the {} mode does not ask it. Tell the user, who can press Tab \
+             for plan.",
             ctx.role
         ))),
         // The looking hats send a scout; the hats that build and document
         // read for themselves.
         Decision::Deny if name == "scout" => Ok(ToolOutput::err(format!(
-            "denied: scout is the plan and audit modes' tool; the {} mode reads for itself. \
-             Tell the user, who can switch to plan or audit.",
+            "denied: scout is the plan and build modes' tool, not the {} mode's",
             ctx.role
         ))),
         // Say which gate refused. "not allowed for <role>" on every denial
@@ -919,37 +1132,15 @@ fn gated_execute_inner(name: &str, args: &Value, ctx: &ToolContext) -> Result<To
         // A hat that can't do this: say which one can, so the model tells the
         // user instead of hunting for a way round.
         Decision::Deny
-            if matches!(ctx.role, Role::Plan | Role::Audit | Role::Scribe)
+            if ctx.role == Role::Plan
                 && matches!(name, "write" | "search_replace" | "bash")
                 && !(name == "bash" && policy::bash_hint(args, ctx).is_some()) =>
         {
-            // What the audit may do is said, or the model took "changes
-            // nothing" for "writes nothing" while its shell commands wrote
-            // probe scripts behind the checkpoint all along.
-            if ctx.role == Role::Audit && name != "bash" {
-                return Ok(ToolOutput::err(
-                    "denied: the audit's only file is audit.md (file_audit); its findings go \
-                     there. A probe or a fixture it needs goes through bash (`cat > probe.sh`), \
-                     in the project or /tmp: the checkpoint puts the tree back when the turn \
-                     ends. A lasting change is the build mode's: tell the user, who can press \
-                     Shift+Tab for it.",
-                ));
-            }
-            if ctx.role == Role::Scribe && name != "bash" {
-                return Ok(ToolOutput::err(
-                    "denied: the scribe writes documentation (.md, .txt and their kind), \
-                     not this file. Tell the user: Shift+Tab to build mode for code.",
-                ));
-            }
-            let key = if matches!(ctx.role, Role::Audit | Role::Scribe) {
-                "Shift+Tab"
-            } else {
-                "Tab"
-            };
+            let key = "Tab";
             // The looking hats refuse most commands because they look, not
             // because the command changes anything: a `GET` of the product
             // was once refused as one that did.
-            if name == "bash" && matches!(ctx.role, Role::Plan | Role::Scribe) {
+            if name == "bash" {
                 return Ok(ToolOutput::err(format!(
                     "denied: the {} mode only looks — it runs read-only commands, curl GET/HEAD \
                      to this project's own address, and a project program's --help or \
@@ -959,18 +1150,13 @@ fn gated_execute_inner(name: &str, args: &Value, ctx: &ToolContext) -> Result<To
             }
             Ok(ToolOutput::err(format!(
                 "denied: the {} mode can't {} — tell the user; they can press {key} to switch to \
-                 build.{}",
+                 build.",
                 ctx.role,
                 if name == "bash" {
                     "run commands that change things"
                 } else {
                     "edit files"
                 },
-                if name == "bash" && ctx.role == Role::Audit && policy::names_containers(args) {
-                    CONTAINER_CHECKS
-                } else {
-                    ""
-                }
             )))
         }
         Decision::Deny if name == "bash" && policy::bash_hint(args, ctx).is_some() => {
@@ -1135,6 +1321,18 @@ pub fn with_hooks(
     ctx: &ToolContext,
     run: impl FnOnce() -> Result<ToolOutput>,
 ) -> Result<ToolOutput> {
+    // A hook sees the call as the model made it: a file's share of a read
+    // of several is Ryter's, not the model's.
+    let shared;
+    let args = match args.as_object().filter(|a| a.contains_key(BYTE_SHARE)) {
+        Some(a) => {
+            let mut a = a.clone();
+            a.remove(BYTE_SHARE);
+            shared = Value::Object(a);
+            &shared
+        }
+        None => args,
+    };
     if let Some(hooks) = &ctx.hooks {
         if let crate::hooks::HookDecision::Deny(msg) =
             ctx.sandboxed(|| Ok(hooks.pre_tool(name, args, &ctx.workspace, ctx.role)))?
@@ -1187,9 +1385,6 @@ mod tests {
             web: false,
             cwd: Default::default(),
             vars: Default::default(),
-            // The audit hat with no checkpoint behind it (see policy's
-            // `ctx_for`).
-            read_only: role == Role::Audit,
             created: Vec::new(),
             kept: Vec::new(),
             sessions: Vec::new(),
@@ -1403,6 +1598,129 @@ mod tests {
         assert!(note.exists());
     }
 
+    /// One call reads several files (#126): each in its place under its
+    /// path, each at its own offset, a missing one and a secret one saying
+    /// so where they stand while the rest are read.
+    #[test]
+    fn one_call_reads_several_files_each_in_its_place() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "alpha\n").unwrap();
+        std::fs::write(dir.path().join("b.txt"), "one\ntwo\nthree\n").unwrap();
+        std::fs::write(dir.path().join(".env"), "SECRET=hunter2\n").unwrap();
+        let c = ctx(Role::Plan, dir.path());
+        let args = json!({"paths": [
+            {"path": "a.txt"},
+            {"path": "b.txt", "offset": 2, "limit": 1},
+            "gone.txt",
+            {"path": ".env"},
+        ]});
+        let out = gated_execute("read_file", &args, &c).unwrap();
+        assert!(!out.is_error, "{}", out.text);
+        let at = |needle: &str| {
+            out.text
+                .find(needle)
+                .unwrap_or_else(|| panic!("no {needle:?} in {}", out.text))
+        };
+        assert!(at("==> a.txt <==") < at("alpha"));
+        assert!(at("alpha") < at("==> b.txt <=="));
+        assert!(at("==> b.txt <==") < at("   2|two"));
+        assert!(!out.text.contains("|one") && !out.text.contains("|three"));
+        assert!(at("   2|two") < at("==> gone.txt <== not read"));
+        assert!(at("==> gone.txt <== not read") < at("==> .env <== not read"));
+        assert!(!out.text.contains("hunter2"), "{}", out.text);
+        // A path beside paths is read first, with the call's offset.
+        let out = gated_execute(
+            "read_file",
+            &json!({"path": "b.txt", "offset": 3, "paths": ["a.txt"]}),
+            &c,
+        )
+        .unwrap();
+        assert!(
+            out.text.starts_with("==> b.txt <==\n   3|three"),
+            "{}",
+            out.text
+        );
+        assert!(
+            out.text.contains("==> a.txt <==\n   1|alpha"),
+            "{}",
+            out.text
+        );
+    }
+
+    /// The call failed only when every file did; none named, or more than
+    /// it takes, is said plainly.
+    #[test]
+    fn a_read_of_several_fails_only_when_every_file_does() {
+        let dir = TempDir::new().unwrap();
+        let c = ctx(Role::Plan, dir.path());
+        let out = gated_execute("read_file", &json!({"paths": ["x", "y"]}), &c).unwrap();
+        assert!(out.is_error);
+        assert_eq!(out.text.matches("not read").count(), 2, "{}", out.text);
+        let out = gated_execute("read_file", &json!({"paths": []}), &c).unwrap();
+        assert!(out.is_error && out.text.contains("empty"), "{}", out.text);
+        let many: Vec<String> = (0..=MAX_READ_PATHS).map(|i| format!("f{i}")).collect();
+        let out = gated_execute("read_file", &json!({ "paths": many }), &c).unwrap();
+        assert!(
+            out.is_error && out.text.contains("at most 16"),
+            "{}",
+            out.text
+        );
+        let out = gated_execute("read_file", &json!({"paths": [{"offset": 2}, 7]}), &c).unwrap();
+        assert!(out.is_error, "{}", out.text);
+        assert_eq!(out.text.matches("needs a path").count(), 2, "{}", out.text);
+    }
+
+    /// The gate's word on a read of several is the strictest of theirs, so a
+    /// run of reads at once never carries a file it would refuse.
+    #[test]
+    fn a_read_of_several_is_decided_as_its_strictest_file() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join(".env"), "SECRET=1").unwrap();
+        let c = ctx(Role::Build, dir.path());
+        let fine = json!({"paths": ["a.txt", {"path": "src/b.rs"}]});
+        assert_eq!(decide("read_file", &fine, &c), Decision::Allow);
+        let secret = json!({"paths": ["a.txt", ".env"]});
+        assert_eq!(decide("read_file", &secret, &c), Decision::Deny);
+        assert_eq!(
+            decide("read_file", &json!({"paths": []}), &c),
+            Decision::Deny
+        );
+        assert_eq!(
+            decide("read_file", &json!({"paths": [{}]}), &c),
+            Decision::Deny
+        );
+    }
+
+    /// Long files share one answer: each gets its part and says where to go
+    /// on, and each one read counts as read for the rewrite guard.
+    #[test]
+    fn long_files_read_together_share_the_answer() {
+        let dir = TempDir::new().unwrap();
+        let body: String = (0..4_000)
+            .map(|i| format!("line {i} of the file\n"))
+            .collect();
+        let names = ["a", "b", "c", "d"];
+        for f in names {
+            std::fs::write(dir.path().join(format!("{f}.txt")), &body).unwrap();
+        }
+        let c = ctx(Role::Build, dir.path());
+        let paths: Vec<String> = names.iter().map(|f| format!("{f}.txt")).collect();
+        let out = gated_execute("read_file", &json!({ "paths": paths }), &c).unwrap();
+        assert!(!out.is_error);
+        let share = MANY_READ_BYTES / names.len();
+        let sections: Vec<&str> = out.text.split("==> ").skip(1).collect();
+        assert_eq!(sections.len(), 4, "{}", out.text);
+        for section in sections {
+            assert!(section.len() < share + 200, "{} bytes", section.len());
+            assert!(section.contains("more lines; read again with offset"));
+        }
+        for f in names {
+            let rewrite = json!({"path": format!("{f}.txt"), "content": "new\n"});
+            let out = gated_execute("write", &rewrite, &c).unwrap();
+            assert!(!out.is_error, "{f}: {}", out.text);
+        }
+    }
+
     #[test]
     fn env_file_is_denied_even_for_the_build_hat() {
         let dir = TempDir::new().unwrap();
@@ -1417,12 +1735,11 @@ mod tests {
         let dir = TempDir::new().unwrap();
         std::fs::create_dir_all(dir.path().join("src")).unwrap();
         let script = dir.path().join("deny.sh");
-        std::fs::write(&script, "#!/bin/sh\necho blocked-by-hook\nexit 2\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        crate::testing::write_executable(
+            &script,
+            "#!/bin/sh\necho blocked-by-hook\nexit 2\n",
+            0o755,
+        );
         let hooks = crate::hooks::HookSet::from_config(&[crate::config::HookConfig {
             event: "PreToolUse".into(),
             command: Some(script.to_string_lossy().into_owned()),
@@ -1447,35 +1764,6 @@ mod tests {
         let out = gated_execute("read_file", &json!({"path": "README.md"}), &c).unwrap();
         assert!(!out.is_error);
         assert!(out.text.contains("hello"));
-    }
-
-    /// The scribe is told what it writes, and where code is written.
-    #[test]
-    fn a_scribe_write_of_code_says_where_code_goes() {
-        let dir = TempDir::new().unwrap();
-        std::fs::create_dir_all(dir.path().join("src")).unwrap();
-        let c = ctx(Role::Scribe, dir.path());
-        let out = gated_execute(
-            "write",
-            &json!({"path": "src/main.rs", "content": "fn main() {}"}),
-            &c,
-        )
-        .unwrap();
-        assert!(
-            out.is_error && out.text.contains("the scribe writes documentation"),
-            "{out:?}"
-        );
-        assert!(!dir.path().join("src/main.rs").exists());
-        let out = gated_execute(
-            "write",
-            &json!({"path": "docs/notes.md", "content": "# Notes\n"}),
-            &c,
-        )
-        .unwrap();
-        assert!(!out.is_error, "{out:?}");
-        assert!(dir.path().join("docs/notes.md").exists());
-        let out = gated_execute("bash", &json!({"command": "cargo build"}), &c).unwrap();
-        assert!(out.is_error && out.text.contains("Shift+Tab"), "{out:?}");
     }
 
     #[test]
@@ -1639,7 +1927,7 @@ mod tests {
             .prefix("ryter-scratch-")
             .tempdir()
             .unwrap();
-        for role in [Role::Build, Role::Plan, Role::Audit] {
+        for role in [Role::Build, Role::Plan] {
             let target = outside.path().join(format!("{role}.txt"));
             let args = json!({"path": target.to_string_lossy(), "content": "hi"});
             let out = gated_execute("write", &args, &ctx(role, dir.path())).unwrap();
@@ -1767,7 +2055,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_root_command_asks_every_time_and_runs_with_the_askpass() {
-        use std::os::unix::fs::PermissionsExt;
         struct Nobody;
         impl crate::sudo::PasswordSource for Nobody {
             fn password(&self, _prompt: &str, _again: bool) -> Option<crate::sudo::Typed> {
@@ -1777,12 +2064,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = tempfile::tempdir().unwrap();
         let stand_in = home.path().join("stand-in-sudo");
-        std::fs::write(
+        crate::testing::write_executable(
             &stand_in,
             "#!/bin/sh\necho \"ran: $*\"\necho \"askpass: ${SUDO_ASKPASS##*/}\"\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o700)).unwrap();
+            0o700,
+        );
         let askpass = std::sync::Arc::new(
             crate::sudo::Askpass::start_with(home.path(), std::sync::Arc::new(Nobody), &stand_in)
                 .unwrap(),
@@ -1867,10 +2153,10 @@ mod tests {
             out.is_error && out.text.contains("shell handed a command"),
             "{out:?}"
         );
-        let r = ctx(Role::Audit, dir.path());
+        let r = ctx(Role::Plan, dir.path());
         let out =
             gated_execute("bash", &json!({ "command": "python3 -c 'print(1)'" }), &r).unwrap();
-        assert!(out.is_error && out.text.contains("build mode"), "{out:?}");
+        assert!(out.is_error && out.text.contains("build"), "{out:?}");
         // Other refusals keep the general wording.
         let out = gated_execute("bash", &json!({ "command": "chown root x" }), &c).unwrap();
         assert!(out.text.contains("outside policy"), "{out:?}");
@@ -1885,7 +2171,7 @@ mod tests {
         c.web = true;
         let out = gated_execute("web_search", &json!({"query": "x"}), &c).unwrap();
         assert!(
-            out.is_error && out.text.contains("plan and audit modes' tool"),
+            out.is_error && out.text.contains("plan mode's tool"),
             "{out:?}"
         );
         let mut c = ctx(Role::Plan, dir.path());
@@ -1902,7 +2188,7 @@ mod tests {
         c.web = false;
         let out = gated_execute("web_search", &json!({"query": "x"}), &c).unwrap();
         assert!(
-            out.text.contains("/settings") && out.text.contains("plan and audit modes' tool"),
+            out.text.contains("/settings") && out.text.contains("plan mode's tool"),
             "{out:?}"
         );
     }
@@ -1912,7 +2198,7 @@ mod tests {
     #[test]
     fn a_package_check_from_the_wrong_hat_names_who_asks() {
         let dir = TempDir::new().unwrap();
-        for role in [Role::Build, Role::Scribe] {
+        for role in [Role::Build, Role::Scribe, Role::Audit] {
             let c = ctx(role, dir.path());
             let out = gated_execute(
                 "check_package",
@@ -1921,33 +2207,10 @@ mod tests {
             )
             .unwrap();
             assert!(
-                out.is_error && out.text.contains("plan and audit modes' question"),
+                out.is_error && out.text.contains("plan mode's question"),
                 "{role:?}: {out:?}"
             );
         }
-    }
-
-    /// The audit hat's write outside its own files is refused with where
-    /// its findings go, and the key that changes code.
-    #[test]
-    fn an_audit_write_is_pointed_at_its_file() {
-        let dir = TempDir::new().unwrap();
-        let mut c = ctx(Role::Audit, dir.path());
-        c.read_only = false;
-        let out = gated_execute("write", &json!({"path": "src/a.rs", "content": "x"}), &c).unwrap();
-        assert!(
-            out.is_error && out.text.contains("only file is audit.md"),
-            "{out:?}"
-        );
-        assert!(out.text.contains("Shift+Tab"), "{out:?}");
-        let out = gated_execute(
-            "write",
-            &json!({"path": ".ryter/audit.md", "content": "# Audit"}),
-            &c,
-        )
-        .unwrap();
-        assert!(!out.is_error, "{out:?}");
-        assert!(dir.path().join(".ryter/audit.md").exists());
     }
 
     /// Yolo: every question is a yes, the rest of the machine and the
@@ -1986,7 +2249,8 @@ mod tests {
     #[test]
     fn the_looking_hats_say_they_only_look() {
         let dir = TempDir::new().unwrap();
-        for (role, key) in [(Role::Scribe, "Shift+Tab"), (Role::Plan, "Tab")] {
+        {
+            let (role, key) = (Role::Plan, "Tab");
             let out = gated_execute(
                 "bash",
                 &json!({ "command": ".venv/bin/tasks add x" }),
@@ -1999,35 +2263,6 @@ mod tests {
             assert!(out.text.contains(key), "{out:?}");
             assert!(!out.text.contains("change things"), "{out:?}");
         }
-    }
-
-    /// A reviewer refused a container command is told what does run in
-    /// containers. Told only "refused", an auditor reported that the
-    /// machine had no Docker, and the user was told so.
-    #[test]
-    fn a_refused_container_command_says_what_does_run() {
-        let dir = TempDir::new().unwrap();
-        let reviewer = ctx(Role::Audit, dir.path());
-        for (cmd, containers) in [
-            ("docker compose up -d --wait", true),
-            ("cd app && podman-compose build", true),
-            ("npm install", false),
-        ] {
-            let out = gated_execute("bash", &json!({ "command": cmd }), &reviewer).unwrap();
-            assert!(out.is_error, "{cmd}: {out:?}");
-            assert!(
-                out.text.contains("the audit mode can't run commands"),
-                "{out:?}"
-            );
-            assert_eq!(
-                out.text.contains("docker compose run --rm <service>"),
-                containers,
-                "{cmd}: {out:?}"
-            );
-        }
-        // What it may run still runs.
-        let out = gated_execute("bash", &json!({ "command": "true" }), &reviewer).unwrap();
-        assert!(!out.is_error, "{out:?}");
     }
 
     #[test]
@@ -2135,6 +2370,86 @@ mod edit_tests {
             &c,
         )
         .unwrap()
+    }
+
+    /// Several replacements in one call are made in order, each on what the
+    /// one before left, in one write with one diff (#127).
+    #[test]
+    fn several_edits_to_one_file_go_in_order() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(dir.path().join("f.txt"), "alpha\nbeta\ngamma\n").unwrap();
+        let c = tests::ctx(Role::Build, dir.path());
+        let args = json!({"path": "f.txt", "edits": [
+            {"old_string": "alpha", "new_string": "ALPHA"},
+            {"old_string": "gamma", "new_string": "gamma\ndelta"},
+            // Made on what the first left.
+            {"old_string": "ALPHA\nbeta", "new_string": "ALPHA\nBETA"},
+        ]});
+        assert_eq!(
+            fs::preview("search_replace", &args, &c).map(|d| d.added),
+            Some(3)
+        );
+        let out = execute("search_replace", &args, &c).unwrap();
+        assert!(!out.is_error, "{}", out.text);
+        assert!(out.text.contains("(3 edits)"), "{}", out.text);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("f.txt")).unwrap(),
+            "ALPHA\nBETA\ngamma\ndelta\n"
+        );
+        let diff = out.diff.unwrap();
+        assert_eq!((diff.added, diff.removed), (3, 2));
+        // A lone pair beside edits goes first.
+        let both = json!({"path": "f.txt", "old_string": "BETA", "new_string": "b",
+            "edits": [{"old_string": "ALPHA\nb", "new_string": "a\nb"}]});
+        assert!(!execute("search_replace", &both, &c).unwrap().is_error);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("f.txt")).unwrap(),
+            "a\nb\ngamma\ndelta\n"
+        );
+    }
+
+    /// One edit that does not apply and none is made: the file is as it
+    /// was, and the model is told which edit and why.
+    #[test]
+    fn several_edits_are_all_made_or_none() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(dir.path().join("f.txt"), "one\ntwo\ntwo\n").unwrap();
+        let c = tests::ctx(Role::Build, dir.path());
+        for (edits, said) in [
+            (
+                json!([{"old_string": "one", "new_string": "1"}, {"old_string": "nine", "new_string": "9"}]),
+                "edit 2 of 2: old_string not found",
+            ),
+            (
+                json!([{"old_string": "one", "new_string": "1"}, {"old_string": "two", "new_string": "2"}]),
+                "edit 2 of 2: old_string matched 2 times",
+            ),
+            (
+                json!([{"old_string": "one", "new_string": "one"}]),
+                "the same",
+            ),
+        ] {
+            let out = execute(
+                "search_replace",
+                &json!({"path": "f.txt", "edits": edits}),
+                &c,
+            )
+            .unwrap();
+            assert!(out.is_error);
+            assert!(out.text.contains(said), "{said}: {}", out.text);
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join("f.txt")).unwrap(),
+                "one\ntwo\ntwo\n"
+            );
+        }
+        for bad in [json!([]), json!("x"), json!([{"old_string": "one"}])] {
+            let r = execute(
+                "search_replace",
+                &json!({"path": "f.txt", "edits": bad}),
+                &c,
+            );
+            assert!(r.is_err(), "{bad}");
+        }
     }
 
     /// A miss says where to look, a repeat says which lines, a no-op is

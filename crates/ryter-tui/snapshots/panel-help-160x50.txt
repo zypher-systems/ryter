@@ -5,22 +5,22 @@
     New session                                                                            ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
     0.2.0-patch                                                                                                     ┊
     ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖  ┊ MODES
-      help                                                                                       [keys] commands ┃  ┊ ● Plan   grok-4.6                     $0
-      ⌕ type to filter                                                                                           ┃  ┊ ┃ Build                               $0
+      help                                                                                       [keys] commands ┃  ┊ ● Plan   grok-4.6
+      ⌕ type to filter                                                                                           ┃  ┊ ┃ Build
       GLOBAL                                                                                                     ┃  ┊   grok-4.6
        ^c         clear composer → cancel turn → quit (double-press)                                             ┃  ┊   asks when risky
-       ^d         quit when the composer is empty                                                                ┃  ┊ ● Audit  grok-4.6                     $0
-       ^r         toggle the reasoning pane                                                                      ┃  ┊ ● Scribe follows all modes            $0
+       ^d         quit when the composer is empty                                                                ┃  ┊ ◇ Auto  plans and builds
+       ^r         toggle the reasoning pane                                                                      ┃  ┊
        ^b         show or hide the rail beside the conversation                                                  ┃  ┊
-       ^o         show every edit, audit, and folded turn whole, or folded                                       ┃  ┊
-       ^l         redraw                                                                                         ┃  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-       ^g         release/grab the mouse (release it to select and copy text)                                    ┃  ┊ Context
-       f1         open /help                                                                                     ┃  ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-       esc        back one level                                                                                 ┃  ┊ 12k of 256k                           5%
+       ^o         show every edit and folded turn whole, or folded                                               ┃  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+       ^l         redraw                                                                                         ┃  ┊ Context
+       ^g         release/grab the mouse (release it to select and copy text)                                    ┃  ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+       f1         open /help                                                                                     ┃  ┊ 12k of 256k                           5%
+       esc        back one level                                                                                 ┃  ┊
                                                                                                                  ┃  ┊
-      CHAT SCROLL                                                                                                ┆  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-       pgup       scroll one viewport up                                                                         ┆  ┊ Spend · no budget
-       pgdn       scroll one viewport down                                                                       ┆  ┊ $0
+      CHAT SCROLL                                                                                                ┆  ┊
+       pgup       scroll one viewport up                                                                         ┆  ┊
+       pgdn       scroll one viewport down                                                                       ┆  ┊
        ⇧↑         scroll one row up                                                                              ┆  ┊
        ⇧↓         scroll one row down                                                                            ┆  ┊
        ^home      top of the transcript                                                                          ┆  ┊
@@ -31,10 +31,10 @@
        ⌥pgdn      reasoning pane down                                                                            ┆  ┊
                                                                                                                  ┆  ┊
       COMPOSER                                                                                                   ┆  ┊
-       enter      send                                                                                           ┆  ┊
+       enter      send (while working: steer)                                                                    ┆  ┊
+       ^n         send when the turn is done                                                                     ┆  ┊
        ⇧enter     newline                                                                                        ┆  ┊
        ⌥enter     newline                                                                                        ┆  ┊
-       ←          move left                                                                                      ┆  ┊
       ←→ section   ↑↓ scroll   pgup pgdn page   esc close                                                        ┆  ┊
     ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘  ┊
                                                                                                                     ┊

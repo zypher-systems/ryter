@@ -764,8 +764,8 @@ fn keep_failed(dir: &Path, name: &str, attempt: u32, replies: &[String]) {
 }
 
 /// One tool round trip, one parallel round and one truncation on the real
-/// agent and client, kept as a capture. Stops short of a reply that would
-/// start past `budget` dollars.
+/// agent and client, kept as a capture. Stops before a prompt once
+/// `budget` dollars are spent.
 async fn record(
     connection: &str,
     model: &str,
@@ -798,7 +798,6 @@ async fn record(
             let tap = Tap::default();
             let (_home, cwd, mut agent) =
                 agent_on(connection, model, base, key.into(), tap.clone());
-            agent.budget_usd = (budget - proof.usd).max(0.0);
             let done = agent.turn(prompt).await.map_err(|e| e.to_string())?;
             proof.count(&agent)?;
             let kept = tap

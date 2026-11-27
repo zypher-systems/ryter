@@ -140,6 +140,7 @@ pub fn chrome_key(view: &mut View, key: KeyEvent) -> Option<Action> {
 pub fn click(kind: WorkspaceClick) -> Action {
     match kind {
         WorkspaceClick::Wear(role) => Action::SetMode(role),
+        WorkspaceClick::Auto => Action::SetAuto,
     }
 }
 
@@ -177,10 +178,9 @@ fn draw_top(frame: &mut Frame, area: Rect, theme: Theme) {
     );
 }
 
-/// The rail's first block: the project and its branch, then the hats,
-/// the one that is on with its three rows and the others on one row each
-/// with their model and their cost, then the turns and the plan and audit
-/// files. Returns the row after it.
+/// The rail's first block: the project and its branch, then the modes,
+/// the one that is on with its three rows and the other on one row with
+/// its model, then the turns and the plan's file. Returns the row after it.
 fn draw_hats_block(
     frame: &mut Frame,
     area: Rect,
@@ -252,18 +252,53 @@ fn draw_hats_block(
         ));
         y += rows;
     }
+    // Auto mode, below the two it moves between (#129).
+    if y < area.height {
+        let on = view.auto;
+        let color = if on { theme.mode(view.mode) } else { theme.dim };
+        let mut name = sty(color, bg);
+        if on {
+            name = name.add_modifier(Modifier::BOLD);
+        }
+        put(
+            frame,
+            area,
+            y,
+            Line::from(vec![
+                Span::styled(if on { " ◆ " } else { " ◇ " }, sty(color, bg)),
+                Span::styled("Auto", name),
+                Span::styled(
+                    if on {
+                        "  on · plans and builds"
+                    } else {
+                        "  plans and builds"
+                    },
+                    sty(theme.faint, bg),
+                ),
+            ]),
+        );
+        clicks.push((
+            WorkspaceClick::Auto,
+            Rect {
+                y: area.y + y,
+                height: 1,
+                ..area
+            },
+        ));
+        y += 1;
+    }
     let y = draw_side_foot(frame, area, y, view, theme);
     (y + 1).min(area.height)
 }
 
-/// A hat that is not on: its pip, its name, its model and its cost on one
-/// row, after the pad column the worn hat's rows keep too.
+/// A hat that is not on: its pip, its name and its model on one row, after
+/// the pad column the worn hat's rows keep too. Cost is on `/spend` and
+/// the `$` drawer, not on the screen (2026-11-26).
 fn draw_hat_compact(frame: &mut Frame, area: Rect, y: u16, hat: Role, view: &View, theme: Theme) {
     let bg = side_bg(theme);
     let w = usize::from(area.width);
     let color = theme.mode(hat);
     let name = glyphs::hat_label(hat);
-    let spend = sidebar::hat_spend(view, hat);
     let model = crate::chat::short_model(view.model_of(hat));
     let own = view.hats.get(hat.as_str()).is_some_and(|m| m.is_override());
     let model = if hat == Role::Scribe && !own {
@@ -273,18 +308,13 @@ fn draw_hat_compact(frame: &mut Frame, area: Rect, y: u16, hat: Role, view: &Vie
     };
     let pip = format!(" {} ", glyphs::hat_icon(hat, view.ui.nerd_font));
     let label = format!("{name:<7}");
-    let room = w.saturating_sub(wrap::width(&pip) + wrap::width(&label) + wrap::width(&spend) + 2);
+    let room = w.saturating_sub(wrap::width(&pip) + wrap::width(&label) + 1);
     let left = vec![
         Span::styled(pip, sty(color, bg)),
         Span::styled(label, sty(theme.fg, bg).add_modifier(Modifier::BOLD)),
         Span::styled(wrap::truncate(&model, room), sty(theme.dim, bg)),
     ];
-    put(
-        frame,
-        area,
-        y,
-        sidebar::ends(left, vec![Span::styled(spend, sty(theme.dim, bg))], w, bg),
-    );
+    put(frame, area, y, sidebar::ends(left, Vec::new(), w, bg));
 }
 
 fn draw_hat(
@@ -318,38 +348,16 @@ fn draw_hat(
         glyphs::hat_icon(hat, view.ui.nerd_font)
     };
     let name = glyphs::hat_label(hat);
-    let mut name_spans = vec![
+    let name_spans = vec![
         Span::styled(format!(" {pip} "), sty(color, bg)),
         Span::styled(
             name,
             sty(if wearing { color } else { theme.fg }, bg).add_modifier(Modifier::BOLD),
         ),
     ];
-    if hat == Role::Audit
-        && view
-            .last_review
-            .as_ref()
-            .is_some_and(|(_, _, v)| *v == Some(false))
-    {
-        name_spans.push(Span::styled(
-            format!(" {}", glyphs::mark(Mark::Failed, view.ui.nerd_font)),
-            sty(theme.error, bg),
-        ));
-    }
-    let spend = sidebar::hat_spend(view, hat);
     let turns = view.rack.of(hat).turns;
     if !tall {
-        put(
-            frame,
-            area,
-            y,
-            sidebar::ends(
-                name_spans,
-                vec![Span::styled(spend, sty(theme.dim, bg))],
-                w,
-                bg,
-            ),
-        );
+        put(frame, area, y, sidebar::ends(name_spans, Vec::new(), w, bg));
         return;
     }
     let turn_s = if turns == 1 {
@@ -359,17 +367,7 @@ fn draw_hat(
     } else {
         format!("{turns} turns")
     };
-    put(
-        frame,
-        area,
-        y,
-        sidebar::ends(
-            name_spans,
-            vec![Span::styled(spend, sty(theme.fg, bg))],
-            w,
-            bg,
-        ),
-    );
+    put(frame, area, y, sidebar::ends(name_spans, Vec::new(), w, bg));
     let model = crate::chat::short_model(view.model_of(hat));
     let own = view.hats.get(hat.as_str()).is_some_and(|m| m.is_override());
     let model = if hat == Role::Scribe && !own {
@@ -403,7 +401,7 @@ fn draw_hat(
     );
 }
 
-/// The turns row and the plan and audit files, after a blank row.
+/// The turns row and the plan's file, after a blank row.
 /// Returns the row after them.
 fn draw_side_foot(frame: &mut Frame, area: Rect, mut y: u16, view: &View, theme: Theme) -> u16 {
     let bg = side_bg(theme);
@@ -425,10 +423,7 @@ fn draw_side_foot(frame: &mut Frame, area: Rect, mut y: u16, view: &View, theme:
         put(frame, area, y, Line::from(spans));
         y += 1;
     }
-    for (name, label) in [
-        ("plan.md", view.plan_file.as_deref()),
-        ("audit.md", view.audit_file.as_deref()),
-    ] {
+    for (name, label) in [("plan.md", view.plan_file.as_deref())] {
         let Some(label) = label else { continue };
         if y >= area.height {
             break;
@@ -580,18 +575,12 @@ fn draw_welcome(frame: &mut Frame, area: Rect, taken: usize, view: &View, theme:
     });
     let title = match view.mode {
         Role::Plan => "Start with a plan.",
-        Role::Audit => "A fresh look at your work.",
-        Role::Scribe => "Make the work clear.",
         _ => "What are we building?",
     };
     let desc = match view.mode {
         Role::Plan => {
             "Describe what you want to achieve. Ryter will explore the project and propose the next steps."
         }
-        Role::Audit => {
-            "Ask Ryter to check the changes, run the tests, and report what needs attention."
-        }
-        Role::Scribe => "Ask Ryter to explain a feature, update the guide, or document a decision.",
         _ => "Describe a change, ask a question, or pick up where you left off.",
     };
     put(
@@ -715,119 +704,6 @@ fn draw_conv_inspector(
         );
         y += 2;
     }
-    rule(frame, area, &mut y, theme);
-    let cap = sidebar::cap(view);
-    if section(frame, &mut y, &format!("Spend · {cap}")) && y < area.height {
-        let (text, color) = sidebar::session_spend(view, theme);
-        let pct = if view.budget_mark() > 0.0 {
-            view.spent()
-                .map(|spent| format!("{:.0}% of budget", spent / view.budget_mark() * 100.0))
-                .unwrap_or_else(|| "unpriced".into())
-        } else {
-            String::new()
-        };
-        put(
-            frame,
-            area,
-            y,
-            sidebar::ends(
-                vec![Span::styled(
-                    format!(" {text}"),
-                    sty(color, bg).add_modifier(Modifier::BOLD),
-                )],
-                vec![Span::styled(pct, sty(theme.dim, bg))],
-                w,
-                bg,
-            ),
-        );
-        y += 1;
-        // Under a cap, the session's part of it.
-        if view.budget_mark() > 0.0 && view.spent().is_some() && y < area.height {
-            let frac = (view.spent().unwrap_or(0.0) / view.budget_mark()).clamp(0.0, 1.0);
-            let mut spans = vec![Span::styled(" ", sty(theme.dim, bg))];
-            spans.extend(crate::panel::widgets::bar(
-                frac,
-                w.saturating_sub(2).clamp(4, 24),
-                theme.mode(view.mode),
-                theme.rule,
-                bg,
-            ));
-            put(frame, area, y, Line::from(spans));
-            y += 1;
-        }
-        // A row for each hat that spent, and for the one that is on: its
-        // name, a bar against the hat that spent most, and its amount.
-        let mut most = 0.0f64;
-        let mut spenders = 0;
-        for hat in HATS {
-            if let Some(row) = view.spend_rows_role.get(hat.as_str()) {
-                most = most.max(row.usd);
-                spenders += usize::from(row.usd > 0.0);
-            }
-        }
-        for hat in HATS {
-            // One hat's spend is the total above, said twice: the rows
-            // are for telling two hats apart.
-            if y >= area.height || spenders < 2 {
-                break;
-            }
-            let usd = view
-                .spend_rows_role
-                .get(hat.as_str())
-                .map(|r| r.usd)
-                .unwrap_or(0.0);
-            if usd <= 0.0 && hat != view.mode {
-                continue;
-            }
-            let frac = if most > 0.0 { usd / most } else { 0.0 };
-            let mut left = vec![
-                Span::styled(
-                    format!(" {:<6}", glyphs::hat_label(hat)),
-                    sty(theme.mode(hat), bg),
-                ),
-                Span::styled(" ", sty(theme.dim, bg)),
-            ];
-            left.extend(crate::panel::widgets::bar(
-                frac,
-                8,
-                theme.mode(hat),
-                theme.rule,
-                bg,
-            ));
-            put(
-                frame,
-                area,
-                y,
-                sidebar::ends(
-                    left,
-                    vec![Span::styled(
-                        sidebar::hat_spend(view, hat),
-                        sty(theme.dim, bg),
-                    )],
-                    w,
-                    bg,
-                ),
-            );
-            y += 1;
-        }
-        // B — project cost glance when the project has calls or unpriced calls.
-        // Absent when empty; never a fake $0.00 row.
-        // Only where the project holds calls that are not this session's:
-        // in a project's first session its total, its month and the
-        // session's spend were one figure said three times.
-        if let Some(p) = &view.project_spend {
-            let here: u64 = view
-                .spend_rows_role
-                .values()
-                .map(|r| u64::from(r.calls))
-                .sum();
-            let beyond = p.calls > here;
-            if (p.calls > 0 || p.unpriced_calls > 0) && beyond {
-                y = draw_project_spend_glance(frame, area, y, p, theme, bg, w);
-            }
-        }
-        y += 1;
-    }
     if let Some(files) = &view.uncommitted {
         if !files.is_empty() {
             rule(frame, area, &mut y, theme);
@@ -866,14 +742,24 @@ fn draw_conv_inspector(
             y += 1;
         }
     }
-    if !view.plan_steps.is_empty() {
+    if !view.todos.is_empty() {
         rule(frame, area, &mut y, theme);
+        y = draw_todos(frame, area, y, view, theme);
     }
-    if !view.plan_steps.is_empty() {
-        let done = view.plan_steps.iter().filter(|(d, _)| *d).count();
-        let title = format!("Plan · {done} of {}", view.plan_steps.len());
+    // The plan's checkboxes, while the model keeps no list of its own:
+    // once it does, that list is the one kept up, and the plan's ticks
+    // beside it would say another count of the same steps.
+    let plan_steps = if view.todos.is_empty() {
+        &view.plan_steps[..]
+    } else {
+        &[]
+    };
+    if !plan_steps.is_empty() {
+        rule(frame, area, &mut y, theme);
+        let done = plan_steps.iter().filter(|(d, _)| *d).count();
+        let title = format!("Plan · {done} of {}", plan_steps.len());
         if section(frame, &mut y, &title) {
-            for (done, text) in view.plan_steps.iter().take(6) {
+            for (done, text) in plan_steps.iter().take(6) {
                 if y >= area.height {
                     break;
                 }
@@ -903,6 +789,89 @@ fn draw_conv_inspector(
     // here a second time whenever the plan had no steps to show.
 }
 
+/// The most steps of the model's list the rail shows.
+const TODO_ROWS: usize = 8;
+
+/// The steps of the model's list the rail has room for: from the step
+/// before the first one not done, so the one being worked on is in view.
+pub(crate) fn todo_window(todos: &[ryter_core::todo::Todo]) -> std::ops::Range<usize> {
+    use ryter_core::todo::Status;
+    let first_open = todos
+        .iter()
+        .position(|t| t.status != Status::Completed)
+        .unwrap_or(todos.len());
+    let start = first_open
+        .saturating_sub(1)
+        .min(todos.len().saturating_sub(TODO_ROWS));
+    start..(start + TODO_ROWS).min(todos.len())
+}
+
+/// The model's todo list on the rail (#128): `Todo · 2 of 5`, then its
+/// steps, done ones dim with a tick, the one in progress in the mode's
+/// colour.
+fn draw_todos(frame: &mut Frame, area: Rect, mut y: u16, view: &View, theme: Theme) -> u16 {
+    use ryter_core::todo::Status;
+    let bg = side_bg(theme);
+    let w = usize::from(area.width);
+    if y >= area.height {
+        return y;
+    }
+    let (done, total) = ryter_core::todo::counts(&view.todos);
+    put(
+        frame,
+        area,
+        y,
+        Line::from(Span::styled(
+            format!(" Todo · {done} of {total}"),
+            sty(theme.faint, bg),
+        )),
+    );
+    y += 1;
+    let shown = todo_window(&view.todos);
+    let (before, after) = (shown.start, total - shown.end);
+    let more = |frame: &mut Frame, y: &mut u16, n: usize, what: &str| {
+        if n > 0 && *y < area.height {
+            put(
+                frame,
+                area,
+                *y,
+                Line::from(Span::styled(
+                    format!("   … {n} {what}"),
+                    sty(theme.faint, bg),
+                )),
+            );
+            *y += 1;
+        }
+    };
+    more(frame, &mut y, before, "done");
+    for t in &view.todos[shown] {
+        if y >= area.height {
+            break;
+        }
+        let (mark, mark_color, text_color) = match t.status {
+            Status::Completed => ("✓", theme.dim, theme.dim),
+            Status::InProgress => ("▸", theme.mode(view.mode), theme.fg),
+            Status::Pending => ("·", theme.faint, theme.fg),
+        };
+        let mut text = Style::default().fg(text_color).bg(bg);
+        if t.status == Status::InProgress {
+            text = text.add_modifier(Modifier::BOLD);
+        }
+        put(
+            frame,
+            area,
+            y,
+            Line::from(vec![
+                Span::styled(format!(" {mark} "), sty(mark_color, bg)),
+                Span::styled(wrap::truncate(&t.content, w.saturating_sub(4)), text),
+            ]),
+        );
+        y += 1;
+    }
+    more(frame, &mut y, after, "more");
+    y + 1
+}
+
 fn draw_hint(frame: &mut Frame, area: Rect, view: &View, theme: Theme) {
     let bg = side_bg(theme);
     fill(frame, area, bg);
@@ -929,24 +898,14 @@ fn draw_hint(frame: &mut Frame, area: Rect, view: &View, theme: Theme) {
         // are not offered under it.
     } else if asking {
         items.extend(own);
-        items.extend([
-            ("tab", "mode"),
-            ("⇧tab", "specialists"),
-            ("/", "commands"),
-            ("f2", "rail"),
-        ]);
+        items.extend([("tab", "mode"), ("/", "commands"), ("f2", "rail")]);
     } else {
-        items.extend([
-            ("tab", "mode"),
-            ("⇧tab", "specialists"),
-            ("/", "commands"),
-            ("f2", "rail"),
-        ]);
+        items.extend([("tab", "mode"), ("/", "commands"), ("f2", "rail")]);
     }
-    // With the rail folded away, the hat and the spend sit at the right;
-    // with it up, they are on the rail and nothing is said twice.
+    // With the rail folded away, the mode sits at the right; with it up,
+    // it is on the rail and nothing is said twice. Cost is on `/spend`.
     let focus_s = if columns(area.width, view.panel_visible).1 == 0 {
-        format!("{} · {}", glyphs::hat_label(view.mode), view.spend_label())
+        glyphs::mode_label(view)
     } else {
         String::new()
     };
@@ -1122,96 +1081,6 @@ fn side_bg(theme: Theme) -> Color {
     theme.sidebar_bg
 }
 
-/// Inspector Spend block: project total, this month, unpriced, sessions.
-/// Call only when `p` has calls or unpriced calls.
-fn draw_project_spend_glance(
-    frame: &mut Frame,
-    area: Rect,
-    mut y: u16,
-    p: &ryter_core::project::ProjectSpend,
-    theme: Theme,
-    bg: Color,
-    w: usize,
-) -> u16 {
-    if y >= area.height {
-        return y;
-    }
-    put(
-        frame,
-        area,
-        y,
-        Line::from(Span::styled(" Project", sty(theme.dim, bg))),
-    );
-    y += 1;
-    if y < area.height {
-        // Three places under a dime, as the hats and the spend panel
-        // say it: a project that has cost something is never `$0.00`.
-        let total = if p.calls > 0 && p.calls == p.unpriced_calls {
-            "$?.??".into()
-        } else {
-            crate::chat::turn_usd(p.total_usd)
-        };
-        put(
-            frame,
-            area,
-            y,
-            sidebar::ends(
-                vec![Span::styled(
-                    format!(" {total}"),
-                    sty(theme.fg, bg).add_modifier(Modifier::BOLD),
-                )],
-                vec![Span::styled("total", sty(theme.dim, bg))],
-                w,
-                bg,
-            ),
-        );
-        y += 1;
-    }
-    // The month, where it is not the whole of it.
-    if y < area.height && (p.total_usd - p.this_month()).abs() >= 0.0005 {
-        put(
-            frame,
-            area,
-            y,
-            sidebar::ends(
-                vec![Span::styled(
-                    format!(" {}", crate::chat::turn_usd(p.this_month())),
-                    sty(theme.dim, bg),
-                )],
-                vec![Span::styled("this month", sty(theme.dim, bg))],
-                w,
-                bg,
-            ),
-        );
-        y += 1;
-    }
-    if p.unpriced_calls > 0 && y < area.height {
-        put(
-            frame,
-            area,
-            y,
-            Line::from(Span::styled(
-                format!(" {} not in the total", p.unpriced_calls),
-                sty(theme.warn, bg),
-            )),
-        );
-        y += 1;
-    }
-    if p.sessions > 0 && y < area.height {
-        put(
-            frame,
-            area,
-            y,
-            Line::from(Span::styled(
-                format!(" {} sessions", p.sessions),
-                sty(theme.dim, bg),
-            )),
-        );
-        y += 1;
-    }
-    y
-}
-
 fn vertical_rule(frame: &mut Frame, area: Rect, color: Color, bg: Color) {
     for y in area.y..area.bottom() {
         frame.render_widget(
@@ -1264,7 +1133,6 @@ mod tests {
         v.ctx_tokens = Some(97_000);
         v.ctx_window = Some(256_000);
         v.ctx_pct = Some(38);
-        v.budget_usd = 5.0;
         v.spend = Some(0.065);
         v.set_mode(Role::Build);
         v.ui.nerd_font = false;
@@ -1300,7 +1168,7 @@ mod tests {
     }
 
     #[test]
-    fn tab_cycles_within_the_mode_and_shift_tab_switches_mode() {
+    fn tab_and_shift_tab_trade_plan_and_build() {
         let mut v = ws();
         v.set_mode(Role::Plan);
         assert!(matches!(
@@ -1310,19 +1178,20 @@ mod tests {
         v.set_mode(Role::Build);
         assert!(matches!(
             crate::run_keys_handle(&mut v, press(KeyCode::BackTab, KeyModifiers::NONE)),
-            Action::SetMode(Role::Audit)
+            Action::SetAuto
         ));
-        v.set_mode(Role::Audit);
+        v.auto = true;
         assert!(matches!(
             crate::run_keys_handle(&mut v, press(KeyCode::Tab, KeyModifiers::NONE)),
-            Action::SetMode(Role::Scribe)
+            Action::SetMode(Role::Plan)
         ));
-        // A digit is typed, not a hat.
+        v.auto = false;
+        // A digit is typed, not a mode.
         v.composer.clear();
         let a = crate::run_keys_handle(&mut v, press(KeyCode::Char('1'), KeyModifiers::NONE));
         assert_eq!(a, Action::None);
         assert_eq!(v.composer.text(), "1");
-        assert_eq!(v.mode, Role::Audit);
+        assert_eq!(v.mode, Role::Build);
     }
 
     #[test]
@@ -1338,8 +1207,11 @@ mod tests {
             .iter()
             .map(|c| c.name)
             .collect();
-        for hat in ["plan", "build", "audit", "scribe"] {
+        for hat in ["plan", "build"] {
             assert!(names.contains(&hat), "{hat} missing from the palette");
+        }
+        for gone in ["audit", "scribe", "review"] {
+            assert!(!names.contains(&gone), "{gone} is still in the palette");
         }
     }
 
@@ -1466,17 +1338,6 @@ mod tests {
         assert!(text.contains('\u{f0eb}'), "plan's icon");
     }
 
-    fn sample_project_spend() -> ryter_core::project::ProjectSpend {
-        let mut p = ryter_core::project::ProjectSpend::default();
-        // Seeds this_month via month_of_now, then the glance totals override.
-        p.add(Role::Build, "m", Some(1.24));
-        p.total_usd = 4.82;
-        p.calls = 40;
-        p.unpriced_calls = 3;
-        p.sessions = 12;
-        p
-    }
-
     #[test]
     fn quiet_chrome_keeps_brand_dots_drops_avatar_and_hairline() {
         let mut v = ws();
@@ -1500,31 +1361,10 @@ mod tests {
         assert!(
             hit.clicks
                 .iter()
-                .all(|(c, _)| matches!(c, WorkspaceClick::Wear(_))),
+                .all(|(c, _)| matches!(c, WorkspaceClick::Wear(_) | WorkspaceClick::Auto)),
             "only mode clicks remain: {:?}",
             hit.clicks
         );
-    }
-
-    #[test]
-    fn project_spend_glance_shows_total_month_unpriced_sessions() {
-        let mut v = ws();
-        v.project_spend = Some(sample_project_spend());
-        let text = crate::draw::render_to_string(&v, 160, 50);
-        let squashed = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(squashed.contains("Project"), "{text}");
-        assert!(
-            squashed.contains("$4.82") && squashed.contains("total"),
-            "{text}"
-        );
-        assert!(
-            squashed.contains("$1.24") && squashed.contains("this month"),
-            "{text}"
-        );
-        assert!(squashed.contains("3 not in the total"), "{text}");
-        assert!(squashed.contains("12 sessions"), "{text}");
-        // Session spend remains.
-        assert!(squashed.contains("$0.065"), "{text}");
     }
 
     #[test]
@@ -1544,26 +1384,6 @@ mod tests {
             insp.iter()
                 .all(|l| !l.contains("Project") || !l.contains("$0.00")),
             "{insp:?}"
-        );
-    }
-
-    #[test]
-    fn project_spend_glance_all_unpriced_is_unknown_not_zero() {
-        let mut p = ryter_core::project::ProjectSpend::default();
-        p.calls = 2;
-        p.unpriced_calls = 2;
-        p.sessions = 1;
-        let mut v = ws();
-        v.project_spend = Some(p);
-        let text = crate::draw::render_to_string(&v, 160, 50);
-        assert!(text.contains("$?.??"), "{text}");
-        assert!(text.contains("2 not in the total"), "{text}");
-        // Total is unknown — never a priced $0.00 on the total row.
-        assert!(
-            !text
-                .lines()
-                .any(|l| l.contains("$0.00") && l.contains("total")),
-            "{text}"
         );
     }
 
@@ -1622,28 +1442,6 @@ mod tests {
             theme.selection_bg,
             "the fill under {:?}",
             cell.symbol()
-        );
-    }
-
-    /// A project that has cost a few tenths of a cent says so on the
-    /// total and this-month rows, as the hats do: never a fake `$0.00`.
-    #[test]
-    fn a_small_project_total_is_never_a_fake_zero() {
-        let mut v = ws();
-        let mut p = ryter_core::project::ProjectSpend::default();
-        p.add(ryter_core::Role::Build, "m", Some(0.004));
-        v.project_spend = Some(p);
-        let text = crate::draw::render_to_string(&v, 160, 50);
-        assert!(
-            text.lines()
-                .any(|l| l.contains("$0.004") && l.contains("total")),
-            "{text}"
-        );
-        assert!(
-            !text
-                .lines()
-                .any(|l| l.contains("$0.00 ") || l.ends_with("$0.00")),
-            "{text}"
         );
     }
 

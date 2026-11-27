@@ -180,7 +180,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         "models",
         &["model"],
         Category::Model,
-        "Choose models: one for every mode, or one each for plan, build, audit and scribe",
+        "Choose models: one for every mode, or one each for plan and build",
         Some("[id]"),
         true,
         None,
@@ -221,29 +221,15 @@ pub const COMMANDS: &[CommandSpec] = &[
         |_, _| Action::SetMode(ryter_core::Role::Plan),
     ),
     spec(
-        "scribe",
-        &["docs"],
-        Category::Hats,
-        "Scribe mode: write documentation only, change no code",
-        None,
-        false,
-        None,
-        false,
-        |_, _| Action::SetMode(ryter_core::Role::Scribe),
-    ),
-    spec(
-        "review",
+        "auto",
         &[],
-        Category::Session,
-        "/review is /audit now: the audit mode audits your uncommitted changes",
+        Category::Hats,
+        "Auto mode: plan and build on its own, working down a todo list",
         None,
         false,
         None,
-        true,
-        |view, _| {
-            view.system("/review is /audit now · the audit mode audits the uncommitted changes");
-            Action::ReviewNow
-        },
+        false,
+        |_, _| Action::SetAuto,
     ),
     spec(
         "undo",
@@ -281,17 +267,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         None,
         false,
         |_, _| Action::StopProduct,
-    ),
-    spec(
-        "audit",
-        &["second", "second-opinion"],
-        Category::Hats,
-        "The audit mode audits your uncommitted changes now, against the approved plan",
-        None,
-        false,
-        None,
-        false,
-        |_, _| Action::ReviewNow,
     ),
     spec(
         "benchmark",
@@ -362,7 +337,9 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     spec(
         "spend",
-        &[],
+        // `/budget` was the spend limits' command until 0.56.2; the habit
+        // lands on what is spent.
+        &["budget"],
         Category::Context,
         "Spend by mode, connection, and turn",
         None,
@@ -371,23 +348,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         false,
         |_, _| Action::OpenPanel(PanelId::Spend),
     ),
-    spec(
-        "budget",
-        &[],
-        Category::Context,
-        "A budget for this session: Ryter asks when spend reaches it",
-        Some("[amount|+amount|off]"),
-        true,
-        None,
-        false,
-        run_budget,
-    ),
     // Configuration
     spec(
         "settings",
         &[],
         Category::Config,
-        "Budget, audit limit, sandbox, inbound MCP, web, updates, the screen",
+        "Rounds a turn, sandbox, inbound MCP, web, updates, the screen",
         None,
         true,
         None,
@@ -438,19 +404,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         true,
         |_, _| Action::SetTools {
             mode: ryter_core::ToolsMode::Ask,
-        },
-    ),
-    spec(
-        "auto",
-        &[],
-        Category::Config,
-        "Tools: auto-approve",
-        None,
-        false,
-        None,
-        true,
-        |_, _| Action::SetTools {
-            mode: ryter_core::ToolsMode::Always,
         },
     ),
     spec(
@@ -585,15 +538,26 @@ pub fn run_command(view: &mut View, raw: &str) -> Action {
     if cmd == "test" {
         view.warn(
             "/test went with the test mode · the build mode starts the product (run_project) \
-             and runs its tests, build, check, lint and format, /audit checks the work",
+             and runs its tests, build, check, lint and format",
         );
         return Action::None;
     }
     // Crew mode's commands, for someone who had them in their hands.
     if matches!(cmd, "crew" | "crews" | "solo" | "agents" | "auditor") {
         view.warn(format!(
-            "/{cmd} was part of crew mode, which was removed · the plan, build and audit modes \
-             do the work now (Tab) · /models gives each mode its model"
+            "/{cmd} was part of crew mode, which was removed · the plan and build modes do \
+             the work now (Tab) · /models gives each mode its model"
+        ));
+        return Action::None;
+    }
+    // The audit and scribe modes' commands, removed with them in 0.56.2.
+    if matches!(
+        cmd,
+        "audit" | "review" | "second" | "second-opinion" | "scribe" | "docs"
+    ) {
+        view.warn(format!(
+            "/{cmd} went with the audit and scribe modes · the modes are plan and build \
+             (Tab); ask build mode to check its work or write the docs"
         ));
         return Action::None;
     }
@@ -627,38 +591,6 @@ fn run_rename(_view: &mut View, rest: &str) -> Action {
         Action::OpenPanel(PanelId::Sessions(SessionsMode::Rename))
     } else {
         Action::RenameSession(rest.to_string())
-    }
-}
-
-/// `/budget` opens the panel; `/budget 5`, `/budget +2`, and `/budget off`
-/// change the cap directly.
-fn run_budget(view: &mut View, rest: &str) -> Action {
-    let arg = rest.trim().trim_start_matches('$');
-    if arg.is_empty() {
-        return Action::OpenPanel(PanelId::Budget);
-    }
-    if matches!(arg, "off" | "none" | "0") {
-        return Action::SetBudget(0.0);
-    }
-    let (add, num) = match arg.strip_prefix('+') {
-        Some(n) => (true, n.trim().trim_start_matches('$')),
-        None => (false, arg),
-    };
-    match num.parse::<f64>() {
-        Ok(v) if v.is_finite() && v > 0.0 => {
-            // Raising a cap you just hit: add to what's set, or to what's spent
-            // when nothing is.
-            let base = if view.budget_usd > 0.0 {
-                view.budget_usd
-            } else {
-                view.spend.unwrap_or(0.0)
-            };
-            Action::SetBudget(if add { base + v } else { v })
-        }
-        _ => {
-            view.warn("usage: /budget [amount|+amount|off]   e.g. /budget 5, /budget +2");
-            Action::None
-        }
     }
 }
 
@@ -821,28 +753,5 @@ mod tests {
             );
             assert!(find(c.name).is_some());
         }
-    }
-
-    #[test]
-    fn budget_sets_raises_and_turns_off() {
-        let mut v = View::new("c".into(), "m".into(), "/tmp".into());
-        v.budget_usd = 5.0;
-        v.spend = Some(5.2);
-        let set = |v: &mut View, arg: &str| match run_budget(v, arg) {
-            Action::SetBudget(x) => Some(x),
-            _ => None,
-        };
-        assert_eq!(set(&mut v, "10"), Some(10.0));
-        assert_eq!(set(&mut v, "$2.50"), Some(2.5));
-        assert_eq!(set(&mut v, "+2"), Some(7.0), "raise the cap you hit");
-        assert_eq!(set(&mut v, "off"), Some(0.0));
-        assert_eq!(set(&mut v, "-3"), None);
-        assert_eq!(set(&mut v, "lots"), None);
-        assert!(v.messages.last().unwrap().body.contains("usage: /budget"));
-        // With no cap, "+2" means two more than already spent.
-        v.budget_usd = 0.0;
-        assert_eq!(set(&mut v, "+2"), Some(7.2));
-        // Bare `/budget` opens the panel.
-        assert_eq!(run_budget(&mut v, ""), Action::OpenPanel(PanelId::Budget));
     }
 }

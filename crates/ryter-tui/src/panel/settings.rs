@@ -68,7 +68,7 @@ fn select(id: &'static str, label: &str, options: &[&str], cur: &str, default: &
 fn start_hat_note(value: &str) -> &'static str {
     match value {
         "build" => "straight to work",
-        "audit" | "review" => "open on an audit",
+        "auto" => "plans and builds on its own",
         "last" => "the mode this project closed in",
         _ => "read and propose first",
     }
@@ -91,27 +91,7 @@ impl Settings {
                 &view.ui.start_hat,
                 &d.start_hat,
             ),
-            Field::new("g_spend", "spend", Kind::Header),
-            num(
-                "budget",
-                "budget $ (0 = off)",
-                view.budget_default,
-                0.0,
-                10_000.0,
-                0.5,
-                false,
-                0.0,
-            ),
-            num(
-                "warn",
-                "warn at $",
-                view.warn_usd,
-                0.0,
-                10_000.0,
-                0.25,
-                false,
-                1.0,
-            ),
+            Field::new("g_turns", "turns", Kind::Header),
             num(
                 "rounds",
                 "rounds a turn (0 = off)",
@@ -121,16 +101,6 @@ impl Settings {
                 10.0,
                 true,
                 150.0,
-            ),
-            num(
-                "review",
-                "audit $ (0 = off)",
-                view.audit_usd,
-                0.0,
-                1_000.0,
-                0.5,
-                false,
-                0.0,
             ),
             Field::new("g_tools", "tools", Kind::Header),
             select(
@@ -142,6 +112,8 @@ impl Settings {
             ),
             Field::new("web", "web tools", Kind::Toggle(view.web))
                 .origin(origin(&view.web, &false)),
+            Field::new("claude", "read ~/.claude files", Kind::Toggle(view.claude))
+                .origin(origin(&view.claude, &true)),
             Field::new("g_sandbox", "sandbox", Kind::Header),
             select(
                 "sandbox",
@@ -245,21 +217,6 @@ impl Settings {
             }
         };
         let sel = |id: &str| -> Option<String> { f.get(id).map(Field::value_text) };
-        // The budget every session starts with. Changed here, this
-        // session takes it too; left alone, what `/budget N` set for this
-        // session stays.
-        if let Some(v) = number("budget") {
-            if (v - view.budget_default).abs() > f64::EPSILON {
-                view.budget_default = v;
-                view.set_session_budget(v);
-            }
-        }
-        if let Some(v) = number("warn") {
-            view.warn_usd = v;
-        }
-        if let Some(v) = number("review") {
-            view.audit_usd = v;
-        }
         if let Some(v) = number("rounds") {
             let v = v.max(0.0) as u32;
             if v != view.rounds {
@@ -273,6 +230,9 @@ impl Settings {
         }
         if let Some(v) = toggle("web") {
             view.web = v;
+        }
+        if let Some(v) = toggle("claude") {
+            view.claude = v;
         }
         if let Some(v) = sel("sandbox") {
             view.sandbox_profile = v;
@@ -671,30 +631,6 @@ mod tests {
 
     fn view() -> View {
         View::new("c".into(), "m".into(), "/tmp".into())
-    }
-
-    fn set(s: &mut Settings, id: &str, to: f64) {
-        match &mut s.form.get_mut(id).unwrap().kind {
-            Kind::Number { value, .. } => *value = to,
-            other => panic!("{id} is not a number: {other:?}"),
-        }
-    }
-
-    /// The most a review may spend is set here; 0 is no limit.
-    #[test]
-    fn the_review_limit_is_set_here() {
-        let mut v = view();
-        v.audit_usd = 2.0;
-        let mut s = Settings::new(&v);
-        let field = s.form.get("review").unwrap();
-        assert_eq!(field.label, "audit $ (0 = off)");
-        assert!(field.label.chars().count() <= 25);
-        assert_eq!(field.value_text(), "2.00");
-        s.apply(&mut v);
-        assert_eq!(v.audit_usd, 2.0);
-        set(&mut s, "review", 0.0);
-        s.apply(&mut v);
-        assert_eq!(v.audit_usd, 0.0);
     }
 
     fn rows(s: &Settings, v: &View, width: u16, height: u16) -> Vec<String> {

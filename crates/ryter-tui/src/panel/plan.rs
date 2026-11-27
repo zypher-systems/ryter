@@ -11,7 +11,7 @@ use ratatui::text::{Line, Span};
 use ryter_core::user_io::PlanAnswer;
 
 use super::modal::ENTER_GUARD_MS;
-use super::{Body, ModalKind, Outcome, Panel, widgets};
+use super::{Body, ModalKind, Outcome, Panel, TypedUnder, widgets};
 use crate::action::Action;
 use crate::chat::markdown;
 use crate::theme::Theme;
@@ -281,6 +281,16 @@ impl Panel for PlanModal {
 
     fn modal(&self) -> Option<ModalKind> {
         Some(ModalKind::Ask)
+    }
+
+    /// Reading, a key typed amid a message goes to the prompt: `n` would
+    /// reject the plan, `e` clear the prompt. Its scroll letters stay its
+    /// own. Adjusting, the prompt is the card's field.
+    fn typed_under(&self) -> TypedUnder {
+        match self.pane {
+            Pane::Read => TypedUnder::Guard,
+            Pane::Adjust => TypedUnder::No,
+        }
     }
 
     /// How the project runs is a question put while a turn waits, like

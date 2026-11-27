@@ -1001,7 +1001,7 @@ mod tests {
             });
         }
         v.hats.insert(
-            "audit".into(),
+            "build".into(),
             ryter_core::RoleModel {
                 connection: Some("openrouter".into()),
                 model: Some("qwen/qwen3.7-max".into()),
@@ -1030,7 +1030,7 @@ mod tests {
         p.set_models(&v, &catalog(), &[], &[]);
         let t = text(&p, &v);
         assert!(t.contains("›  All modes grok-4.7"), "{t}");
-        for hat in ["Plan", "Build", "Audit"] {
+        for hat in ["Plan", "Build"] {
             assert!(
                 t.contains(&format!("{hat:<9} follows all modes")),
                 "{hat}:\n{t}"
@@ -1129,7 +1129,7 @@ mod tests {
             "{t}"
         );
         assert!(
-            t.contains("Plan      follows all modes") && t.contains("Audit     qwen3.7-max"),
+            t.contains("Plan      follows all modes") && t.contains("Build     qwen3.7-max"),
             "{t}"
         );
         assert_eq!(p.focus, Focus::Seats);
@@ -1163,7 +1163,11 @@ mod tests {
         ));
         assert_eq!((p.focus, p.seat()), (Focus::Seats, 2));
 
-        // The builder: typing on the seats side starts a filter at once.
+        // The builder, the last seat: ← goes back without setting, and
+        // typing on the seats side starts a filter at once.
+        key(&mut p, &mut v, KeyCode::Right);
+        assert!(matches!(key(&mut p, &mut v, KeyCode::Left), Outcome::Stay));
+        assert_eq!(p.focus, Focus::Seats);
         for c in "grok-4.6".chars() {
             key(&mut p, &mut v, KeyCode::Char(c));
         }
@@ -1177,33 +1181,12 @@ mod tests {
             Outcome::Act(Action::SetHatModel { role, connection, .. })
                 if role == "build" && connection == "spacexsi"
         ));
-
-        // The reviewer: ← goes back without setting.
-        assert_eq!(p.seat(), 3);
-        key(&mut p, &mut v, KeyCode::Right);
-        assert!(matches!(key(&mut p, &mut v, KeyCode::Left), Outcome::Stay));
-        assert_eq!(p.focus, Focus::Seats);
-        key(&mut p, &mut v, KeyCode::Right);
-        v.composer.set_text("qwen");
-        assert!(matches!(
-            key(&mut p, &mut v, KeyCode::Enter),
-            Outcome::Act(Action::SetHatModel { role, model, .. })
-                if role == "audit" && model == "qwen/qwen3.7-max"
-        ));
-        // On to the scribe, the last seat; set, the cursor stays on it.
-        assert_eq!((p.focus, p.seat()), (Focus::Seats, 4));
-        key(&mut p, &mut v, KeyCode::Right);
-        v.composer.set_text("minimax");
-        assert!(matches!(
-            key(&mut p, &mut v, KeyCode::Enter),
-            Outcome::Act(Action::SetHatModel { role, model, .. })
-                if role == "scribe" && model == "minimax/minimax-m2.7"
-        ));
-        assert_eq!((p.focus, p.seat()), (Focus::Seats, 4));
+        // Set, the cursor stays on the last seat.
+        assert_eq!((p.focus, p.seat()), (Focus::Seats, 2));
 
         // Each seat set is ticked; esc closes, keeping them.
         let t = text(&p, &v);
-        for seat in ["✓ All modes", "✓ Plan", "✓ Build", "✓ Audit", "✓ Scribe"] {
+        for seat in ["✓ All modes", "✓ Plan", "✓ Build"] {
             assert!(t.contains(seat), "{seat}: {t}");
         }
         assert!(matches!(key(&mut p, &mut v, KeyCode::Esc), Outcome::Close));
@@ -1224,19 +1207,16 @@ mod tests {
         assert!(t.contains("grok-4.6 ") && !t.contains("default"), "{t}");
         assert!(matches!(key(&mut p, &mut v, KeyCode::Down), Outcome::Stay));
         key(&mut p, &mut v, KeyCode::Down);
-        key(&mut p, &mut v, KeyCode::Down);
-        assert_eq!(p.seat(), 3);
+        assert_eq!(p.seat(), 2);
         p.set_models(&v, &catalog(), &[], &[]);
         let on = p.filtered(&v)[p.selected].id.clone();
         assert_eq!(
             on, "qwen/qwen3.7-max",
-            "the reviewer's list opens on its model"
+            "the builder's list opens on its model"
         );
-        // The scribe is the last seat: ↓ reaches it and stops there.
+        // Build is the last seat: ↓ stops there.
         assert!(matches!(key(&mut p, &mut v, KeyCode::Down), Outcome::Stay));
-        assert_eq!(p.seat(), 4);
-        assert!(matches!(key(&mut p, &mut v, KeyCode::Down), Outcome::Stay));
-        assert_eq!(p.seat(), 4);
+        assert_eq!(p.seat(), 2);
 
         let p = Models::new(&mut v, Some("build".into()));
         assert_eq!((p.focus, p.seat()), (Focus::Models, 2));
@@ -1287,7 +1267,8 @@ mod tests {
     #[test]
     fn the_last_seat_opens_on_the_model_just_set() {
         let mut v = hats_view();
-        let mut p = Models::new(&mut v, Some("scribe".into()));
+        v.hats.clear();
+        let mut p = Models::new(&mut v, Some("build".into()));
         p.set_models(&v, &catalog(), &[], &[]);
         assert_eq!(
             p.filtered(&v)[p.selected].id,
@@ -1298,9 +1279,9 @@ mod tests {
         assert!(matches!(
             key(&mut p, &mut v, KeyCode::Enter),
             Outcome::Act(Action::SetHatModel { role, model, .. })
-                if role == "scribe" && model == "minimax/minimax-m2.7"
+                if role == "build" && model == "minimax/minimax-m2.7"
         ));
-        assert_eq!((p.focus, p.seat()), (Focus::Seats, 4));
+        assert_eq!((p.focus, p.seat()), (Focus::Seats, 2));
         assert_eq!(p.filtered(&v)[p.selected].id, "minimax/minimax-m2.7");
         key(&mut p, &mut v, KeyCode::Right);
         assert!(matches!(
@@ -1356,7 +1337,8 @@ mod tests {
         let mut models = catalog();
         models.push(row("shared-model", "openrouter", Some((1.0, 2.0))));
         models.push(row("shared-model", "spacexsi", Some((1.0, 2.0))));
-        let mut p = Models::new(&mut v, Some("scribe".into()));
+        v.hats.clear();
+        let mut p = Models::new(&mut v, Some("build".into()));
         p.set_models(&v, &models, &[], &[]);
         for c in "shared".chars() {
             key(&mut p, &mut v, KeyCode::Char(c));
@@ -1380,13 +1362,13 @@ mod tests {
         ));
         // Opening on a seat set to the second connection's copy.
         v.hats.insert(
-            "audit".into(),
+            "build".into(),
             ryter_core::RoleModel {
                 connection: Some("spacexsi".into()),
                 model: Some("shared-model".into()),
             },
         );
-        let mut p = Models::new(&mut v, Some("audit".into()));
+        let mut p = Models::new(&mut v, Some("build".into()));
         p.set_models(&v, &models, &[], &[]);
         assert_eq!(
             p.filtered(&v)[p.selected].connection.as_deref(),

@@ -13,7 +13,6 @@ pub mod wrap;
 
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ryter_core::format_usd;
 
 use crate::theme::Theme;
 
@@ -275,11 +274,9 @@ impl Message {
                 }
             }
             MessageKind::Assistant { .. } => {
+                // A reply's cost is on `/spend`, not in the chat (2026-11-26).
                 if timestamps {
                     parts.push(self.at.hhmm());
-                }
-                if let Some(c) = self.meta.cost {
-                    parts.push(format_usd(Some(c)));
                 }
             }
         }
@@ -561,19 +558,10 @@ fn ledger_header(msg: &Message, opts: &RenderOpts, theme: Theme, width: usize) -
         _ => {
             let name = msg.speaker(&opts.username);
             let mut spans = vec![Span::styled(name.clone(), bold)];
-            let mut used = wrap::width(&name);
+            let used = wrap::width(&name);
             if let Some(label) = msg.meta.label.as_ref().filter(|l| !l.is_empty()) {
                 let label = wrap::truncate(label, width.saturating_sub(used + 14));
-                used += 3 + wrap::width(&label);
                 spans.push(Span::styled(format!(" · {label}"), theme.muted()));
-            }
-            let cost = msg.meta.cost.map(turn_usd).unwrap_or_default();
-            if !cost.is_empty() && used + wrap::width(&cost) + 2 <= width {
-                spans.push(Span::styled(
-                    " ".repeat(width - used - wrap::width(&cost)),
-                    theme.body(),
-                ));
-                spans.push(Span::styled(cost, theme.muted()));
             }
             Line::from(spans)
         }
@@ -655,8 +643,10 @@ mod tests {
         assert_eq!(rows.len(), 2);
     }
 
+    /// A reply's header names the model and the time, never a cost: what a
+    /// reply cost is on `/spend` (2026-11-26).
     #[test]
-    fn assistant_header_omits_unknown_cost() {
+    fn assistant_header_shows_no_cost() {
         let mut m = msg(
             MessageKind::Assistant {
                 model: "x/grok-4.6".into(),
@@ -669,11 +659,8 @@ mod tests {
         assert!(!h.contains('$'), "{h}");
         m.meta.cost = Some(0.012);
         let rows = render_message(&m, &opts(60), Theme::truecolor_dark());
-        assert!(
-            text(&rows[0]).ends_with("19:42  $0.01"),
-            "{}",
-            text(&rows[0])
-        );
+        let h = text(&rows[0]);
+        assert!(h.ends_with("19:42") && !h.contains('$'), "{h}");
     }
 
     #[test]

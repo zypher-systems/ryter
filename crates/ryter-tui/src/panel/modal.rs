@@ -5,7 +5,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ryter_core::Permission;
 
-use super::{Body, ModalKind, Outcome, Panel, widgets};
+use super::{Body, ModalKind, Outcome, Panel, TypedUnder, widgets};
 use crate::action::Action;
 use crate::chat::{highlight, wrap};
 use crate::theme::Theme;
@@ -178,14 +178,11 @@ fn lang_for(tool: &str, summary: &str) -> Option<String> {
 
 impl PermissionModal {
     /// A yes/no question, with no "allow for this session": the model asking
-    /// to switch hats (`request_hat`), or Ryter asking before a review spends
-    /// money. Its title and the words for yes and no.
+    /// to switch modes (`request_hat`). Its title and the words for yes and
+    /// no.
     fn question(&self) -> Option<(&'static str, &'static str, &'static str)> {
         match self.tool.as_str() {
             "switch mode" => Some(("switch mode?", "switch", "stay")),
-            "audit" => Some(("audit?", "audit", "not now")),
-            // Spend has reached the session's budget: go on, or stop here.
-            "budget" => Some(("budget reached · go on?", "go on", "stop here")),
             _ => None,
         }
     }
@@ -430,15 +427,6 @@ impl Panel for PermissionModal {
                 .map(|l| l.chars().count().div_ceil(60).max(1))
                 .sum::<usize>()
                 .clamp(1, 12);
-        } else if self.tool == "budget" {
-            // Room for a line that wraps on a narrow screen: the question
-            // is the last line, and a card that cut it off asked nothing.
-            rows = self
-                .summary
-                .lines()
-                .map(|l| l.chars().count().div_ceil(60).max(1))
-                .sum::<usize>()
-                .clamp(1, 12);
         } else {
             rows = self.summary.lines().count().clamp(1, 12);
         }
@@ -449,17 +437,14 @@ impl Panel for PermissionModal {
         Some(ModalKind::Permission)
     }
 
-    fn docked(&self) -> bool {
-        true
+    fn typed_under(&self) -> TypedUnder {
+        TypedUnder::Keep {
+            answers: "yYnNaArR",
+        }
     }
 
-    /// Ryter asking before an audit spends money: the card is in the audit
-    /// hat's color.
-    fn offers(&self) -> Option<ryter_core::Role> {
-        match self.tool.as_str() {
-            "audit" => Some(ryter_core::Role::Audit),
-            _ => None,
-        }
+    fn docked(&self) -> bool {
+        true
     }
 
     fn render(&self, _view: &View, width: u16, height: u16, theme: Theme) -> Body {
@@ -1189,6 +1174,10 @@ impl Panel for Confirm {
         Some(ModalKind::Ask)
     }
 
+    fn typed_under(&self) -> TypedUnder {
+        TypedUnder::Keep { answers: "yYnN" }
+    }
+
     fn render(&self, _view: &View, width: u16, _height: u16, theme: Theme) -> Body {
         let w = usize::from(width);
         let mut lines: Vec<Line<'static>> = Vec::new();
@@ -1250,6 +1239,10 @@ impl Panel for StopModal {
 
     fn modal(&self) -> Option<ModalKind> {
         Some(ModalKind::Ask)
+    }
+
+    fn typed_under(&self) -> TypedUnder {
+        TypedUnder::Keep { answers: "yYnN" }
     }
 
     fn render(&self, view: &View, _width: u16, _height: u16, theme: Theme) -> Body {
@@ -1314,13 +1307,24 @@ fn answer_row(answers: &[(&str, &str, ratatui::style::Color)], theme: Theme) -> 
 #[derive(Debug, Clone, Default)]
 pub struct TrustModal;
 
+/// The project has Claude Code's skills and no `.ryter/` of its own: the
+/// card says what trusting it does then.
+fn claude_only(view: &View) -> bool {
+    let root = std::path::Path::new(&view.cwd);
+    !root.join(".ryter").is_dir() && ryter_core::config::claude_skills_in(root)
+}
+
 impl Panel for TrustModal {
     fn kind(&self) -> &'static str {
         "trust"
     }
 
-    fn title(&self, _view: &View) -> String {
-        "trust this project's .ryter/?".into()
+    fn title(&self, view: &View) -> String {
+        if claude_only(view) {
+            "trust this project's .claude/skills?".into()
+        } else {
+            "trust this project's .ryter/?".into()
+        }
     }
 
     fn legend(&self, _view: &View) -> String {
@@ -1335,25 +1339,37 @@ impl Panel for TrustModal {
         Some(ModalKind::Ask)
     }
 
+    fn typed_under(&self) -> TypedUnder {
+        TypedUnder::Keep { answers: "yYnN" }
+    }
+
     fn render(&self, view: &View, width: u16, _height: u16, theme: Theme) -> Body {
         let w = usize::from(width);
         let mut lines: Vec<Line<'static>> = Vec::new();
-        for row in wrap::wrap_plain(
-            &format!(
+        let said = if claude_only(view) {
+            format!(
+                "{} has skills for Claude Code in .claude/skills. Trusted, Ryter offers them \
+                 to the model and as slash commands. Your gate rules stay yours.",
+                view.cwd
+            )
+        } else {
+            format!(
                 "{} has a .ryter/ folder. Trusted, it can add skills and slash commands, put \
-                 RYTER.md into the system prompt, and set models, a budget and hooks in its \
+                 RYTER.md into the system prompt, and set models and hooks in its \
                  config.toml: hooks are commands Ryter runs. Your gate rules stay yours.",
                 view.cwd
-            ),
-            w.saturating_sub(2),
-        ) {
+            )
+        };
+        for row in wrap::wrap_plain(&said, w.saturating_sub(2)) {
             lines.push(widgets::text(&row, theme));
         }
         lines.push(widgets::blank(theme));
-        lines.push(answer_row(
-            &[("⏎", "trust: load what is in .ryter/", theme.success)],
-            theme,
-        ));
+        let load = if claude_only(view) {
+            "trust: load its skills"
+        } else {
+            "trust: load what is in .ryter/"
+        };
+        lines.push(answer_row(&[("⏎", load, theme.success)], theme));
         lines.push(answer_row(
             &[("n", "skip: user-level config only", theme.dim)],
             theme,
@@ -1416,49 +1432,10 @@ mod tests {
         );
     }
 
-    /// Asked for with /audit: yes or no, with no "allow for the session",
-    /// since each audit spends money.
-    #[test]
-    fn an_audit_asks_yes_or_no_only() {
-        use crossterm::event::{KeyEvent, KeyModifiers};
-        let mut v = crate::view::View::new("openrouter".into(), "m".into(), "/tmp".into());
-        let mut m = PermissionModal::new("audit".into(), "x".into());
-        assert_eq!(m.title(&v), "audit?");
-        assert_eq!(m.legend(&v), "⏎ audit · n not now");
-        let press = |m: &mut PermissionModal, v: &mut crate::view::View, c: char| {
-            m.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE), v)
-        };
-        assert!(matches!(press(&mut m, &mut v, 'a'), Outcome::Stay));
-        assert!(matches!(press(&mut m, &mut v, 's'), Outcome::Stay));
-        assert_eq!(m.offers(), Some(ryter_core::Role::Audit));
-    }
     use crossterm::event::KeyModifiers;
 
     fn view() -> View {
         View::new("c".into(), "m".into(), "/tmp".into())
-    }
-
-    /// The budget's question is a yes or a no in its own words, with no
-    /// answer for the session: `n` is the user's stop, Enter goes on.
-    #[test]
-    fn the_budget_question_is_go_on_or_stop_here() {
-        let v = view();
-        let mut m = PermissionModal::new(
-            "budget".into(),
-            "This session has spent $0.71 and its budget is $0.50.\nGo on, and ask again at $1.00?"
-                .into(),
-        );
-        assert_eq!(m.title(&v), "budget reached · go on?");
-        assert_eq!(m.legend(&v), "⏎ go on · n stop here");
-        assert!(matches!(
-            press(&mut m, 'n'),
-            Outcome::CloseAct(Action::PermissionReply(Permission::Deny))
-        ));
-        assert!(matches!(press(&mut m, 'a'), Outcome::Stay));
-        assert!(matches!(
-            press(&mut m, 'y'),
-            Outcome::CloseAct(Action::PermissionReply(Permission::Allow))
-        ));
     }
 
     fn press(m: &mut PermissionModal, c: char) -> Outcome {

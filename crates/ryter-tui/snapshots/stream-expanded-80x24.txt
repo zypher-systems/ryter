@@ -18,7 +18,7 @@
          ┆   The user wants the loop wired. I should read run.rs first, then
          ┆   The user wants the loop wired. I should read run.rs first, then
   ╭──────────────────────────────────────────────────────────────────────────╮
-  │ Build  › type to queue the next message, / for commands                  │
+  │ Build  › type to steer this turn · ctrl+n to send after it               │
   ╰──────────────────────────────────────────────────────────────────────────╯
 
- tab mode  ⇧tab specialists  / commands  f2 rail                     Build · $0
+ tab mode  / commands  f2 rail                                            Build

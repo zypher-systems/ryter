@@ -4,22 +4,22 @@
   New session                                  ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                           ┊
  ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ MODES
-   permissions                                   edit default (allow)   ┊ ● Plan   grok-4.6     $0
-   durable allows without yolo · ~/.ryter/permissions.toml · can't ope  ┊ ┃ Build               $0
+   permissions                                   edit default (allow)   ┊ ● Plan   grok-4.6
+   durable allows without yolo · ~/.ryter/permissions.toml · can't ope  ┊ ┃ Build
                                                                         ┊   grok-4.6
   › edit of project files          default (allow)                      ┊   asks when risky
-                                                                        ┊ ● Audit  grok-4.6     $0
-    No bash rules yet. a adds one (e.g. rm -rf target, or git push*     ┊ ● Scribe follows al…  $0
+                                                                        ┊ ◇ Auto  plans and builds
+    No bash rules yet. a adds one (e.g. rm -rf target, or git push*     ┊
     = allow). The most specific pattern wins.                           ┊
-                                                                        ┊
                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                                                                         ┊ Context
                                                                         ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
                                                                         ┊ 12k of 256k           5%
                                                                         ┊
-   ↑↓ move   ←→/space answer   a add   d remove   esc close             ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
- ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊ Spend · no budget
-                                                                        ┊ $0
+                                                                        ┊
+   ↑↓ move   ←→/space answer   a add   d remove   esc close             ┊
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊
+                                                                        ┊
                                                                         ┊
                                                                         ┊
                                                                         ┊

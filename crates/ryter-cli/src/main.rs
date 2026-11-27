@@ -35,9 +35,10 @@ struct Cli {
     #[arg(short = 'c', long = "continue")]
     resume: bool,
 
-    /// build | plan | audit | scribe. With `-p` the default is build, or the
+    /// build | plan | auto. With `-p` the default is build, or the
     /// mode a continued session was left in; the TUI opens in `[ui]
-    /// start_mode`. `--hat`, the flag's name until 0.47, still works.
+    /// start_mode`. Auto plans and builds on its own. `--hat`, the flag's
+    /// name until 0.47, still works.
     #[arg(long = "mode", alias = "hat", value_name = "MODE")]
     hat: Option<String>,
 
@@ -130,9 +131,6 @@ enum Command {
         /// One task by name; repeatable.
         #[arg(long = "task")]
         tasks: Vec<String>,
-        /// Dollars per model, from 0.11 to 50. Required to run.
-        #[arg(long)]
-        budget: Option<f64>,
         /// Connection name (default: the last used, or the config's).
         #[arg(long)]
         connection: Option<String>,
@@ -144,6 +142,10 @@ enum Command {
         /// Seconds per task.
         #[arg(long, default_value_t = 600)]
         timeout: u64,
+        /// Run every model this many times on the same tasks, to see how
+        /// far its runs agree (1–10).
+        #[arg(long, default_value_t = 1)]
+        repeat: usize,
         /// The build mode's sandbox: off, workspace (default on Linux), read-only.
         #[arg(long)]
         sandbox: Option<String>,
@@ -239,13 +241,14 @@ fn headless_hat(asked: Option<Role>, left_in: Option<Role>) -> Role {
     asked.unwrap_or_else(|| left_in.map_or(Role::Build, Role::hat))
 }
 
-/// `--hat` for the TUI: the hat to open in, over `[ui] start_hat`.
-fn tui_hat(hat: Option<&str>) -> Result<Option<Role>, Error> {
+/// `--mode` for the TUI: the mode to open in, over `[ui] start_mode`, and
+/// whether that is auto.
+fn tui_hat(hat: Option<&str>) -> Result<Option<(Role, bool)>, Error> {
     match hat {
         Some("crew" | "lead") => Err(Error::Config(
-            "crew mode was removed: --mode takes build, plan, audit, or scribe".into(),
+            "crew mode was removed: --mode takes build, plan or auto".into(),
         )),
-        Some(h) => Ok(Some(h.parse::<Role>()?)),
+        Some(h) => Ok(Some(ryter_core::role::parse_choice(h)?)),
         None => Ok(None),
     }
 }
@@ -407,20 +410,20 @@ fn main() -> ExitCode {
         Some(Command::Bench {
             level,
             tasks,
-            budget,
             connection,
             models,
             timeout,
+            repeat,
             sandbox,
             output,
             list,
         }) => match bench_cmd(BenchArgs {
             level,
             tasks,
-            budget,
             connection,
             models,
             timeout,
+            repeat,
             sandbox,
             output,
             list,
@@ -451,11 +454,7 @@ fn main() -> ExitCode {
             Ok(code) => code,
             Err(e) => {
                 eprintln!("{e}");
-                if matches!(e, Error::Budget { .. }) {
-                    ExitCode::from(3)
-                } else {
-                    ExitCode::from(1)
-                }
+                ExitCode::from(1)
             }
         },
     }
@@ -525,13 +524,12 @@ async fn run_prompt(
     let hat = match cli.hat.as_deref() {
         Some("crew" | "lead") => {
             return Err(Error::Config(
-                "crew mode was removed: --mode takes build, plan, audit, or scribe".into(),
+                "crew mode was removed: --mode takes build, plan or auto".into(),
             ));
         }
-        Some(h) => Some(h.parse::<Role>()?),
+        Some(h) => Some(ryter_core::role::parse_choice(h)?),
         None => None,
     };
-    // A budget stop tells the user to continue; headless could only start over.
     let mut session = if cli.resume {
         Session::latest(&home, &cwd)?
             .ok_or_else(|| Error::Config("no session in this directory to continue".into()))?
@@ -572,8 +570,12 @@ async fn run_prompt(
         }
     });
     // A session left in crew mode, before it was removed, opens in build.
-    let role = headless_hat(hat, session.meta.mode);
+    let role = headless_hat(hat.map(|(role, _)| role), session.meta.mode);
     let _ = session.set_mode(role);
+    // `--mode auto`, or a continued session left in it (#129).
+    if let Some((_, auto)) = hat {
+        let _ = session.set_auto(auto);
+    }
     let last_input_tokens = session.last_input_tokens();
     let mut agent = Agent {
         provider: Arc::new(provider),
@@ -600,7 +602,6 @@ async fn run_prompt(
             web: cfg.features.web,
             cwd: Default::default(),
             vars: Default::default(),
-            read_only: false,
             created: Vec::new(),
             kept: Vec::new(),
             sessions: Vec::new(),
@@ -611,11 +612,9 @@ async fn run_prompt(
         model,
         role,
         max_turns: ryter_core::config::rounds_cap(cfg.limits.rounds),
-        budget_usd: cfg.spend.session_budget_usd,
-        budget_passed: 0.0,
-        marks: Default::default(),
         told_dearer: Vec::new(),
         sink: Some(tx),
+        steer: Default::default(),
         home,
         project_root: Some(cwd),
         trusted,
@@ -623,10 +622,6 @@ async fn run_prompt(
         cfg: Some(cfg.clone()),
         machine: ryter_core::prompt::machine_for(profile),
         product: None,
-        audit_pending: None,
-        audit_live: None,
-        leaving_audit: None,
-        last_audit_verdict: None,
         told_no_checkpoints: None,
         turn: 0,
         last_input_tokens,
@@ -664,7 +659,7 @@ async fn run_prompt(
             }
             Ok(ExitCode::SUCCESS)
         }
-        // `main` prints the error, and exits 3 for a budget stop.
+        // `main` prints the error.
         Err(e) => Err(e),
     }
 }
@@ -787,10 +782,10 @@ fn models_cmd(connection: Option<&str>) -> ryter_core::Result<()> {
 struct BenchArgs {
     level: Option<String>,
     tasks: Vec<String>,
-    budget: Option<f64>,
     connection: Option<String>,
     models: Vec<String>,
     timeout: u64,
+    repeat: usize,
     sandbox: Option<String>,
     output: Option<std::path::PathBuf>,
     list: bool,
@@ -816,15 +811,10 @@ fn bench_cmd(args: BenchArgs) -> ryter_core::Result<bool> {
         }
         return Ok(false);
     }
-    ryter_bench::guard_available().map_err(Error::Config)?;
-    let budget = args.budget.ok_or_else(|| {
-        Error::Config("--budget is required: dollars per model, from 0.11 to 50".into())
-    })?;
-    if !(ryter_bench::RESERVE_USD + 0.01..=50.0).contains(&budget) {
-        return Err(Error::Config(
-            "--budget is dollars from 0.11 (the reserve and a cent) to 50".into(),
-        ));
+    if !(1..=10).contains(&args.repeat) {
+        return Err(Error::Config("--repeat takes 1 to 10".into()));
     }
+    ryter_bench::guard_available().map_err(Error::Config)?;
     let home = config::home_dir();
     let cfg = config::load(None, false)?;
     let last = config::load_last_route(&home);
@@ -868,6 +858,7 @@ fn bench_cmd(args: BenchArgs) -> ryter_core::Result<bool> {
             seats.push(seat);
         }
     }
+    let seats = ryter_bench::repeated(&seats, args.repeat);
     let sandbox = match args.sandbox {
         Some(s) => s.parse::<SandboxProfile>()?.to_string(),
         None => ryter_bench::default_sandbox().to_string(),
@@ -910,7 +901,6 @@ fn bench_cmd(args: BenchArgs) -> ryter_core::Result<bool> {
         binary,
         connection: seats[0].connection.clone(),
         model: seats[0].model.clone(),
-        budget_usd: budget,
         timeout: std::time::Duration::from_secs(args.timeout),
         sandbox,
         dir,
@@ -919,13 +909,22 @@ fn bench_cmd(args: BenchArgs) -> ryter_core::Result<bool> {
     };
     let on = match seats.as_slice() {
         [one] => format!("{} ({})", one.model, one.connection),
+        _ if args.repeat > 1 => format!(
+            "{} model{} {} times",
+            seats.len() / args.repeat,
+            if seats.len() / args.repeat == 1 {
+                ""
+            } else {
+                "s"
+            },
+            args.repeat
+        ),
         _ => format!("{} models", seats.len()),
     };
     println!(
-        "ryter bench: {} task{} on {on}, budget ${budget:.2}{}, {} s per task; the run is in {}",
+        "ryter bench: {} task{} on {on}, {} s per task; the run is in {}",
         tasks.len(),
         if tasks.len() == 1 { "" } else { "s" },
-        if seats.len() > 1 { " per model" } else { "" },
         args.timeout,
         opts.dir.display()
     );
@@ -943,16 +942,8 @@ fn bench_cmd(args: BenchArgs) -> ryter_core::Result<bool> {
                 total,
             } if total > 1 => println!("— {model} ({connection}), {} of {total} —", index + 1),
             Progress::Model { .. } => {}
-            Progress::Started {
-                name,
-                index,
-                total,
-                cap_usd,
-            } => {
-                print!(
-                    "[{}/{total}] {name}: running (cap ${cap_usd:.2}) ",
-                    index + 1
-                );
+            Progress::Started { name, index, total } => {
+                print!("[{}/{total}] {name}: running ", index + 1);
             }
             Progress::Spent { .. } | Progress::Activity { .. } => {}
             Progress::Scoring { .. } => print!("scoring "),
@@ -979,8 +970,8 @@ fn bench_cmd(args: BenchArgs) -> ryter_core::Result<bool> {
     println!();
     print!("{}", report.markdown());
     println!("{}", path.display());
-    // 1 when anything did not go to its end: a model's run stopped (budget,
-    // an unpriced task, a hat that did not start), a cancel, or a report
+    // 1 when anything did not go to its end: a model's run stopped (a hat
+    // that did not start), a cancel, or a report
     // that could not be written. A script can tell a partial run from a whole one.
     Ok(report.ended_early())
 }
@@ -1201,7 +1192,6 @@ fn mcp_serve() -> ryter_core::Result<()> {
             web: cfg.features.web,
             cwd: Default::default(),
             vars: Default::default(),
-            read_only: false,
             created: Vec::new(),
             kept: Vec::new(),
             sessions: Vec::new(),
@@ -1212,11 +1202,9 @@ fn mcp_serve() -> ryter_core::Result<()> {
         model,
         role: Role::Build,
         max_turns: ryter_core::config::rounds_cap(cfg.limits.rounds),
-        budget_usd: cfg.spend.session_budget_usd,
-        budget_passed: 0.0,
-        marks: Default::default(),
         told_dearer: Vec::new(),
         sink: None,
+        steer: Default::default(),
         home,
         project_root: Some(cwd),
         trusted,
@@ -1224,10 +1212,6 @@ fn mcp_serve() -> ryter_core::Result<()> {
         cfg: Some(cfg.clone()),
         machine: ryter_core::prompt::machine_for(profile),
         product: None,
-        audit_pending: None,
-        audit_live: None,
-        leaving_audit: None,
-        last_audit_verdict: None,
         told_no_checkpoints: None,
         turn: 0,
         last_input_tokens: None,
@@ -1348,7 +1332,6 @@ fn serve_host_from_config(
             web: cfg.features.web,
             cwd: Default::default(),
             vars: Default::default(),
-            read_only: false,
             created: Vec::new(),
             kept: Vec::new(),
             sessions: Vec::new(),
@@ -1359,11 +1342,9 @@ fn serve_host_from_config(
         model,
         role: Role::Build,
         max_turns: ryter_core::config::rounds_cap(cfg.limits.rounds),
-        budget_usd: cfg.spend.session_budget_usd,
-        budget_passed: 0.0,
-        marks: Default::default(),
         told_dearer: Vec::new(),
         sink: None,
+        steer: Default::default(),
         home,
         project_root: Some(cwd.to_path_buf()),
         trusted: config::is_trusted(cwd),
@@ -1371,10 +1352,6 @@ fn serve_host_from_config(
         cfg: Some(cfg.clone()),
         machine: ryter_core::prompt::machine_for(profile),
         product: None,
-        audit_pending: None,
-        audit_live: None,
-        leaving_audit: None,
-        last_audit_verdict: None,
         told_no_checkpoints: None,
         turn: 0,
         last_input_tokens: None,
@@ -1555,8 +1532,14 @@ mod tests {
     #[test]
     fn the_hat_flag_names_a_hat_or_is_refused() {
         assert_eq!(tui_hat(None).unwrap(), None);
-        assert_eq!(tui_hat(Some("plan")).unwrap(), Some(Role::Plan));
-        assert_eq!(tui_hat(Some("scribe")).unwrap(), Some(Role::Scribe));
+        assert_eq!(tui_hat(Some("plan")).unwrap(), Some((Role::Plan, false)));
+        assert_eq!(tui_hat(Some("build")).unwrap(), Some((Role::Build, false)));
+        assert_eq!(tui_hat(Some("auto")).unwrap(), Some((Role::Plan, true)));
+        // A mode that is gone is refused, and says so.
+        for gone in ["audit", "review", "scribe"] {
+            let said = tui_hat(Some(gone)).unwrap_err().to_string();
+            assert!(said.contains("removed"), "{gone}: {said}");
+        }
         assert!(tui_hat(Some("test")).is_err());
         assert!(tui_hat(Some("crew")).is_err());
         assert!(tui_hat(Some("bulid")).is_err());

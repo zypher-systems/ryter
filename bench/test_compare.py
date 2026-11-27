@@ -121,7 +121,7 @@ class Prices(unittest.TestCase):
         self.assertEqual(allowance(1.0, 0.0), 0.90)
 
     def test_a_cap_is_never_written_as_zero(self):
-        # To Ryter `session_budget_usd = 0` is no cap, so under half a cent is refused.
+        # Written as 0 a cap is no cap, so under half a cent is refused.
         self.assertEqual(cap_text(0.5), '0.50')
         self.assertEqual(cap_text(0.014), '0.01')
         for cap in [0.004, 0.0, 0.00499]:

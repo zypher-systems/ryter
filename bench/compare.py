@@ -123,7 +123,7 @@ def prompt_for(spec):
 
 def cap_text(cap_usd):
     """A task's cap as the tools take it, two decimals. Never `0.00`: to
-    Ryter a cap of 0 is no cap at all."""
+    Claude Code a cap of 0 is no cap at all."""
     text = f'{cap_usd:.2f}'
     if float(text) <= 0:
         raise ValueError(f'a cap of ${cap_usd} would be written as 0, which turns the cap off')
@@ -315,9 +315,9 @@ def execute(run, task, spec, directory, binary, env, timeout, cap_usd, price):
         (ryter / 'run.toml').write_text('test = ' + json.dumps(spec['checks']) + '\n'
                                         + 'check = ' + json.dumps(spec['checks'][0]) + '\n')
         # The arm's own settings (an ablation's `[map] chars = 0`) go after
-        # the cap, which every arm has alike.
-        (ryter / 'config.toml').write_text(f'[spend]\nsession_budget_usd = {cap_text(cap_usd)}\n[update]\nmode = "off"\n'
-                                           + run.config_text)
+        # what every arm has alike. Ryter has no spend cap since 0.56.2: this
+        # script's own run cap, checked between tasks, is what holds it.
+        (ryter / 'config.toml').write_text('[update]\nmode = "off"\n' + run.config_text)
         trust = subprocess.run([str(binary), 'trust'], cwd=project, env=env, capture_output=True,
                                text=True, timeout=15)
         if trust.returncode:

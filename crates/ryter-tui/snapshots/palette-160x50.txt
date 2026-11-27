@@ -5,27 +5,27 @@
     New session                                                                            ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
     0.2.0-patch                                                                                                     ┊
                                                                                                                     ┊ MODES
-           ·  welcome · /help for keys                                                                              ┊ ● Plan   grok-4.6                     $0
-                     ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                   ┊ ┃ Build                               $0
-                       Commands                                                        10 of 33                     ┊   grok-4.6
+           ·  welcome · /help for keys                                                                              ┊ ● Plan   grok-4.6
+                     ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                   ┊ ┃ Build
+                       Commands                                                         9 of 31                     ┊   grok-4.6
                        mo                                                                                           ┊   asks when risky
-      What are we bui  MODEL & PROVIDERS                                                                            ┊ ● Audit  grok-4.6                     $0
-                      ›/models         Choose models: one for every mode, or one each for p… ▸                      ┊ ● Scribe follows all modes            $0
+      What are we bui  MODEL & PROVIDERS                                                                            ┊ ◇ Auto  plans and builds
+                      ›/models         Choose models: one for every mode, or one each for p… ▸                      ┊
       Describe a chan                                                                                               ┊
-      left off.        CONFIGURATION                                                                                ┊
-                       /permissions    Durable allow/ask/deny bash rules from the TUI        ▸                      ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-      / commands                                                                                                    ┊ Context
-                       MODES                                                                                        ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-                       /audit          The audit mode audits your uncommitted changes now, a…                       ┊ 12k of 256k                           5%
+      left off.        CONFIGURATION                                                                                ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                       /permissions    Durable allow/ask/deny bash rules from the TUI        ▸                      ┊ Context
+      / commands                                                                                                    ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                       MODES                                                                                        ┊ 12k of 256k                           5%
+                       /auto           Auto mode: plan and build on its own, working down a …                       ┊
                        /build          Build mode: make changes in your files                                       ┊
-                       /plan           Plan mode: read and propose, change nothing                                  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                       /scribe         Scribe mode: write documentation only, change no code                        ┊ Spend · no budget
-                                                                                                                    ┊ $0
+                       /plan           Plan mode: read and propose, change nothing                                  ┊
+                                                                                                                    ┊
                        MODEL & PROVIDERS                                                                            ┊
                        /benchmark      Run the bench's tasks on a model and see tasks solve… ▸                      ┊
                                                                                                                     ┊
                        CONTEXT                                                                                      ┊
                        /spend          Spend by mode, connection, and turn                   ▸                      ┊
+                                                                                                                    ┊
                        ↑↓ move  enter run  esc close                                                                ┊
                      ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘                   ┊
                                                                                                                     ┊

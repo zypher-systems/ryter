@@ -5,14 +5,14 @@
      › start in                 ‹ plan ›                           default ┃
          read and propose first                                            ┆
                                                                            ┆
-      SPEND                                                                ┆
-       budget $ (0 = off)       ‹ 0.00 ›                           default ┆
-       warn at $                ‹ 1.00 ›                           default ┆
+      TURNS                                                                ┆
        rounds a turn (0 = off)  ‹ 150 ›                            default ┆
-       audit $ (0 = off)        ‹ 0.00 ›                           default ┆
                                                                            ┆
       TOOLS                                                                ┆
        permission mode          ‹ ask ›                            default ┆
+       web tools                [ off ]                            default ┆
+       read ~/.claude files     [ on ]                             default ┆
+                                                                           ┆
       ↑↓ move   space/←→ change   enter edit   esc done                    ┆
     ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
 
@@ -21,4 +21,4 @@
   │ Build  › what should change?                                             │
   ╰──────────────────────────────────────────────────────────────────────────╯
 
-                                                                     Build · $0
+                                                                          Build

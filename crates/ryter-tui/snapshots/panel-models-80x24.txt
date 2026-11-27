@@ -8,10 +8,10 @@
         follows all modes  │ grok-4.5           $2     $6
         Build              │ grok-4.3        $1.25   $2.5
         follows all modes  │ grok-build-0.1     $1     $2
-        Audit              │
-        follows all modes  │
-        Scribe             │
-        follows all modes  │
+                           │
+                           │
+                           │
+                           │
                            │ spacexsi · grok-4.6 · reasoning auto (medium…
       ↑↓ seat   → models   │ enter set for all modes   ← seats   esc done
     ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
@@ -21,4 +21,4 @@
   │› typing goes to the search in the panel above                            │
   ╰──────────────────────────────────────────────────────────────────────────╯
 
-                                                                     Build · $0
+                                                                          Build

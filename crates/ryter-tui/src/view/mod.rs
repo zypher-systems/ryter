@@ -19,7 +19,7 @@ use history::History;
 use scroll::ChatScroll;
 
 /// What is said after the model when hats that had their own now follow
-/// it: ` · all hats follow it (plan and audit had models of their own)`.
+/// it: ` · all modes follow it (plan had a model of its own)`.
 pub fn followed(own: &[&str]) -> String {
     let names = match own {
         [] => return String::new(),
@@ -141,19 +141,10 @@ impl Pulse {
 /// Everything the draw path needs.
 #[derive(Debug, Clone)]
 pub struct View {
-    /// The hat the next message goes out in: plan, build, or audit.
+    /// The mode the next message goes out in: plan or build.
     pub mode: ryter_core::Role,
-    /// The primary hat last worn this session: where `Shift+Tab` comes
-    /// back to from the specialists (`docs/specialists-design.md` §3).
-    pub last_primary: ryter_core::Role,
-    /// The specialist last worn this session: where `Shift+Tab` goes.
-    pub last_specialist: ryter_core::Role,
     /// `.ryter/plan.md` as the guard card says it: its heading, or `None`.
     pub plan_file: Option<String>,
-    /// `.ryter/audit.md`, the same way.
-    pub audit_file: Option<String>,
-    /// An audit turn is running: the guard card's `audit.md` row says so.
-    pub audit_writing: bool,
     /// Connection name.
     pub connection: String,
     /// Model id.
@@ -186,12 +177,12 @@ pub struct View {
     pub history: History,
     /// Info panel visible (session state).
     pub panel_visible: bool,
-    /// Message queued while busy (`R-COMP-16`).
+    /// Message queued while busy (`R-COMP-16`), sent when the turn ends:
+    /// `Ctrl+N`.
     pub queued_prompt: Option<String>,
-    /// The line Ryter put in the composer for a specialist, while the
-    /// user has not touched it. What is in the composer is Ryter's only
-    /// while it is still this line (`R-COMP-18`).
-    pub seeded: Option<String>,
+    /// Messages sent while busy, as typed, until the model takes them at
+    /// its next round (#131).
+    pub steering: Vec<String>,
     /// Resolved speaker name (`R-CHAT-11`).
     pub username: String,
     /// Local UTC offset in seconds.
@@ -287,9 +278,6 @@ pub struct View {
     pub last_tests: Option<String>,
     /// The model edited files after that run.
     pub tests_stale: bool,
-    /// The review hat's last review: the files it read (as a git tree), its
-    /// model, and its verdict. For a commit receipt.
-    pub last_review: Option<(Option<String>, String, Option<bool>)>,
     /// The user's reasoning level per model (`low` / `medium` / `high` /
     /// `default`); a model not listed is "auto".
     pub model_reasoning: BTreeMap<String, String>,
@@ -325,43 +313,19 @@ pub struct View {
     pub spend_rows_conn: BTreeMap<String, SpendRow>,
     /// Calls with unknown price (`R-POP-45`).
     pub unpriced_calls: u32,
-    /// This session's budget (0 = none): the saved one, a project's own,
-    /// or what `/budget N` set for this session alone.
-    pub budget_usd: f64,
-    /// The budget every session starts with, as saved (0 = none).
-    pub budget_default: f64,
-    /// `[spend] turn_usd`: what one message may spend before Ryter asks
-    /// (0 = never asks).
-    pub turn_usd: f64,
-    /// `[spend] month_usd`: what this project may spend in a month before
-    /// Ryter asks (0 = never asks).
-    pub month_usd: f64,
-    /// The warning level has been said in this session.
-    pub warned: bool,
-    /// The session's budget was set on the screen and its mark dropped,
-    /// and the agent has not been told yet: the next settings sent carry
-    /// it, so the agent drops its mark too.
-    pub budget_restated: bool,
-    /// Where a yes at the budget's question took this session: what spend
-    /// is measured against from then on (0 = not asked yet).
-    pub budget_passed: f64,
-    /// The cap to restore when the budget is switched back on.
-    pub budget_last: f64,
-    /// `[spend] audit_usd`: the most one review may spend (0 = no limit).
-    pub audit_usd: f64,
     /// `[limits] rounds`: model rounds one message may use (0 = no cap).
     pub rounds: u32,
     /// `rounds` came from `--rounds`, for this run: a save of the settings
     /// leaves the saved value alone until the user edits the row.
     pub rounds_from_flag: bool,
-    /// Warn threshold.
-    pub warn_usd: f64,
     /// Sandbox profile name.
     pub sandbox_profile: String,
     /// `[update] mode`: what Ryter does about a newer release at launch.
     pub update_mode: ryter_core::config::UpdateMode,
     /// `[features] web`.
     pub web: bool,
+    /// Claude Code's rules and skills are read (`[features] claude`).
+    pub claude: bool,
     /// Where `web_search` looks, for the `/provider` panel's row.
     pub search: SearchRow,
     /// `[ui]` settings in effect.
@@ -377,6 +341,8 @@ pub struct View {
     pub last_export: Option<String>,
     /// Monotonic clock in ms, advanced by the loop.
     pub now_ms: u64,
+    /// When a key last went into a message ([`crate::panel::TYPING_GAP_MS`]).
+    pub last_typed_ms: Option<u64>,
     /// `Ctrl+C` armed for quit until this time (`R-COMP-14`).
     pub quit_armed_until: Option<u64>,
     /// Text being selected with the mouse: the button is down.
@@ -427,6 +393,14 @@ pub struct View {
     pub ryter_home: Option<std::path::PathBuf>,
     /// Checkbox lines of `.ryter/plan.md`, in order.
     pub plan_steps: Vec<(bool, String)>,
+    /// Auto mode (#129): Ryter goes between plan and build on its own;
+    /// `mode` is the one it is in or starts the next message in.
+    pub auto: bool,
+    /// The model's todo list, as it last saved it (#128).
+    pub todos: Vec<ryter_core::todo::Todo>,
+    /// A step with no row of its own went by since the model last wrote:
+    /// what it writes next starts a new paragraph.
+    pub text_parted: bool,
 }
 
 /// The `/spend` row a call goes in under "by connection": the connection,
@@ -545,7 +519,7 @@ impl View {
             history: History::default(),
             panel_visible: true,
             queued_prompt: None,
-            seeded: None,
+            steering: Vec::new(),
             username: "you".into(),
             tz_offset: 0,
             busy: false,
@@ -587,7 +561,6 @@ impl View {
             last_checkpoint: None,
             last_tests: None,
             tests_stale: false,
-            last_review: None,
             model_reasoning: BTreeMap::new(),
             price_out: None,
             hats: BTreeMap::new(),
@@ -606,21 +579,12 @@ impl View {
             spend_rows_role: BTreeMap::new(),
             spend_rows_conn: BTreeMap::new(),
             unpriced_calls: 0,
-            budget_usd: 0.0,
-            budget_default: 0.0,
-            turn_usd: 0.0,
-            month_usd: 0.0,
-            warned: false,
-            budget_restated: false,
-            budget_passed: 0.0,
-            budget_last: 5.0,
-            audit_usd: 0.0,
             rounds: 150,
             rounds_from_flag: false,
-            warn_usd: 1.0,
             sandbox_profile: "off".into(),
             update_mode: ryter_core::config::UpdateMode::default(),
             web: false,
+            claude: true,
             search: SearchRow::default(),
             ui: UiConfig::default(),
             caps_terminal: false,
@@ -628,6 +592,7 @@ impl View {
             conn_tests: BTreeMap::new(),
             last_export: None,
             now_ms: 0,
+            last_typed_ms: None,
             quit_armed_until: None,
             selection: None,
             flash: None,
@@ -643,16 +608,15 @@ impl View {
             rack: ryter_core::rack::Rack::default(),
             uncommitted: None,
             workspace: None,
-            last_primary: ryter_core::Role::Build,
-            last_specialist: ryter_core::Role::Audit,
             plan_file: None,
-            audit_file: None,
-            audit_writing: false,
             screen: std::cell::Cell::new((0, 0)),
             pulse: Pulse::default(),
             sessions_count: 0,
             ryter_home: None,
             plan_steps: Vec::new(),
+            todos: Vec::new(),
+            auto: false,
+            text_parted: false,
         }
     }
 
@@ -757,8 +721,16 @@ impl View {
         // The model that is answering: the one of the hat the agent is in,
         // which a Tab during the turn does not change.
         let model = self.model_of(self.agent_hat).to_string();
+        // A step that put no row in the chat (a todo list saved) still
+        // parts what the model said before it from what it says after.
+        let parted = std::mem::take(&mut self.text_parted);
         match self.messages.last_mut() {
-            Some(m) if matches!(m.kind, MessageKind::Assistant { .. }) => m.append(text),
+            Some(m) if matches!(m.kind, MessageKind::Assistant { .. }) => {
+                if parted && !m.body.trim().is_empty() {
+                    m.append("\n\n");
+                }
+                m.append(text);
+            }
             _ => {
                 self.push(MessageKind::Assistant { model }, text);
             }
@@ -775,11 +747,15 @@ impl View {
 
     /// Start a turn from user text: push the message, anchor, mark busy.
     pub fn submit_user(&mut self, shown: String, expanded: String) -> Action {
-        self.seeded = None;
+        // While the model works, a message steers it: it is handed over at
+        // the model's next round (#131).
         if self.busy {
-            self.queued_prompt = Some(expanded);
-            self.system("queued · sent when the current turn completes");
-            return Action::None;
+            if self.steering.is_empty() {
+                self.system("steering · the model gets this at its next round");
+            }
+            self.history.push(&shown);
+            self.steering.push(shown);
+            return Action::Steer(expanded);
         }
         self.turn += 1;
         let turn = self.turn;
@@ -790,6 +766,18 @@ impl View {
         self.cancelling = false;
         self.activity.start(turn, self.now_ms);
         Action::Submit(expanded)
+    }
+
+    /// Hold a message until the turn under way is done (`Ctrl+N`); with no
+    /// turn under way it is sent now.
+    pub fn queue_user(&mut self, shown: String, expanded: String) -> Action {
+        if !self.busy {
+            return self.submit_user(shown, expanded);
+        }
+        self.history.push(&shown);
+        self.queued_prompt = Some(expanded);
+        self.system("queued · sent when the current turn completes");
+        Action::None
     }
 
     /// What the model said last in this turn, before it asked: its last
@@ -864,6 +852,7 @@ impl View {
         self.scroll = ChatScroll::new();
         self.activity = Activity::new(self.activity.mode);
         self.queued_prompt = None;
+        self.steering.clear();
         self.busy = false;
         self.cancelling = false;
         self.cache.borrow_mut().clear();
@@ -877,72 +866,13 @@ impl View {
             let plan = root.join(".ryter/plan.md");
             self.plan_file = file_label(&plan);
             self.plan_steps = plan_steps(&plan);
-            self.audit_file = file_label(&root.join(".ryter/audit.md"));
         }
     }
 
-    /// Put on `role`, remembering it as the last hat worn in its row, so
-    /// `Shift+Tab` comes back to it.
+    /// Put on `role`: plan or build. A session saved in a mode that is
+    /// gone opens in the one it maps to.
     pub fn set_mode(&mut self, role: ryter_core::Role) {
-        self.mode = role;
-        match role.row() {
-            ryter_core::role::Row::Primary => self.last_primary = role.hat(),
-            ryter_core::role::Row::Specialist => self.last_specialist = role,
-        }
-    }
-
-    /// Open the composer on the line of the hat just chosen
-    /// ([`ryter_core::Role::opening`]): "Audit this project", "Document
-    /// this project". Choosing a specialist and pressing Enter is the
-    /// whole request. What the user has typed is theirs and stays; a line
-    /// Ryter put there and nobody touched goes with the hat it was for.
-    /// Nothing is put there while a follow-up is queued: the composer's
-    /// `queued` badge is about that message, and Enter would replace it.
-    pub fn open_composer_on(&mut self, role: ryter_core::Role) {
-        if self.composer.mode != crate::composer::Mode::Normal
-            || !self.panels.is_empty()
-            || self.queued_prompt.is_some()
-        {
-            return;
-        }
-        let typed = self.composer.text();
-        // Ryter's line is the one it put there, still as it was: the same
-        // words typed by hand are the user's.
-        let ours = self.seeded.as_deref() == Some(typed);
-        if !typed.is_empty() && !ours {
-            self.seeded = None;
-            return;
-        }
-        match role.opening() {
-            Some(line) => {
-                self.composer.set_text(line);
-                self.seeded = Some(line.to_string());
-            }
-            None => {
-                self.composer.clear();
-                self.seeded = None;
-            }
-        }
-    }
-
-    /// The prompt's text has been touched by something other than
-    /// [`View::open_composer_on`]: a key, a paste, a panel taking the
-    /// prompt. Ryter's line is its own only while it stands untouched, so
-    /// once the words differ the line is let go, and the same words typed
-    /// again later are the user's.
-    pub fn note_composer_edited(&mut self) {
-        if self.seeded.as_deref() != Some(self.composer.text()) {
-            self.seeded = None;
-        }
-    }
-
-    /// The hat `Shift+Tab` puts on: the last worn in the other row, or that
-    /// row's default when none was.
-    pub fn other_row_hat(&self) -> ryter_core::Role {
-        match self.mode.row() {
-            ryter_core::role::Row::Primary => self.last_specialist,
-            ryter_core::role::Row::Specialist => self.last_primary,
-        }
+        self.mode = role.hat();
     }
 
     /// Mark the last running tool row with its result.
@@ -1014,30 +944,6 @@ impl View {
         }
     }
 
-    /// Set this session's budget. A budget set is a new one, the same
-    /// figure or another: where an earlier yes had carried the session no
-    /// longer counts, here or (once the settings are sent) in the agent.
-    /// Every place the screen sets the budget goes through this, so the
-    /// two cannot come to hold spend against different figures.
-    pub fn set_session_budget(&mut self, usd: f64) {
-        self.budget_usd = usd;
-        self.budget_passed = 0.0;
-        self.budget_restated = true;
-        if usd > 0.0 {
-            self.budget_last = usd;
-        }
-    }
-
-    /// What spend is measured against: the budget, or where the user's yes
-    /// took the session past it. `0`: no budget.
-    pub fn budget_mark(&self) -> f64 {
-        if self.budget_usd > 0.0 {
-            self.budget_usd.max(self.budget_passed)
-        } else {
-            0.0
-        }
-    }
-
     /// Spend label for the header / cards (`$?.??` when any turn was unpriced).
     pub fn spend_label(&self) -> String {
         match self.spend {
@@ -1083,7 +989,7 @@ pub fn role_label(role: &str) -> &str {
 }
 
 /// The hats that can have a model of their own, in the order the work goes.
-pub const HAT_ROLES: &[&str] = &["plan", "build", "audit", "scribe"];
+pub const HAT_ROLES: &[&str] = &["plan", "build"];
 
 /// Checkbox lines of a plan file, in file order. Anything that is not a
 /// task line is left out.
@@ -1254,10 +1160,14 @@ mod tests {
         assert_eq!(v.messages.len(), 2);
         assert_eq!(v.messages[1].body, "hello");
         assert_eq!(v.messages[1].rev, 1);
-        // Submitting while busy queues (R-COMP-16).
+        // Submitting while busy steers the turn (#131); Ctrl+N's way
+        // queues it for the turn's end (R-COMP-16).
         let a = v.submit_user("next".into(), "next".into());
+        assert_eq!(a, Action::Steer("next".into()));
+        assert_eq!(v.steering, ["next"]);
+        let a = v.queue_user("later".into(), "later".into());
         assert_eq!(a, Action::None);
-        assert_eq!(v.queued_prompt.as_deref(), Some("next"));
+        assert_eq!(v.queued_prompt.as_deref(), Some("later"));
     }
 
     /// Without a model list from the server, each built-in has a shipped

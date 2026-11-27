@@ -36,14 +36,12 @@ fn glyph(view: &View) -> &'static str {
 
 fn placeholder(view: &View) -> String {
     match &view.composer.mode {
-        Mode::Normal if view.busy => "type to queue the next message, / for commands".into(),
+        Mode::Normal if view.busy => "type to steer this turn · ctrl+n to send after it".into(),
         // The keys are on the hint bar; the prompt asks its question and
         // no more.
         Mode::Normal => match view.mode {
             ryter_core::Role::Build | ryter_core::Role::Crew => "what should change?".into(),
-            ryter_core::Role::Plan => "what should we plan?".into(),
-            ryter_core::Role::Audit => "ask about the audit".into(),
-            ryter_core::Role::Scribe => "what should be documented?".into(),
+            _ => "what should we plan?".into(),
         },
         Mode::Secret { connection } => format!("paste the API key for {connection}"),
         Mode::Field { label } => format!("type {label}…"),
@@ -54,13 +52,22 @@ fn placeholder(view: &View) -> String {
 /// prompt is taking something other than a message.
 fn chip(view: &View) -> Option<String> {
     matches!(view.composer.mode, Mode::Normal)
-        .then(|| format!(" {} ", crate::glyphs::hat_label(view.mode)))
+        .then(|| format!(" {} ", crate::glyphs::mode_label(view)))
 }
 
 /// Notes for the prompt's edge: a message waiting its turn, and the length
 /// of a long one.
 fn edge_notes(view: &View, theme: Theme) -> Vec<Span<'static>> {
     let mut right: Vec<Span<'static>> = Vec::new();
+    if !view.steering.is_empty() {
+        right.push(Span::styled(
+            " steering ",
+            Style::default()
+                .fg(theme.warn)
+                .bg(theme.bg)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
     if view.queued_prompt.is_some() {
         right.push(Span::styled(
             " queued ",

@@ -5,22 +5,22 @@
   New session                                                  ● Done · asks when risky ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                                           ┊
                                                                                         ┊ MODES
-         ·  welcome · /help for keys                                                    ┊ ● Plan   grok-4.6         $0
-                                                                                        ┊ ┃ Build                   $0
+         ·  welcome · /help for keys                                                    ┊ ● Plan   grok-4.6
+                                                                                        ┊ ┃ Build
          ●  dusty                                                                       ┊   grok-4.6
          ┆  trim the query                                                              ┊   asks when risky
-         ┆                                                                              ┊ ● Audit  grok-4.6         $0
-         ├─ edit   app/server.js                                                 +2 −1  ┊ ● Scribe follows all mo…  $0
+         ┆                                                                              ┊ ◇ Auto  plans and builds
+         ├─ edit   app/server.js                                                 +2 −1  ┊
          ┆    3                                                                         ┊
-         ┆    4   app.get('/search', (req, res) => {                                    ┊
-         ┆    5 -   const q = req.query.q                                               ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-         ┆    5 +   const q = (req.query.q || '').trim()                                ┊ Context
-         ┆    6 +   if (!q) return res.json([])                                         ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-         ┆    7     res.json(find(q))                                                   ┊ 12k of 256k               5%
+         ┆    4   app.get('/search', (req, res) => {                                    ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+         ┆    5 -   const q = req.query.q                                               ┊ Context
+         ┆    5 +   const q = (req.query.q || '').trim()                                ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+         ┆    6 +   if (!q) return res.json([])                                         ┊ 12k of 256k               5%
+         ┆    7     res.json(find(q))                                                   ┊
          ┆    8   })                                                                    ┊
-         ├─ write  test/search.test.js                                   new · 6 lines  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-         ┆    1 + import { test } from 'node:test'                                      ┊ Spend · no budget
-         ┆    2 + import assert from 'node:assert'                                      ┊ $0
+         ├─ write  test/search.test.js                                   new · 6 lines  ┊
+         ┆    1 + import { test } from 'node:test'                                      ┊
+         ┆    2 + import assert from 'node:assert'                                      ┊
          ┆    3 +                                                                       ┊
          ┆    4 + test('an empty query finds nothing', async () => {                    ┊
          ┆    5 +   assert.deepEqual(await search(''), [])                              ┊
@@ -37,4 +37,4 @@
   │ Build  › what should change?                                                     │  ┊
   ╰──────────────────────────────────────────────────────────────────────────────────╯  ┊
                                                                                         ┊
- tab mode  ⇧tab specialists  / commands  f2 rail
+ tab mode  / commands  f2 rail

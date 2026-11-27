@@ -26,8 +26,6 @@ pub enum PanelId {
     Spend,
     /// `$` on an empty prompt: the spend drawer.
     SpendDrawer,
-    /// `/budget`.
-    Budget,
     /// `/settings`.
     Settings,
     /// `/theme`.
@@ -75,6 +73,10 @@ pub enum Action {
     New,
     /// Submit the user's message.
     Submit(String),
+    /// Hand a message to the turn under way, at its next round (#131).
+    Steer(String),
+    /// Drop the messages held for the turn under way.
+    DropSteer,
     /// Switch and persist the theme.
     SetTheme(String),
     /// Live-preview a theme without persisting.
@@ -160,9 +162,6 @@ pub enum Action {
     CleanStorage(Box<ryter_core::storage::Plan>),
     /// Set the current session title.
     RenameSession(String),
-    /// Set the session budget in USD; `0` turns it off. Applies now and is
-    /// saved as the default.
-    SetBudget(f64),
     /// Set a model's reasoning level (`None` is auto), wherever it runs.
     SetModelReasoning {
         /// Model id.
@@ -172,6 +171,8 @@ pub enum Action {
     },
     /// Switch hats.
     SetMode(ryter_core::Role),
+    /// Auto mode: plan and build on its own (#129).
+    SetAuto,
     /// `/undo [force]`: put back what the last build turn changed.
     Undo {
         /// Even over the user's later edits to those files.
@@ -190,17 +191,6 @@ pub enum Action {
         /// Stop it first.
         stop: bool,
     },
-    /// `/audit`: the audit hat audits the uncommitted work now.
-    ReviewNow,
-    /// `y` on the audit popout: the build hat repairs what the audit
-    /// found, the audit's file as its brief.
-    RepairFromAudit {
-        /// The audit's file, as a path in the project; `None` when none
-        /// was written.
-        file: Option<String>,
-    },
-    /// `o` on the audit popout: open the audit's file.
-    OpenAuditFile(String),
     /// `/changes` `X`: put one file back as `base` had it.
     Revert {
         /// Commit to restore from.
@@ -210,13 +200,12 @@ pub enum Action {
     },
     /// `/changes` `x`: put one change of a file back as `base` had it,
     /// keeping the file's other changes.
-    /// `/benchmark`: run the bench's tasks on a model, under a budget.
+    /// `/benchmark`: run the bench's tasks on a model.
     StartBench {
         /// The models to run, each on its connection; several are compared.
         seats: Vec<ryter_bench::Seat>,
         /// One level, or every task.
         level: Option<ryter_bench::Level>,
-        budget_usd: f64,
         /// The build hat's `--sandbox` for each copy.
         sandbox: String,
     },
@@ -241,18 +230,6 @@ pub enum Action {
     },
     /// Turn commit receipts on or off, and remember it.
     SetReceipts(bool),
-    /// Save everything the `/budget` panel edits.
-    SaveBudget {
-        /// The budget every session starts with; `0` is none.
-        usd: f64,
-        /// The warning level.
-        warn: f64,
-        /// What one message may spend before Ryter asks; `0` is off.
-        turn: f64,
-        /// What the project may spend in a month before Ryter asks; `0`
-        /// is off.
-        month: f64,
-    },
     /// Persist MCP config and reconnect outbound servers.
     SaveMcp,
     /// Bind TCP inbound on the running TUI.

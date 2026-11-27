@@ -16,6 +16,7 @@ pub fn verb(tool: &str) -> &str {
     match tool {
         "write" => "write",
         "search_replace" => "edit",
+        "patch" => "patch",
         "bash" => "run",
         "read_file" => "read",
         "grep" => "search",
@@ -30,7 +31,6 @@ pub fn verb(tool: &str) -> &str {
         "web_search" => "web",
         "check_package" => "package",
         "scout" => "scout",
-        "file_audit" => "audit",
         "run_project" => "run",
         "update_rules" => "rules",
         "show_page" => "page",
@@ -47,7 +47,6 @@ mod verbs {
     #[test]
     fn every_tool_has_a_short_verb() {
         for tool in [
-            "file_audit",
             "run_project",
             "update_rules",
             "show_page",
@@ -69,8 +68,49 @@ fn arg<'a>(args: &'a Value, keys: &[&str]) -> Option<&'a str> {
         .find_map(|k| args.get(*k).and_then(Value::as_str))
 }
 
+/// The files a `read_file` call names, when it names several with `paths`
+/// (#126). `None`: a read of one file, or another tool.
+pub fn read_paths(tool: &str, args: &Value) -> Option<Vec<String>> {
+    if tool != "read_file" {
+        return None;
+    }
+    let reads = ryter_core::tools::read_entries(args)?;
+    Some(
+        reads
+            .iter()
+            .filter_map(ryter_core::tools::read_path)
+            .map(str::to_string)
+            .collect(),
+    )
+}
+
 /// What the step touched: a path, a command, a pattern.
 pub fn target(tool: &str, args: &Value) -> String {
+    if let Some(paths) = read_paths(tool, args) {
+        return match paths.as_slice() {
+            [] => String::new(),
+            [a] => a.clone(),
+            [a, b] => format!("{a} and {b}"),
+            [a, rest @ ..] => format!("{a} and {} more files", rest.len()),
+        };
+    }
+    if tool == "patch" {
+        let paths: Vec<&str> = args
+            .get("files")
+            .and_then(Value::as_array)
+            .map(|f| {
+                f.iter()
+                    .filter_map(|f| f.get("path").and_then(Value::as_str))
+                    .collect()
+            })
+            .unwrap_or_default();
+        return match paths.as_slice() {
+            [] => String::new(),
+            [a] => (*a).to_string(),
+            [a, b] => format!("{a} and {b}"),
+            [a, rest @ ..] => format!("{a} and {} more files", rest.len()),
+        };
+    }
     let t = match tool {
         "bash" => arg(args, &["command"]),
         "grep" | "glob" => arg(args, &["pattern"]),
@@ -97,12 +137,26 @@ pub fn edit_preview(tool: &str, args: &Value) -> String {
         return String::new();
     }
     const EACH: usize = 3;
+    // Every replacement the call makes: the one beside `edits`, then each
+    // of them (#127).
+    let mut pairs: Vec<&Value> = Vec::new();
+    if args.get("old_string").is_some() || args.get("edits").is_none() {
+        pairs.push(args);
+    }
+    if let Some(edits) = args.get("edits").and_then(Value::as_array) {
+        pairs.extend(edits);
+    }
     // Only what changes: unchanged lines the model quoted around the edit
     // for context aren't shown as removed and added again.
-    let (gone, come) = ryter_core::tools::changed_lines(
-        arg(args, &["old_string"]).unwrap_or(""),
-        arg(args, &["new_string"]).unwrap_or(""),
-    );
+    let (mut gone, mut come) = (Vec::new(), Vec::new());
+    for pair in pairs {
+        let (g, c) = ryter_core::tools::changed_lines(
+            arg(pair, &["old_string"]).unwrap_or(""),
+            arg(pair, &["new_string"]).unwrap_or(""),
+        );
+        gone.extend(g);
+        come.extend(c);
+    }
     let side = |lines: &[&str], mark: &str| -> Vec<String> {
         let lines: Vec<&str> = lines
             .iter()
@@ -320,9 +374,9 @@ pub fn result(tool: &str, output: &str, is_error: bool) -> (String, String) {
     }
 }
 
-/// The scout row's detail from the cost line under its answer
+/// The scout row's detail from the line under its answer
 /// (`[scout: 3 reads · 1 search · 2 rounds · grok-4.6 · $0.004]`): the
-/// reading and the money, not the rounds or the model.
+/// reading, not the rounds, the model or the cost, which is on `/spend`.
 fn scout_detail(output: &str, failed: bool) -> String {
     let Some(line) = output.lines().rev().find_map(|l| {
         l.trim()
@@ -343,12 +397,8 @@ fn scout_detail(output: &str, failed: bool) -> String {
                 || *p == "nothing read"
         })
         .collect();
-    let cost = parts.last().copied().unwrap_or("");
     let stopped = output.starts_with("The scout stopped");
-    let mut parts: Vec<&str> = looked;
-    if !cost.is_empty() {
-        parts.push(cost);
-    }
+    let parts: Vec<&str> = looked;
     let mark = if failed {
         "✗"
     } else if stopped {
@@ -379,12 +429,18 @@ pub struct Lookups {
 impl Lookups {
     /// Count one lookup.
     pub fn add(&mut self, tool: &str, target: &str) {
+        self.add_many(tool, target, 1);
+    }
+
+    /// Count a lookup that looked at `n` things: a read of several files
+    /// is that many reads (#126), `last` the last of them.
+    pub fn add_many(&mut self, tool: &str, last: &str, n: usize) {
         match tool {
-            "read_file" => self.reads += 1,
+            "read_file" => self.reads += n,
             "list_dir" => self.listings += 1,
             _ => self.searches += 1,
         }
-        self.last = target.to_string();
+        self.last = last.to_string();
     }
 
     /// Lookups counted so far.
@@ -593,24 +649,24 @@ mod tests {
         );
     }
 
-    /// The scout's row says what it read and what the question cost, from
-    /// the line Ryter wrote under its answer; the answer stays with the
-    /// model that asked.
+    /// The scout's row says what it read, from the line Ryter wrote under
+    /// its answer; the answer stays with the model that asked, and the
+    /// cost is on `/spend`.
     #[test]
-    fn a_scout_row_says_what_it_read_and_what_it_cost() {
+    fn a_scout_row_says_what_it_read() {
         let out = "main is in src/main.rs (src/main.rs:1).\n\n[scout: 3 reads · 1 search · 2 rounds · grok-4.6 · $0.004]";
         assert_eq!(
             result("scout", out, false),
-            ("✓ 3 reads · 1 search · $0.004".into(), String::new())
+            ("✓ 3 reads · 1 search".into(), String::new())
         );
-        let out = "The scout stopped at its $0.01 cap before it answered. What it had:\n\nReading.\n\n[scout: 1 read · 1 round · grok-4.6 · $0.02]";
-        assert_eq!(result("scout", out, false).0, "stopped 1 read · $0.02");
+        let out = "The scout stopped after 12 rounds before it answered. What it had:\n\nReading.\n\n[scout: 1 read · 12 rounds · grok-4.6 · $0.02]";
+        assert_eq!(result("scout", out, false).0, "stopped 1 read");
         assert_eq!(result("scout", "no line", false).0, "✓");
         // Its own request failed: the same line, marked, and the failure
         // under it.
         let out = "The scout's request failed before it answered: provider: 404\n\nIt had nothing yet.\n\n[scout: nothing read · 1 round · grok-4.6 · $0.003]";
         let (d, body) = result("scout", out, true);
-        assert_eq!(d, "✗ nothing read · $0.003");
+        assert_eq!(d, "✗ nothing read");
         assert!(body.contains("request failed"), "{body}");
     }
 
@@ -669,6 +725,45 @@ mod tests {
         // From a real run: the model quoted two unchanged lines to add one.
         let ctx = json!({"old_string": "target/\n.DS_Store\n", "new_string": "target/\n.DS_Store\ndata/\n"});
         assert_eq!(edit_preview("search_replace", &ctx), "+ data/");
+    }
+
+    /// An edit's preview shows every replacement it makes, and a patch's
+    /// row names its files (#127).
+    #[test]
+    fn several_edits_preview_and_a_patch_names_its_files() {
+        let args = json!({"path": "a.rs", "edits": [
+            {"old_string": "fn old()", "new_string": "fn new()"},
+            {"old_string": "old();", "new_string": "new();"},
+        ]});
+        assert_eq!(
+            edit_preview("search_replace", &args),
+            "- fn old()\n- old();\n+ fn new()\n+ new();"
+        );
+        let patch =
+            json!({"files": [{"path": "a.rs", "edits": []}, {"path": "b.rs"}, {"path": "c.rs"}]});
+        assert_eq!(target("patch", &patch), "a.rs and 2 more files");
+        assert_eq!(verb("patch"), "patch");
+    }
+
+    /// A read of several files is that many reads on the folded row, and
+    /// its target names them (#126).
+    #[test]
+    fn a_read_of_several_files_counts_each() {
+        let args = json!({"paths": ["src/a.rs", {"path": "src/b.rs", "offset": 4}, "c.md"]});
+        assert_eq!(
+            read_paths("read_file", &args).unwrap(),
+            ["src/a.rs", "src/b.rs", "c.md"]
+        );
+        assert_eq!(target("read_file", &args), "src/a.rs and 2 more files");
+        assert_eq!(
+            target("read_file", &json!({"paths": ["a", "b"]})),
+            "a and b"
+        );
+        assert_eq!(read_paths("read_file", &json!({"path": "a"})), None);
+        let mut l = Lookups::default();
+        l.add_many("read_file", "c.md", 3);
+        l.add("grep", "TODO");
+        assert_eq!(l.label(), "read 3 files · 1 search  (TODO)");
     }
 
     #[test]

@@ -344,8 +344,8 @@ pub fn read_own(root: &Path, rel: &str) -> std::io::Result<String> {
 pub fn save_on(root: &Path, day: &str, title: &str, plan: &str) -> Result<PathBuf> {
     let text = document(title, plan);
     let dated = save_new(root, DIR, &format!("{day}-{}", slug(title)), &text)?;
-    // And at the fixed path, which every hat reads (`docs/specialists-design.md`
-    // R-PLAN-01): the latest approval, replaced by the next.
+    // And at the fixed path, which every mode reads: the latest approval,
+    // replaced by the next.
     write_own(root, FILE, &text)?;
     Ok(dated)
 }

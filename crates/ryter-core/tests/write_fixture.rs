@@ -1,6 +1,8 @@
 //! Writes what a release keeps on disk, through the release's own code, for
 //! `tests/persisted.rs` to load for ever after. It uses only the public API
-//! and compiles against a tagged release as well as today's code:
+//! and compiles against a tagged release from 0.56.2 on (the todo list and
+//! auto mode came then; an older tag needs those two lines taken out) as
+//! well as today's code:
 //!
 //! ```sh
 //! RYTER_FIXTURE_OUT=crates/ryter-core/fixtures/persisted/<version> \
@@ -104,14 +106,30 @@ fn session(home: &Path) {
         },
     );
     session.set_mode(Role::Plan).unwrap();
+    // 0.56.2: the model's todo list, and auto mode.
+    session
+        .set_todos(vec![
+            ryter_core::todo::Todo {
+                content: "Read the kettle's number".into(),
+                status: ryter_core::todo::Status::Completed,
+            },
+            ryter_core::todo::Todo {
+                content: "Show it on the page".into(),
+                status: ryter_core::todo::Status::InProgress,
+            },
+        ])
+        .unwrap();
+    session.set_auto(true).unwrap();
 }
 
 fn settings_and_routing(home: &Path) {
     let mut cfg = Config::default();
-    cfg.spend.session_budget_usd = 5.0;
     cfg.limits.rounds = 40;
     cfg.sandbox.profile = "workspace".into();
     cfg.features.web = false;
+    // 0.56.2: auto mode as the start, and Claude Code's files off.
+    cfg.ui.start_hat = "auto".into();
+    cfg.features.claude = false;
     config::save_settings(home, &cfg).unwrap();
     let rules: RoutingConfig =
         toml::from_str("order = [\"baseten\"]\nallow_fallbacks = false\n").unwrap();

@@ -10,24 +10,17 @@ cargo build --workspace --locked
 python3 scripts/acceptance.py
 python3 bench/run.py --mode reference
 python3 bench/run.py --mode simulated
-# Intentional broken builder: verifies false-pass detection.
+# Intentional broken builder: the hidden checks must catch it.
 python3 bench/run.py --mode simulated --simulate-broken-build --task pager-off-by-one
 ```
 
-The simulated provider scripts plan, build and audit turns through the real CLI,
-permission gate, filesystem tools, session persistence and spending code. The
-runner still passes `--mode review` for the third phase: that name selects the
-audit mode. Its builder writes reference answers; its verdicts and charges are
-synthetic. Those scores validate the harness, not a model's ability. The
-simulated auditor runs the project's checks through the run file the harness
-provides (`run_project`, action `test`), as the audit mode may. The
-broken-builder control leaves the fixture unchanged while the simulated auditor
-claims it passed; the hidden checks must identify that false pass. One task
-shows the audit mode's limit: `runner-script`'s checks are a script of the
-project's own (`sh dev lint`), and headless `--always-approve` goes only as far
-as the audit mode's gate, which refuses that; its `checks_pass` is false while
-the scripted verdict still says PASS. In the TUI the user's approval of the run
-file goes further.
+The simulated provider scripts plan and build turns through the real CLI,
+permission gate, filesystem tools, session persistence and spending code. Its
+builder writes reference answers; its charges are synthetic. Those scores
+validate the harness, not a model's ability. The broken-builder control leaves
+the fixture unchanged; the hidden checks must catch that, and the run exits
+non-zero if one of them passes. The review phase went with the audit mode in
+0.56.2; `--rescore` leaves a saved report's review phase out.
 
 Live runs are opt-in and use the app's existing configured connection and key.
 The runner never copies credentials. It explicitly selects the model for every
@@ -41,17 +34,17 @@ python3 bench/run.py --mode live --connection openrouter \
 
 Live mode writes ordinary session/spending records and remembers its last route
 in the configured Ryter home. It trusts only its newly generated fixture projects
-for their budget and run-file configuration. Each session gets at most $0.35 of
-the total allowance, with a $0.10 reserve for the last in-flight request. It stops
-on incomplete accounting. This is an application-side budget, not an OpenRouter
-account credit limit. The model and conservative fallback rates are pinned in the
+for their run-file configuration. The runner's own `--budget` is checked between
+tasks, with a $0.10 reserve; since 0.56.2 Ryter has no spend cap of its own, so a
+single task can pass its $0.35 allowance by what it costs. It stops on incomplete
+accounting. This is the runner's budget, not an OpenRouter account credit limit. The model and conservative fallback rates are pinned in the
 runner; review current provider pricing before changing them. Reported provider
 costs take precedence. No CI job runs live mode.
 
 Plan replies are headless proposals, followed by the harness's explicit build
 instruction. Headless `--always-approve` covers the fixture's run file within the
-audit mode's policy. The complete interactive approval protocol is separately
-covered by `agent::tests::acceptance`, including plan approval, an audit, approved
+build mode's policy. The complete interactive approval protocol is separately
+covered by `agent::tests::acceptance`, including plan approval, approved
 run commands, resume, undo/redo, later user edits and commit receipts.
 
 `--task NAME` selects tasks; `--output PATH` chooses a new report directory.
@@ -122,20 +115,28 @@ same tasks on their own model and key without a checkout:
 
 ```sh
 ryter bench --list                               # the tasks and their levels
-ryter bench --level hard --budget 5              # the hard tasks on the default route
-ryter bench --task slugify --connection anthropic -m claude-sonnet-4-5 --budget 1
+ryter bench --level hard                         # the hard tasks on the default route
+ryter bench --task slugify --connection anthropic -m claude-sonnet-4-5
+ryter bench --level hard --repeat 3              # the same run three times: how far it agrees
 ```
 
+`--repeat N` (and `runs of each` on the panel) runs every model N times on the
+same tasks, a round of every model at a time. The table then has a stability
+section: for each model, the tasks solved in each run, how many tasks came out
+the same in every run, which did not, and each run's median minutes. With the
+tasks solved (accuracy) and the median minutes (speed), that is the third
+figure the 1.0 thresholds are read against.
+
 `/benchmark` in the TUI is the same run from a form: connection, models (picked
-from the connection's list, with context and prices), level, budget and
+from the connection's list, with context and prices), level and
 sandbox, with the tasks ticking through in a panel and the headline in the chat.
 Several models (`-m` repeated from the shell, `-m connection=model` for one on
-another connection) run in turn under the same budget each and end in a
+another connection) run in turn and end in a
 comparison, a line per model, most solved first then cheapest, and the tasks
 against the models: the way to pick the cheapest model with a clean sheet for
 a job. Either way each task runs in a fresh copy under the build mode as
 its own `ryter` process (`--json --mode build --always-approve`, the user's
-environment for its login, a per-task cap in the copy's `.ryter/config.toml`,
+environment for its login, updates off in the copy's `.ryter/config.toml`,
 `--no-remember` so the run leaves the user's default connection and last model
 alone), and is scored by its hidden tests in the bare environment described
 below, under the same sandbox as the build mode had: the tests import and build
@@ -165,8 +166,8 @@ masked, so the binary, which the sandbox lets a model read, does not show them
 to `grep`; a cover, not a secret. The run goes to
 `~/.ryter/bench/<date-time>-<model>/` (`-2`, `-3` when the minute's name is
 taken): `report.json`, `RESULTS.md`, and per task the prompt, the build mode's
-events and stderr; the project copies are removed once scored. The budget, the
-reserve and the per-task cap work as in the comparison runner; `--sandbox` is
+events and stderr; the project copies are removed once scored. `ryter bench` has no
+spend cap (since 0.56.2): the level and the models picked set its cost. `--sandbox` is
 the build mode's (`workspace` on a Linux whose kernel has Landlock, else
 `off`). Ctrl-C, or quitting the TUI, ends the task in progress with
 everything it started and skips the rest; a task cut short, in the model's
@@ -219,10 +220,9 @@ python3 bench/compare.py --run ryter=openai:gpt-5.2 --run codex=gpt-5.2 \
   not price stops the run, as incomplete accounting does in live mode.
 - `--budget` is dollars for the whole run, all tools together, from $0.11 to
   50. The runner stops before a task when what is left, past the reserve
-  ($0.10), is under a cent; where a tool has a cap of its own (Ryter's
-  session budget, Claude Code's `--max-budget-usd`) it gets what is left.
-  Codex and OpenCode have none, so the per-task `--timeout` (600 s) is their
-  only bound.
+  ($0.10), is under a cent; where a tool has a cap of its own (Claude Code's
+  `--max-budget-usd`) it gets what is left. Ryter (since 0.56.2), Codex and
+  OpenCode have none, so the per-task `--timeout` (600 s) is their only bound.
 - One attempt per task, tasks in order, every tool on a task before the next
   task, so a stopped run compares the same tasks. `--level hard` (or
   `standard`) runs one level; `--task` names tasks.
@@ -278,16 +278,13 @@ is the cheapest host for any tool that passes the id through.
 
 ## Recorded live result
 
-See [the October 2 acceptance report](../docs/acceptance-2026-10-02.md), made on
-0.12.0 with four modes: six of ten implementations passed hidden checks, five
+The October 2 acceptance run, made on 0.12.0 with four modes: six of ten implementations passed hidden checks, five
 completed with both verification modes passing, and three incorrect
 implementations received false passes from each mode. The authorized $5 run
-recorded $0.418755831. The benchmark still runs three phases: plan, build and
-audit. The scribe is not a phase. The audit runs the checks; `flow_completed`
-and the false-pass count are the audit's alone. No live calls run in CI.
+recorded $0.418755831. That run had an audit phase; since 0.56.2 the benchmark
+runs two phases, plan and build. No live calls run in CI.
 
-`completed` measures hidden acceptance; `flow_completed` additionally requires all
-three phases to exit successfully and the review to pass. Explicit
-Markdown verdicts are parsed like the application. Recalculate an existing report
+`completed` measures hidden acceptance; `flow_completed` additionally requires both
+phases to exit successfully. Recalculate an existing report
 without executing commands or calling a provider with
 `python3 bench/run.py --rescore PATH/report.json --output NEW_REPORT.json`.

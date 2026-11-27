@@ -84,6 +84,17 @@ pub(crate) fn civil_date(days: u64) -> String {
 /// project's memory. Nothing in it changes with the hat, so a hat switch
 /// keeps the provider's cache.
 pub fn system(home: &Path, project_root: Option<&Path>, trusted: bool) -> String {
+    system_with(home, project_root, trusted, true)
+}
+
+/// [`system`], with Claude Code's rules and skills read or not
+/// (`[features] claude`, #121).
+pub fn system_with(
+    home: &Path,
+    project_root: Option<&Path>,
+    trusted: bool,
+    claude: bool,
+) -> String {
     let mut s = load(home, project_root, trusted);
     s.push('\n');
     // Without it the model dated DECISIONS entries from its training data.
@@ -92,13 +103,26 @@ pub fn system(home: &Path, project_root: Option<&Path>, trusted: bool) -> String
     // The user's rules come before the project's, and say which wins. They
     // are part of the prompt, not a file to go and read: a model told to
     // read one may skip it, and tools can't read Ryter's home folder.
-    if let Some(rules) = crate::rules::load(home) {
+    if let Some((source, rules)) = crate::rules::load_with(home, claude) {
+        let shown = crate::rules::shown_source(home, &source);
+        let change = match source {
+            crate::rules::Source::Own => {
+                "Change them only with `update_rules`, after loading the `rules` skill.".to_string()
+            }
+            // Other tools read that file too: it is the user's to change.
+            crate::rules::Source::Claude(_) => format!(
+                "They are Claude Code's rules file, read while there is no `{}`; other tools \
+                 read it too, so you don't change it: tell the user what to change.",
+                crate::rules::shown(home)
+            ),
+            crate::rules::Source::Shared => "It is Claude Code's rules file too, which other \
+                 tools read, so you don't change it: tell the user what to change."
+                .to_string(),
+        };
         s.push_str(&format!(
             "\n## The user's rules (every project)\nThe user's own standing rules, from \
-             `{}`. Follow them in every project. Where this project's \
-             instructions say otherwise, the project's win. Change them only with \
-             `update_rules`, after loading the `rules` skill.\n\n",
-            crate::rules::shown(home)
+             `{shown}`. Follow them in every project. Where this project's \
+             instructions say otherwise, the project's win. {change}\n\n"
         ));
         s.push_str(&rules);
         s.push('\n');
@@ -128,7 +152,7 @@ pub fn system(home: &Path, project_root: Option<&Path>, trusted: bool) -> String
     }
     // Listed, not loaded: the model reads one with `load_skill` when a task
     // needs it. The list changes only when skills do, so the cache holds.
-    let catalog = crate::skill::load_catalog(home, project_root, trusted);
+    let catalog = crate::skill::load_catalog_with(home, project_root, trusted, claude);
     let skills = catalog.for_model();
     if !skills.is_empty() {
         s.push_str(
@@ -354,51 +378,23 @@ mod tests {
         assert_eq!(civil_date(20_819), "2027-01-01");
     }
 
-    /// The runtime reads the verdict a review ends with: the prompt must
-    /// ask for it in the words the reader takes.
-    /// Every hat is told where the plan and the audit live.
+    /// Every mode is told where the plan and the decisions live, and no
+    /// prompt names a mode that is gone.
     #[test]
-    fn every_hat_is_told_about_the_plan_and_audit_files() {
+    fn every_mode_is_told_about_the_plan_and_decisions_files() {
         let section = SOLO
             .split("## Ryter's files in the project")
             .nth(1)
             .and_then(|s| s.split("\n## ").next())
             .expect("the files section");
-        for file in [".ryter/plan.md", ".ryter/audit.md", ".ryter/decisions.md"] {
+        for file in [".ryter/plan.md", ".ryter/decisions.md"] {
             assert!(section.contains(file), "{file}");
         }
         assert!(section.contains("build mode works from it"));
-        assert!(section.contains("audit mode judges"));
-        assert!(section.contains("scribe documents"));
-    }
-
-    /// Asked for documentation, the scribe knows which two documents that
-    /// means, and that one asked for by name is the only one.
-    #[test]
-    fn the_scribe_is_told_which_documents_to_write() {
-        let section = SOLO
-            .split("## Writing documentation")
-            .nth(1)
-            .and_then(|s| s.split("\n## ").next())
-            .expect("the documentation section");
-        assert!(section.contains("`README.md`"), "{section}");
-        assert!(section.contains("`docs/guide.md`"), "{section}");
-        assert!(section.contains("Asked for one document, write that one"));
-        assert!(section.contains("CHANGELOG"));
-    }
-
-    #[test]
-    fn the_prompt_states_the_contract_the_runtime_parses() {
         let body = shipped();
-        assert!(body.contains("VERDICT: PASS") && body.contains("VERDICT: FAIL"));
-        assert_eq!(
-            crate::gate::verdict("- a.rs:3 nit\nVERDICT: PASS"),
-            Some(true)
-        );
-        assert_eq!(
-            crate::gate::verdict("- a.rs:3 bug\nVERDICT: FAIL"),
-            Some(false)
-        );
+        for gone in ["audit", "scribe", "file_audit", "VERDICT:"] {
+            assert!(!body.contains(gone), "{gone}");
+        }
         for tool in ["present_plan", "request_hat"] {
             assert!(body.contains(tool), "{tool}");
         }

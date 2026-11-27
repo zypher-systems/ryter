@@ -5,22 +5,22 @@
     New session                                                                            ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
     0.2.0-patch                                                                                                     ┊
                                                                                                                     ┊ MODES
-           ·  welcome · /help for keys                                                                              ┊ ● Plan   grok-4.6                     $0
-                                                                                                                    ┊ ┃ Build                               $0
+           ·  welcome · /help for keys                                                                              ┊ ● Plan   grok-4.6
+                                                                                                                    ┊ ┃ Build
                                                                                                                     ┊   grok-4.6
                                                                                                                     ┊   asks when risky
-      What are we building?                                                                                         ┊ ● Audit  grok-4.6                     $0
-                    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                  ┊ ● Scribe follows all modes            $0
+      What are we building?                                                                                         ┊ ◇ Auto  plans and builds
+                    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                  ┊
                       mcp                                                                 0/0 up                    ┊
-                     ›○ inbound  let other agents drive this session   enabled · restart to bind                    ┊
-                                                                                                                    ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                      outbound servers                                                                              ┊ Context
-                        none configured                                                                             ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-                      + add server  stdio command → ~/.ryter/mcp.toml                                               ┊ 12k of 256k                           5%
+                     ›○ inbound  let other agents drive this session   enabled · restart to bind                    ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                                                                                                                    ┊ Context
+                      outbound servers                                                                              ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                        none configured                                                                             ┊ 12k of 256k                           5%
+                      + add server  stdio command → ~/.ryter/mcp.toml                                               ┊
                                                                                                                     ┊
-                                                                                                                    ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                                                                    ┊ Spend · no budget
-                                                                                                                    ┊ $0
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
                                                                                                                     ┊
                                                                                                                     ┊
                                                                                                                     ┊

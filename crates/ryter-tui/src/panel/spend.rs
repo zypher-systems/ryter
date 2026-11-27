@@ -2,7 +2,7 @@
 
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::text::Line;
-use ryter_core::{format_tokens, format_usd};
+use ryter_core::format_tokens;
 
 use crate::chat::turn_usd;
 
@@ -230,7 +230,7 @@ impl Panel for Spend {
         }
         let h = usize::from(height).max(1);
         let mut lines: Vec<Line<'static>> = Vec::new();
-        // Total with budget gauge (R-POP-43).
+        // The session's total.
         lines.push(Line::from(vec![
             ratatui::text::Span::styled(" total  ", theme.panel_muted()),
             ratatui::text::Span::styled(
@@ -238,59 +238,6 @@ impl Panel for Spend {
                 theme.panel().add_modifier(ratatui::style::Modifier::BOLD),
             ),
         ]));
-        let mark = view.budget_mark();
-        if mark > 0.0 {
-            // Same rule as the sidebar card: when calls were made and none
-            // had a price there is no honest percentage, and `$0.00` would
-            // claim one (`RYTER.md`). Before any call, nothing is spent.
-            let (frac, color, label) = match view.spent() {
-                Some(spent) => {
-                    let frac = spent / mark;
-                    let color = if spent >= mark {
-                        theme.error
-                    } else if spent >= view.warn_usd {
-                        theme.warn
-                    } else {
-                        theme.success
-                    };
-                    (
-                        frac,
-                        color,
-                        format!(
-                            "{}%  {} of {}",
-                            (frac * 100.0).round().min(999.0) as u32,
-                            ryter_core::format_usd_fine(spent),
-                            ryter_core::format_usd_fine(mark)
-                        ),
-                    )
-                }
-                None => (
-                    0.0,
-                    theme.dim,
-                    format!(
-                        "?%  {} of {}",
-                        format_usd(None),
-                        ryter_core::format_usd_fine(mark)
-                    ),
-                ),
-            };
-            lines.push(widgets::gauge(
-                "budget",
-                frac,
-                &label,
-                w.saturating_sub(40).clamp(12, 24),
-                theme.panel_bg,
-                theme,
-                color,
-            ));
-        }
-        if view.budget_usd <= 0.0 {
-            lines.push(widgets::colored(
-                "no budget · /budget <amount> sets one: Ryter asks when spend reaches it",
-                theme.dim,
-                theme,
-            ));
-        }
         if view.unpriced_calls > 0 {
             lines.push(widgets::colored(
                 &format!(

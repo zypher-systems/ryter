@@ -5,22 +5,22 @@
   New session                                                  ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
   0.2.0-patch                                                                           ┊
                                                                                         ┊ MODES
-         ·  welcome · /help for keys                                                    ┊ ● Plan   grok-4.6         $0
-                                                                                        ┊ ┃ Build                   $0
+         ·  welcome · /help for keys                                                    ┊ ● Plan   grok-4.6
+                                                                                        ┊ ┃ Build
                                                                                         ┊   grok-4.6
      ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖     ┊   asks when risky
-       hooks                                                                    0       ┊ ● Audit  grok-4.6         $0
-       no hooks configured                                                              ┊ ● Scribe follows all mo…  $0
+       hooks                                                                    0       ┊ ◇ Auto  plans and builds
+       no hooks configured                                                              ┊
                                                                                         ┊
-      ›+ add hook  a add · appended to ~/.ryter/hooks.toml                              ┊
-                                                                                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+      ›+ add hook  a add · appended to ~/.ryter/hooks.toml                              ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                                                                                         ┊ Context
                                                                                         ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
                                                                                         ┊ 12k of 256k               5%
                                                                                         ┊
-       enter details   a add   d remove   esc                                           ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-     ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘     ┊ Spend · no budget
-                                                                                        ┊ $0
+                                                                                        ┊
+       enter details   a add   d remove   esc                                           ┊
+     ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘     ┊
+                                                                                        ┊
                                                                                         ┊
                                                                                         ┊
                                                                                         ┊

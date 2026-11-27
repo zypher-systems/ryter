@@ -1,6 +1,6 @@
-//! One session across all four hats, with deterministic provider billing.
+//! One session across both modes, with deterministic provider billing.
 use super::*;
-use crate::user_io::{Permission, PlanAnswer, UserRequest};
+use crate::user_io::{PlanAnswer, UserRequest};
 
 fn billed(mut reply: Vec<StreamDelta>) -> Vec<StreamDelta> {
     reply.insert(
@@ -16,7 +16,7 @@ fn billed(mut reply: Vec<StreamDelta>) -> Vec<StreamDelta> {
 }
 
 #[tokio::test]
-async fn approved_plan_build_review_test_resume_undo_and_commit_receipt() {
+async fn approved_plan_build_test_resume_undo_and_commit_receipt() {
     let (home, repository, mut agent) = repo_setup(ReplayProvider::new(vec![]));
     let root = repository.path();
     let app = root.join("app");
@@ -29,7 +29,6 @@ async fn approved_plan_build_review_test_resume_undo_and_commit_receipt() {
     agent.project_root = Some(app.clone());
     agent.session = Session::create(home.path(), &app, "fixture".into(), "fixture".into()).unwrap();
     agent.ctx.notes_dir = agent.session.notes_dir();
-    agent.budget_usd = 1.0;
     agent.cfg = Some(crate::Config::default());
     agent.put_on(Role::Plan).unwrap();
     let (io, requests) = crate::user_io::UserIo::pair();
@@ -42,11 +41,6 @@ async fn approved_plan_build_review_test_resume_undo_and_commit_receipt() {
                     assert!(plan.contains("greeting.txt"));
                     seen.push("plan");
                     reply.send(PlanAnswer::Approve).unwrap();
-                }
-                UserRequest::Permission { tool, reply, .. } => {
-                    assert_eq!(tool, "audit");
-                    seen.push("audit");
-                    reply.send(Permission::Allow).unwrap();
                 }
                 UserRequest::Run { rows, reply, .. } => {
                     assert!(rows.iter().any(|(_, value)| value.contains("greeting.txt")));
@@ -88,17 +82,6 @@ async fn approved_plan_build_review_test_resume_undo_and_commit_receipt() {
 
     agent.provider = Arc::new(ReplayProvider::scripted(vec![
         billed(call(
-            "read_file",
-            serde_json::json!({"path":"greeting.txt"}),
-        )),
-        billed(say(
-            "Read greeting.txt and compared it with the approved plan.\nVERDICT: PASS",
-        )),
-    ]));
-    assert!(agent.review_now().await.unwrap().contains("VERDICT: PASS"));
-    agent.put_on(Role::Build).unwrap();
-    agent.provider = Arc::new(ReplayProvider::scripted(vec![
-        billed(call(
             "propose_run",
             serde_json::json!({
                 "test":["test \"$(cat greeting.txt)\" = 'hello reader'"]
@@ -123,18 +106,18 @@ async fn approved_plan_build_review_test_resume_undo_and_commit_receipt() {
             .any(|m| m.content.contains("greeting contents"))
     );
     let spend = agent.session.spend_log().unwrap();
-    assert_eq!(spend.len(), 8);
+    assert_eq!(spend.len(), 6);
     assert!(
         spend
             .iter()
             .all(|row| !row.incomplete && row.total_usd == Some(0.001))
     );
     let total = agent.session.meta.spend_usd_total.unwrap();
-    assert!((total - 0.008).abs() < 1e-10);
+    assert!((total - 0.006).abs() < 1e-10);
 
     // Resume both conversations, then undo/redo while preserving a later user edit.
     agent.ctx.user_io = None;
-    assert_eq!(approvals.join().unwrap(), ["plan", "audit", "run"]);
+    assert_eq!(approvals.join().unwrap(), ["plan", "run"]);
     agent.session = Session::open(&agent.session.dir).unwrap();
     assert_eq!(agent.session.spend_log().unwrap().len(), spend.len());
     agent.put_on(Role::Build).unwrap();
@@ -159,43 +142,20 @@ async fn approved_plan_build_review_test_resume_undo_and_commit_receipt() {
         "later sibling edit\n"
     );
     let events: Vec<_> = events.try_iter().collect();
-    assert!(events.iter().any(|e| matches!(
-        e,
-        AgentEvent::Reviewed {
-            verdict: Some(true),
-            ..
-        }
-    )));
     assert!(
         !events
             .iter()
             .any(|e| matches!(e, AgentEvent::ToolResult { is_error: true, .. }))
     );
-    // Later user changes invalidate a review/test mark for the current whole tree.
-    let changes = crate::review::changes(&app, &crate::review::head_base(&app)).unwrap();
-    let now = crate::review::tree_of(&app, &changes.now);
-    let review_mark = events.iter().find_map(|e| match e {
-        AgentEvent::Reviewed {
-            tree,
-            model,
-            verdict,
-            ..
-        } => Some((tree.clone(), model.clone(), *verdict)),
-        _ => None,
-    });
     let receipt = crate::review::Receipt {
         models: vec![agent.model.clone()],
         usd: total,
-        review: crate::review::Reviewed::of(review_mark.as_ref(), now.as_deref()),
         ..Default::default()
     };
-    assert_eq!(receipt.review, crate::review::Reviewed::Stale);
     let message = crate::review::with_receipt("Add greeting", &receipt);
     crate::review::commit(&app, &["app/greeting.txt".into()], &message).unwrap();
     let committed = crate::git::git(root, &["log", "-1", "--format=%B"]).unwrap();
-    assert!(
-        committed.contains("Ryter:") && committed.contains("not reviewed after the last change")
-    );
+    assert!(committed.contains("Ryter:") && committed.contains("no tests run"));
     assert_eq!(
         crate::git::git(root, &["show", "HEAD:app/greeting.txt"]).unwrap(),
         "hello reader\n"

@@ -2,7 +2,7 @@
 //! from its registry (crates.io, npm, PyPI, the Go module proxy) and from
 //! OSV.dev. Fixed public hosts, read-only, no key: the question a builder
 //! asks most ("is this current, and is it safe?") answered in one call,
-//! without a web search. The plan and audit hats may ask it; the gate
+//! without a web search. The plan mode may ask it; the gate
 //! decides ([`crate::tools::policy`]).
 
 use serde_json::{Value, json};

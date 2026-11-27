@@ -2,7 +2,7 @@
 
 use futures_util::StreamExt;
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
@@ -24,52 +24,12 @@ pub enum StopReason {
     Completed,
     /// Hit `max_turns`.
     MaxTurns,
-    /// Spend cap.
-    Budget,
     /// User or MCP cancelled the in-flight turn.
     Cancelled,
     /// The model hit its output-token ceiling mid-answer. The text is partial.
     Truncated,
     /// The model kept making the same call and getting the same result.
     Stuck,
-}
-
-/// What a budget is counted over.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Over {
-    /// One message: what this turn has spent.
-    Message,
-    /// The session.
-    Session,
-    /// The project, this calendar month, across its sessions.
-    Month,
-}
-
-/// A budget that spend has reached: what was spent against which figure.
-#[derive(Debug, Clone, Copy)]
-struct Reached {
-    over: Over,
-    spent: f64,
-    /// The budget as set: the step a yes moves the mark by.
-    budget: f64,
-    /// What spend was held against: the budget, or where an earlier yes
-    /// took it.
-    mark: f64,
-}
-
-/// Where the per-message and per-month budgets stand for an agent. Both
-/// are questions for a person, so a headless run leaves these alone.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Marks {
-    /// The session's spend when this message began.
-    pub turn_from: f64,
-    /// Where a yes took this message's spend. `0`: not asked.
-    pub turn_passed: f64,
-    /// The project's spend this month when this message began, where a
-    /// monthly budget is set and the total could be read.
-    pub month_from: Option<f64>,
-    /// Where a yes took the month's spend, for this session. `0`: not asked.
-    pub month_passed: f64,
 }
 
 /// One user turn (may include many model/tool rounds).
@@ -82,74 +42,6 @@ pub struct TurnResult {
 }
 
 /// Agent loop over a session + provider.
-/// An audit turn in progress ([`Agent::audit_live`]).
-#[derive(Debug)]
-pub struct AuditLive {
-    /// The checkpoint taken before the turn; `None` outside a repository.
-    pub checkpoint: Option<String>,
-    /// Where the turn began in the transcript.
-    pub from: usize,
-    /// Where it began in the spend log.
-    pub spent_from: usize,
-    /// Whether `/audit` asked for it.
-    pub asked: bool,
-    /// When it began.
-    pub started: std::time::Instant,
-    /// The turn started the product, ran its tests, or aimed a command at
-    /// its address: its own data (files git ignores) is not restored.
-    pub used_product: bool,
-    /// The tree after the audit's last tool call that could change it
-    /// (the checkpoint's, at the start): what the next look compares
-    /// against. `None` without a checkpoint.
-    pub watched: Option<String>,
-    /// A call that could change the tree is running: a change found now
-    /// is the audit's, not the user's.
-    pub in_call: bool,
-    /// Paths that changed while no such call or hook was running: the
-    /// user's, in an editor, each with the tree that holds it as they left
-    /// it, which is what it goes back to when the tree is put back.
-    pub yours: std::collections::BTreeMap<String, String>,
-}
-
-/// What an audit's rollback did: the paths put back, the paths found to
-/// be the user's and left, and the checkpoint of the tree as the audit
-/// left it, which `/redo` restores from.
-#[derive(Debug, Default)]
-struct AuditRollback {
-    put_back: Vec<String>,
-    kept: Vec<String>,
-    after: Option<String>,
-}
-
-/// What an audit's rollback did, for the chat: what was put back and how
-/// to bring it back, and what was the user's and left.
-fn audit_tree_notice(restored: &[String], kept: &[String], before: &str) -> String {
-    let mut s = String::new();
-    if !restored.is_empty() {
-        let them = if restored.len() == 1 { "it" } else { "them" };
-        s.push_str(&format!(
-            "the audit mode changed {} file{}; put back from the checkpoint: {}. `/redo` brings \
-             {them} back as the audit left {them}, until the next build turn.",
-            restored.len(),
-            if restored.len() == 1 { "" } else { "s" },
-            restored.join(", ")
-        ));
-    }
-    if !kept.is_empty() {
-        if !s.is_empty() {
-            s.push(' ');
-        }
-        s.push_str(&format!(
-            "Kept as you left {}, changed while no command of the audit's was running: {}. The \
-             version before the audit: `git restore --source {} -- <path>`.",
-            if kept.len() == 1 { "it" } else { "them" },
-            kept.join(", "),
-            &before[..before.len().min(12)]
-        ));
-    }
-    s
-}
-
 pub struct Agent {
     /// Inference.
     pub provider: Arc<dyn Provider>,
@@ -167,20 +59,13 @@ pub struct Agent {
     pub role: Role,
     /// Max model rounds per user message.
     pub max_turns: u32,
-    /// The session's budget in USD; `0` means none. Headless, the session
-    /// stops at it. At the screen Ryter asks before the first call past it.
-    pub budget_usd: f64,
-    /// Where the user's yes at the budget's question took this session: the
-    /// figure spend is held against from then on. `0`: not asked yet. A new
-    /// budget clears it.
-    pub budget_passed: f64,
-    /// Where the per-message and per-month budgets stand.
-    pub marks: Marks,
     /// The model-and-host pairs the user has been told cost well over the
     /// list price: said once each a session.
     pub told_dearer: Vec<String>,
     /// Optional live event subscriber (TUI / `--json`).
     pub sink: Option<Sender<AgentEvent>>,
+    /// Messages typed while a turn runs, taken at each round (#131).
+    pub steer: crate::steer::Steer,
     /// `~/.ryter` (or `RYTER_HOME`) for prompt overrides.
     pub home: PathBuf,
     /// Project root for `.ryter/prompts`.
@@ -198,20 +83,6 @@ pub struct Agent {
     pub machine: String,
     /// The product run_project started, while Ryter holds it.
     pub product: Option<crate::run::Started>,
-    /// An audit filed in the running turn (`file_audit`), delivered when
-    /// the turn ends and the tree has been compared with the checkpoint.
-    pub audit_pending: Option<crate::audit::Audit>,
-    /// The audit turn in progress: its checkpoint and where it began.
-    /// Closed when the turn ends, or earlier when the user's yes puts
-    /// another hat on in the same turn, so the hat that follows is not
-    /// undone by the audit's rollback.
-    pub audit_live: Option<AuditLive>,
-    /// The hat the user's yes moves an audit to, put on when the call that
-    /// asked is over.
-    pub leaving_audit: Option<Role>,
-    /// The verdict of the last audit turn that ended: filed, or read from
-    /// its last words. What `/audit` reports.
-    pub last_audit_verdict: Option<bool>,
     /// The build turn's "no checkpoints here" notice last given: said once
     /// a session, not at every turn of a folder that will never have one,
     /// and again only when the reason changes.
@@ -259,6 +130,157 @@ struct CheckOutcome {
     report: String,
 }
 
+/// A scout's rounds, until it answers without a call, one of its caps
+/// stops it, or its request fails. What it read and spent is in `run`
+/// whichever way it ends. It reads under `ctx`, the asking mode's gate:
+/// the same secrets refused, the same files in reach.
+async fn scout_rounds(
+    ctx: &crate::tools::ToolContext,
+    sink: Option<&std::sync::mpsc::Sender<AgentEvent>>,
+    id: &str,
+    call: &ScoutCall,
+    run: &mut ScoutRun,
+) -> Result<()> {
+    use crate::tools::ToolOutput;
+    let cap = call.cfg.rounds.max(1);
+    loop {
+        if ctx.cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        if run.rounds >= cap {
+            run.stopped = Some(format!(
+                "stopped after {cap} rounds ([scout] rounds in config.toml)"
+            ));
+            return Ok(());
+        }
+        run.rounds += 1;
+        let req = CompletionRequest {
+            model: call.model.clone(),
+            system: Some(call.system.clone()),
+            messages: run.messages.clone(),
+            tools: call.tools.clone(),
+            max_tokens: Some(Agent::output_allowance(call.window).min(SCOUT_MAX_OUTPUT)),
+            reasoning: call.reasoning.clone(),
+        };
+        crate::compact::ensure_fits(&req, call.window)?;
+        let mut stream = tokio::select! {
+            biased;
+            () = ctx.cancel.cancelled() => return Err(Error::Cancelled),
+            s = call.provider.stream(req) => s?,
+        };
+        let mut text = String::new();
+        let mut calls = ToolCallAccumulator::default();
+        let mut echo = MessagesEchoAccumulator::default();
+        let mut reasoned = ReasoningDetailsAccumulator::default();
+        let mut usage = Usage::default();
+        let mut reported_cost: Option<f64> = None;
+        let mut host: Option<String> = None;
+        let mut saw_usage = false;
+        let mut saw_done = false;
+        let received: Result<()> = async {
+            loop {
+                let delta = tokio::select! {
+                    biased;
+                    () = ctx.cancel.cancelled() => return Err(Error::Cancelled),
+                    d = stream.next() => d,
+                };
+                let Some(delta) = delta else { break };
+                let delta = delta?;
+                echo.push(&delta);
+                reasoned.push(&delta);
+                match delta {
+                    StreamDelta::Text(t) => text.push_str(&t),
+                    StreamDelta::ToolCall {
+                        stream_key,
+                        id,
+                        name,
+                        arguments,
+                    } => calls.push_keyed(stream_key.as_deref(), &id, &name, &arguments),
+                    StreamDelta::Usage(u) => {
+                        usage = usage.merge(u);
+                        saw_usage = true;
+                    }
+                    StreamDelta::ReportedCost(c) => reported_cost = Some(c),
+                    StreamDelta::Host(h) => host = Some(h),
+                    StreamDelta::Done => saw_done = true,
+                    _ => {}
+                }
+            }
+            Ok(())
+        }
+        .await;
+        run.charges.push(ScoutCharge {
+            usage,
+            reported_cost,
+            host,
+            saw_usage,
+            complete: received.is_ok() && saw_done,
+        });
+        received?;
+        let call_list = calls.finish();
+        run.messages.push(Message {
+            role: "assistant".into(),
+            content: text.clone(),
+            tool_call_id: None,
+            tool_calls: if call_list.is_empty() {
+                None
+            } else {
+                Some(call_list.clone())
+            },
+            messages_blocks: echo.finish(),
+            reasoning_details: reasoned.finish(&call.model),
+        });
+        run.answer = text;
+        if call_list.is_empty() {
+            return Ok(());
+        }
+        for tc in &call_list {
+            if ctx.cancel.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            let out = match serde_json::from_str::<Value>(&tc.arguments) {
+                Err(e) => ToolOutput::err(format!(
+                    "not run: the arguments were not valid JSON ({e}). Send the call \
+                     again with the arguments as one JSON object."
+                )),
+                Ok(_) if !crate::tools::SCOUT_TOOLS.contains(&tc.name.as_str()) => {
+                    ToolOutput::err(format!(
+                        "{} is not the scout's: it has read_file, list_dir, grep and glob \
+                         only. Answer from what you can read.",
+                        tc.name
+                    ))
+                }
+                Ok(a) => {
+                    match tc.name.as_str() {
+                        "read_file" => run.reads += 1,
+                        "list_dir" => run.listings += 1,
+                        _ => run.searches += 1,
+                    }
+                    run.tail.push(tool_summary(&tc.name, &a));
+                    if run.tail.len() > 3 {
+                        run.tail.remove(0);
+                    }
+                    if let Some(sink) = sink {
+                        let _ = sink.send(AgentEvent::ToolLive {
+                            id: id.to_string(),
+                            tail: run.tail.clone(),
+                        });
+                    }
+                    gated_execute(&tc.name, &a, ctx)?
+                }
+            };
+            run.messages.push(Message {
+                role: "tool".into(),
+                content: out.text,
+                tool_call_id: Some(tc.id.clone()),
+                tool_calls: None,
+                messages_blocks: None,
+                reasoning_details: None,
+            });
+        }
+    }
+}
+
 /// The line by which the model says it cannot make the check pass
 /// (`Blocked: the fixture needs a database`), which ends the turn.
 fn blocked_line(text: &str) -> Option<&str> {
@@ -287,6 +309,21 @@ struct ScoutCall {
     system: String,
     tools: Vec<crate::llm::ToolSpec>,
     cfg: crate::config::ScoutConfig,
+    reasoning: Option<String>,
+}
+
+/// The most scouts out at once: a reply's run of scout calls beyond it
+/// waits for the first to answer.
+const SCOUTS_AT_ONCE: usize = 4;
+
+/// One of a scout's requests, to be charged once the scout is done: scouts
+/// out together share nothing that writes, so each keeps what it spent.
+struct ScoutCharge {
+    usage: Usage,
+    reported_cost: Option<f64>,
+    host: Option<String>,
+    saw_usage: bool,
+    complete: bool,
 }
 
 /// What one question has come to so far: counted as the scout reads, and
@@ -303,6 +340,7 @@ struct ScoutRun {
     tail: Vec<String>,
     answer: String,
     stopped: Option<String>,
+    charges: Vec<ScoutCharge>,
 }
 
 impl ScoutRun {
@@ -352,9 +390,250 @@ const MAX_CUTOFFS: usize = 3;
 /// The same call with the same result this many times in a turn: tell the
 /// model it is going round in circles.
 const REPEAT_NUDGE: u32 = 3;
+/// The tools that only look. A reply's run of these, each one the gate
+/// allows as it stands, runs at once (#125): five files read in one reply
+/// used to be five reads one after another.
+const LOOKS: &[&str] = &[
+    "read_file",
+    "list_dir",
+    "grep",
+    "glob",
+    "web_fetch",
+    "web_search",
+    "check_package",
+];
+/// Auto mode (#129): a message that has gone this many rounds in a row with
+/// no todo list and no file changed is told to decide: write the steps, or
+/// finish and say why not. A round that changes files is the model acting
+/// (a change of a few lines is made without a list, as the mode's note
+/// says): the count starts again after it.
+const AUTO_LIST_BY: u32 = 3;
+/// …and this many rounds after that with none still: the turn stops.
+const AUTO_GRACE: u32 = 2;
+/// Auto mode: this many rounds of a message with no todo list, edits or
+/// not, and the model is told to decide; [`AUTO_GRACE`] more and the turn
+/// stops. Edits start [`AUTO_LIST_BY`]'s count again; this one they don't,
+/// so a model going round a failing test without a list is still bounded
+/// (the release review of 0.56.2). A small change takes fewer.
+const AUTO_UNLISTED: u32 = 12;
+/// Auto mode: this many rounds with no step of the list moved, and the
+/// model is told to decide; [`AUTO_GRACE`] more and the turn stops.
+const AUTO_STALL: u32 = 8;
+/// The most calls of a run that look at once.
+const LOOKS_AT_ONCE: usize = 8;
 /// …and this many times: stop the turn. Without either, a model retrying a
 /// failing edit ran every one of the turn's rounds.
 const REPEAT_STOP: u32 = 5;
+
+/// The note in front of a message in auto mode (#129). It starts as plan's
+/// does, so whatever reads a saved message's mode reads plan.
+const AUTO_NOTE: &str = "[mode: plan — auto: you plan and build on your own, without asking. \
+     Read first. For a change of a few lines, move to build with request_hat and make it; for \
+     more, present_plan: it is taken without a question, its steps become your todo list, and \
+     you go on in build. Keep the list with todo_write as you work, mark each step as you \
+     finish it, and go back to plan with request_hat if the plan turns out wrong. A question \
+     the gate asks still waits for the user]";
+
+/// What auto mode keeps an eye on in one message (#129): no round cap, but
+/// a list early and a list that moves, or the model is made to decide.
+struct AutoWatch {
+    /// Rounds of this message that called tools.
+    rounds: u32,
+    /// Rounds in a row with no todo list that changed no file: what the
+    /// list's deadline counts. A round that changes a file sets it to 0,
+    /// and so does a list.
+    idle: u32,
+    /// Rounds with no todo list, edits or not, since the last list: the
+    /// bound under the edits' relief. A list sets it to 0.
+    unlisted: u32,
+    /// The list as the last round left it, and rounds since it changed.
+    last: Vec<crate::todo::Todo>,
+    still: u32,
+    /// What the model was told to decide about, and in which round.
+    told: Option<(AutoTold, u32)>,
+    /// The list it stopped with, steps open, when it was asked to go on.
+    end_told: Option<Vec<crate::todo::Todo>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AutoTold {
+    List,
+    Unlisted,
+    Stall,
+}
+
+/// What a round of auto mode comes to.
+enum AutoRound {
+    Fine,
+    /// Tell the model this, and go on.
+    Decide(String),
+    /// Stop the turn, saying this.
+    Stop(String),
+}
+
+/// What auto mode makes of a model that stopped calling tools.
+enum AutoEnd {
+    Done,
+    GoOn(String),
+    Stop(String),
+}
+
+impl AutoWatch {
+    fn new(list: &[crate::todo::Todo]) -> Self {
+        Self {
+            rounds: 0,
+            idle: 0,
+            unlisted: 0,
+            last: list.to_vec(),
+            still: 0,
+            told: None,
+            end_told: None,
+        }
+    }
+
+    /// What the last note was about, for the screen.
+    fn why(&self) -> String {
+        match self.told {
+            Some((AutoTold::List, _)) => format!("{} rounds and no todo list", self.rounds),
+            Some((AutoTold::Unlisted, _)) => {
+                format!("{} rounds of work and no todo list", self.unlisted)
+            }
+            _ => format!("no step moved in {} rounds", self.still),
+        }
+    }
+
+    /// After a round of tool calls; `changed` says whether it changed a
+    /// file.
+    fn after_round(&mut self, list: &[crate::todo::Todo], changed: bool) -> AutoRound {
+        self.rounds += 1;
+        if !list.is_empty() {
+            self.idle = 0;
+            self.unlisted = 0;
+        } else {
+            self.unlisted += 1;
+            if changed {
+                // Acting is a decision as a list is: the count starts again.
+                self.idle = 0;
+                if matches!(self.told, Some((AutoTold::List, _))) {
+                    self.told = None;
+                }
+            } else {
+                self.idle += 1;
+            }
+        }
+        if list == self.last.as_slice() {
+            self.still += 1;
+        } else {
+            self.last = list.to_vec();
+            self.still = 0;
+            // A list made, or one that moved, is the decision.
+            self.told = None;
+        }
+        if list.is_empty() {
+            return match self.told {
+                Some((AutoTold::List, at)) if self.idle >= at + AUTO_GRACE => {
+                    AutoRound::Stop(format!(
+                        "auto · stopped: {} rounds and no todo list, {AUTO_GRACE} after the \
+                         model was asked to make one or finish. Say how to go on, or Tab to \
+                         plan or build.",
+                        self.rounds
+                    ))
+                }
+                Some((AutoTold::Unlisted, at)) if self.unlisted >= at + AUTO_GRACE => {
+                    AutoRound::Stop(format!(
+                        "auto · stopped: {} rounds of work and no todo list, {AUTO_GRACE} \
+                         after the model was asked to make one or finish. Say how to go on, \
+                         or Tab to plan or build.",
+                        self.unlisted
+                    ))
+                }
+                None if self.unlisted >= AUTO_UNLISTED => {
+                    self.told = Some((AutoTold::Unlisted, self.unlisted));
+                    AutoRound::Decide(format!(
+                        "[Ryter] Auto mode: {} rounds of work on this message and still no \
+                         todo list. Decide now. If the work goes on, write its steps with \
+                         todo_write and mark them as you go. If it is done, finish: say what \
+                         you did. If you are going round the same failure, say what is in the \
+                         way in one line starting with `Blocked:` and stop.",
+                        self.unlisted
+                    ))
+                }
+                None if self.idle >= AUTO_LIST_BY => {
+                    self.told = Some((AutoTold::List, self.idle));
+                    AutoRound::Decide(format!(
+                        "[Ryter] Auto mode: {} rounds into this message and you have no todo \
+                         list. Decide now. If the work takes more steps, write them with \
+                         todo_write (or present_plan) and go on. If it doesn't, finish: say \
+                         what you found or did, or what is in the way.",
+                        self.rounds
+                    ))
+                }
+                _ => AutoRound::Fine,
+            };
+        }
+        match self.told {
+            Some((AutoTold::Stall, at)) if self.rounds >= at + AUTO_GRACE => {
+                AutoRound::Stop(format!(
+                    "auto · stopped: no step of the todo list moved in {} rounds, {AUTO_GRACE} \
+                     after the model was asked to decide. Say how to go on.",
+                    self.still
+                ))
+            }
+            None if self.still >= AUTO_STALL => {
+                self.told = Some((AutoTold::Stall, self.rounds));
+                AutoRound::Decide(format!(
+                    "[Ryter] Auto mode: no step of your todo list has moved in {} rounds. \
+                     Decide now: mark the step you are on completed if it is done, split it \
+                     (todo_write) if it is too big, go back to plan with request_hat if the \
+                     plan is wrong, or say what is in the way in one line starting with \
+                     `Blocked:` and stop.",
+                    self.still
+                ))
+            }
+            _ => AutoRound::Fine,
+        }
+    }
+
+    fn at_end(&mut self, list: &[crate::todo::Todo], blocked: bool) -> AutoEnd {
+        use crate::todo::Status;
+        let open: Vec<&str> = list
+            .iter()
+            .filter(|t| t.status != Status::Completed)
+            .map(|t| t.content.as_str())
+            .collect();
+        if open.is_empty() {
+            return AutoEnd::Done;
+        }
+        let n = open.len();
+        let of = format!(
+            "{n} of {} step{}",
+            list.len(),
+            if list.len() == 1 { "" } else { "s" }
+        );
+        if blocked {
+            return AutoEnd::Stop(format!("auto · stopped, blocked, with {of} open"));
+        }
+        if self.end_told.as_deref() == Some(list) {
+            return AutoEnd::Stop(format!(
+                "auto · stopped with {of} open: asked to go on, the model stopped again with \
+                 the list as it was. Say how to go on."
+            ));
+        }
+        self.end_told = Some(list.to_vec());
+        AutoEnd::GoOn(format!(
+            "[Ryter] Auto mode: {of} of your todo list {} still open: {}. Go on with the \
+             next. Mark steps completed that are done and take out the ones no longer needed \
+             (todo_write). If you can't go on, say what is in the way in one line starting \
+             with `Blocked:` and stop.",
+            if n == 1 { "is" } else { "are" },
+            open.iter()
+                .take(5)
+                .map(|s| format!("\"{s}\""))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))
+    }
+}
 
 static TURN_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -382,6 +661,30 @@ fn ordinal(n: u32) -> String {
     }
 }
 
+/// The files an edit names: a `write`'s or a `search_replace`'s one, each
+/// of a `patch`'s (#127).
+fn edited_paths(name: &str, args: &Value) -> Vec<String> {
+    match name {
+        "write" | "search_replace" => args
+            .get("path")
+            .and_then(Value::as_str)
+            .map(|p| vec![p.to_string()])
+            .unwrap_or_default(),
+        "patch" => args
+            .get("files")
+            .and_then(Value::as_array)
+            .map(|files| {
+                files
+                    .iter()
+                    .filter_map(|f| f.get("path").and_then(Value::as_str))
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
 /// Short human label for a tool call (`read Cargo.toml`, `bash cargo test`).
 pub fn tool_summary(name: &str, args: &Value) -> String {
     if name == "test" {
@@ -401,6 +704,23 @@ pub fn tool_summary(name: &str, args: &Value) -> String {
         } else {
             format!("test {}", parts.join(" · "))
         };
+    }
+    if name == "patch" {
+        let paths: Vec<String> = edited_paths(name, args)
+            .iter()
+            .map(|p| p.chars().take(40).collect())
+            .collect();
+        return format!("patch {}", list(&paths));
+    }
+    if name == "read_file" {
+        if let Some(reads) = crate::tools::read_entries(args) {
+            let paths: Vec<String> = reads
+                .iter()
+                .filter_map(crate::tools::read_path)
+                .map(|p| p.chars().take(40).collect())
+                .collect();
+            return format!("read {}", list(&paths));
+        }
     }
     let arg = match name {
         "read_file" | "list_dir" | "write" | "search_replace" => args
@@ -481,61 +801,6 @@ fn tests_summary(
     }
 }
 
-/// Whether a shell command names the product's address: a `host:port` of
-/// its own as one token (`curl localhost:8000/items`,
-/// `http://127.0.0.1:8000/docs`, `[::1]:8000`), the ready URL's path left
-/// aside. A loopback product answers to every loopback spelling, as the
-/// gate's `own_host` reads them; any other host must match as written.
-/// `localhost:80000` and `notlocalhost:8000` are other addresses. On the
-/// default port (80, 443) the bare host counts too.
-fn names_address(cmd: &str, host: &str, port: u16) -> bool {
-    let own = crate::tools::own_host(host);
-    let same_host = |h: &str| {
-        let h = h.trim_matches(['[', ']']);
-        if own {
-            crate::tools::own_host(h)
-        } else {
-            h.eq_ignore_ascii_case(host)
-        }
-    };
-    let default_port = matches!(port, 80 | 443);
-    cmd.split(|c: char| {
-        !(c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-' | '_' | '[' | ']'))
-    })
-    .filter(|t| !t.is_empty())
-    .any(|token| {
-        let (h, p) = if let Some(after) = token.strip_prefix('[') {
-            match after.split_once(']') {
-                Some((h, rest)) => (h, rest.strip_prefix(':')),
-                None => return false,
-            }
-        } else {
-            match token.rsplit_once(':') {
-                Some((h, p))
-                    if !h.is_empty() && !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) =>
-                {
-                    (h, Some(p))
-                }
-                Some(_) => return false,
-                None => (token, None),
-            }
-        };
-        match p {
-            Some(p) => p.parse::<u16>() == Ok(port) && same_host(h),
-            None => default_port && same_host(h),
-        }
-    })
-}
-
-/// Why a folder has no checkpoint, as the start of a sentence: no
-/// repository, or no git to keep one with.
-fn no_checkpoint_why(dir: &Path) -> &'static str {
-    match crate::git::repo_state(dir) {
-        crate::git::RepoState::NotInstalled => crate::git::NOT_INSTALLED,
-        _ => "no git repository here",
-    }
-}
-
 impl Agent {
     /// Run one user message to completion (or cap).
     ///
@@ -549,9 +814,13 @@ impl Agent {
         if !self.role.is_hat() {
             self.put_on(self.role.hat())?;
         }
+        // Auto mode starts each message in plan: it reads before it builds,
+        // and moves to build on its own (#129).
+        if self.auto() && self.role != Role::Plan {
+            self.put_on(Role::Plan)?;
+        }
         // A plan approved in an earlier session, or put there by hand:
-        // `.ryter/plan.md` is the plan when this session has none on record
-        // (`docs/specialists-design.md` R-PLAN-02).
+        // `.ryter/plan.md` is the plan when this session has none on record.
         if self.session.meta.plan_file.is_none() {
             let root = self
                 .project_root
@@ -564,8 +833,6 @@ impl Agent {
         let turn = next_turn();
         self.turn = turn;
         self.session_turns += 1;
-        // This message's own count starts here.
-        self.begin_count();
         // What this turn makes, it may delete without asking; the turn's
         // checkpoint holds none of it.
         self.ctx.created.clear();
@@ -578,59 +845,14 @@ impl Agent {
             role: self.role,
             at: crate::event::now_ms(),
         })?;
-        // A card shown between turns (the audit offer) is this turn's.
+        // A card shown between turns is this turn's.
         self.emit_asked(None)?;
-        // An audit asked for in the hat asks first, as `/audit` does: who
-        // audits and what it should cost, yes or no. Asked inside the
-        // turn: the screen showed the message when it was sent, and a no
-        // has to close what that opened.
-        let requested = self.role == Role::Audit && crate::gate::asks_for_audit(user);
-        let agreed = if requested {
-            self.agree_to_hat_audit()
-        } else {
-            Ok(true)
-        };
-        // The card is this turn's own, not its first tool call's.
-        let _ = self.emit_asked(None);
-        let out = match agreed {
-            Err(e) => Err(e),
-            Ok(false) => Ok(TurnResult {
-                reason: StopReason::Cancelled,
-                text: String::new(),
-            }),
-            Ok(true) => {
-                // An audit changes nothing: a checkpoint before, the tree
-                // put back after. Without a repository there is no
-                // checkpoint, and the hat is held to looking for the turn.
-                if self.role == Role::Audit {
-                    let asked = requested || user.starts_with("[Ryter] Audit");
-                    self.audit_live = Some(self.audit_begin(asked, started));
-                }
-                self.turn_inner(user, &mut tools).await
-            }
-        };
-        // An audit phase still open closes first: its rollback has to be
-        // done before the turn's end is recorded, or what it put back
-        // would read as the user's edits since the turn and `/undo` would
-        // refuse.
-        self.close_audit();
+        let out = self.turn_inner(user, &mut tools).await;
         // However the turn ended (done, cancelled, failed), record what it
         // left for `/undo`.
         if let Err(e) = self.finish_turn_record() {
             crate::trace::log(&self.home, &format!("undo record: {e}"));
         }
-        // The user's no at the budget's question is their stop, not a
-        // failure: the turn closes stopped, and says where.
-        let out = match out {
-            Err(Error::Declined(message)) => {
-                let _ = self.emit(AgentEvent::Stopped { message });
-                Ok(TurnResult {
-                    reason: StopReason::Budget,
-                    text: String::new(),
-                })
-            }
-            out => out,
-        };
         // The screen marks a turn failed only if it hears of the failure
         // before the turn closes. The caller used to report it after, so
         // every failed turn closed "✓ answered".
@@ -736,11 +958,12 @@ impl Agent {
         }
         // Say which hat this message is in, per message, so a Tab never
         // changes the system prompt or the tools (or the cache).
-        let content = match self.role.hat_note() {
-            Some(note) if self.ctx.read_only => format!(
-                "{note}\n[{}, so no checkpoint: read-only commands only this turn]\n\n{user}",
-                no_checkpoint_why(&self.ctx.workspace)
-            ),
+        let note = if self.auto() {
+            Some(AUTO_NOTE)
+        } else {
+            self.role.hat_note()
+        };
+        let content = match note {
             Some(note) => format!("{note}\n\n{user}"),
             None => user.to_string(),
         };
@@ -773,22 +996,30 @@ impl Agent {
         // The model that has read this conversation so far. A hat on another
         // model reads it all again, uncached: the user is told what that is.
         let mut reader = self.last_reader();
-        // A review's own limit: the session's spend when the review hat
-        // took over, and whether it has been told to write up.
-        let mut reviewing: Option<(f64, bool)> = None;
         // Done means checked: what the last check after edits came to this
         // turn, and how many times the turn has gone on past "done".
         let mut last_check: Option<CheckOutcome> = None;
         let mut continued = 0u32;
-        for _round in 0..self.max_turns {
+        // Auto mode has no round cap; what it has instead (#129).
+        let mut watch = AutoWatch::new(&self.session.meta.todos);
+        let cap = if self.auto() {
+            u32::MAX
+        } else {
+            self.max_turns
+        };
+        for _round in 0..cap {
             if self.ctx.cancel.is_cancelled() {
                 return self.finish_cancelled(last_text).await;
+            }
+            // What the user typed since the last round goes in before this
+            // one is asked (#131).
+            for text in self.steer.take() {
+                self.emit(AgentEvent::Steered { text: text.clone() })?;
+                self.push_ryter(crate::steer::as_sent(&text))?;
             }
             // Files this round's edits landed in: the check runs after it.
             let mut edited: Vec<String> = Vec::new();
             let (provider, model, connection) = self.hat_stack();
-            self.admit_request(&model)?;
-            let was_unpriced = self.session.meta.is_unpriced(&model);
             self.maybe_compact(&mut system, &model, &connection)?;
             let window = self.model_window(&model, &connection);
             let output = Self::output_allowance(window);
@@ -802,44 +1033,6 @@ impl Agent {
                     }
                 }
                 reader = Some(model.clone());
-            }
-            if self.role == Role::Audit {
-                let spent = self.session.meta.spend_usd_total.unwrap_or(0.0);
-                // Anything else said in the hat is answered without a
-                // question, with what an audit should cost said first: the
-                // model may take it for one. An audit that was asked for
-                // has said it already, on the card the user answered.
-                let said = self.audit_live.as_ref().is_none_or(|live| live.asked);
-                if reviewing.is_none() && !said {
-                    if let Some(message) = self.audit_cost_notice(&model, &connection, &system) {
-                        self.emit(AgentEvent::Notice { message })?;
-                    }
-                }
-                let (from, told) = *reviewing.get_or_insert((spent, false));
-                match self.review_fit(&model, &connection, &system, from) {
-                    crate::gate::Fit::Yes => {}
-                    crate::gate::Fit::WriteUp if told => {}
-                    crate::gate::Fit::WriteUp => {
-                        reviewing = Some((from, true));
-                        self.session.push_message(Message {
-                            role: "user".into(),
-                            content: crate::gate::WRITE_UP.into(),
-                            tool_call_id: None,
-                            tool_calls: None,
-                            messages_blocks: None,
-                            reasoning_details: None,
-                        })?;
-                    }
-                    crate::gate::Fit::No(why) => {
-                        self.emit(AgentEvent::Notice { message: why })?;
-                        return Ok(TurnResult {
-                            reason: StopReason::Budget,
-                            text: last_text,
-                        });
-                    }
-                }
-            } else {
-                reviewing = None;
             }
 
             let req = CompletionRequest {
@@ -927,7 +1120,7 @@ impl Agent {
                 Ok(())
             }
             .await;
-            let total_usd = self.record_call(
+            self.record_call(
                 &connection,
                 &model,
                 usage,
@@ -944,36 +1137,6 @@ impl Agent {
                         .await;
                 }
                 return Err(error);
-            }
-
-            if let Some(e) = self.stop_on_budget() {
-                return Err(e);
-            }
-            // A budget can't count what it can't price. Headless, this
-            // round's reply is kept and the next call stops before it is
-            // sent (`admit_request`). At the screen the person is told
-            // once, and decides.
-            if total_usd.is_none() && self.budget_usd > 0.0 && !self.session.meta.spend_incomplete {
-                if !self.asks_on_budget() {
-                    self.emit(AgentEvent::Notice {
-                        message: format!(
-                            "{} has no price, so the {} budget can't see what it \
-                             costs. Ryter won't call it again until it has one \
-                             ([pricing] in config.toml) or the budget is off.",
-                            model,
-                            crate::spend::format_usd_fine(self.budget_usd)
-                        ),
-                    })?;
-                } else if !was_unpriced {
-                    self.emit(AgentEvent::Notice {
-                        message: format!(
-                            "{model} has no price, so the {} budget can't count what it \
-                             costs. Give it one under [pricing] in config.toml, or watch \
-                             what your provider charges.",
-                            crate::spend::format_usd_fine(self.budget_usd)
-                        ),
-                    })?;
-                }
             }
 
             last_text = text.clone();
@@ -1106,6 +1269,25 @@ impl Agent {
                         }
                     }
                 }
+                // Auto mode is done when its list is: steps still open are
+                // put to it once; the same list left open again ends it.
+                if self.auto() && !truncated {
+                    match watch.at_end(&self.session.meta.todos, blocked_line(&last_text).is_some())
+                    {
+                        AutoEnd::Done => {}
+                        AutoEnd::GoOn(note) => {
+                            self.emit(AgentEvent::Notice {
+                                message: "auto · steps are still open: the model is asked to go on"
+                                    .into(),
+                            })?;
+                            self.push_ryter(note)?;
+                            continue;
+                        }
+                        AutoEnd::Stop(message) => {
+                            self.emit(AgentEvent::Notice { message })?;
+                        }
+                    }
+                }
                 // "No tool calls" used to mean success even when the provider
                 // had cut the answer off at `max_tokens`.
                 return Ok(TurnResult {
@@ -1118,6 +1300,10 @@ impl Agent {
                 });
             }
 
+            // What a run of looking calls came to, run at once before the
+            // first of them is answered; each is answered in its own place.
+            let mut ready: Vec<Option<(Result<crate::tools::ToolOutput>, std::time::Duration)>> =
+                (0..call_list.len()).map(|_| None).collect();
             for (i, call) in call_list.iter().enumerate() {
                 if self.ctx.cancel.is_cancelled() {
                     self.answer_unrun(&call_list[i..], crate::session::UNANSWERED)?;
@@ -1125,22 +1311,50 @@ impl Agent {
                 }
                 let parsed = serde_json::from_str::<Value>(&call.arguments);
                 let args = parsed.as_ref().cloned().unwrap_or(Value::Null);
-                *tools += 1;
-                self.emit(AgentEvent::ToolCall {
-                    id: call.id.clone(),
-                    name: call.name.clone(),
-                    args: args.clone(),
-                    role: self.role,
-                    // For the project's own commands, the command itself:
-                    // the call only says "start", or a filter.
-                    summary: Some(if crate::tools::is_project_verb(&call.name) {
-                        self.run_summary(&call.name, &args)
-                    } else {
-                        tool_summary(&call.name, &args)
-                    }),
-                    turn: self.turn,
-                    at: crate::event::now_ms(),
-                })?;
+                let ran = ready[i].is_some();
+                if !ran {
+                    let run = self.looking_run(&call_list[i..]);
+                    if run > 1 {
+                        // The whole run is on the screen at once, as it runs.
+                        for c in &call_list[i..i + run] {
+                            let a =
+                                serde_json::from_str::<Value>(&c.arguments).unwrap_or(Value::Null);
+                            *tools += 1;
+                            self.emit_tool_call(c, &a)?;
+                        }
+                        for (k, done) in self
+                            .look_at_once(&call_list[i..i + run])
+                            .into_iter()
+                            .enumerate()
+                        {
+                            ready[i + k] = Some(done);
+                        }
+                    }
+                    // Questions to scouts, one after another in the reply,
+                    // go out together and are answered in their places.
+                    let scouts = self.scout_run(&call_list[i..]);
+                    if scouts > 1 {
+                        let asked: Vec<(String, Value)> = call_list[i..i + scouts]
+                            .iter()
+                            .map(|c| {
+                                let a = serde_json::from_str::<Value>(&c.arguments)
+                                    .unwrap_or(Value::Null);
+                                (c.id.clone(), a)
+                            })
+                            .collect();
+                        for (c, (_, a)) in call_list[i..i + scouts].iter().zip(&asked) {
+                            *tools += 1;
+                            self.emit_tool_call(c, a)?;
+                        }
+                        for (k, done) in self.scouts(&asked).await.into_iter().enumerate() {
+                            ready[i + k] = Some(done);
+                        }
+                    }
+                }
+                if ready[i].is_none() {
+                    *tools += 1;
+                    self.emit_tool_call(call, &args)?;
+                }
                 let t0 = std::time::Instant::now();
                 if self.role == Role::Build && !checkpointed && self.would_change(&call.name, &args)
                 {
@@ -1149,10 +1363,6 @@ impl Agent {
                 }
                 if self.role == Role::Build && checkpointed && parsed.is_ok() {
                     self.save_ignored(&call.name, &args)?;
-                }
-                self.note_product_use(&call.name, &args);
-                if parsed.is_ok() {
-                    self.audit_watch(&call.name, false)?;
                 }
                 // Read before the command runs: what is not there yet is
                 // what it makes. A `write` of a new file also credits the
@@ -1172,7 +1382,13 @@ impl Agent {
                 // A long `bash` (or a `run_project`/`test` command) looks alive:
                 // newest lines go to the screen while it runs.
                 self.listen_for_live(&call.id, &call.name);
+                let looked = ready[i].take();
+                let took = looked.as_ref().map(|(_, took)| *took);
                 let out = match &parsed {
+                    _ if looked.is_some() => looked.map_or_else(
+                        || Ok(crate::tools::ToolOutput::err("not run")),
+                        |(out, _)| out,
+                    ),
                     // Run with `null` arguments, the call was refused as
                     // "outside policy" and the model resent the same JSON.
                     Err(e) => Ok(crate::tools::ToolOutput::err(format!(
@@ -1182,6 +1398,9 @@ impl Agent {
                     // The scout streams its own rounds: not a closure for
                     // `with_hooks`. Its reads run through the hooks one by one.
                     Ok(_) if call.name == "scout" => self.scout(&call.id, &args).await,
+                    // Each file goes through the gate and the hooks as an
+                    // edit of it alone; not a closure for `with_hooks`.
+                    Ok(_) if call.name == "patch" => self.patch(&call.id, &args),
                     Ok(_)
                         if matches!(
                             call.name.as_str(),
@@ -1195,10 +1414,10 @@ impl Agent {
                                 | "check"
                                 | "lint"
                                 | "format"
-                                | "file_audit"
                                 | "load_skill"
                                 | "show_page"
                                 | "update_rules"
+                                | "todo_write"
                         ) =>
                     {
                         let ctx = self.ctx.clone();
@@ -1211,9 +1430,9 @@ impl Agent {
                                 "run_project" => self.run_project(&args),
                                 "test" => self.test_verb(&args),
                                 "build" | "check" | "lint" | "format" => self.run_verb(&call.name),
-                                "file_audit" => Ok(self.file_audit(&args)),
                                 "load_skill" => Ok(self.load_skill(&args)),
                                 "update_rules" => self.update_rules(&args),
+                                "todo_write" => self.todo_write(&args),
                                 _ => self.show_page(&args),
                             }
                         })
@@ -1221,13 +1440,6 @@ impl Agent {
                     Ok(_) => gated_execute(&call.name, &args, &self.ctx),
                 };
                 self.ctx.live = None;
-                let out = match (out, self.leave_audit()) {
-                    (Ok(_), Err(e)) => Ok(crate::tools::ToolOutput::err(format!(
-                        "{} failed: {e}",
-                        call.name
-                    ))),
-                    (out, _) => out,
-                };
                 // Whatever the call came to, the cards it put up are logged
                 // under it, a cancelled one included.
                 self.emit_asked(Some(&call.id))?;
@@ -1244,9 +1456,6 @@ impl Agent {
                         return Err(e);
                     }
                 };
-                if parsed.is_ok() {
-                    self.audit_watch(&call.name, true)?;
-                }
                 // What the formatter changed is this round's edit too,
                 // whether or not it then failed: the check runs after it,
                 // and the session notes it.
@@ -1260,19 +1469,19 @@ impl Agent {
                 }
                 if !out.is_error {
                     self.note_created(&call.name, &args, out.diff.as_ref(), effects);
-                    if matches!(call.name.as_str(), "write" | "search_replace") {
-                        if let Some(p) = args.get("path").and_then(Value::as_str) {
-                            if !edited.iter().any(|e| e == p) {
-                                edited.push(p.to_string());
-                            }
-                            if !self.session_edits.iter().any(|e| e == p) {
-                                self.session_edits.push(p.to_string());
-                            }
+                    for p in edited_paths(&call.name, &args) {
+                        if !edited.contains(&p) {
+                            edited.push(p.clone());
+                        }
+                        if !self.session_edits.contains(&p) {
+                            self.session_edits.push(p);
                         }
                     }
                 }
                 let sig = format!("{}\u{0}{args}\u{0}{}", call.name, out.text);
-                if !out.is_error && matches!(call.name.as_str(), "write" | "search_replace") {
+                if !out.is_error
+                    && matches!(call.name.as_str(), "write" | "search_replace" | "patch")
+                {
                     // The files changed: running the same check again is
                     // fair now. Writing the same thing again is not.
                     repeats.retain(|k, _| *k == sig);
@@ -1303,7 +1512,10 @@ impl Agent {
                     id: call.id.clone(),
                     output: out.text.clone(),
                     is_error: out.is_error,
-                    duration_ms: Some(u64::try_from(t0.elapsed().as_millis()).unwrap_or(u64::MAX)),
+                    duration_ms: Some(
+                        u64::try_from(took.unwrap_or_else(|| t0.elapsed()).as_millis())
+                            .unwrap_or(u64::MAX),
+                    ),
                     diff: out.diff.clone().map(Box::new),
                 })?;
                 self.session.push_message(Message {
@@ -1339,6 +1551,27 @@ impl Agent {
                     reasoning_details: None,
                 })?;
             }
+            if self.auto() {
+                match watch.after_round(&self.session.meta.todos, !edited.is_empty()) {
+                    AutoRound::Fine => {}
+                    AutoRound::Decide(note) => {
+                        self.emit(AgentEvent::Notice {
+                            message: format!(
+                                "auto · {}: the model is asked to decide",
+                                watch.why()
+                            ),
+                        })?;
+                        self.push_ryter(note)?;
+                    }
+                    AutoRound::Stop(message) => {
+                        self.emit(AgentEvent::Notice { message })?;
+                        return Ok(TurnResult {
+                            reason: StopReason::Stuck,
+                            text: last_text,
+                        });
+                    }
+                }
+            }
             if self.role == Role::Build && !edited.is_empty() {
                 match self.check_after_edits(&edited).await {
                     Ok(outcome) => last_check = outcome,
@@ -1362,6 +1595,96 @@ impl Agent {
             reason: StopReason::MaxTurns,
             text: last_text,
         })
+    }
+
+    /// Say a call is starting: its row on the screen and in the log.
+    fn emit_tool_call(&mut self, call: &AssistantToolCall, args: &Value) -> Result<()> {
+        self.emit(AgentEvent::ToolCall {
+            id: call.id.clone(),
+            name: call.name.clone(),
+            args: args.clone(),
+            role: self.role,
+            // For the project's own commands, the command itself: the call
+            // only says "start", or a filter.
+            summary: Some(if crate::tools::is_project_verb(&call.name) {
+                self.run_summary(&call.name, args)
+            } else {
+                tool_summary(&call.name, args)
+            }),
+            turn: self.turn,
+            at: crate::event::now_ms(),
+        })
+    }
+
+    /// How many of `calls`, from the first, only look and are allowed as
+    /// they stand: a run that may go at once. A call that would ask, one the
+    /// gate refuses, and anything that changes or runs a thing ends the run,
+    /// so a read after an edit still sees the edit, and no two questions
+    /// are on the screen at once.
+    fn looking_run(&self, calls: &[AssistantToolCall]) -> usize {
+        calls
+            .iter()
+            .take_while(|c| {
+                LOOKS.contains(&c.name.as_str())
+                    && serde_json::from_str::<Value>(&c.arguments).is_ok_and(|args| {
+                        args.is_object()
+                            && crate::tools::decide(&c.name, &args, &self.ctx)
+                                == crate::tools::Decision::Allow
+                    })
+            })
+            .count()
+    }
+
+    /// How many of `calls`, from the first, are questions to the scout this
+    /// mode may send: those go out together.
+    fn scout_run(&self, calls: &[AssistantToolCall]) -> usize {
+        calls
+            .iter()
+            .take_while(|c| {
+                c.name == "scout"
+                    && serde_json::from_str::<Value>(&c.arguments).is_ok_and(|args| {
+                        args.is_object()
+                            && crate::tools::decide(&c.name, &args, &self.ctx)
+                                == crate::tools::Decision::Allow
+                    })
+            })
+            .count()
+    }
+
+    /// Run `calls` at once, [`LOOKS_AT_ONCE`] at a time, each through the
+    /// gate and its hooks as it would run alone: what each came to, and how
+    /// long it took, in the order asked.
+    fn look_at_once(
+        &self,
+        calls: &[AssistantToolCall],
+    ) -> Vec<(Result<crate::tools::ToolOutput>, std::time::Duration)> {
+        let mut done = Vec::with_capacity(calls.len());
+        for chunk in calls.chunks(LOOKS_AT_ONCE) {
+            std::thread::scope(|scope| {
+                let running: Vec<_> = chunk
+                    .iter()
+                    .map(|c| {
+                        let ctx = &self.ctx;
+                        scope.spawn(move || {
+                            let args =
+                                serde_json::from_str::<Value>(&c.arguments).unwrap_or(Value::Null);
+                            let t0 = std::time::Instant::now();
+                            let out = gated_execute(&c.name, &args, ctx);
+                            (out, t0.elapsed())
+                        })
+                    })
+                    .collect();
+                for run in running {
+                    done.push(run.join().unwrap_or_else(|_| {
+                        (
+                            Ok(crate::tools::ToolOutput::err("the tool failed")),
+                            std::time::Duration::ZERO,
+                        )
+                    }));
+                }
+            });
+        }
+        done
     }
 
     /// Answer calls that will not run, so the transcript stays one every
@@ -1401,8 +1724,12 @@ impl Agent {
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|f| !f.is_empty());
-        let catalog =
-            crate::skill::load_catalog(&self.home, self.project_root.as_deref(), self.trusted);
+        let catalog = crate::skill::load_catalog_with(
+            &self.home,
+            self.project_root.as_deref(),
+            self.trusted,
+            self.claude(),
+        );
         match catalog.model_skill(name) {
             Some(skill) => match file {
                 None => crate::tools::ToolOutput::ok(skill.load_text()),
@@ -1500,7 +1827,32 @@ impl Agent {
             ));
         };
         let new = format!("{}\n", new.replace("\r\n", "\n").trim());
-        let shown = crate::rules::shown(&self.home);
+        // Rules read from Claude Code's file are the user's to change:
+        // other tools read that file too (#121).
+        match crate::rules::source(&self.home, self.claude()) {
+            Some(source @ crate::rules::Source::Claude(_)) => {
+                return Ok(ToolOutput::err(format!(
+                    "not saved: the user's rules are read from {}, Claude Code's rules file, \
+                     because there is no {}. Other tools read that file too, so Ryter doesn't \
+                     change it. Tell the user the change to make there; or they can start {} \
+                     for Ryter alone, which is then read instead.",
+                    crate::rules::shown_source(&self.home, &source),
+                    crate::rules::shown(&self.home),
+                    crate::rules::shown(&self.home),
+                )));
+            }
+            Some(crate::rules::Source::Shared) => {
+                return Ok(ToolOutput::err(format!(
+                    "not saved: {} is the same file as Claude Code's CLAUDE.md. Other tools \
+                     read that file too, so Ryter doesn't change it. Tell the user the change \
+                     to make there.",
+                    crate::rules::shown(&self.home),
+                )));
+            }
+            _ => {}
+        }
+        // The file the change lands in, named as it is: a link's target.
+        let shown = crate::rules::shown_target(&self.home);
         let max_kb = crate::rules::MAX_BYTES / 1024;
         let old = crate::rules::read(&self.home);
         // A file larger than Ryter loads was cut in the prompt: sending that
@@ -1615,17 +1967,30 @@ impl Agent {
             .and_then(Value::as_str)
             .unwrap_or("")
             .trim();
-        let Ok(to) = hat.parse::<Role>() else {
-            return Ok(ToolOutput::err(format!(
-                "unknown mode {hat:?}: build, plan, audit, or scribe"
-            )));
+        let to = match hat.parse::<Role>() {
+            Ok(to) => to,
+            Err(e) => return Ok(ToolOutput::err(e.to_string())),
         };
         if to == self.role {
             return Ok(ToolOutput {
                 text: format!("already in {to} mode"),
                 is_error: false,
                 diff: None,
+                wrote: None,
             });
+        }
+        // Auto mode moves between plan and build on its own (#129).
+        if self.auto() && to.is_hat() {
+            let from = self.role;
+            self.put_on(to)?;
+            self.emit(AgentEvent::ModeChanged { role: to })?;
+            let now = match to {
+                Role::Build => "you may change files and run commands",
+                _ => "nothing may change; read and plan",
+            };
+            return Ok(ToolOutput::ok(format!(
+                "auto mode: you are in {to} mode now (was {from}); {now}. Carry on in this turn."
+            )));
         }
         let Some(io) = self.ctx.user_io.clone() else {
             return Ok(ToolOutput::err(format!(
@@ -1644,23 +2009,11 @@ impl Agent {
         match answer {
             crate::user_io::Permission::Allow | crate::user_io::Permission::Always => {
                 let from = self.role;
-                if from == Role::Audit {
-                    self.leaving_audit = Some(to);
-                } else {
-                    self.put_on(to)?;
-                    self.emit(AgentEvent::ModeChanged { role: to })?;
-                }
-                // Into the audit hat by the user's yes: an audit phase of
-                // its own, with its checkpoint, closed at the turn's end or
-                // at the next switch out.
-                if to == Role::Audit && self.audit_live.is_none() {
-                    self.audit_live = Some(self.audit_begin(false, std::time::Instant::now()));
-                }
+                self.put_on(to)?;
+                self.emit(AgentEvent::ModeChanged { role: to })?;
                 let now = match to {
                     Role::Build => "you may now change files and run commands",
-                    Role::Plan => "nothing may change now; read and plan",
-                    Role::Scribe => "write documentation only; change no code",
-                    _ => "nothing may change now; audit",
+                    _ => "nothing may change now; read and plan",
                 };
                 Ok(ToolOutput {
                     text: format!(
@@ -1669,6 +2022,7 @@ impl Agent {
                     ),
                     is_error: false,
                     diff: None,
+                    wrote: None,
                 })
             }
             crate::user_io::Permission::TimedOut => Ok(ToolOutput::err(
@@ -1716,22 +2070,29 @@ impl Agent {
                 crate::plan::MAX_BYTES / 1024
             )));
         }
-        let Some(io) = self.ctx.user_io.clone() else {
-            // Headless: the plan hat answers with the plan; the build hat was
-            // asked for the change itself, and a plan nobody approves is not it.
-            return Ok(ToolOutput::err(if self.role == Role::Build {
-                "nobody can approve a plan here (headless), so nothing was saved. You are in \
-                 build mode and were asked for the change: make it now, then say what \
-                 you did."
-            } else {
-                "nobody can approve a plan here (headless), so nothing was saved. Give the \
-                 plan as your answer instead."
-            }));
+        let auto = self.auto();
+        let answer = if auto {
+            // Auto mode takes its own plan (#129).
+            PlanAnswer::Approve
+        } else {
+            let Some(io) = self.ctx.user_io.clone() else {
+                // Headless: the plan hat answers with the plan; the build hat was
+                // asked for the change itself, and a plan nobody approves is not it.
+                return Ok(ToolOutput::err(if self.role == Role::Build {
+                    "nobody can approve a plan here (headless), so nothing was saved. You are \
+                     in build mode and were asked for the change: make it now, then say what \
+                     you did."
+                } else {
+                    "nobody can approve a plan here (headless), so nothing was saved. Give \
+                     the plan as your answer instead."
+                }));
+            };
+            let answer = io.present_plan(title, plan, &self.ctx.cancel);
+            if self.ctx.cancel.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            answer
         };
-        let answer = io.present_plan(title, plan, &self.ctx.cancel);
-        if self.ctx.cancel.is_cancelled() {
-            return Err(Error::Cancelled);
-        }
         match answer {
             PlanAnswer::Approve => {
                 let root = self
@@ -1760,32 +2121,57 @@ impl Agent {
                 if let Ok(mut allowed) = self.ctx.allowed.lock() {
                     allowed.insert("edit".into());
                 }
+                // Auto mode works the plan's steps as its todo list, unless
+                // it has one already.
+                let mut seeded = false;
+                if auto && self.session.meta.todos.is_empty() {
+                    let steps = crate::todo::from_plan(plan);
+                    if !steps.is_empty() {
+                        self.session.set_todos(steps.clone())?;
+                        self.emit(AgentEvent::Todos { items: steps })?;
+                        seeded = true;
+                    }
+                }
                 self.emit(AgentEvent::Notice {
                     message: format!(
-                        "plan · approved and saved to {shown} and {} · edits to the project's \
+                        "plan · {} and saved to {shown} and {} · edits to the project's \
                          files won't ask for the rest of this session",
+                        if auto {
+                            "taken in auto mode"
+                        } else {
+                            "approved"
+                        },
                         crate::plan::FILE
                     ),
                 })?;
                 let from = self.role;
-                if from == Role::Audit {
-                    self.leaving_audit = Some(Role::Build);
-                } else if from != Role::Build {
+                if from != Role::Build {
                     self.put_on(Role::Build)?;
                     self.emit(AgentEvent::ModeChanged { role: Role::Build })?;
                 }
                 Ok(ToolOutput::ok(format!(
-                    "The user approved the plan. It is saved at `{shown}`, and you are in the \
-                     build mode{}: you may change files and run commands. Carry the plan out \
+                    "{} It is saved at `{shown}`, and you are in the \
+                     build mode{}: you may change files and run commands.{} Carry the plan out \
                      now, in this turn, a step at a time, and check each step the way the \
                      plan says. Where the work has to differ from the plan and still meets \
                      its goal, record the difference with record_decision before you build \
                      it. If the plan's goal or a whole step can't be done, stop and say so: \
                      don't improvise a different plan.",
+                    if auto {
+                        "Auto mode took the plan."
+                    } else {
+                        "The user approved the plan."
+                    },
                     if from == Role::Build {
                         String::new()
                     } else {
                         format!(" now (was {from})")
+                    },
+                    if seeded {
+                        " Its steps are your todo list now: mark each in_progress and \
+                         completed with todo_write as you go."
+                    } else {
+                        ""
                     }
                 )))
             }
@@ -1856,15 +2242,6 @@ impl Agent {
                 ));
             }
         };
-        // A reviewer that could record a decision could explain away what
-        // it was asked to find.
-        if !matches!(self.role, Role::Plan | Role::Build) {
-            return Ok(ToolOutput::err(format!(
-                "decisions are recorded from the plan and build modes, not the {} mode. Say \
-                 in your answer what differs from the plan.",
-                self.role
-            )));
-        }
         let root = self
             .project_root
             .clone()
@@ -1892,7 +2269,7 @@ impl Agent {
                 })?;
                 return Ok(ToolOutput::ok(format!(
                     "Recorded in `{}` under `{}`. Every mode reads it at the start of a \
-                     session, and an audit reads it.",
+                     session.",
                     crate::decisions::FILE,
                     crate::decisions::WORK
                 )));
@@ -1925,7 +2302,7 @@ impl Agent {
             ),
         })?;
         Ok(ToolOutput::ok(format!(
-            "Recorded in `{}`, under the plan `{plan_file}`. An audit will read it.",
+            "Recorded in `{}`, under the plan `{plan_file}`.",
             crate::decisions::FILE
         )))
     }
@@ -2022,7 +2399,7 @@ impl Agent {
     }
 
     /// `test`: the project's tests, narrowed to a name or to files when
-    /// asked. The build and audit hats' tool.
+    /// asked. The build mode's tool.
     fn test_verb(&mut self, args: &Value) -> Result<crate::tools::ToolOutput> {
         if let Some(refused) = self.not_the_plan_hat("test") {
             return Ok(refused);
@@ -2171,13 +2548,6 @@ impl Agent {
     fn run_one_test(&mut self, cmd: &str, root: &std::path::Path) -> Result<(String, bool, bool)> {
         use crate::run::COMMAND_TIMEOUT;
         use crate::tools::shell::Run;
-        // A test command the audit starts used the product: whatever it
-        // wrote to the product's own data stays (`AuditLive::used_product`).
-        // A run file that is missing, unapproved or without tests ran
-        // nothing.
-        if let Some(live) = self.audit_live.as_mut() {
-            live.used_product = true;
-        }
         let began = std::time::Instant::now();
         let out = self.ctx.sandboxed(|| {
             crate::tools::shell::run_command_live(
@@ -2240,18 +2610,11 @@ impl Agent {
     /// `build`, `check`, `lint`, `format`: the project's own command for
     /// the verb, from the approved run file, and what it came to as the
     /// check's report (the errors, capped) or the formatter's changed
-    /// files. The build and audit hats' tools; `format` the build hat's
-    /// alone, since the audit changes nothing.
+    /// files. The build mode's tools.
     fn run_verb(&mut self, verb: &str) -> Result<crate::tools::ToolOutput> {
         use crate::tools::ToolOutput;
         if let Some(refused) = self.not_the_plan_hat(verb) {
             return Ok(refused);
-        }
-        if verb == "format" && self.role == Role::Audit {
-            return Ok(ToolOutput::err(
-                "format changes files: the audit mode changes nothing. What is unformatted \
-                 is a finding.",
-            ));
         }
         let run = match self.approved_run_or_detected()? {
             Ok(run) => run,
@@ -2511,513 +2874,14 @@ impl Agent {
         })
     }
 
-    /// `file_audit`: the audit, filed. It is delivered when the turn ends,
-    /// once the tree has been compared with the checkpoint.
-    fn file_audit(&mut self, args: &Value) -> crate::tools::ToolOutput {
-        use crate::tools::ToolOutput;
-        if self.role != Role::Audit {
-            return ToolOutput::err(format!(
-                "an audit is filed from audit mode, not the {} mode",
-                self.role
-            ));
-        }
-        match crate::audit::Audit::from_args(args) {
-            Ok(audit) => {
-                let headline = audit.headline();
-                // A second report in one turn takes the first one's place.
-                self.audit_pending = Some(audit);
-                ToolOutput::ok(format!(
-                    "Filed: {headline}. It goes to the user when your turn ends: end it now, \
-                     in a line."
-                ))
-            }
-            Err(why) => ToolOutput::err(why),
-        }
-    }
-
-    /// Before an audit turn: a checkpoint of the tree, as before a build
-    /// turn. `None` where there is none to take; the hat is then held to
-    /// looking (`ctx.read_only`).
-    fn audit_checkpoint(&mut self) -> Option<String> {
-        let dir = self.ctx.workspace.clone();
-        let name = format!("audit-{}-{}", self.session.meta.id, next_turn());
-        let taken = self.ctx.sandboxed(|| crate::git::checkpoint(&dir, &name));
-        let message = match &taken {
-            Ok(Some(_)) => None,
-            Ok(None) => Some(format!(
-                "{}, so the audit has no checkpoint to put the tree back from: it runs \
-                 read-only commands only this turn",
-                no_checkpoint_why(&dir)
-            )),
-            Err(e) => Some(format!(
-                "the audit's checkpoint could not be taken ({e}), so there is nothing to put \
-                 the tree back from: it runs read-only commands only this turn"
-            )),
-        };
-        let taken = taken.ok().flatten();
-        self.ctx.read_only = taken.is_none();
-        if let Some(message) = message {
-            let _ = self.emit(AgentEvent::Notice { message });
-        }
-        taken
-    }
-
-    /// Close the audit turn in progress, if there is one: the tree put
-    /// back, the audit filed, the screen told. Called when the turn ends,
-    /// and when the user's yes puts another hat on in the same turn.
-    fn close_audit(&mut self) {
-        let Some(live) = self.audit_live.take() else {
-            return;
-        };
-        self.ctx.read_only = false;
-        if let Err(e) = self.audit_done(live) {
-            crate::trace::log(&self.home, &format!("audit: {e}"));
-            let _ = self.emit(AgentEvent::Notice {
-                message: format!("the audit could not be closed: {e}"),
-            });
-        }
-    }
-
-    /// Out of the audit hat by the user's yes: the audit closes here, tree
-    /// put back and findings filed, so what the next hat does in this turn
-    /// is not undone at its end. Not before the call that said yes is over:
-    /// its `PostToolUse` hook is the audit's too, and what that wrote would
-    /// stay.
-    fn leave_audit(&mut self) -> Result<()> {
-        let Some(to) = self.leaving_audit.take() else {
-            return Ok(());
-        };
-        self.close_audit();
-        self.put_on(to)?;
-        self.emit(AgentEvent::ModeChanged { role: to })
-    }
-
-    /// An audit turn begins: its checkpoint, and the watch on the tree
-    /// that tells the user's edits during the turn from the audit's.
-    fn audit_begin(&mut self, asked: bool, started: std::time::Instant) -> AuditLive {
-        let checkpoint = self.audit_checkpoint();
-        let dir = self.ctx.workspace.clone();
-        let watched = checkpoint.as_ref().and_then(|sha| {
-            self.ctx
-                .sandboxed(|| crate::git::checkpoint_tree(&dir, sha))
-                .ok()
-        });
-        if let (Some(_), Some(hooks)) = (&watched, &self.ctx.hooks) {
-            hooks.writes.start();
-        }
-        AuditLive {
-            checkpoint,
-            from: self.session.transcript.len(),
-            spent_from: self.session.spend_log().map_or(0, |l| l.len()),
-            asked,
-            started,
-            used_product: false,
-            watched,
-            in_call: false,
-            yours: std::collections::BTreeMap::new(),
-        }
-    }
-
-    /// The audit's tree, looked at before and after each of its calls that
-    /// could change it (an edit, a command the gate does not pass as
-    /// read-only, one of the project's verbs, an MCP tool). A change found
-    /// before a call was made while nothing of the audit's ran: the
-    /// user's, in an editor, to be left alone when the tree is put back.
-    /// Hooks are watched where they run ([`crate::hooks::HookWrites`]):
-    /// what they noted since the last look says which moves were theirs.
-    fn audit_watch(&mut self, name: &str, after: bool) -> Result<()> {
-        let Some(last) = self.audit_live.as_ref().and_then(|l| l.watched.clone()) else {
-            return Ok(());
-        };
-        // By the tool's name, not the gate's decision: a command the gate
-        // passes without asking (`printf > file` inside the project) still
-        // changes the tree.
-        if !(matches!(name, "bash" | "write" | "search_replace" | "use_tool")
-            || crate::tools::is_project_verb(name))
-        {
-            return Ok(());
-        }
-        let dir = self.ctx.workspace.clone();
-        let Some(now) = self.ctx.sandboxed(|| crate::git::tree_now(&dir))? else {
-            return Ok(());
-        };
-        let fired = self
-            .ctx
-            .hooks
-            .as_ref()
-            .map(|h| h.writes.take())
-            .unwrap_or_default();
-        let mut moved = std::collections::BTreeMap::new();
-        if !after {
-            self.yours_between(&dir, &last, &fired, &now, &mut moved)?;
-        }
-        if let Some(live) = self.audit_live.as_mut() {
-            live.yours.extend(moved);
-            live.watched = Some(now);
-            live.in_call = !after;
-        }
-        Ok(())
-    }
-
-    /// What the user changed as the tree went from `last` to `now`, each
-    /// path with the tree that holds it as they left it: whatever moved
-    /// outside the spans the hooks ran in (`fired`, oldest first).
-    fn yours_between(
-        &self,
-        dir: &std::path::Path,
-        last: &str,
-        fired: &[crate::hooks::Firing],
-        now: &str,
-        yours: &mut std::collections::BTreeMap<String, String>,
-    ) -> Result<()> {
-        let mut last = last;
-        let spans = fired.iter().map(|(from, to)| (from.as_str(), to.as_str()));
-        for (from, to) in spans.chain([(now, now)]) {
-            if last != from {
-                for path in self
-                    .ctx
-                    .sandboxed(|| crate::git::paths_between(dir, last, from))?
-                {
-                    yours.insert(path, from.to_string());
-                }
-            }
-            last = to;
-        }
-        Ok(())
-    }
-
-    /// Put back what an audit turn changed outside Ryter's own folder:
-    /// the paths that differ between the checkpoint and the tree now,
-    /// mapped from the repository's top to this session's folder, less
-    /// everything under `.ryter/` (the audit's own files, and what the
-    /// user approved during the turn: a run file, a plan), and less what
-    /// the user changed meanwhile: `yours` from the watch, plus whatever
-    /// moved after the audit's last call ended (`watched`, when that call
-    /// came back) other than by its hooks (`fired`). A path both the
-    /// audit and the user changed is the user's, in either order: it goes
-    /// back to as they left it, and the chat names the checkpoint that
-    /// holds the version before the audit.
-    fn audit_restore(
-        &self,
-        dir: &std::path::Path,
-        before: &str,
-        yours: &std::collections::BTreeMap<String, String>,
-        watched: Option<&str>,
-        fired: &[crate::hooks::Firing],
-    ) -> Result<AuditRollback> {
-        let name = format!("audit-after-{}", &before[..before.len().min(12)]);
-        let Some(after) = self.ctx.sandboxed(|| crate::git::checkpoint(dir, &name))? else {
-            return Err(Error::Config("no checkpoint after the audit".into()));
-        };
-        let after_tree = self
-            .ctx
-            .sandboxed(|| crate::git::checkpoint_tree(dir, &after))?;
-        let top = self.ctx.sandboxed(|| crate::git::toplevel(dir))?;
-        let here = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
-        let prefix = here
-            .strip_prefix(&top)
-            .unwrap_or(std::path::Path::new(""))
-            .to_path_buf();
-        let ours = |p: &String| crate::audit::kept_from_restore(&prefix, std::path::Path::new(p));
-        let paths: Vec<String> = self
-            .ctx
-            .sandboxed(|| crate::git::paths_between(dir, before, &after))?
-            .into_iter()
-            .filter(|p| !ours(p))
-            .collect();
-        let mut yours = yours.clone();
-        if let Some(watched) = watched {
-            self.yours_between(dir, watched, fired, &after_tree, &mut yours)?;
-        }
-        let (mut kept, put_back): (Vec<String>, Vec<String>) =
-            paths.into_iter().partition(|p| yours.contains_key(p));
-        if !put_back.is_empty() {
-            self.ctx
-                .sandboxed(|| crate::git::restore_paths(dir, before, &put_back))?;
-        }
-        // What the audit or a hook wrote over a change of the user's goes
-        // too, back to the tree that holds it as they left it, even where
-        // the audit's write made the file match the checkpoint again.
-        let mut by_tree: std::collections::BTreeMap<&str, Vec<String>> = Default::default();
-        for (path, tree) in yours.iter().filter(|(p, _)| !ours(p)) {
-            by_tree.entry(tree).or_default().push(path.clone());
-        }
-        for (tree, theirs) in by_tree {
-            let since = self
-                .ctx
-                .sandboxed(|| crate::git::paths_between(dir, tree, &after_tree))?;
-            let over: Vec<String> = theirs.into_iter().filter(|p| since.contains(p)).collect();
-            if !over.is_empty() {
-                self.ctx
-                    .sandboxed(|| crate::git::restore_paths(dir, tree, &over))?;
-                kept.extend(over);
-            }
-        }
-        kept.sort();
-        kept.dedup();
-        Ok(AuditRollback {
-            put_back,
-            kept,
-            after: Some(after),
-        })
-    }
-
-    /// An audit turn ended: put back whatever it changed, write the audit
-    /// it filed, and tell the screen. A turn that filed nothing, was not
-    /// asked for an audit and gave no verdict is a chat in the audit hat,
-    /// and passes in silence.
-    fn audit_done(&mut self, live: AuditLive) -> Result<()> {
-        let AuditLive {
-            checkpoint,
-            from,
-            spent_from,
-            asked,
-            started,
-            used_product,
-            watched,
-            in_call,
-            yours,
-        } = live;
-        let started = &started;
-        let dir = self.ctx.workspace.clone();
-        let fired = self
-            .ctx
-            .hooks
-            .as_ref()
-            .map(|h| h.writes.stop())
-            .unwrap_or_default();
-        let mut restored: Vec<String> = Vec::new();
-        let mut kept: Vec<String> = Vec::new();
-        let mut after: Option<String> = None;
-        if let Some(before) = &checkpoint {
-            // A call that could change the tree never came back (the turn
-            // ended under it): what moved since the watch last looked is
-            // taken for the audit's, as everything was before the watch.
-            let watched = if in_call { None } else { watched.as_deref() };
-            match self.audit_restore(&dir, before, &yours, watched, &fired) {
-                Ok(done) => {
-                    restored = done.put_back;
-                    kept = done.kept;
-                    after = done.after;
-                }
-                // The tree can't be compared: put it back whole, and say
-                // so, rather than leave the audit's changes in place.
-                Err(e) => {
-                    let whole = self
-                        .ctx
-                        .sandboxed(|| crate::git::restore_checkpoint(&dir, before));
-                    let message = match whole {
-                        Ok(_) => format!(
-                            "the audit's tree could not be compared with its checkpoint ({e}); \
-                             the whole tree was put back from the checkpoint"
-                        ),
-                        Err(e2) => format!(
-                            "the audit's tree could not be compared with its checkpoint ({e}), \
-                             and could not be put back ({e2}): check `git status`"
-                        ),
-                    };
-                    self.emit(AgentEvent::Notice { message })?;
-                    restored = vec!["the whole tree, after a failed comparison".to_string()];
-                }
-            }
-        }
-        // What was put back can be brought back: `/redo` restores the
-        // paths from the tree as the audit left it, until a build turn
-        // moves the files on and clears what `/redo` could do. The turn on
-        // record for `/undo` is that one step and no more: the tree right
-        // after the rollback, then those paths. The audit's whole tree
-        // won't do: a file of the user's the rollback recovered differs
-        // there too, and would read as changed since.
-        if let (Some(after), false) = (&after, restored.is_empty()) {
-            let undone_name = format!("audit-undone-{}", &after[..after.len().min(12)]);
-            let undone = self
-                .ctx
-                .sandboxed(|| crate::git::checkpoint(&dir, &undone_name))?;
-            if let Some(undone) = undone {
-                let redone_name = format!("audit-redone-{}", &after[..after.len().min(12)]);
-                let redone = self.ctx.sandboxed(|| {
-                    crate::git::checkpoint_of(&dir, &redone_name, &undone, after, &restored)
-                })?;
-                self.session.push_redo(crate::session::Redo {
-                    checkpoint: undone.clone(),
-                    record: crate::session::TurnRecord {
-                        after: Some(redone),
-                        ignored: Vec::new(),
-                    },
-                    files: after.clone(),
-                    undone,
-                    paths: restored.clone(),
-                    ignored: Vec::new(),
-                    audit: true,
-                })?;
-            }
-        }
-        if let Some(before) = &checkpoint {
-            if !restored.is_empty() || !kept.is_empty() {
-                self.emit(AgentEvent::Notice {
-                    message: audit_tree_notice(&restored, &kept, before),
-                })?;
-            }
-        }
-        let root = self.root();
-        let filed = self.audit_pending.take();
-        // What the audit's last words said, where it filed nothing.
-        let said = self
-            .session
-            .transcript
-            .iter()
-            .skip(from)
-            .filter(|m| m.role == "assistant")
-            .filter_map(|m| crate::gate::verdict(&m.content))
-            .next_back();
-        if filed.is_none() && !asked && said.is_none() {
-            self.last_audit_verdict = None;
-            return Ok(());
-        }
-        let (_, model, _) = self.hat_stack();
-        let audits: Vec<_> = self
-            .session
-            .spend_log()
-            .unwrap_or_default()
-            .into_iter()
-            .skip(spent_from)
-            .filter(|r| r.role == Role::Audit)
-            .collect();
-        let total_usd = audits
-            .iter()
-            .map(|r| if r.incomplete { None } else { r.total_usd })
-            .sum::<Option<f64>>()
-            .filter(|_| !audits.is_empty());
-        // What it cost, for the next one's estimate, whichever way it was
-        // asked for. Only an audit that reached a verdict: one stopped
-        // halfway would read as a cheap one.
-        if let Some(first) = audits.first() {
-            if filed.is_some() || said.is_some() {
-                crate::gate::remember_audit(&self.home, &model, first.input_tokens, total_usd);
-            }
-        }
-        let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let event = match filed {
-            Some(audit) => {
-                let stamp = crate::clock::stamp();
-                let text = audit.document(
-                    &model,
-                    &stamp,
-                    &restored,
-                    &kept,
-                    checkpoint.is_some(),
-                    used_product,
-                );
-                let day = crate::clock::today();
-                let file = match crate::audit::save(
-                    &root,
-                    &day,
-                    &crate::audit::slug(&audit.summary),
-                    &text,
-                ) {
-                    Ok((latest, _)) => latest
-                        .strip_prefix(&root)
-                        .unwrap_or(&latest)
-                        .display()
-                        .to_string(),
-                    Err(e) => {
-                        self.emit(AgentEvent::Notice {
-                            message: format!("the audit could not be saved: {e}"),
-                        })?;
-                        String::new()
-                    }
-                };
-                self.last_audit_verdict = Some(audit.passed);
-                AgentEvent::Audited {
-                    model,
-                    verdict: Some(audit.passed),
-                    headline: audit.headline(),
-                    summary: audit.summary.clone(),
-                    rows: audit.rows(),
-                    ran: audit.ran.clone(),
-                    file: (!file.is_empty()).then_some(file),
-                    restored,
-                    kept,
-                    product_used: used_product,
-                    checkpointed: checkpoint.is_some(),
-                    filed: true,
-                    total_usd,
-                    duration_ms,
-                }
-            }
-            None => {
-                self.emit(AgentEvent::Notice {
-                    message: "the audit filed no report; its last words stand".into(),
-                })?;
-                self.last_audit_verdict = said;
-                AgentEvent::Audited {
-                    model,
-                    verdict: said,
-                    headline: match said {
-                        Some(true) => "✓ passed, unfiled".into(),
-                        Some(false) => "✗ failed, unfiled".into(),
-                        None => "no verdict".into(),
-                    },
-                    summary: String::new(),
-                    rows: Vec::new(),
-                    ran: Vec::new(),
-                    file: None,
-                    restored,
-                    kept,
-                    product_used: used_product,
-                    checkpointed: checkpoint.is_some(),
-                    filed: false,
-                    total_usd,
-                    duration_ms,
-                }
-            }
-        };
-        self.emit(event)
-    }
-
-    /// An audit's shell command aimed at the running product's address is
-    /// the audit using the product (`AuditLive::used_product`): whatever
-    /// the product then writes to its own data is not put back.
-    fn note_product_use(&mut self, name: &str, args: &Value) {
-        if name != "bash" || self.audit_live.is_none() {
-            return;
-        }
-        let Some(cmd) = args.get("command").and_then(Value::as_str) else {
-            return;
-        };
-        let root = self.root();
-        let address = self
-            .product
-            .as_ref()
-            .map(crate::run::Started::note)
-            .or_else(|| crate::run::remembered(&self.home, &root))
-            .and_then(|l| l.address);
-        let Some(address) = address else {
-            return;
-        };
-        let Some((_, host, port, _)) = crate::run::parts(&address) else {
-            return;
-        };
-        if names_address(cmd, &host, port) {
-            if let Some(live) = self.audit_live.as_mut() {
-                live.used_product = true;
-            }
-        }
-    }
-
-    /// The project's own commands are the build and audit hats' to run:
-    /// the plan hat changes and starts nothing.
+    /// The project's own commands are the build mode's to run: the plan
+    /// mode changes and starts nothing.
     fn not_the_plan_hat(&self, tool: &str) -> Option<crate::tools::ToolOutput> {
-        matches!(self.role, Role::Plan | Role::Scribe).then(|| {
+        (self.role != Role::Build).then(|| {
             crate::tools::ToolOutput::err(format!(
-                "{tool} is the build and audit modes': the {} mode changes and starts \
-                 nothing. Tell the user to press {} to build mode.",
+                "{tool} is the build mode's: the {} mode changes and starts nothing. Tell \
+                 the user to press Tab to build mode.",
                 self.role,
-                if self.role == Role::Plan {
-                    "Tab"
-                } else {
-                    "Shift+Tab"
-                }
             ))
         })
     }
@@ -3398,9 +3262,6 @@ impl Agent {
                     Start::Up { started, how } => {
                         let note = started.note();
                         self.product = Some(started);
-                        if let Some(live) = self.audit_live.as_mut() {
-                            live.used_product = true;
-                        }
                         if let Err(e) = crate::run::remember(&self.home, &root, &note) {
                             crate::trace::log(&self.home, &format!("running note: {e}"));
                         }
@@ -3433,17 +3294,251 @@ impl Agent {
 
     /// Put on `role`: the hat, what its tools may do, where the session was
     /// left, and the conversation it works in.
+    /// Whether this session is in auto mode (#129).
+    pub fn auto(&self) -> bool {
+        self.session.meta.auto
+    }
+
+    /// Turn auto mode on or off. On, the next message starts in plan.
+    pub fn set_auto(&mut self, on: bool) -> Result<()> {
+        self.session.set_auto(on)
+    }
+
+    /// A line from Ryter to the model, as the next message.
+    /// Whether Claude Code's rules and skills are read (`[features]
+    /// claude`, #121).
+    fn claude(&self) -> bool {
+        self.cfg.as_ref().is_none_or(|c| c.features.claude)
+    }
+
+    fn push_ryter(&mut self, content: String) -> Result<()> {
+        self.session.push_message(Message {
+            role: "user".into(),
+            content,
+            tool_call_id: None,
+            tool_calls: None,
+            messages_blocks: None,
+            reasoning_details: None,
+        })
+    }
+
     pub fn put_on(&mut self, role: Role) -> Result<()> {
         self.role = role;
         self.ctx.role = role;
         self.session.set_mode(role)
     }
 
+    /// A change across files (#127). Every file's edits are checked against
+    /// the file as it is, and the gate's word on each is taken, before any
+    /// is written: one that does not apply, or a file the gate refuses,
+    /// and nothing changes. Then each file is made as an edit of it alone,
+    /// through the gate (which may ask), the hooks and the diff card, each
+    /// with its own row under the patch. A file refused at that point (a
+    /// no to its question, a hook) puts back the ones made before it.
+    fn patch(&mut self, id: &str, args: &Value) -> Result<crate::tools::ToolOutput> {
+        use crate::tools::{Decision, ToolOutput};
+        let not_made = |why: String| {
+            Ok(ToolOutput::err(format!(
+                "patch: {why}. No file was changed."
+            )))
+        };
+        let files = match crate::tools::patch_files(args) {
+            Ok(files) => files,
+            Err(why) => return not_made(why),
+        };
+        let mut planned = Vec::with_capacity(files.len());
+        for (raw, edits) in &files {
+            let Some(abs) = crate::tools::resolve(&self.ctx, raw) else {
+                return not_made(format!(
+                    "{raw} is outside the project. A patch changes the project's own files; \
+                     edit one outside it with search_replace, which asks"
+                ));
+            };
+            if planned
+                .iter()
+                .any(|(a, _): &(std::path::PathBuf, String)| *a == abs)
+            {
+                return not_made(format!(
+                    "{raw} is named twice (by another path); give each file once"
+                ));
+            }
+            match crate::tools::decide(
+                "search_replace",
+                &serde_json::json!({ "path": raw }),
+                &self.ctx,
+            ) {
+                Decision::Allow | Decision::Ask => {}
+                _ if self.role == Role::Plan => {
+                    return not_made(format!(
+                        "{raw}: the plan mode changes no project files (its notes and the \
+                         project's memory files only)"
+                    ));
+                }
+                _ => {
+                    return not_made(format!(
+                        "the gate refuses an edit of {raw} (a secret file, or outside what \
+                         the mode may change)"
+                    ));
+                }
+            }
+            let ctx = &self.ctx;
+            match ctx.sandboxed(|| Ok(crate::tools::plan_edits(&abs, edits, ctx)))? {
+                Ok((before, _)) => planned.push((abs, before)),
+                Err(why) => return not_made(format!("{raw}: {why}")),
+            }
+        }
+        // Each file as its own edit, its row under the patch.
+        let calls: Vec<(String, Value)> = files
+            .iter()
+            .enumerate()
+            .map(|(k, (raw, edits))| {
+                let edits: Vec<Value> = edits
+                    .iter()
+                    .map(|(o, n)| serde_json::json!({"old_string": o, "new_string": n}))
+                    .collect();
+                (
+                    format!("{id}/{}", k + 1),
+                    serde_json::json!({"path": raw, "edits": edits}),
+                )
+            })
+            .collect();
+        let mut made: Vec<(usize, ToolOutput, std::time::Duration)> = Vec::new();
+        // Each file made as it was and as the patch left it, taken at the
+        // write itself, before any hook ran: putting back writes the first,
+        // and only over the second. A file that holds anything else was
+        // changed since (the user while a later file's question was open, a
+        // hook, another program), and is left as it is.
+        let mut wrote: Vec<Option<(String, String)>> = vec![None; calls.len()];
+        let mut stop: Option<(usize, std::result::Result<String, Error>)> = None;
+        for (k, (sub, one)) in calls.iter().enumerate() {
+            if self.ctx.cancel.is_cancelled() {
+                stop = Some((k, Err(Error::Cancelled)));
+                break;
+            }
+            self.emit(AgentEvent::ToolCall {
+                id: sub.clone(),
+                name: "search_replace".into(),
+                args: one.clone(),
+                role: self.role,
+                summary: Some(tool_summary("search_replace", one)),
+                turn: self.turn,
+                at: crate::event::now_ms(),
+            })?;
+            let t0 = std::time::Instant::now();
+            let out = gated_execute("search_replace", one, &self.ctx);
+            self.emit_asked(Some(sub))?;
+            match out {
+                Ok(out) if !out.is_error => {
+                    wrote[k] = out.wrote.clone();
+                    made.push((k, out, t0.elapsed()));
+                }
+                Ok(out) => {
+                    stop = Some((k, Ok(out.text)));
+                    break;
+                }
+                Err(e) => {
+                    stop = Some((k, Err(e)));
+                    break;
+                }
+            }
+        }
+        let Some((at, why)) = stop else {
+            let mut lines = Vec::with_capacity(made.len());
+            for (k, out, took) in made {
+                lines.push(out.text.clone());
+                self.emit(AgentEvent::ToolResult {
+                    id: calls[k].0.clone(),
+                    output: out.text,
+                    is_error: false,
+                    duration_ms: Some(u64::try_from(took.as_millis()).unwrap_or(u64::MAX)),
+                    diff: out.diff.map(Box::new),
+                })?;
+            }
+            return Ok(ToolOutput::ok(format!(
+                "patched {} files:\n{}",
+                lines.len(),
+                lines.join("\n")
+            )));
+        };
+        // Put back what was made, newest first, and say so on every row; a
+        // file changed since the patch wrote it keeps the change.
+        let ctx = &self.ctx;
+        let mut kept: Vec<usize> = Vec::new();
+        for (k, _, _) in made.iter().rev() {
+            let abs = &planned[*k].0;
+            let now = ctx.sandboxed(|| Ok(std::fs::read_to_string(abs).ok()))?;
+            match &wrote[*k] {
+                Some((before, after)) if now.as_ref() == Some(after) => {
+                    ctx.sandboxed(|| crate::tools::restore(abs, before, ctx))?;
+                }
+                _ => kept.push(*k),
+            }
+        }
+        kept.reverse();
+        let raw = &files[at].0;
+        // Only the rows up to the one that stopped it are on the screen.
+        for (k, (sub, _)) in calls.iter().enumerate().take(at + 1) {
+            let output = if k == at {
+                match &why {
+                    Ok(text) => text.clone(),
+                    Err(e) => format!("not made: {e}"),
+                }
+            } else if kept.contains(&k) {
+                format!(
+                    "left as it is: it changed after the patch wrote it, so the patch's \
+                     change was not taken back (the patch stopped at {raw})"
+                )
+            } else {
+                format!("put back: the patch stopped at {raw}")
+            };
+            let _ = self.emit(AgentEvent::ToolResult {
+                id: sub.clone(),
+                output,
+                is_error: true,
+                duration_ms: None,
+                diff: None,
+            });
+        }
+        let put_back = made.len() - kept.len();
+        let left = if kept.is_empty() {
+            "No file was changed.".to_string()
+        } else {
+            format!(
+                "Left as {} now: {}, changed after the patch wrote {} (by the user, a hook \
+                 or another program), so the patch's change there was not taken back: read \
+                 {} before going on.",
+                if kept.len() == 1 { "it is" } else { "they are" },
+                kept.iter()
+                    .map(|k| files[*k].0.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                if kept.len() == 1 { "it" } else { "them" },
+                if kept.len() == 1 { "it" } else { "them" },
+            )
+        };
+        match why {
+            Err(e) => Err(e),
+            Ok(text) => Ok(ToolOutput::err(format!(
+                "patch not made: {raw}: {text}. {}{left}",
+                if put_back == 0 {
+                    String::new()
+                } else {
+                    format!(
+                        "The {put_back} file{} made before it {} back as {} were. ",
+                        if put_back == 1 { "" } else { "s" },
+                        if put_back == 1 { "is" } else { "are" },
+                        if put_back == 1 { "it" } else { "they" },
+                    )
+                }
+            ))),
+        }
+    }
+
     /// Whether a tool call may change the user's files: an edit, or a command
     /// the gate doesn't pass as read-only. Reads never trigger a checkpoint.
     fn would_change(&self, name: &str, args: &Value) -> bool {
         match name {
-            "write" | "search_replace" | "format" => true,
+            "write" | "search_replace" | "patch" | "format" => true,
             "bash" => crate::tools::decide(name, args, &self.ctx) != crate::tools::Decision::Allow,
             _ => false,
         }
@@ -3521,13 +3616,14 @@ impl Agent {
     /// Snapshots skip ignored files, so without this `/undo` couldn't put
     /// the file back.
     fn save_ignored(&mut self, name: &str, args: &Value) -> Result<()> {
-        if !matches!(name, "write" | "search_replace") {
-            return Ok(());
+        for raw in edited_paths(name, args) {
+            self.save_ignored_one(&raw)?;
         }
+        Ok(())
+    }
+
+    fn save_ignored_one(&mut self, raw: &str) -> Result<()> {
         let Some(start) = self.session.meta.turn_checkpoint.clone() else {
-            return Ok(());
-        };
-        let Some(raw) = args.get("path").and_then(Value::as_str) else {
             return Ok(());
         };
         let Some(abs) = crate::tools::resolve(&self.ctx, raw) else {
@@ -3590,6 +3686,30 @@ impl Agent {
     }
 
     /// Where the latest build turn started, for `/changes`.
+    /// The session's todo list, for the screen as a session opens.
+    pub fn todos_event(&self) -> AgentEvent {
+        AgentEvent::Todos {
+            items: self.session.meta.todos.clone(),
+        }
+    }
+
+    /// `todo_write`: keep the model's list with the session and show it.
+    fn todo_write(&mut self, args: &Value) -> Result<crate::tools::ToolOutput> {
+        let list = match crate::todo::parse(args) {
+            Ok(list) => list,
+            Err(why) => {
+                return Ok(crate::tools::ToolOutput::err(format!(
+                    "todo_write: {why}. The list is as it was."
+                )));
+            }
+        };
+        self.session.set_todos(list.clone())?;
+        self.emit(AgentEvent::Todos {
+            items: list.clone(),
+        })?;
+        Ok(crate::tools::ToolOutput::ok(crate::todo::summary(&list)))
+    }
+
     pub fn checkpoint_event(&self) -> AgentEvent {
         AgentEvent::Checkpoint {
             sha: self
@@ -3950,15 +4070,6 @@ impl Agent {
 
     /// One model call outside a turn: no tools, low reasoning, spend recorded.
     async fn one_shot(&mut self, system: &str, user: &str, max_tokens: u32) -> Result<String> {
-        let model = self.model.clone();
-        // Outside a turn (a commit message's draft) this request is a
-        // message of its own: the month is read for it, or a session that
-        // had sent nothing yet would skip the month's budget, and the last
-        // message's spend is not counted against it.
-        if self.turn == 0 {
-            self.begin_count();
-        }
-        self.admit_request(&model)?;
         let req = CompletionRequest {
             model: self.model.clone(),
             system: Some(system.to_string()),
@@ -4022,10 +4133,6 @@ impl Agent {
             false,
         )?;
         received?;
-        if let Some(error) = self.stop_on_budget() {
-            return Err(error);
-        }
-
         Ok(text)
     }
 
@@ -4149,9 +4256,15 @@ impl Agent {
         let sys = self.system_prompt()?;
         let (_, model, connection) = self.hat_stack();
         let before = self.report_for(&sys, &model, &connection);
-        let note = self.session.meta.plan_file.as_deref().map(|f| format!(
+        let plan = self.session.meta.plan_file.as_deref().map(|f| format!(
             "The plan the user approved is in `{f}`. Where the work differs from it is recorded in `{}`.",
-            crate::decisions::FILE)).unwrap_or_default();
+            crate::decisions::FILE));
+        // The list outlives the conversation it was written in (#128).
+        let note = plan
+            .into_iter()
+            .chain(crate::todo::note(&self.session.meta.todos))
+            .collect::<Vec<_>>()
+            .join("\n\n");
         let next = crate::compact::compact(
             &self.session.transcript,
             &note,
@@ -4195,10 +4308,7 @@ impl Agent {
         self.session_edits.clear();
         self.last_check = None;
         self.session_turns = 0;
-        // A yes past a budget was for the session it was given in, and
-        // what that session was told about its hosts is not this one's.
-        self.budget_passed = 0.0;
-        self.marks = Marks::default();
+        // What the old session was told about its hosts is not this one's.
         self.told_dearer.clear();
         // What the old session read is not what this one has seen: a
         // rewrite here needs its own read, as the refusal says.
@@ -4287,38 +4397,24 @@ impl Agent {
         )
     }
 
-    /// What it costs `model` to read the conversation for the first time:
-    /// a line for the chat, or `None` when there is little to read.
+    /// How much `model` reads to take the conversation up for the first
+    /// time: a line for the chat, or `None` when there is little to read.
     fn reread_notice(&self, model: &str, system: &str) -> Option<String> {
         let tokens = self.conversation_tokens(system);
         if tokens < 2_000 {
             return None;
         }
-        let cost = self.book.cost(
-            model,
-            Usage {
-                input_tokens: tokens,
-                ..Usage::default()
-            },
-        );
         let short = model.rsplit('/').next().unwrap_or(model);
         let size = if tokens >= 10_000 {
             format!("{}k", tokens / 1_000)
         } else {
             format!("{:.1}k", tokens as f64 / 1_000.0)
         };
-        Some(match cost {
-            // "about $0.00" reads as free.
-            Some(usd) if usd < 0.005 => format!(
-                "{} mode · {short} re-reads {size} tokens, under a cent",
-                self.role
-            ),
-            Some(usd) => format!(
-                "{} mode · {short} re-reads {size} tokens, about ${usd:.2}",
-                self.role
-            ),
-            None => format!("{} mode · {short} re-reads {size} tokens", self.role),
-        })
+        // What the re-read costs is on `/spend`, not in the chat (2026-11-26).
+        Some(format!(
+            "{} mode · {short} re-reads {size} tokens",
+            self.role
+        ))
     }
 
     /// The provider, model and connection a hat runs on.
@@ -4385,20 +4481,87 @@ impl Agent {
     }
 
     /// One question sent to the scout: a fresh model with the read tools
-    /// alone, reading under this hat's gate, whose rounds stay out of this
+    /// alone, reading under this mode's gate, whose rounds stay out of this
     /// conversation. The tool's result is its answer and a line saying what
     /// the question cost, which the chat shows on the row. A failure of the
     /// scout's own request (the provider, a window too small for what it
-    /// read) comes back the same way, with what it had, and the hat's turn
-    /// goes on; Esc and the session budget end the turn as ever.
+    /// read) comes back the same way, with what it had, and the turn goes
+    /// on; Esc ends the turn as ever.
     async fn scout(&mut self, id: &str, args: &Value) -> Result<crate::tools::ToolOutput> {
+        let asked = [(id.to_string(), args.clone())];
+        self.scouts(&asked)
+            .await
+            .pop()
+            .map_or_else(|| Ok(crate::tools::ToolOutput::err("not run")), |(o, _)| o)
+    }
+
+    /// Several questions to scouts, sent out together ([`SCOUTS_AT_ONCE`]
+    /// at a time) and answered in the order asked, each with how long it
+    /// took. Each scout's spend is recorded as it ends, cancelled or not.
+    async fn scouts(
+        &mut self,
+        asked: &[(String, Value)],
+    ) -> Vec<(Result<crate::tools::ToolOutput>, std::time::Duration)> {
+        use futures_util::StreamExt;
+        let mut done: Vec<Option<(Result<crate::tools::ToolOutput>, std::time::Duration)>> =
+            asked.iter().map(|_| None).collect();
+        let mut going = Vec::new();
+        for (i, (_, args)) in asked.iter().enumerate() {
+            match self.scout_call(args) {
+                Ok(call) => going.push((i, call)),
+                Err(refused) => done[i] = Some((Ok(*refused), std::time::Duration::ZERO)),
+            }
+        }
+        let mut ctx = self.ctx.clone();
+        // What a scout streams is its lookups, under its own row.
+        ctx.live = None;
+        // A scout's reads are its own: what it read stays in its
+        // transcript, so the mode has not seen the file and may not
+        // rewrite it on the scout's summary.
+        ctx.seen = Default::default();
+        let sink = self.sink.clone();
+        let ran: Vec<_> = futures_util::stream::iter(going.into_iter().map(|(i, (call, run))| {
+            let ctx = ctx.clone();
+            let sink = sink.clone();
+            let id = asked[i].0.clone();
+            async move {
+                let mut run = run;
+                let t0 = std::time::Instant::now();
+                let r = scout_rounds(&ctx, sink.as_ref(), &id, &call, &mut run).await;
+                (i, call, run, r, t0.elapsed())
+            }
+        }))
+        .buffered(SCOUTS_AT_ONCE)
+        .collect()
+        .await;
+        for (i, call, mut run, r, took) in ran {
+            let out = self.scout_answer(&call, &mut run, r);
+            done[i] = Some((out, took));
+        }
+        done.into_iter()
+            .map(|d| {
+                d.unwrap_or_else(|| {
+                    (
+                        Ok(crate::tools::ToolOutput::err("not run")),
+                        std::time::Duration::ZERO,
+                    )
+                })
+            })
+            .collect()
+    }
+
+    /// The question as it is sent, or the answer to a call that is no
+    /// question.
+    fn scout_call(
+        &self,
+        args: &Value,
+    ) -> std::result::Result<(ScoutCall, ScoutRun), Box<crate::tools::ToolOutput>> {
         use crate::tools::ToolOutput;
-        if !matches!(self.role, Role::Plan | Role::Audit) {
-            return Ok(ToolOutput::err(format!(
-                "denied: scout is the plan and audit modes' tool; the {} mode reads for itself. \
-                 Tell the user, who can switch to plan or audit.",
+        if !matches!(self.role, Role::Plan | Role::Build) {
+            return Err(Box::new(ToolOutput::err(format!(
+                "denied: scout is not the {} mode's tool",
                 self.role
-            )));
+            ))));
         }
         let Some(question) = args
             .get("question")
@@ -4406,9 +4569,9 @@ impl Agent {
             .map(str::trim)
             .filter(|q| !q.is_empty())
         else {
-            return Ok(ToolOutput::err(
+            return Err(Box::new(ToolOutput::err(
                 "scout needs a question: one thing to find out, and what the answer is for",
-            ));
+            )));
         };
         let hint = args
             .get("hint")
@@ -4422,6 +4585,7 @@ impl Agent {
             .unwrap_or_default();
         let (provider, model, connection) = self.scout_stack(&cfg);
         let window = self.model_window(&model, &connection);
+        let reasoning = crate::config::reasoning_effort(self.cfg.as_ref(), self.role, &model);
         let call = ScoutCall {
             provider,
             model,
@@ -4438,6 +4602,7 @@ impl Agent {
             },
             tools: crate::tools::scout_specs(),
             cfg,
+            reasoning,
         };
         let mut run = ScoutRun::default();
         run.messages.push(Message {
@@ -4451,25 +4616,38 @@ impl Agent {
             messages_blocks: None,
             reasoning_details: None,
         });
-        let failed = match self.scout_rounds(id, &call, &mut run).await {
+        Ok((call, run))
+    }
+
+    /// Charge what a scout spent, to this mode, as the question was asked
+    /// in it, and marked the scout's: its prompt is not the conversation's
+    /// size, and its model has not read the conversation. Then its answer,
+    /// whichever way it ended.
+    fn scout_answer(
+        &mut self,
+        call: &ScoutCall,
+        run: &mut ScoutRun,
+        ended: Result<()>,
+    ) -> Result<crate::tools::ToolOutput> {
+        use crate::tools::ToolOutput;
+        for c in std::mem::take(&mut run.charges) {
+            match self.record_call(
+                &call.connection,
+                &call.model,
+                c.usage,
+                c.reported_cost,
+                c.host,
+                c.saw_usage,
+                c.complete,
+                true,
+            )? {
+                Some(usd) => run.spent += usd,
+                None => run.unpriced = true,
+            }
+        }
+        let failed = match ended {
             Ok(()) => None,
-            Err(e @ (Error::Cancelled | Error::Budget { .. } | Error::Declined(_))) => {
-                return Err(e);
-            }
-            // A stream that broke before its usage arrived left the bill
-            // a lower bound. Under a budget the session admits no further
-            // request on one (`admit_request`), so the turn ends here, on
-            // the failed call, as it does for the hat's own: not on the
-            // next admission, after a tool result was written. The flag
-            // is this call's: an older one would have refused the scout's
-            // first request.
-            Err(e)
-                if self.budget_usd > 0.0
-                    && self.session.meta.spend_incomplete
-                    && !self.asks_on_budget() =>
-            {
-                return Err(e);
-            }
+            Err(e @ Error::Cancelled) => return Err(e),
             Err(e) => Some(e.to_string()),
         };
         let footer = run.footer(&call.model);
@@ -4490,189 +4668,15 @@ impl Agent {
         })
     }
 
-    /// The scout's rounds, until it answers without a call, one of its
-    /// caps stops it, or its request fails. What it read and spent is in
-    /// `run` whichever way it ends.
-    async fn scout_rounds(&mut self, id: &str, call: &ScoutCall, run: &mut ScoutRun) -> Result<()> {
-        use crate::tools::ToolOutput;
-        // The scout reads as this hat: the same secrets refused, the same
-        // files in reach. Nothing it does streams to the screen but its
-        // lookups, under the scout's own row.
-        let mut ctx = self.ctx.clone();
-        ctx.live = None;
-        // The scout's reads are its own: what it read stays in its
-        // transcript, so the hat has not seen the file and may not rewrite
-        // it on the scout's summary.
-        ctx.seen = Default::default();
-        let cap = call.cfg.rounds.max(1);
-        loop {
-            if self.ctx.cancel.is_cancelled() {
-                return Err(Error::Cancelled);
-            }
-            if run.rounds >= cap {
-                run.stopped = Some(format!(
-                    "stopped after {cap} rounds ([scout] rounds in config.toml)"
-                ));
-                return Ok(());
-            }
-            if call.cfg.max_usd > 0.0 && run.spent >= call.cfg.max_usd {
-                run.stopped = Some(format!(
-                    "stopped at its {} cap ([scout] max_usd in config.toml)",
-                    crate::format_usd_fine(call.cfg.max_usd)
-                ));
-                return Ok(());
-            }
-            self.admit_request(&call.model)?;
-            run.rounds += 1;
-            let req = CompletionRequest {
-                model: call.model.clone(),
-                system: Some(call.system.clone()),
-                messages: run.messages.clone(),
-                tools: call.tools.clone(),
-                max_tokens: Some(Self::output_allowance(call.window).min(SCOUT_MAX_OUTPUT)),
-                reasoning: crate::config::reasoning_effort(
-                    self.cfg.as_ref(),
-                    self.role,
-                    &call.model,
-                ),
-            };
-            crate::compact::ensure_fits(&req, call.window)?;
-            let mut stream = tokio::select! {
-                biased;
-                () = self.ctx.cancel.cancelled() => return Err(Error::Cancelled),
-                s = call.provider.stream(req) => s?,
-            };
-            let mut text = String::new();
-            let mut calls = ToolCallAccumulator::default();
-            let mut echo = MessagesEchoAccumulator::default();
-            let mut reasoned = ReasoningDetailsAccumulator::default();
-            let mut usage = Usage::default();
-            let mut reported_cost: Option<f64> = None;
-            let mut host: Option<String> = None;
-            let mut saw_usage = false;
-            let mut saw_done = false;
-            let received: Result<()> = async {
-                loop {
-                    let delta = tokio::select! {
-                        biased;
-                        () = self.ctx.cancel.cancelled() => return Err(Error::Cancelled),
-                        d = stream.next() => d,
-                    };
-                    let Some(delta) = delta else { break };
-                    let delta = delta?;
-                    echo.push(&delta);
-                    reasoned.push(&delta);
-                    match delta {
-                        StreamDelta::Text(t) => text.push_str(&t),
-                        StreamDelta::ToolCall {
-                            stream_key,
-                            id,
-                            name,
-                            arguments,
-                        } => calls.push_keyed(stream_key.as_deref(), &id, &name, &arguments),
-                        StreamDelta::Usage(u) => {
-                            usage = usage.merge(u);
-                            saw_usage = true;
-                        }
-                        StreamDelta::ReportedCost(c) => reported_cost = Some(c),
-                        StreamDelta::Host(h) => host = Some(h),
-                        StreamDelta::Done => saw_done = true,
-                        _ => {}
-                    }
-                }
-                Ok(())
-            }
-            .await;
-            // Charged to this hat, as the question was asked in it, and
-            // marked the scout's: its prompt is not the conversation's
-            // size, and its model has not read the conversation.
-            let charged = self.record_call(
-                &call.connection,
-                &call.model,
-                usage,
-                reported_cost,
-                host,
-                saw_usage,
-                received.is_ok() && saw_done,
-                true,
-            );
-            match charged? {
-                Some(c) => run.spent += c,
-                None => run.unpriced = true,
-            }
-            received?;
-            if let Some(e) = self.stop_on_budget() {
-                return Err(e);
-            }
-            let call_list = calls.finish();
-            run.messages.push(Message {
-                role: "assistant".into(),
-                content: text.clone(),
-                tool_call_id: None,
-                tool_calls: if call_list.is_empty() {
-                    None
-                } else {
-                    Some(call_list.clone())
-                },
-                messages_blocks: echo.finish(),
-                reasoning_details: reasoned.finish(&call.model),
-            });
-            run.answer = text;
-            if call_list.is_empty() {
-                return Ok(());
-            }
-            for tc in &call_list {
-                if self.ctx.cancel.is_cancelled() {
-                    return Err(Error::Cancelled);
-                }
-                let out = match serde_json::from_str::<Value>(&tc.arguments) {
-                    Err(e) => ToolOutput::err(format!(
-                        "not run: the arguments were not valid JSON ({e}). Send the call \
-                         again with the arguments as one JSON object."
-                    )),
-                    Ok(_) if !crate::tools::SCOUT_TOOLS.contains(&tc.name.as_str()) => {
-                        ToolOutput::err(format!(
-                            "{} is not the scout's: it has read_file, list_dir, grep and glob \
-                             only. Answer from what you can read.",
-                            tc.name
-                        ))
-                    }
-                    Ok(a) => {
-                        match tc.name.as_str() {
-                            "read_file" => run.reads += 1,
-                            "list_dir" => run.listings += 1,
-                            _ => run.searches += 1,
-                        }
-                        run.tail.push(tool_summary(&tc.name, &a));
-                        if run.tail.len() > 3 {
-                            run.tail.remove(0);
-                        }
-                        if let Some(sink) = &self.sink {
-                            let _ = sink.send(AgentEvent::ToolLive {
-                                id: id.to_string(),
-                                tail: run.tail.clone(),
-                            });
-                        }
-                        gated_execute(&tc.name, &a, &ctx)?
-                    }
-                };
-                run.messages.push(Message {
-                    role: "tool".into(),
-                    content: out.text,
-                    tool_call_id: Some(tc.id.clone()),
-                    tool_calls: None,
-                    messages_blocks: None,
-                    reasoning_details: None,
-                });
-            }
-        }
-    }
-
     pub(crate) fn system_prompt(&self) -> Result<String> {
         // Every hat shares one prompt: the hat is a note on each message, so
         // switching doesn't change the prompt's prefix (or its cache).
-        let mut system =
-            crate::prompt::system(&self.home, self.project_root.as_deref(), self.trusted);
+        let mut system = crate::prompt::system_with(
+            &self.home,
+            self.project_root.as_deref(),
+            self.trusted,
+            self.claude(),
+        );
         system.push_str(&self.machine);
         if let Some(map) = self.project_map.as_deref().filter(|m| !m.is_empty()) {
             system.push('\n');
@@ -4751,240 +4755,6 @@ impl Agent {
         })
     }
 
-    /// The figure spend is held against: the budget, or where the user's
-    /// yes took the session past it. `0`: no budget.
-    pub fn budget_mark(&self) -> f64 {
-        if self.budget_usd > 0.0 {
-            self.budget_usd.max(self.budget_passed)
-        } else {
-            0.0
-        }
-    }
-
-    fn over_budget(&self) -> Option<Error> {
-        let spent = self.session.meta.spend_usd_total?;
-        let mark = self.budget_mark();
-        (mark > 0.0 && spent >= mark).then(|| self.budget_error(None))
-    }
-
-    /// Somebody is at the screen to answer: the budget asks them instead
-    /// of stopping. Headless there is nobody, and it stops.
-    fn asks_on_budget(&self) -> bool {
-        self.ctx.user_io.is_some()
-    }
-
-    /// The budget's stop after a reply has come back, where nobody can be
-    /// asked. At the screen a reply that was paid for is kept, its calls
-    /// run, and the question comes before the next request.
-    fn stop_on_budget(&self) -> Option<Error> {
-        if self.asks_on_budget() {
-            None
-        } else {
-            self.over_budget()
-        }
-    }
-
-    /// Every inference path uses the same admission check before sending.
-    /// Headless, a session at its budget sends nothing more, and neither
-    /// does one whose bill it cannot trust: a request cut off before its
-    /// usage arrived, a model with no price. At the screen none of those
-    /// refuse: past a budget the person is asked, and the rest they were
-    /// told when it happened.
-    fn admit_request(&mut self, model: &str) -> Result<()> {
-        if self.asks_on_budget() {
-            for over in [Over::Message, Over::Session, Over::Month] {
-                if let Some(reached) = self.reached(over) {
-                    self.ask_past(reached)?;
-                }
-            }
-            return Ok(());
-        }
-        if let Some(error) = self.over_budget() {
-            return Err(error);
-        }
-        if self.budget_usd > 0.0 {
-            if self.session.meta.spend_incomplete {
-                return Err(self.budget_error(None));
-            }
-            if self.session.meta.is_unpriced(model) && self.book.rates(model).is_none() {
-                return Err(self.budget_error(Some(model.into())));
-            }
-        }
-        Ok(())
-    }
-
-    /// The three budgets as the screen now has them: the session's, one
-    /// message's and the project's month. A figure that changed is a new
-    /// budget, and where an earlier yes had carried spend past the old one
-    /// no longer counts: a budget lowered after a yes went on being
-    /// measured against the old allowance. A figure left as it was keeps
-    /// its yes, unless the screen says the session's budget was set again
-    /// (`restated`): the screen has dropped its own mark then, the same
-    /// figure or not, and the two must hold spend against one figure.
-    /// When the session's mark goes, the agent says so, and the screen
-    /// takes the agent's word: a yes given in a turn still running when
-    /// the budget was set is dropped on both sides.
-    pub fn set_budgets(&mut self, session: f64, turn: f64, month: f64, restated: bool) {
-        let changed = |was: f64, is: f64| (was - is).abs() > f64::EPSILON;
-        let (turn_was, month_was) = self.spend_cfg();
-        if (restated || changed(self.budget_usd, session)) && self.budget_passed != 0.0 {
-            self.budget_passed = 0.0;
-            let _ = self.emit(AgentEvent::BudgetPassed { mark: 0.0 });
-        }
-        if changed(turn_was, turn) {
-            self.marks.turn_passed = 0.0;
-        }
-        if changed(month_was, month) {
-            self.marks.month_passed = 0.0;
-        }
-        self.budget_usd = session;
-        if let Some(c) = &mut self.cfg {
-            c.spend.session_budget_usd = session;
-            c.spend.turn_usd = turn;
-            c.spend.month_usd = month;
-        }
-    }
-
-    /// Begin a message's own count: what the session had spent when it
-    /// started, and the project's month as it stood, read once (what
-    /// other sessions add while it runs is the next one's to see). A turn
-    /// begins one, and so does a request made outside any turn.
-    fn begin_count(&mut self) {
-        self.marks.turn_from = self.session.meta.spend_usd_total.unwrap_or(0.0);
-        self.marks.turn_passed = 0.0;
-        self.marks.month_from = (self.asks_on_budget() && self.spend_cfg().1 > 0.0)
-            .then(|| {
-                let root = self
-                    .project_root
-                    .clone()
-                    .unwrap_or_else(|| self.ctx.workspace.clone());
-                crate::project::project_spend(&self.home, &root)
-                    .ok()
-                    .map(|p| p.this_month())
-            })
-            .flatten();
-    }
-
-    /// `[spend] turn_usd` and `month_usd` as they stand now: the screen
-    /// changes them while a session runs.
-    fn spend_cfg(&self) -> (f64, f64) {
-        self.cfg
-            .as_ref()
-            .map_or((0.0, 0.0), |c| (c.spend.turn_usd, c.spend.month_usd))
-    }
-
-    /// What this message has spent so far.
-    fn turn_spent(&self) -> f64 {
-        (self.session.meta.spend_usd_total.unwrap_or(0.0) - self.marks.turn_from).max(0.0)
-    }
-
-    /// Whether spend has reached the budget counted over `over`.
-    fn reached(&self, over: Over) -> Option<Reached> {
-        let (turn_usd, month_usd) = self.spend_cfg();
-        let (spent, budget, passed) = match over {
-            Over::Message => (self.turn_spent(), turn_usd, self.marks.turn_passed),
-            Over::Session => (
-                self.session.meta.spend_usd_total?,
-                self.budget_usd,
-                self.budget_passed,
-            ),
-            Over::Month => (
-                self.marks.month_from? + self.turn_spent(),
-                month_usd,
-                self.marks.month_passed,
-            ),
-        };
-        let mark = budget.max(passed);
-        (budget > 0.0 && spent >= mark).then_some(Reached {
-            over,
-            spent,
-            budget,
-            mark,
-        })
-    }
-
-    /// Spend has reached a budget and somebody is there: ask whether to
-    /// go on. A yes moves that budget's mark on by its own size, as many
-    /// times as it takes to clear what is spent, for this session (this
-    /// message, for a message's). A no ends the turn where it is, with
-    /// nothing lost: every reply so far was shown and its calls were run.
-    fn ask_past(&mut self, reached: Reached) -> Result<()> {
-        use crate::spend::format_usd_fine as usd;
-        let Reached {
-            over,
-            spent,
-            budget,
-            mark,
-        } = reached;
-        let Some(io) = self.ctx.user_io.clone() else {
-            return Err(self.budget_error(None));
-        };
-        let mut next = mark;
-        while next <= spent {
-            next += budget;
-        }
-        // A total that leaves a call out is a floor, and says so.
-        let floor = if self.session.meta.spend_unknown {
-            "at least "
-        } else {
-            ""
-        };
-        let (spent, mark, again) = (usd(spent), usd(mark), usd(next));
-        let asks = match over {
-            Over::Message => {
-                format!("This message has spent {floor}{spent}. Its limit is {mark}.")
-            }
-            Over::Session => {
-                format!("This session has spent {floor}{spent} and its budget is {mark}.")
-            }
-            Over::Month => {
-                format!("This project has spent {floor}{spent} this month; its budget is {mark}.")
-            }
-        };
-        let summary = format!("{asks}\nGo on, and ask again at {again}?");
-        let answer = io.permission("budget", &summary, &self.ctx.cancel);
-        if self.ctx.cancel.is_cancelled() {
-            return Err(Error::Cancelled);
-        }
-        match answer {
-            crate::user_io::Permission::Allow | crate::user_io::Permission::Always => match over {
-                Over::Message => {
-                    self.marks.turn_passed = next;
-                    Ok(())
-                }
-                Over::Session => {
-                    self.budget_passed = next;
-                    self.emit(AgentEvent::BudgetPassed { mark: next })
-                }
-                Over::Month => {
-                    self.marks.month_passed = next;
-                    Ok(())
-                }
-            },
-            no => {
-                let why = if matches!(no, crate::user_io::Permission::TimedOut) {
-                    " · no answer (5m)"
-                } else {
-                    ""
-                };
-                Err(Error::Declined(match over {
-                    Over::Message => format!(
-                        "stopped at one message's limit: {floor}{spent} spent of {mark}{why} · \
-                         your next message starts a new count, /budget sets the limit"
-                    ),
-                    Over::Session => format!(
-                        "stopped at the budget: {floor}{spent} spent of {mark}{why} · your \
-                         next message asks again, /budget sets a new one"
-                    ),
-                    Over::Month => format!(
-                        "stopped at the month's budget: {floor}{spent} spent of {mark} in this \
-                         project{why} · your next message asks again, /budget sets a new one"
-                    ),
-                }))
-            }
-        }
-    }
-
     /// Finalize accounting before propagating stream errors or cancellation.
     #[allow(clippy::too_many_arguments)]
     fn record_call(
@@ -5060,30 +4830,14 @@ impl Agent {
                 self.told_dearer.push(who);
             }
         }
-        if incomplete && (self.budget_usd > 0.0 || !complete) {
-            let message = if self.asks_on_budget() {
-                // Somebody is watching: say what the total now is, and go on.
-                "This request ended before its usage arrived, so its cost is not in the \
-                 total: the session's spend is a floor from here (≥)."
-            } else {
-                "This request's accounting is incomplete. Reported tokens and known cost \
-                 have been saved as a lower bound; a configured budget will stop further \
-                 requests in this session."
-            };
+        if incomplete && !complete {
             self.emit(AgentEvent::Notice {
-                message: message.into(),
+                message: "This request ended before its usage arrived, so its cost is not in \
+                          the total: the session's spend is a floor from here (≥)."
+                    .into(),
             })?;
         }
         Ok(total_usd)
-    }
-
-    fn budget_error(&self, unpriced: Option<String>) -> Error {
-        Error::Budget {
-            spent: self.session.meta.spend_usd_total.unwrap_or(0.0),
-            cap: self.budget_mark(),
-            unpriced,
-            incomplete: self.session.meta.spend_incomplete,
-        }
     }
 
     pub(crate) fn emit(&mut self, ev: AgentEvent) -> Result<()> {
@@ -5155,7 +4909,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn interrupted_turns_and_drafts_keep_usage_and_stop_a_budget_after_resume() {
+    async fn interrupted_turns_and_drafts_keep_usage_and_the_session_goes_on() {
         for draft in [false, true] {
             for cancel in [false, true] {
                 let (_home, _cwd, mut agent) = setup(ReplayProvider::new(vec![]));
@@ -5179,20 +4933,11 @@ mod tests {
                 assert!(rows[0].incomplete);
                 agent.session = Session::open(&agent.session.dir).unwrap();
                 assert!(agent.session.meta.spend_unknown && agent.session.meta.spend_incomplete);
+                // An incomplete bill is a floor on the total, never a stop:
+                // the next request goes out.
                 agent.ctx.cancel = crate::Cancel::new();
-                agent.budget_usd = 1.0;
                 let provider = Arc::new(Asked::default());
                 agent.provider = provider.clone();
-                assert!(matches!(
-                    agent.one_shot("system", "draft", 100).await,
-                    Err(Error::Budget {
-                        incomplete: true,
-                        ..
-                    })
-                ));
-                assert!(provider.models.lock().unwrap().is_empty());
-                assert_eq!(agent.session.spend_log().unwrap().len(), 1);
-                agent.budget_usd = 0.0;
                 agent
                     .one_shot("system", "explicitly continue", 100)
                     .await
@@ -5200,32 +4945,6 @@ mod tests {
                 assert_eq!(provider.models.lock().unwrap().len(), 1);
             }
         }
-    }
-
-    #[tokio::test]
-    async fn drafting_obeys_exhausted_and_unpriced_budgets_before_sending() {
-        let (_home, cwd, mut agent) = repo_setup(ReplayProvider::new(vec![]));
-        std::fs::write(cwd.path().join("README.md"), "changed").unwrap();
-        let provider = Arc::new(Asked::default());
-        agent.provider = provider.clone();
-        agent.budget_usd = 1.0;
-        agent.session.meta.spend_usd_total = Some(1.0);
-        assert!(matches!(
-            agent.draft_commit(&["README.md".into()]).await,
-            Err(Error::Budget { .. })
-        ));
-        agent.session.meta.spend_usd_total = Some(0.0);
-        agent.model = "unknown-fixture".into();
-        agent.session.meta.unpriced_model = Some(agent.model.clone());
-        assert!(matches!(
-            agent.draft_commit(&["README.md".into()]).await,
-            Err(Error::Budget {
-                unpriced: Some(_),
-                ..
-            })
-        ));
-        assert!(provider.models.lock().unwrap().is_empty());
-        assert!(agent.session.spend_log().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -5299,7 +5018,6 @@ mod tests {
             web: false,
             cwd: Default::default(),
             vars: Default::default(),
-            read_only: false,
             created: Vec::new(),
             kept: Vec::new(),
             sessions: Vec::new(),
@@ -5315,11 +5033,9 @@ mod tests {
             model: "grok-4.6".into(),
             role: Role::Build,
             max_turns: 8,
-            budget_usd: 0.0,
-            budget_passed: 0.0,
-            marks: Default::default(),
             told_dearer: Vec::new(),
             sink: None,
+            steer: Default::default(),
             home: home.to_path_buf(),
             project_root: Some(cwd.to_path_buf()),
             trusted: false,
@@ -5327,10 +5043,6 @@ mod tests {
             cfg: None,
             machine: String::new(),
             product: None,
-            audit_pending: None,
-            audit_live: None,
-            leaving_audit: None,
-            last_audit_verdict: None,
             told_no_checkpoints: None,
             turn: 0,
             last_input_tokens: None,
@@ -5693,10 +5405,9 @@ mod tests {
         assert_eq!(agent.session.spend_log().unwrap().len(), 2);
     }
 
-    /// A scout that fails mid-stream, with a budget set. The provider's
-    /// text fetched this request was never billed to us. The scout's bill
-    /// is incomplete, so the session can't admit another request.
-    fn scout_dropped_mid_stream(budget_usd: f64) -> (TempDir, TempDir, Agent) {
+    /// A scout that fails mid-stream: the provider's text fetched this
+    /// request was never billed to us, so the scout's bill is incomplete.
+    fn scout_dropped_mid_stream() -> (TempDir, TempDir, Agent) {
         let (home, cwd, mut agent) = setup(ReplayProvider::scripted(vec![]));
         // The hat's own calls are billed in full: the only incomplete row
         // is the scout's.
@@ -5726,17 +5437,16 @@ mod tests {
         });
         agent.role = Role::Plan;
         agent.ctx.role = Role::Plan;
-        agent.budget_usd = budget_usd;
         (home, cwd, agent)
     }
 
-    /// The scout's stream breaks before its usage arrives. Without a
-    /// budget the failure is the scout's result and the turn goes on; the
+    /// The scout's stream breaks before its usage arrives. The failure is
+    /// the scout's result and the turn goes on; the
     /// session's accounting is marked incomplete, as the hat's own would
     /// be, since the bill is a lower bound.
     #[tokio::test]
-    async fn a_scout_stream_dropped_without_a_budget_is_its_result() {
-        let (_home, _cwd, mut agent) = scout_dropped_mid_stream(0.0);
+    async fn a_scout_stream_dropped_is_its_result() {
+        let (_home, _cwd, mut agent) = scout_dropped_mid_stream();
         let r = agent.turn("what does hello.txt say?").await.unwrap();
         assert_eq!(r.text, "The scout could not answer; I read it myself.");
         let result = agent
@@ -5759,52 +5469,16 @@ mod tests {
         assert!(agent.session.meta.spend_incomplete);
     }
 
-    /// With a budget, an incomplete bill admits no further request. The
-    /// turn ends on the scout's failed call, as it would on the hat's own,
-    /// not on the next admission after a tool result was written; the
-    /// next turn is refused by the budget, as the contract says.
+    /// Build sends the scout as plan does (#130); the scout itself is held
+    /// to its four tools.
     #[tokio::test]
-    async fn a_scout_stream_dropped_under_a_budget_ends_the_turn() {
-        let (_home, _cwd, mut agent) = scout_dropped_mid_stream(5.0);
-        let err = agent.turn("what does hello.txt say?").await.unwrap_err();
-        assert!(
-            matches!(&err, Error::Provider(m) if m == "stream dropped"),
-            "{err}"
-        );
-        // The call is answered as every unrun call is when a turn ends,
-        // not with the scout's result.
-        let result = agent
-            .session
-            .transcript
-            .iter()
-            .find(|m| m.role == "tool")
-            .unwrap();
-        assert_eq!(result.content, "not run: provider: stream dropped");
-        let rows = agent.session.spend_log().unwrap();
-        assert_eq!(rows.len(), 2);
-        assert!(rows[1].scout && rows[1].incomplete);
-        assert!(agent.session.meta.spend_incomplete);
-        let err = agent.turn("and now?").await.unwrap_err();
-        assert!(
-            matches!(
-                err,
-                Error::Budget {
-                    incomplete: true,
-                    ..
-                }
-            ),
-            "{err}"
-        );
-    }
-
-    /// The build hat is refused the scout and told who has it; the scout
-    /// itself is held to its four tools.
-    #[tokio::test]
-    async fn the_build_hat_is_refused_the_scout_and_the_scout_has_no_shell() {
+    async fn build_sends_the_scout_and_the_scout_has_no_shell() {
         let (_home, _cwd, mut agent) = setup(ReplayProvider::scripted(vec![
             call("scout", serde_json::json!({"question": "where is main?"})),
+            say("main is in src/main.rs."),
             say("noted"),
         ]));
+        assert_eq!(agent.role, Role::Build);
         agent.turn("find main").await.unwrap();
         let result = agent
             .session
@@ -5813,9 +5487,7 @@ mod tests {
             .find(|m| m.role == "tool")
             .unwrap();
         assert!(
-            result
-                .content
-                .starts_with("denied: scout is the plan and audit modes' tool"),
+            result.content.starts_with("main is in src/main.rs."),
             "{}",
             result.content
         );
@@ -5826,8 +5498,8 @@ mod tests {
             say("main is in src/main.rs (src/main.rs:1)."),
             say("src/main.rs."),
         ]));
-        agent.role = Role::Audit;
-        agent.ctx.role = Role::Audit;
+        agent.role = Role::Plan;
+        agent.ctx.role = Role::Plan;
         agent.turn("find main").await.unwrap();
         let result = agent
             .session
@@ -5847,60 +5519,6 @@ mod tests {
             "{}",
             result.content
         );
-    }
-
-    /// A question's own cap stops the scout before its next round; what it
-    /// had is returned, with the reason.
-    #[tokio::test]
-    async fn a_scout_stops_at_its_cap_with_what_it_had() {
-        let (_home, _cwd, mut agent) = setup(ReplayProvider::scripted(vec![
-            call(
-                "scout",
-                serde_json::json!({"question": "what does hello.txt say?"}),
-            ),
-            vec![
-                StreamDelta::Text("Reading it.".into()),
-                StreamDelta::ToolCall {
-                    stream_key: None,
-                    id: "r1".into(),
-                    name: "read_file".into(),
-                    arguments: serde_json::json!({"path": "hello.txt"}).to_string(),
-                },
-                StreamDelta::ReportedCost(0.02),
-                StreamDelta::Done,
-            ],
-            say("ok"),
-        ]));
-        let mut cfg = crate::config::Config::default();
-        cfg.scout.max_usd = 0.01;
-        agent.cfg = Some(cfg);
-        agent.role = Role::Plan;
-        agent.ctx.role = Role::Plan;
-        agent.turn("what does hello.txt say?").await.unwrap();
-        let result = agent
-            .session
-            .transcript
-            .iter()
-            .find(|m| m.role == "tool")
-            .unwrap();
-        assert!(
-            result
-                .content
-                .starts_with("The scout stopped at its $0.010 cap"),
-            "{}",
-            result.content
-        );
-        assert!(
-            result.content.contains("What it had:\n\nReading it."),
-            "{}",
-            result.content
-        );
-        assert!(
-            result.content.contains("1 read · 1 round ·"),
-            "{}",
-            result.content
-        );
-        assert_eq!(agent.session.spend_log().unwrap().len(), 3);
     }
 
     /// After a build round that edited a file, Ryter runs the approved
@@ -6073,12 +5691,7 @@ mod tests {
         };
         crate::run::save_approved(cwd.path(), home.path(), &run).unwrap();
         let deny = home.path().join("deny.sh");
-        std::fs::write(&deny, "#!/bin/sh\necho no-checks-here\nexit 2\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&deny, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        crate::testing::write_executable(&deny, "#!/bin/sh\necho no-checks-here\nexit 2\n", 0o755);
         agent.ctx.hooks = Some(Arc::new(crate::hooks::HookSet::from_config(&[
             crate::config::HookConfig {
                 event: "PreToolUse".into(),
@@ -6458,6 +6071,925 @@ mod tests {
         ]
     }
 
+    /// One reply that makes several calls, in this order.
+    fn at_once(calls: &[(&str, serde_json::Value)]) -> Vec<StreamDelta> {
+        let mut reply: Vec<StreamDelta> = calls
+            .iter()
+            .enumerate()
+            .map(|(k, (name, args))| StreamDelta::ToolCall {
+                stream_key: Some(k.to_string()),
+                id: format!("c{k}"),
+                name: (*name).into(),
+                arguments: args.to_string(),
+            })
+            .collect();
+        reply.push(StreamDelta::Done);
+        reply
+    }
+
+    /// A provider whose scouts wait for each other: each scout's request
+    /// is held until another has arrived (or three seconds pass), and
+    /// answers its own question. The conversation's replies are scripted.
+    struct MeetingScouts {
+        main: std::sync::Mutex<std::collections::VecDeque<Vec<StreamDelta>>>,
+        arrived: std::sync::atomic::AtomicUsize,
+        met: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl Provider for MeetingScouts {
+        async fn stream(&self, req: CompletionRequest) -> Result<crate::llm::DeltaStream> {
+            use std::sync::atomic::Ordering::SeqCst;
+            let scout = req
+                .system
+                .as_deref()
+                .is_some_and(|s| s.starts_with("You are a scout"));
+            let deltas = if scout {
+                self.arrived.fetch_add(1, SeqCst);
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+                while self.arrived.load(SeqCst) < 2 && std::time::Instant::now() < until {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+                if self.arrived.load(SeqCst) >= 2 {
+                    self.met.fetch_add(1, SeqCst);
+                }
+                let asked = req.messages.first().map_or("", |m| m.content.as_str());
+                say(&format!("answer to {asked}"))
+            } else {
+                self.main.lock().unwrap().pop_front().unwrap_or_default()
+            };
+            Ok(Box::pin(futures_util::stream::iter(
+                deltas.into_iter().map(Ok),
+            )))
+        }
+
+        async fn list_models(&self) -> Result<Vec<crate::llm::ModelInfo>> {
+            Ok(Vec::new())
+        }
+    }
+
+    /// A message typed while the model works goes in at its next round,
+    /// after the round's tool results, said to have come mid-turn; the
+    /// screen is told (#131). One typed after the last round waits.
+    #[tokio::test]
+    async fn a_message_sent_mid_turn_steers_the_next_round() {
+        let steer = crate::steer::Steer::default();
+        let typed = steer.clone();
+        let provider = ReplayProvider::scripted(vec![
+            call("read_file", serde_json::json!({"path": "hello.txt"})),
+            say("using v2"),
+        ])
+        .between(move |i| {
+            if i == 0 {
+                typed.push("use the v2 endpoint");
+            }
+            if i == 1 {
+                typed.push("and keep the old one");
+            }
+        });
+        let (_home, _cwd, mut agent) = setup(provider);
+        agent.steer = steer.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        agent.sink = Some(tx);
+        agent.turn("update the client").await.unwrap();
+        let roles: Vec<(&str, &str)> = agent
+            .session
+            .transcript
+            .iter()
+            .map(|m| (m.role.as_str(), m.content.as_str()))
+            .collect();
+        let tool = roles.iter().position(|(r, _)| *r == "tool").unwrap();
+        let (role, said) = roles[tool + 1];
+        assert_eq!(role, "user", "{roles:?}");
+        assert_eq!(said, crate::steer::as_sent("use the v2 endpoint"));
+        assert_eq!(roles.last().unwrap(), &("assistant", "using v2"));
+        let steered: Vec<String> = rx
+            .try_iter()
+            .filter_map(|e| match e {
+                AgentEvent::Steered { text } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(steered, ["use the v2 endpoint"]);
+        // Typed while the last round answered: still held, for the screen
+        // to send as the next message.
+        assert_eq!(steer.take(), ["and keep the old one"]);
+    }
+
+    /// Two scouts in one reply are out at the same time, and each answer
+    /// comes back in its own call's place (#130).
+    #[tokio::test]
+    async fn scouts_asked_in_one_reply_go_out_together() {
+        let (_home, _cwd, mut agent) = setup(ReplayProvider::scripted(vec![]));
+        let provider = Arc::new(MeetingScouts {
+            main: std::sync::Mutex::new(
+                vec![
+                    at_once(&[
+                        ("scout", serde_json::json!({"question": "where is main?"})),
+                        (
+                            "scout",
+                            serde_json::json!({"question": "where are the tests?"}),
+                        ),
+                    ]),
+                    say("both answered"),
+                ]
+                .into(),
+            ),
+            arrived: Default::default(),
+            met: Default::default(),
+        });
+        agent.provider = provider.clone();
+        agent.turn("look around").await.unwrap();
+        assert_eq!(
+            provider.met.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "a scout waited alone: they went out one after another"
+        );
+        let got = answers(&agent);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(got[0].1.starts_with("answer to where is main?"), "{got:?}");
+        assert!(
+            got[1].1.starts_with("answer to where are the tests?"),
+            "{got:?}"
+        );
+        assert!(
+            got[1].1.contains("[scout: nothing read · 1 round"),
+            "{got:?}"
+        );
+    }
+
+    /// What each tool call came back with, in the transcript's order.
+    fn answers(agent: &Agent) -> Vec<(String, String)> {
+        agent
+            .session
+            .transcript
+            .iter()
+            .filter(|m| m.role == "tool")
+            .map(|m| {
+                (
+                    m.tool_call_id.clone().unwrap_or_default(),
+                    m.content.clone(),
+                )
+            })
+            .collect()
+    }
+
+    fn step(content: &str, status: crate::todo::Status) -> crate::todo::Todo {
+        crate::todo::Todo {
+            content: content.into(),
+            status,
+        }
+    }
+
+    /// A round that changed files is work, not wandering: it does not count
+    /// toward the list's deadline. Seen live on DeepSeek Flash before the
+    /// 0.56.2 release: a scout, a read and the move to build used the
+    /// three rounds, and the turn was stopped at round five with the
+    /// change made and its tests passing, before the model's answer.
+    #[test]
+    fn auto_mode_lets_a_small_change_be_made_without_a_list() {
+        let mut w = AutoWatch::new(&[]);
+        assert!(matches!(w.after_round(&[], false), AutoRound::Fine));
+        assert!(matches!(w.after_round(&[], false), AutoRound::Fine));
+        assert!(matches!(w.after_round(&[], false), AutoRound::Decide(_)));
+        // The change is the decision, and the count starts again: finding
+        // how the project tests itself and running the tests take rounds.
+        assert!(matches!(w.after_round(&[], true), AutoRound::Fine));
+        assert!(matches!(w.after_round(&[], false), AutoRound::Fine));
+        assert!(matches!(w.after_round(&[], false), AutoRound::Fine));
+        // Three idle rounds in a row after it: asked again…
+        assert!(matches!(w.after_round(&[], false), AutoRound::Decide(_)));
+        assert!(matches!(w.after_round(&[], false), AutoRound::Fine));
+        // …and a model that only wanders is still stopped.
+        let AutoRound::Stop(said) = w.after_round(&[], false) else {
+            panic!("not stopped after two idle rounds past the note");
+        };
+        assert!(said.contains("no todo list"), "{said}");
+        // Editing all along with no list: not asked until the bound
+        // under the relief, then stopped (the release review).
+        let mut w = AutoWatch::new(&[]);
+        for _ in 1..AUTO_UNLISTED {
+            assert!(matches!(w.after_round(&[], true), AutoRound::Fine));
+        }
+        let AutoRound::Decide(note) = w.after_round(&[], true) else {
+            panic!("no decision asked after {AUTO_UNLISTED} rounds of edits");
+        };
+        assert!(note.contains("still no todo list"), "{note}");
+        assert!(matches!(w.after_round(&[], true), AutoRound::Fine));
+        let AutoRound::Stop(said) = w.after_round(&[], true) else {
+            panic!("not stopped {AUTO_GRACE} rounds after");
+        };
+        assert!(said.contains("rounds of work and no todo list"), "{said}");
+        // A list is the decision, and resets both counts: cleared later,
+        // the three idle rounds start from nothing.
+        use crate::todo::Status::InProgress;
+        let mut w = AutoWatch::new(&[]);
+        w.after_round(&[], false);
+        w.after_round(&[], false);
+        let list = vec![step("a", InProgress)];
+        for _ in 0..3 {
+            assert!(matches!(w.after_round(&list, false), AutoRound::Fine));
+        }
+        assert!(matches!(w.after_round(&[], false), AutoRound::Fine));
+        assert!(matches!(w.after_round(&[], false), AutoRound::Fine));
+        assert!(matches!(w.after_round(&[], false), AutoRound::Decide(_)));
+    }
+
+    /// Auto mode's watch on one message (#129): no list by the third round
+    /// and the model is told to decide, two more and it stops; a list that
+    /// does not move the same; a list left open at the end is put to it
+    /// once.
+    #[test]
+    fn auto_mode_makes_the_model_decide() {
+        use crate::todo::Status::{Completed, InProgress, Pending};
+        let mut w = AutoWatch::new(&[]);
+        assert!(matches!(w.after_round(&[], false), AutoRound::Fine));
+        assert!(matches!(w.after_round(&[], false), AutoRound::Fine));
+        let AutoRound::Decide(note) = w.after_round(&[], false) else {
+            panic!("no decision asked at round 3");
+        };
+        assert!(note.contains("3 rounds into this message"), "{note}");
+        assert!(matches!(w.after_round(&[], false), AutoRound::Fine));
+        let AutoRound::Stop(said) = w.after_round(&[], false) else {
+            panic!("not stopped at round 5");
+        };
+        assert!(said.contains("no todo list"), "{said}");
+        // A list made after the note is the decision.
+        let mut w = AutoWatch::new(&[]);
+        for _ in 0..3 {
+            w.after_round(&[], false);
+        }
+        let list = vec![step("a", InProgress), step("b", Pending)];
+        assert!(matches!(w.after_round(&list, false), AutoRound::Fine));
+        // …and then it has to move: AUTO_STALL rounds as it is, a note.
+        for _ in 1..AUTO_STALL {
+            assert!(matches!(w.after_round(&list, false), AutoRound::Fine));
+        }
+        let AutoRound::Decide(note) = w.after_round(&list, false) else {
+            panic!("no decision asked after {AUTO_STALL} still rounds");
+        };
+        assert!(note.contains("has moved in 8 rounds"), "{note}");
+        // A step closed is the decision: the count starts again.
+        let moved = vec![step("a", Completed), step("b", InProgress)];
+        assert!(matches!(w.after_round(&moved, false), AutoRound::Fine));
+        for _ in 1..AUTO_STALL {
+            assert!(matches!(w.after_round(&moved, false), AutoRound::Fine));
+        }
+        assert!(matches!(w.after_round(&moved, false), AutoRound::Decide(_)));
+        assert!(matches!(w.after_round(&moved, false), AutoRound::Fine));
+        assert!(matches!(w.after_round(&moved, false), AutoRound::Stop(_)));
+        // The end: done is done; open steps are put to it once.
+        let mut w = AutoWatch::new(&[]);
+        assert!(matches!(w.at_end(&[], false), AutoEnd::Done));
+        assert!(matches!(
+            w.at_end(&[step("a", Completed)], false),
+            AutoEnd::Done
+        ));
+        let AutoEnd::GoOn(note) = w.at_end(&moved, false) else {
+            panic!("open steps not put to it");
+        };
+        assert!(
+            note.contains("1 of 2 steps of your todo list is still open: \"b\""),
+            "{note}"
+        );
+        let AutoEnd::Stop(said) = w.at_end(&moved, false) else {
+            panic!("the same open list again did not stop");
+        };
+        assert!(said.contains("1 of 2 steps open"), "{said}");
+        // Blocked is an answer.
+        let mut w = AutoWatch::new(&[]);
+        assert!(matches!(w.at_end(&moved, true), AutoEnd::Stop(_)));
+    }
+
+    /// Auto mode takes its own plan without a question (nobody can be
+    /// asked here), works its steps as the todo list in build, and goes past
+    /// the round cap the other modes have.
+    #[tokio::test]
+    async fn auto_mode_takes_its_plan_and_works_the_list() {
+        let plan = serde_json::json!({
+            "title": "Fix the pager",
+            "plan": "## Steps\n\n1. Fix the off-by-one\n2. Add a test\n",
+        });
+        let done = |n: usize| {
+            let steps = ["Fix the off-by-one", "Add a test"];
+            serde_json::json!({"todos": steps.iter().enumerate().map(|(i, s)| serde_json::json!({
+                "content": s,
+                "status": if i < n { "completed" } else if i == n { "in_progress" } else { "pending" },
+            })).collect::<Vec<_>>()})
+        };
+        let (_home, cwd, mut agent) = setup(ReplayProvider::scripted(vec![
+            at_once(&[("present_plan", plan)]),
+            at_once(&[("todo_write", done(0))]),
+            at_once(&[("read_file", serde_json::json!({"path": "a.txt"}))]),
+            at_once(&[("todo_write", done(1))]),
+            at_once(&[("todo_write", done(2))]),
+            say("Both steps are done."),
+        ]));
+        std::fs::write(cwd.path().join("a.txt"), "a\n").unwrap();
+        agent.put_on(Role::Plan).unwrap();
+        agent.set_auto(true).unwrap();
+        agent.max_turns = 2;
+        let (tx, rx) = std::sync::mpsc::channel();
+        agent.sink = Some(tx);
+        let out = agent.turn("fix the pager").await.unwrap();
+        assert_eq!(out.reason, StopReason::Completed, "{out:?}");
+        assert_eq!(agent.role, Role::Build);
+        assert!(agent.auto(), "auto stays on");
+        let first = &agent.session.transcript[0].content;
+        assert!(first.starts_with("[mode: plan — auto:"), "{first}");
+        let got = answers(&agent);
+        assert!(got[0].1.starts_with("Auto mode took the plan."), "{got:?}");
+        assert!(
+            got[0].1.contains("Its steps are your todo list now"),
+            "{got:?}"
+        );
+        assert!(agent.session.meta.plan_file.is_some());
+        let events: Vec<AgentEvent> = rx.try_iter().collect();
+        let seeded = events.iter().find_map(|e| match e {
+            AgentEvent::Todos { items } => Some(items.clone()),
+            _ => None,
+        });
+        assert_eq!(seeded.map(|s| s.len()), Some(2));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, AgentEvent::ModeChanged { role: Role::Build }))
+        );
+        assert!(
+            agent
+                .session
+                .meta
+                .todos
+                .iter()
+                .all(|t| t.status == crate::todo::Status::Completed)
+        );
+    }
+
+    /// Auto mode with no list, three rounds in, is told to decide, and two
+    /// rounds on it is stopped; it switches mode without a question.
+    #[tokio::test]
+    async fn auto_mode_without_a_list_is_made_to_decide_then_stopped() {
+        let read = || at_once(&[("read_file", serde_json::json!({"path": "a.txt"}))]);
+        let (_home, cwd, mut agent) = setup(ReplayProvider::scripted(vec![
+            at_once(&[(
+                "request_hat",
+                serde_json::json!({"hat": "build", "reason": "small"}),
+            )]),
+            read(),
+            read(),
+            read(),
+            read(),
+            say("never reached"),
+        ]));
+        std::fs::write(cwd.path().join("a.txt"), "a\n").unwrap();
+        agent.put_on(Role::Plan).unwrap();
+        agent.set_auto(true).unwrap();
+        let out = agent.turn("look around").await.unwrap();
+        assert_eq!(out.reason, StopReason::Stuck);
+        assert_eq!(
+            agent.role,
+            Role::Build,
+            "request_hat switched without a question"
+        );
+        let got = answers(&agent);
+        assert!(
+            got[0].1.starts_with("auto mode: you are in build mode now"),
+            "{got:?}"
+        );
+        let told: Vec<&str> = agent
+            .session
+            .transcript
+            .iter()
+            .filter(|m| m.role == "user" && m.content.starts_with("[Ryter] Auto mode"))
+            .map(|m| m.content.as_str())
+            .collect();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0].contains("3 rounds into this message"), "{told:?}");
+    }
+
+    /// The model's todo list is kept with the session, shown, kept when a
+    /// list it sends is wrong, and read back after a compaction (#128).
+    #[tokio::test]
+    async fn the_todo_list_is_kept_shown_and_survives_compaction() {
+        let list = serde_json::json!({"todos": [
+            {"content": "read the pager", "status": "completed"},
+            {"content": "fix the off-by-one", "status": "in_progress"},
+            {"content": "add a test", "status": "pending"},
+        ]});
+        let bad = serde_json::json!({"todos": [{"status": "pending"}]});
+        let (_home, _cwd, mut agent) = setup(ReplayProvider::scripted(vec![
+            at_once(&[("todo_write", list)]),
+            at_once(&[("todo_write", bad)]),
+            say("on it"),
+        ]));
+        let (tx, rx) = std::sync::mpsc::channel();
+        agent.sink = Some(tx);
+        agent.turn("fix the pager").await.unwrap();
+        let got = answers(&agent);
+        assert_eq!(
+            got[0].1,
+            "todo list saved: 1 of 3 done; now: fix the off-by-one"
+        );
+        assert!(got[1].1.contains("step 1 has no content"), "{got:?}");
+        assert!(got[1].1.contains("The list is as it was"), "{got:?}");
+        let shown: Vec<_> = rx
+            .try_iter()
+            .filter_map(|e| match e {
+                AgentEvent::Todos { items } => Some(items),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].len(), 3);
+        assert_eq!(agent.session.meta.todos, shown[0]);
+        // On disk with the session.
+        let meta: crate::session::Meta =
+            serde_json::from_slice(&std::fs::read(agent.session.dir.join("meta.json")).unwrap())
+                .unwrap();
+        assert_eq!(meta.todos, shown[0]);
+        assert_eq!(
+            agent.todos_event(),
+            AgentEvent::Todos {
+                items: shown[0].clone()
+            }
+        );
+        // Folded into the compaction's note.
+        for i in 0..8 {
+            agent
+                .session
+                .push_message(Message {
+                    role: "user".into(),
+                    content: format!("turn {i} {}", "x".repeat(4_000)),
+                    tool_call_id: None,
+                    tool_calls: None,
+                    messages_blocks: None,
+                    reasoning_details: None,
+                })
+                .unwrap();
+        }
+        let rep = agent.compact_now().unwrap();
+        assert!(rep.compacted);
+        let head = &agent.session.transcript[0].content;
+        assert!(head.contains("[>] fix the off-by-one"), "{head}");
+        assert!(head.contains("[ ] add a test"), "{head}");
+    }
+
+    /// A build agent with `files` written in its project, run on `reply`
+    /// then "done", its events kept.
+    async fn patched(
+        files: &[(&str, &str)],
+        call: serde_json::Value,
+        hooks: Option<&str>,
+    ) -> (TempDir, Agent, Vec<AgentEvent>) {
+        let hooks: Vec<(&str, &str)> = hooks.map(|h| ("PreToolUse", h)).into_iter().collect();
+        patched_with(files, call, &hooks).await
+    }
+
+    /// [`patched`] with hooks on any events: `(event, script)`.
+    async fn patched_with(
+        files: &[(&str, &str)],
+        call: serde_json::Value,
+        hooks: &[(&str, &str)],
+    ) -> (TempDir, Agent, Vec<AgentEvent>) {
+        let (home, cwd, mut agent) = setup(ReplayProvider::scripted(vec![
+            at_once(&[("patch", call)]),
+            say("done"),
+        ]));
+        agent.role = Role::Build;
+        agent.ctx.role = Role::Build;
+        for (name, body) in files {
+            std::fs::write(cwd.path().join(name), body).unwrap();
+        }
+        if !hooks.is_empty() {
+            let mut config = Vec::new();
+            for (i, (event, body)) in hooks.iter().enumerate() {
+                let script = home.path().join(format!("hook{i}.sh"));
+                crate::testing::write_executable(&script, body, 0o755);
+                config.push(crate::config::HookConfig {
+                    event: (*event).into(),
+                    command: Some(script.to_string_lossy().into_owned()),
+                    url: None,
+                    matcher: Some("search_replace".into()),
+                });
+            }
+            agent.ctx.hooks = Some(Arc::new(crate::hooks::HookSet::from_config(&config)));
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        agent.sink = Some(tx);
+        agent.turn("change them").await.unwrap();
+        let events = rx.try_iter().collect();
+        (cwd, agent, events)
+    }
+
+    fn file_rows(events: &[AgentEvent]) -> Vec<(String, bool, Option<String>)> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::ToolResult {
+                    id, is_error, diff, ..
+                } if id.contains('/') => {
+                    Some((id.clone(), *is_error, diff.as_ref().map(|d| d.path.clone())))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A patch changes every file it names, each as its own edit with its
+    /// own row and diff under the patch's call (#127).
+    #[tokio::test]
+    async fn a_patch_changes_each_file_with_its_own_row() {
+        let call = serde_json::json!({"files": [
+            {"path": "a.rs", "edits": [
+                {"old_string": "fn old()", "new_string": "fn new()"},
+                {"old_string": "old();", "new_string": "new();"},
+            ]},
+            {"path": "b.rs", "edits": [{"old_string": "a::old()", "new_string": "a::new()"}]},
+        ]});
+        let (cwd, agent, events) = patched(
+            &[
+                ("a.rs", "fn old() {}\nfn x() { old(); }\n"),
+                ("b.rs", "fn y() { a::old() }\n"),
+            ],
+            call,
+            None,
+        )
+        .await;
+        let read = |f: &str| std::fs::read_to_string(cwd.path().join(f)).unwrap();
+        assert_eq!(read("a.rs"), "fn new() {}\nfn x() { new(); }\n");
+        assert_eq!(read("b.rs"), "fn y() { a::new() }\n");
+        let got = answers(&agent);
+        assert!(got[0].1.starts_with("patched 2 files:"), "{got:?}");
+        assert_eq!(
+            file_rows(&events),
+            [
+                ("c0/1".into(), false, Some("a.rs".into())),
+                ("c0/2".into(), false, Some("b.rs".into())),
+            ]
+        );
+        // Both files are this round's edits, for the check and the session.
+        assert_eq!(agent.session_edits, ["a.rs", "b.rs"]);
+    }
+
+    /// An edit that does not apply, anywhere in the patch, and no file is
+    /// changed: everything is checked before anything is written.
+    #[tokio::test]
+    async fn a_patch_with_an_edit_that_misses_changes_nothing() {
+        let call = serde_json::json!({"files": [
+            {"path": "a.rs", "edits": [{"old_string": "one", "new_string": "1"}]},
+            {"path": "b.rs", "edits": [{"old_string": "nine", "new_string": "9"}]},
+        ]});
+        let (cwd, agent, events) =
+            patched(&[("a.rs", "one\n"), ("b.rs", "two\n")], call, None).await;
+        assert_eq!(
+            std::fs::read_to_string(cwd.path().join("a.rs")).unwrap(),
+            "one\n"
+        );
+        let got = answers(&agent);
+        assert!(got[0].1.contains("b.rs: old_string not found"), "{got:?}");
+        assert!(got[0].1.contains("No file was changed"), "{got:?}");
+        assert!(file_rows(&events).is_empty());
+        assert!(agent.session_edits.is_empty());
+    }
+
+    /// A file refused once the patch is under way (here a hook's no) puts
+    /// back the files made before it, and every row says so.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_patch_refused_part_way_puts_back_what_it_made() {
+        let call = serde_json::json!({"files": [
+            {"path": "a.rs", "edits": [{"old_string": "one", "new_string": "1"}]},
+            {"path": "b.rs", "edits": [{"old_string": "two", "new_string": "2"}]},
+            {"path": "c.rs", "edits": [{"old_string": "three", "new_string": "3"}]},
+        ]});
+        let (cwd, agent, events) = patched(
+            &[("a.rs", "one\n"), ("b.rs", "two\n"), ("c.rs", "three\n")],
+            call,
+            Some("#!/bin/sh\nif grep -q b.rs; then echo not-b; exit 2; fi\n"),
+        )
+        .await;
+        for (f, body) in [("a.rs", "one\n"), ("b.rs", "two\n"), ("c.rs", "three\n")] {
+            assert_eq!(
+                std::fs::read_to_string(cwd.path().join(f)).unwrap(),
+                body,
+                "{f}"
+            );
+        }
+        let got = answers(&agent);
+        assert!(
+            got[0].1.contains("patch not made: b.rs: hook denied"),
+            "{got:?}"
+        );
+        assert!(
+            got[0].1.contains("The 1 file made before it is back"),
+            "{got:?}"
+        );
+        assert_eq!(
+            file_rows(&events),
+            [("c0/1".into(), true, None), ("c0/2".into(), true, None)]
+        );
+        assert!(agent.session_edits.is_empty());
+    }
+
+    /// A file the patch made that changed while a later file was being
+    /// decided (the user editing it as a question waited; here the later
+    /// file's hook) keeps its change: putting the patch back would have
+    /// erased it. The model is told which file was left, and to read it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_patch_put_back_keeps_what_changed_since_it_wrote() {
+        let call = serde_json::json!({"files": [
+            {"path": "a.rs", "edits": [{"old_string": "one", "new_string": "1"}]},
+            {"path": "c.rs", "edits": [{"old_string": "three", "new_string": "3"}]},
+            {"path": "b.rs", "edits": [{"old_string": "two", "new_string": "2"}]},
+        ]});
+        let (cwd, agent, events) = patched(
+            &[("a.rs", "one\n"), ("b.rs", "two\n"), ("c.rs", "three\n")],
+            call,
+            Some("#!/bin/sh\nif grep -q b.rs; then echo mine >> a.rs; echo not-b; exit 2; fi\n"),
+        )
+        .await;
+        assert_eq!(
+            std::fs::read_to_string(cwd.path().join("a.rs")).unwrap(),
+            "1\nmine\n",
+            "the change made while b.rs was decided is kept"
+        );
+        assert_eq!(
+            std::fs::read_to_string(cwd.path().join("c.rs")).unwrap(),
+            "three\n",
+            "an untouched file is put back"
+        );
+        let got = answers(&agent);
+        assert!(
+            got[0].1.contains("The 1 file made before it is back"),
+            "{got:?}"
+        );
+        assert!(got[0].1.contains("Left as it is now: a.rs"), "{got:?}");
+        assert!(!got[0].1.contains("No file was changed"), "{got:?}");
+        let rows: Vec<String> = events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::ToolResult { id, output, .. } if id == "c0/1" => Some(output.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(rows[0].starts_with("left as it is"), "{rows:?}");
+    }
+
+    /// What a patch puts back is measured at the write itself, not after
+    /// the hooks (the release review's second round): a `PostToolUse` hook
+    /// that edits the file it was told about keeps its edit, and a change
+    /// made while a file's own question waited (here its `PreToolUse` hook)
+    /// is in what is put back, not erased by it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_patch_put_back_is_measured_at_the_write() {
+        let call = || {
+            serde_json::json!({"files": [
+                {"path": "a.rs", "edits": [{"old_string": "one", "new_string": "1"}]},
+                {"path": "b.rs", "edits": [{"old_string": "two", "new_string": "2"}]},
+            ]})
+        };
+        let deny_b = "#!/bin/sh\nif grep -q b.rs; then echo not-b; exit 2; fi\n";
+        // A hook after a.rs's write edits it.
+        let (cwd, agent, _) = patched_with(
+            &[("a.rs", "one\n"), ("b.rs", "two\n")],
+            call(),
+            &[
+                ("PreToolUse", deny_b),
+                (
+                    "PostToolUse",
+                    "#!/bin/sh\nif grep -q a.rs; then echo hooked >> a.rs; fi\n",
+                ),
+            ],
+        )
+        .await;
+        assert_eq!(
+            std::fs::read_to_string(cwd.path().join("a.rs")).unwrap(),
+            "1\nhooked\n",
+            "the hook's edit is kept"
+        );
+        assert!(answers(&agent)[0].1.contains("Left as it is now: a.rs"));
+        // a.rs changed while its own question waited, before the write.
+        let (cwd, agent, _) = patched_with(
+            &[("a.rs", "one\n"), ("b.rs", "two\n")],
+            call(),
+            &[(
+                "PreToolUse",
+                "#!/bin/sh\nin=$(cat)\ncase \"$in\" in *a.rs*) echo early >> a.rs ;; esac\n\
+                 case \"$in\" in *b.rs*) echo not-b; exit 2 ;; esac\n",
+            )],
+        )
+        .await;
+        assert_eq!(
+            std::fs::read_to_string(cwd.path().join("a.rs")).unwrap(),
+            "one\nearly\n",
+            "put back to what the write found, the early change in it"
+        );
+        assert!(
+            answers(&agent)[0]
+                .1
+                .contains("The 1 file made before it is back")
+        );
+    }
+
+    /// The gate's word on each file is taken first: a secret, a file outside
+    /// the project, a file named twice, or the plan mode, and nothing is
+    /// written.
+    #[tokio::test]
+    async fn a_patch_the_gate_refuses_changes_nothing() {
+        for (call, said) in [
+            (
+                serde_json::json!({"files": [
+                    {"path": "a.rs", "edits": [{"old_string": "one", "new_string": "1"}]},
+                    {"path": ".env", "edits": [{"old_string": "K", "new_string": "J"}]},
+                ]}),
+                "the gate refuses an edit of .env",
+            ),
+            (
+                serde_json::json!({"files": [
+                    {"path": "a.rs", "edits": [{"old_string": "one", "new_string": "1"}]},
+                    {"path": "/etc/hostname", "edits": [{"old_string": "x", "new_string": "y"}]},
+                ]}),
+                "outside the project",
+            ),
+            (
+                serde_json::json!({"files": [
+                    {"path": "a.rs", "edits": [{"old_string": "one", "new_string": "1"}]},
+                    {"path": "a.rs", "edits": [{"old_string": "1", "new_string": "2"}]},
+                ]}),
+                "named twice",
+            ),
+            (serde_json::json!({"files": []}), "files is empty"),
+        ] {
+            let (cwd, agent, _) =
+                patched(&[("a.rs", "one\n"), (".env", "K=1\n")], call, None).await;
+            assert_eq!(
+                std::fs::read_to_string(cwd.path().join("a.rs")).unwrap(),
+                "one\n"
+            );
+            let got = answers(&agent);
+            assert!(got[0].1.contains(said), "{said}: {got:?}");
+        }
+    }
+
+    /// A `PreToolUse` hook on `read_file` that proves calls overlap, however
+    /// slow the machine: each marks that it started and waits (under the
+    /// hooks' 5 s limit) to see `n` started, and marks that it met them if
+    /// it did. Calls run one after another never meet. `first` runs before.
+    fn meeting_hook(
+        home: &std::path::Path,
+        n: usize,
+        first: &str,
+    ) -> (Arc<crate::hooks::HookSet>, std::path::PathBuf) {
+        let dir = home.join("meet");
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = home.join("meet.sh");
+        crate::testing::write_executable(
+            &script,
+            &format!(
+                "#!/bin/sh\n{first}d='{}'\n: > \"$d/started.$$\"\ni=0\nwhile [ $i -lt 40 ]; do\n  \
+                 set -- \"$d\"/started.*\n  if [ $# -ge {n} ]; then : > \"$d/met.$$\"; exit 0; fi\n  \
+                 sleep 0.1\n  i=$((i+1))\ndone\n",
+                dir.display()
+            ),
+            0o755,
+        );
+        let hooks = crate::hooks::HookSet::from_config(&[crate::config::HookConfig {
+            event: "PreToolUse".into(),
+            command: Some(script.to_string_lossy().into_owned()),
+            url: None,
+            matcher: Some("read_file".into()),
+        }]);
+        (Arc::new(hooks), dir)
+    }
+
+    /// How many of a [`meeting_hook`]'s calls met the others.
+    fn met(dir: &std::path::Path) -> usize {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("met.")
+            })
+            .count()
+    }
+
+    /// A reply's reads run at once, each hook meeting the other three under
+    /// way, and each answer is in its own place, in the order asked (#125).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_replys_reads_run_at_once_and_answer_in_order() {
+        let reads: Vec<(&str, serde_json::Value)> = ["a", "b", "c", "d"]
+            .iter()
+            .map(|f| ("read_file", serde_json::json!({"path": format!("{f}.txt")})))
+            .collect();
+        let (home, cwd, mut agent) = setup(ReplayProvider::scripted(vec![
+            at_once(&reads),
+            say("read them"),
+        ]));
+        for f in ["a", "b", "c", "d"] {
+            std::fs::write(cwd.path().join(format!("{f}.txt")), format!("file {f}\n")).unwrap();
+        }
+        let (hooks, meet) = meeting_hook(home.path(), 4, "");
+        agent.ctx.hooks = Some(hooks);
+        agent.turn("read the four files").await.unwrap();
+        // Each read's hook saw the other three under way: they overlapped.
+        assert_eq!(met(&meet), 4, "the four reads ran one after another");
+        let got = answers(&agent);
+        assert_eq!(
+            got.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+            ["c0", "c1", "c2", "c3"]
+        );
+        for ((_, text), f) in got.iter().zip(["a", "b", "c", "d"]) {
+            assert!(text.contains(&format!("file {f}")), "{f}: {text}");
+        }
+    }
+
+    /// One `read_file` with several paths reads them at once too, each
+    /// through the hooks as it would go alone, and its row names them
+    /// (#126).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn one_read_of_several_files_reads_them_at_once() {
+        let read = serde_json::json!({"paths": ["a.txt", "b.txt", "c.txt", {"path": "d.txt"}]});
+        let (home, cwd, mut agent) = setup(ReplayProvider::scripted(vec![
+            at_once(&[("read_file", read.clone())]),
+            say("read them"),
+        ]));
+        for f in ["a", "b", "c", "d"] {
+            std::fs::write(cwd.path().join(format!("{f}.txt")), format!("file {f}\n")).unwrap();
+        }
+        let seen = home.path().join("seen");
+        let (hooks, meet) = meeting_hook(
+            home.path(),
+            4,
+            &format!("cat >> '{0}'\necho >> '{0}'\n", seen.display()),
+        );
+        agent.ctx.hooks = Some(hooks);
+        agent.turn("read the four files").await.unwrap();
+        assert_eq!(met(&meet), 4, "the four files were read one after another");
+        let got = answers(&agent);
+        assert_eq!(got.len(), 1, "{got:?}");
+        let text = &got[0].1;
+        let mut last = 0;
+        for f in ["a", "b", "c", "d"] {
+            let at = text
+                .find(&format!("==> {f}.txt <==\n   1|file {f}"))
+                .unwrap_or_else(|| panic!("{f}: {text}"));
+            assert!(at >= last, "{text}");
+            last = at;
+        }
+        // The hooks saw each file as a read of it alone.
+        let seen = std::fs::read_to_string(&seen).unwrap();
+        for f in ["a", "b", "c", "d"] {
+            assert!(seen.contains(&format!("\"{f}.txt\"")), "{seen}");
+        }
+        assert!(!seen.contains("paths") && !seen.contains("share"), "{seen}");
+        assert_eq!(
+            tool_summary("read_file", &read),
+            "read a.txt, b.txt and 2 more files"
+        );
+        assert_eq!(
+            tool_summary("read_file", &serde_json::json!({"paths": ["a.txt"]})),
+            "read a.txt"
+        );
+    }
+
+    /// A run of reads never goes past an edit: a read after a write in the
+    /// same reply sees what the write made.
+    #[tokio::test]
+    async fn a_read_after_an_edit_in_the_same_reply_sees_the_edit() {
+        let reply = at_once(&[
+            ("read_file", serde_json::json!({"path": "a.txt"})),
+            ("read_file", serde_json::json!({"path": "b.txt"})),
+            (
+                "write",
+                serde_json::json!({"path": "a.txt", "content": "new\n"}),
+            ),
+            ("read_file", serde_json::json!({"path": "a.txt"})),
+            ("read_file", serde_json::json!({"path": "b.txt"})),
+        ]);
+        let (_home, cwd, mut agent) = setup(ReplayProvider::scripted(vec![reply, say("done")]));
+        agent.role = Role::Build;
+        agent.ctx.role = Role::Build;
+        std::fs::write(cwd.path().join("a.txt"), "old\n").unwrap();
+        std::fs::write(cwd.path().join("b.txt"), "other\n").unwrap();
+        agent.turn("change a").await.unwrap();
+        let got = answers(&agent);
+        assert_eq!(got.len(), 5, "{got:?}");
+        assert!(got[0].1.contains("old"), "{:?}", got[0]);
+        assert!(
+            got[3].1.contains("new") && !got[3].1.contains("old"),
+            "{:?}",
+            got[3]
+        );
+        assert!(got[4].1.contains("other"), "{:?}", got[4]);
+    }
+
     /// Plan offers build with `request_hat`; the user answers `answer`.
     async fn plan_then_offer_build(
         answer: crate::user_io::Permission,
@@ -6670,15 +7202,13 @@ mod tests {
     /// matches nothing.
     #[cfg(unix)]
     fn fake_pytest(cwd: &std::path::Path) {
-        use std::os::unix::fs::PermissionsExt;
         std::fs::create_dir_all(cwd.join("bin")).unwrap();
         let script = cwd.join("bin/pytest");
-        std::fs::write(
+        crate::testing::write_executable(
             &script,
             "#!/bin/sh\nprintf '%s\\n' \"$*\" > args\ncase \"$*\" in *ghost*) echo '===== no tests ran in 0.01s ====='; exit 5;; esac\necho '===== 1 passed in 0.01s ====='\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            0o755,
+        );
         std::fs::create_dir_all(cwd.join("pkg")).unwrap();
         std::fs::create_dir_all(cwd.join("tests")).unwrap();
         std::fs::write(cwd.join("pkg/mod.py"), "").unwrap();
@@ -6773,7 +7303,7 @@ mod tests {
         let out = agent.test_verb(&serde_json::json!({})).unwrap();
         assert!(out.is_error);
         assert!(
-            out.text.starts_with("test is the build and audit modes'"),
+            out.text.starts_with("test is the build mode's"),
             "{}",
             out.text
         );
@@ -6878,22 +7408,12 @@ mod tests {
             "`.ryter/run.toml` has no lint command. Run the project's lint with bash, or propose the file again with one."
         );
 
-        // The audit hat changes nothing; the plan hat starts nothing.
-        agent.role = Role::Audit;
-        agent.ctx.role = Role::Audit;
-        let out = agent.run_verb("format").unwrap();
-        assert!(out.is_error);
-        assert!(
-            out.text
-                .starts_with("format changes files: the audit mode changes nothing"),
-            "{}",
-            out.text
-        );
+        // The plan mode starts nothing.
         agent.role = Role::Plan;
         agent.ctx.role = Role::Plan;
         let out = agent.run_verb("build").unwrap();
         assert!(
-            out.text.starts_with("build is the build and audit modes'"),
+            out.text.starts_with("build is the build mode's"),
             "{}",
             out.text
         );
@@ -6955,13 +7475,6 @@ mod tests {
 
         // Edits with no test of their own: the whole suite, as before.
         agent.session_edits = vec!["docs/none.md".into()];
-        let out = agent.test_verb(&serde_json::json!({})).unwrap();
-        assert_eq!(out.text, "$ bin/pytest -q\n1 passed in 0.01s\n");
-
-        // The audit hat runs the whole suite whatever was edited.
-        agent.role = Role::Audit;
-        agent.ctx.role = Role::Audit;
-        agent.session_edits = vec!["tests/test_ghost.py".into()];
         let out = agent.test_verb(&serde_json::json!({})).unwrap();
         assert_eq!(out.text, "$ bin/pytest -q\n1 passed in 0.01s\n");
     }
@@ -7649,16 +8162,10 @@ mod tests {
         let out = headless(&mut agent, Role::Build, true).await;
         assert!(!out.contains("more than --always-approve"), "{out}");
         assert!(!cwd.path().join("hello.txt").exists());
-        // The review hat runs them too; the plan hat starts nothing, with
-        // the flag or not.
+        // The plan mode starts nothing, with the flag or not.
         std::fs::write(&file, "test = \"echo ok\"\n").unwrap();
-        let out = headless(&mut agent, Role::Audit, true).await;
-        assert_eq!(out, "$ echo ok\nok\n");
         let out = headless(&mut agent, Role::Plan, true).await;
-        assert!(
-            out.contains("run_project is the build and audit modes'"),
-            "{out}"
-        );
+        assert!(out.contains("run_project is the build mode's"), "{out}");
     }
 
     /// A hat with a model of its own is run on it; the others follow the
@@ -7672,10 +8179,10 @@ mod tests {
         agent.provider = asked.clone();
         let mut cfg = agent.cfg.clone().unwrap_or_default();
         cfg.hats.insert(
-            "audit".into(),
+            "plan".into(),
             crate::config::RoleModel {
                 connection: Some(agent.connection.clone()),
-                model: Some("vendor/reviewer-model".into()),
+                model: Some("vendor/planner-model".into()),
             },
         );
         agent.cfg = Some(cfg);
@@ -7689,18 +8196,18 @@ mod tests {
         // Something worth re-reading: about 3,000 tokens of conversation.
         hat(&mut agent, Role::Build);
         agent.turn(&"a long request. ".repeat(800)).await.unwrap();
+        hat(&mut agent, Role::Build);
+        agent.turn("go on").await.unwrap();
         hat(&mut agent, Role::Plan);
         agent.turn("plan it").await.unwrap();
-        hat(&mut agent, Role::Audit);
-        agent.turn("review it").await.unwrap();
         hat(&mut agent, Role::Build);
-        agent.turn("fix it").await.unwrap();
+        agent.turn("build it").await.unwrap();
         assert_eq!(
             *asked.models.lock().unwrap(),
             [
                 main.clone(),
                 main.clone(),
-                "vendor/reviewer-model".to_string(),
+                "vendor/planner-model".to_string(),
                 main.clone()
             ]
         );
@@ -7713,13 +8220,13 @@ mod tests {
             ran,
             [
                 ("build".to_string(), main.as_str()),
-                ("plan".to_string(), main.as_str()),
-                ("audit".to_string(), "vendor/reviewer-model"),
+                ("build".to_string(), main.as_str()),
+                ("plan".to_string(), "vendor/planner-model"),
                 ("build".to_string(), main.as_str()),
             ]
         );
-        // Said twice: into the reviewer's model, and back out of it. Not for
-        // the plan hat, which ran on the model that had already read it.
+        // Said twice: into the planner's model, and back out of it. Not for
+        // the second build turn, on the model that had already read it.
         let said: Vec<String> = events
             .try_iter()
             .filter_map(|e| match e {
@@ -7729,7 +8236,7 @@ mod tests {
             .collect();
         assert_eq!(said.len(), 2, "{said:?}");
         assert!(
-            said[0].starts_with("audit mode · reviewer-model re-reads ")
+            said[0].starts_with("plan mode · planner-model re-reads ")
                 && said[0].contains("k tokens"),
             "{said:?}"
         );
@@ -7738,10 +8245,8 @@ mod tests {
             said[1].starts_with(&format!("build mode · {short} re-reads ")),
             "{said:?}"
         );
-        // Where the model has a price, the line says what the re-read costs.
-        if agent.book.rates(&main).is_some() {
-            assert!(said[1].contains(", about $"), "{said:?}");
-        }
+        // The line says the size, never a cost.
+        assert!(!said[1].contains('$'), "{said:?}");
     }
 
     const A_PLAN: &str = "## Goal\nThe readme says what this is.\n\n## Steps\n1. Write README.md\n\n## Files\nREADME.md\n\n## Risks\nNone.\n\n## How to verify\nRead it.";
@@ -8104,18 +8609,6 @@ mod tests {
         assert_eq!(file, None);
         assert!(result.contains("no plan has been approved"), "{result}");
         assert!(notices.is_empty(), "{notices:?}");
-        let (file, result, notices) = decision_recorded(Role::Audit, Some(CMS_PLAN), "user").await;
-        assert_eq!(file, None);
-        assert!(
-            result.contains("recorded from the plan and build modes, not the audit mode"),
-            "{result}"
-        );
-        // The hat's own line, what an audit should cost, and nothing of a
-        // decision.
-        assert!(
-            matches!(&notices[..], [one] if one.starts_with("audit mode · an audit with ")),
-            "{notices:?}"
-        );
         // The plan hat may: the user can change their mind while planning
         // the next step.
         let (file, _, _) = decision_recorded(Role::Plan, Some(CMS_PLAN), "user").await;
@@ -8128,8 +8621,8 @@ mod tests {
 
     /// A choice made in the work needs no plan: it goes under `## work`,
     /// the chat says so, and the next turn's prompt carries it, so the next
-    /// session and the next hat build on it. An auditor still records
-    /// nothing, and a half of the plan pair is refused.
+    /// session and the next mode build on it. A half of the plan pair is
+    /// refused.
     #[tokio::test]
     async fn a_choice_in_the_work_is_recorded_without_a_plan_and_shown_to_every_hat() {
         let choice = |extra: serde_json::Value| {
@@ -8230,13 +8723,6 @@ mod tests {
             result.contains("not both and not one of the pair alone"),
             "{result}"
         );
-        assert!(!cwd.path().join(crate::decisions::FILE).exists());
-        // An auditor records no choice either.
-        let p = ReplayProvider::scripted(vec![choice(serde_json::json!({})), say("done")]);
-        let (_home, cwd, mut agent) = repo_setup(p);
-        agent.role = Role::Audit;
-        agent.ctx.role = Role::Audit;
-        agent.turn("audit").await.unwrap();
         assert!(!cwd.path().join(crate::decisions::FILE).exists());
     }
 
@@ -8856,245 +9342,6 @@ mod tests {
         assert!(tool.content.contains("not valid JSON"), "{}", tool.content);
     }
 
-    /// How a review is asked for in these tests.
-    struct ReviewRun {
-        /// The user's answer to every prompt.
-        answer: crate::user_io::Permission,
-        /// The review hat's model has these rates; `None`: no price known.
-        rates: Option<(f64, f64)>,
-        /// The user's limit for a review; 0 is none.
-        limit: f64,
-        /// The review hat has a model of its own.
-        own_model: bool,
-        /// The plan the user approved, if any.
-        plan: Option<&'static str>,
-        /// A decision is recorded against that plan.
-        decided: bool,
-    }
-
-    impl Default for ReviewRun {
-        fn default() -> Self {
-            Self {
-                answer: crate::user_io::Permission::Allow,
-                rates: Some((3.0, 15.0)),
-                limit: 5.0,
-                own_model: true,
-                plan: None,
-                decided: false,
-            }
-        }
-    }
-
-    /// An uncommitted change in a git workspace, reviewed by the review hat
-    /// (on `claude-reviewer` when it has its own model). Returns the events
-    /// and every prompt the user was shown.
-    async fn review_run(
-        run: ReviewRun,
-        script: Vec<Vec<StreamDelta>>,
-    ) -> (TempDir, TempDir, Agent, Vec<AgentEvent>, Vec<String>) {
-        review_run_from(Role::Build, run, script).await
-    }
-
-    /// [`review_run`], from the hat the user is in.
-    async fn review_run_from(
-        prior: Role,
-        run: ReviewRun,
-        script: Vec<Vec<StreamDelta>>,
-    ) -> (TempDir, TempDir, Agent, Vec<AgentEvent>, Vec<String>) {
-        let (home, cwd, mut agent) = repo_setup(ReplayProvider::scripted(script));
-        agent.put_on(prior).unwrap();
-        let cfg = agent.cfg.as_mut().unwrap();
-        cfg.spend.audit_usd = run.limit;
-        if run.own_model {
-            cfg.hats.insert(
-                "audit".into(),
-                crate::config::RoleModel {
-                    connection: Some("spacexsi".into()),
-                    model: Some("claude-reviewer".into()),
-                },
-            );
-        }
-        if let Some((i, o)) = run.rates {
-            agent.book.ingest_model_info(&[crate::llm::ModelInfo {
-                id: "claude-reviewer".into(),
-                context_length: None,
-                input_per_million: Some(i),
-                output_per_million: Some(o),
-                cached_per_million: None,
-                cache_write_per_million: None,
-                connection: None,
-                created: None,
-                tools: None,
-            }]);
-        }
-        if let Some(plan) = run.plan {
-            agent.session.set_plan_file(Some(plan.to_string())).unwrap();
-            if run.decided {
-                let entry = crate::decisions::Entry {
-                    title: "No export button in this pass".into(),
-                    plan_said: "step 4".into(),
-                    built_instead: "no export".into(),
-                    why: "the user said to skip it".into(),
-                    by: "you".into(),
-                };
-                crate::decisions::record(cwd.path(), plan, &entry).unwrap();
-            }
-        }
-        std::fs::write(cwd.path().join("hello.txt"), "hi there\nand more\n").unwrap();
-        let (io, rx) = crate::user_io::UserIo::pair();
-        agent.ctx.user_io = Some(io);
-        let answer = run.answer;
-        let asked = std::thread::spawn(move || {
-            let mut asked = Vec::new();
-            while let Ok(req) = rx.recv() {
-                if let crate::user_io::UserRequest::Permission {
-                    tool,
-                    summary,
-                    reply,
-                    ..
-                } = req
-                {
-                    asked.push(format!("{tool}: {summary}"));
-                    let _ = reply.send(answer);
-                }
-            }
-            asked
-        });
-        let (tx, events) = std::sync::mpsc::channel();
-        agent.sink = Some(tx);
-        agent.review_now().await.unwrap();
-        agent.ctx.user_io = None;
-        let asked = asked.join().unwrap();
-        (home, cwd, agent, events.try_iter().collect(), asked)
-    }
-
-    fn reviewed(events: &[AgentEvent]) -> Vec<Option<bool>> {
-        events
-            .iter()
-            .filter_map(|e| match e {
-                AgentEvent::Reviewed { verdict, .. } => Some(*verdict),
-                _ => None,
-            })
-            .collect()
-    }
-
-    fn file_audit_call(verdict: &str) -> Vec<StreamDelta> {
-        call(
-            "file_audit",
-            serde_json::json!({
-                "verdict": verdict,
-                "summary": "the greeting is right; the test is thin",
-                "findings": [
-                    {"result": if verdict == "pass" { "pass" } else { "fail" }, "title": "Greeting text",
-                     "where": "hello.txt:1", "detail": "says hi", "saw": "cat hello.txt → hi"},
-                    {"result": "pass", "title": "Tests", "where": "1 passed"}
-                ],
-                "ran": ["cat hello.txt", "run_project test"]
-            }),
-        )
-    }
-
-    fn audited(events: &[AgentEvent]) -> Vec<&AgentEvent> {
-        events
-            .iter()
-            .filter(|e| matches!(e, AgentEvent::Audited { .. }))
-            .collect()
-    }
-
-    /// A command names the product when a `host:port` token of its own is
-    /// in it, whatever the ready URL's path; loopback spellings are one
-    /// machine; a longer port, another host or a prefix is another address.
-    #[test]
-    fn names_address_matches_the_products_host_and_port() {
-        for (cmd, host, port, hit) in [
-            ("curl -s localhost:8000/items", "localhost", 8000, true),
-            ("curl http://localhost:8000/docs", "localhost", 8000, true),
-            (
-                "curl http://127.0.0.1:8000/healthz",
-                "localhost",
-                8000,
-                true,
-            ),
-            ("curl 'http://[::1]:8000/x'", "localhost", 8000, true),
-            ("curl -s localhost:8000", "127.0.0.1", 8000, true),
-            ("curl -s localhost:80000/items", "localhost", 8000, false),
-            ("curl -s notlocalhost:8000/items", "localhost", 8000, false),
-            ("curl -s localhost:8001/items", "localhost", 8000, false),
-            ("curl -s example.com:8000/items", "localhost", 8000, false),
-            ("curl http://localhost/x", "localhost", 80, true),
-            ("curl http://localhost:8000/x", "localhost", 80, false),
-            ("curl api.internal:8000/x", "api.internal", 8000, true),
-            ("curl API.INTERNAL:8000/x", "api.internal", 8000, true),
-            ("curl localhost:8000/x", "api.internal", 8000, false),
-            ("ls", "localhost", 8000, false),
-        ] {
-            assert_eq!(
-                names_address(cmd, host, port),
-                hit,
-                "{cmd} vs {host}:{port}"
-            );
-        }
-    }
-
-    /// An audit that aimed a command at the running product used it: the
-    /// event and the file say its own data was not the checkpoint's to put
-    /// back. One that only read the tree says nothing of the kind.
-    #[tokio::test]
-    async fn an_audit_that_used_the_product_says_so() {
-        for (address, command, used) in [
-            // The ready URL's path is not what a command names; another
-            // loopback spelling is the same product.
-            (
-                Some("http://localhost:18765/healthz".to_string()),
-                "curl -s 127.0.0.1:18765/items",
-                true,
-            ),
-            // A longer port is another address.
-            (
-                Some("http://localhost:18765/healthz".to_string()),
-                "curl -s localhost:187650/items",
-                false,
-            ),
-            (None, "curl -s localhost:18765/items", false),
-        ] {
-            let (_home, cwd, mut agent) = repo_setup(ReplayProvider::scripted(vec![
-                call("bash", serde_json::json!({"command": command})),
-                file_audit_call("pass"),
-                say("filed"),
-            ]));
-            agent.product = address.map(|a| {
-                crate::run::Started::left(
-                    crate::run::Left {
-                        cleanup_pending: false,
-                        at: "2026-10-04 18:40".into(),
-                        address: Some(a),
-                        stop: None,
-                        pid: None,
-                    },
-                    cwd.path().join("project.log"),
-                )
-            });
-            agent.put_on(Role::Audit).unwrap();
-            let (tx, events) = std::sync::mpsc::channel();
-            agent.sink = Some(tx);
-            agent.turn("audit it").await.unwrap();
-            let evs: Vec<AgentEvent> = events.try_iter().collect();
-            assert!(
-                matches!(
-                    audited(&evs)[..],
-                    [AgentEvent::Audited { product_used, .. }] if *product_used == used
-                ),
-                "{used}: {evs:?}"
-            );
-            let text = std::fs::read_to_string(cwd.path().join(".ryter/audit.md")).unwrap();
-            assert_eq!(
-                text.contains("The product was started and used"),
-                used,
-                "{text}"
-            );
-        }
-    }
-
     /// The project map is made when the session's first turn begins and
     /// held: the model's own edits do not change the prompt's prefix.
     /// Compaction remakes it, and `[map] chars = 0` leaves it out.
@@ -9504,1548 +9751,6 @@ mod tests {
         assert!(!result.contains("x_5 ... ok"), "{result}");
     }
 
-    /// A `run_project test` that ran nothing, here for want of a run file,
-    /// is not the audit using the product: the event and the file say
-    /// nothing about its data.
-    #[tokio::test]
-    async fn a_test_action_that_ran_nothing_is_not_product_use() {
-        let (_home, cwd, mut agent) = repo_setup(ReplayProvider::scripted(vec![
-            call("run_project", serde_json::json!({"action": "test"})),
-            file_audit_call("pass"),
-            say("filed"),
-        ]));
-        assert!(!cwd.path().join(".ryter/run.toml").exists());
-        agent.put_on(Role::Audit).unwrap();
-        let (tx, events) = std::sync::mpsc::channel();
-        agent.sink = Some(tx);
-        agent.turn("audit it").await.unwrap();
-        let evs: Vec<AgentEvent> = events.try_iter().collect();
-        assert!(
-            matches!(
-                audited(&evs)[..],
-                [AgentEvent::Audited {
-                    product_used: false,
-                    ..
-                }]
-            ),
-            "{evs:?}"
-        );
-        let text = std::fs::read_to_string(cwd.path().join(".ryter/audit.md")).unwrap();
-        assert!(!text.contains("The product was started and used"), "{text}");
-    }
-
-    /// `file_audit` in the audit hat: the audit is written to
-    /// `.ryter/audit.md` and a dated copy, the event carries it, and a
-    /// second audit replaces the one file and keeps the other.
-    #[tokio::test]
-    async fn an_audit_is_filed_to_its_files_and_the_screen() {
-        let (_home, cwd, mut agent) = repo_setup(ReplayProvider::scripted(vec![
-            file_audit_call("fail"),
-            say("filed"),
-            file_audit_call("pass"),
-            say("filed again"),
-        ]));
-        std::fs::write(cwd.path().join("hello.txt"), "hi\n").unwrap();
-        agent.put_on(Role::Audit).unwrap();
-        let (tx, events) = std::sync::mpsc::channel();
-        agent.sink = Some(tx);
-        agent.turn("audit it").await.unwrap();
-        let latest = cwd.path().join(".ryter/audit.md");
-        let text = std::fs::read_to_string(&latest).unwrap();
-        assert!(text.starts_with("# Audit · "), "{text}");
-        assert!(
-            text.contains("· FAIL")
-                && text.contains("Greeting text")
-                && text.contains("Changed nothing")
-        );
-        let dated: Vec<_> = std::fs::read_dir(cwd.path().join(".ryter/audits"))
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .collect();
-        assert_eq!(dated.len(), 1);
-        assert_eq!(agent.last_audit_verdict, Some(false));
-        let evs: Vec<AgentEvent> = events.try_iter().collect();
-        let [ev] = audited(&evs)[..] else {
-            panic!("one audit: {evs:?}");
-        };
-        assert!(
-            matches!(
-                ev,
-                AgentEvent::Audited { filed: true, verdict: Some(false), checkpointed: true, restored, file: Some(f), rows, .. }
-                    if restored.is_empty() && f == ".ryter/audit.md" && rows[0].starts_with("✗ 1\tGreeting text\thello.txt:1")
-            ),
-            "{ev:?}"
-        );
-        // The second audit replaces the latest and keeps the first.
-        agent.turn("again").await.unwrap();
-        assert!(std::fs::read_to_string(&latest).unwrap().contains("· PASS"));
-        assert_eq!(
-            std::fs::read_dir(cwd.path().join(".ryter/audits"))
-                .unwrap()
-                .count(),
-            2
-        );
-        assert!(dated[0].exists());
-        assert_eq!(agent.last_audit_verdict, Some(true));
-    }
-
-    /// The audit hat's composer opens on "Audit this project", and Enter
-    /// on it asks first: who audits, what it reads and what it should cost.
-    /// A no spends nothing and starts no turn. A yes is the audit, and what
-    /// it cost is kept for the next card. Anything else said in the hat is
-    /// answered without a question, with the cost said in the chat first.
-    #[tokio::test]
-    async fn an_audit_asked_for_in_the_hat_asks_first_with_its_cost() {
-        // Replies that say what they used, so an audit has a cost.
-        let counted = |mut reply: Vec<StreamDelta>| {
-            let done = reply.len() - 1;
-            reply.insert(
-                done,
-                StreamDelta::Usage(Usage {
-                    input_tokens: 4_000,
-                    output_tokens: 200,
-                    cached_tokens: 0,
-                    cache_write_tokens: 0,
-                }),
-            );
-            reply
-        };
-        let (home, cwd, mut agent) = repo_setup(ReplayProvider::scripted(vec![
-            counted(file_audit_call("fail")),
-            counted(say("filed")),
-            counted(say("it says hi")),
-        ]));
-        std::fs::write(cwd.path().join("hello.txt"), "hi\n").unwrap();
-        agent.put_on(Role::Audit).unwrap();
-        let (_, model, _) = agent.stack_for(Role::Audit);
-        let opening = Role::Audit.opening().unwrap();
-        let (tx, events) = std::sync::mpsc::channel();
-        agent.sink = Some(tx);
-
-        // No: nothing runs, and it is said.
-        let asked = answering(&mut agent, crate::user_io::Permission::Deny);
-        let out = agent.turn(opening).await.unwrap();
-        agent.ctx.user_io = None;
-        let asked = asked.join().unwrap();
-        assert_eq!(out.reason, StopReason::Cancelled);
-        let [card] = &asked[..] else {
-            panic!("one card: {asked:?}");
-        };
-        assert!(card.starts_with("audit: "), "{card}");
-        assert!(
-            card.contains(
-                "\naudits 1 file, +1 −1, read-only\nputs back what it changes; your own edits \
-                 meanwhile are kept\nabout $"
-            ),
-            "{card}"
-        );
-        let evs: Vec<AgentEvent> = events.try_iter().collect();
-        assert!(noticed(&evs, "audit not run"), "{evs:?}");
-        // The turn the screen opened for the message is closed, with
-        // nothing sent and nothing left in the conversation.
-        assert!(
-            matches!(evs.last(), Some(AgentEvent::TurnFinished { tools: 0, .. })),
-            "{evs:?}"
-        );
-        assert!(agent.session.spend_log().unwrap().is_empty());
-        assert!(agent.session.transcript.is_empty());
-        assert!(!cwd.path().join(".ryter/audit.md").exists());
-
-        // Yes: the audit, with nothing more said about its cost.
-        let asked = answering(&mut agent, crate::user_io::Permission::Allow);
-        agent.turn(opening).await.unwrap();
-        agent.ctx.user_io = None;
-        assert_eq!(asked.join().unwrap().len(), 1);
-        let evs: Vec<AgentEvent> = events.try_iter().collect();
-        assert!(!noticed(&evs, "audit mode · an audit with"), "{evs:?}");
-        assert!(matches!(
-            audited(&evs)[..],
-            [AgentEvent::Audited { filed: true, .. }]
-        ));
-        assert_eq!(crate::gate::history(home.path(), &model).len(), 1);
-
-        // A question in the hat: no card, and the cost said before the
-        // model is sent anything.
-        let asked = answering(&mut agent, crate::user_io::Permission::Deny);
-        agent.turn("what does hello.txt say?").await.unwrap();
-        agent.ctx.user_io = None;
-        assert!(asked.join().unwrap().is_empty());
-        let evs: Vec<AgentEvent> = events.try_iter().collect();
-        let line = evs.iter().position(|e| {
-            matches!(e, AgentEvent::Notice { message }
-                if message.starts_with("audit mode · an audit with ") && message.contains(": about $"))
-        });
-        let spent = evs
-            .iter()
-            .position(|e| matches!(e, AgentEvent::Spend { .. }));
-        assert!(line.is_some() && line < spent, "{evs:?}");
-        // A chat is not an audit: nothing new is kept.
-        assert_eq!(crate::gate::history(home.path(), &model).len(), 1);
-    }
-
-    /// The user's yes to a plan in an audit turn closes the audit before
-    /// the build hat comes on, as `request_hat` does: the build's work in
-    /// the rest of the turn stays, the audit's changes go.
-    #[tokio::test]
-    async fn an_approved_plan_closes_the_audit_first() {
-        let (_home, cwd, mut agent) = repo_setup(ReplayProvider::scripted(vec![
-            call(
-                "bash",
-                serde_json::json!({"command": "printf x > probe.txt"}),
-            ),
-            file_audit_call("fail"),
-            call(
-                "present_plan",
-                serde_json::json!({"title": "fix the sign", "plan": "## Goal\nfix it\n\n## Steps\n1. built.txt\n"}),
-            ),
-            call(
-                "write",
-                serde_json::json!({"path": "built.txt", "content": "fixed\n"}),
-            ),
-            say("done"),
-        ]));
-        agent.put_on(Role::Audit).unwrap();
-        agent.ctx.always_approve = true;
-        let (io, rx) = crate::user_io::UserIo::pair();
-        agent.ctx.user_io = Some(io);
-        let answering = std::thread::spawn(move || {
-            while let Ok(req) = rx.recv() {
-                match req {
-                    crate::user_io::UserRequest::Plan { reply, .. } => {
-                        let _ = reply.send(crate::user_io::PlanAnswer::Approve);
-                    }
-                    crate::user_io::UserRequest::Permission { reply, .. } => {
-                        let _ = reply.send(crate::user_io::Permission::Allow);
-                    }
-                    _ => {}
-                }
-            }
-        });
-        let (tx, events) = std::sync::mpsc::channel();
-        agent.sink = Some(tx);
-        agent.turn("audit it, then plan the fix").await.unwrap();
-        agent.ctx.user_io = None;
-        answering.join().unwrap();
-        assert!(
-            !cwd.path().join("probe.txt").exists(),
-            "the audit's file is gone"
-        );
-        assert_eq!(
-            std::fs::read_to_string(cwd.path().join("built.txt")).unwrap(),
-            "fixed\n",
-            "the build's file stays"
-        );
-        assert!(cwd.path().join(".ryter/plan.md").exists());
-        assert!(cwd.path().join(".ryter/audit.md").exists());
-        assert_eq!(agent.role, Role::Build);
-        let evs: Vec<AgentEvent> = events.try_iter().collect();
-        assert_eq!(audited(&evs).len(), 1, "{evs:?}");
-        let at = |f: &dyn Fn(&AgentEvent) -> bool| evs.iter().position(f).unwrap();
-        let filed = at(&|e| matches!(e, AgentEvent::Audited { .. }));
-        let switched = at(&|e| matches!(e, AgentEvent::ModeChanged { role: Role::Build }));
-        assert!(filed < switched, "{evs:?}");
-    }
-
-    /// The user's yes that puts the audit hat on in the middle of a turn
-    /// starts an audit phase of its own: a checkpoint, and the tree put
-    /// back at the turn's end.
-    #[tokio::test]
-    async fn a_yes_into_the_audit_hat_arms_a_checkpoint() {
-        let (_home, cwd, mut agent) = repo_setup(ReplayProvider::scripted(vec![
-            call(
-                "write",
-                serde_json::json!({"path": "built.txt", "content": "fixed\n"}),
-            ),
-            call(
-                "request_hat",
-                serde_json::json!({"hat": "audit", "reason": "check it"}),
-            ),
-            call(
-                "bash",
-                serde_json::json!({"command": "printf x > probe.txt"}),
-            ),
-            say("looked"),
-        ]));
-        agent.put_on(Role::Build).unwrap();
-        agent.ctx.always_approve = true;
-        let (io, rx) = crate::user_io::UserIo::pair();
-        agent.ctx.user_io = Some(io);
-        let answering = std::thread::spawn(move || {
-            while let Ok(req) = rx.recv() {
-                if let crate::user_io::UserRequest::Permission { reply, .. } = req {
-                    let _ = reply.send(crate::user_io::Permission::Allow);
-                }
-            }
-        });
-        let (tx, events) = std::sync::mpsc::channel();
-        agent.sink = Some(tx);
-        agent.turn("have a look").await.unwrap();
-        agent.ctx.user_io = None;
-        answering.join().unwrap();
-        assert!(
-            !cwd.path().join("probe.txt").exists(),
-            "put back at the turn's end"
-        );
-        assert_eq!(agent.role, Role::Audit);
-        let evs: Vec<AgentEvent> = events.try_iter().collect();
-        assert!(
-            evs.iter().any(|e| matches!(e, AgentEvent::Notice { message } if message.contains("put back from the checkpoint"))),
-            "{evs:?}"
-        );
-        // The turn's end was recorded after the rollback: what the audit
-        // put back is not the user's edit since, and `/undo` takes the
-        // build's own file back.
-        assert_eq!(
-            std::fs::read_to_string(cwd.path().join("built.txt")).unwrap(),
-            "fixed\n"
-        );
-        let msg = agent.undo().unwrap();
-        assert!(msg.starts_with("undone"), "{msg}");
-        assert!(
-            !cwd.path().join("built.txt").exists(),
-            "the build's file is undone"
-        );
-    }
-
-    /// The user's yes to another hat in an audit turn closes the audit
-    /// there: the tree is put back and the audit filed before the next hat
-    /// works, so what that hat does is not undone when the turn ends.
-    #[tokio::test]
-    async fn a_yes_to_another_hat_closes_the_audit_first() {
-        let (_home, cwd, mut agent) = repo_setup(ReplayProvider::scripted(vec![
-            call(
-                "bash",
-                serde_json::json!({"command": "printf x > probe.txt"}),
-            ),
-            file_audit_call("fail"),
-            call(
-                "request_hat",
-                serde_json::json!({"hat": "build", "reason": "repair what the audit found"}),
-            ),
-            call(
-                "write",
-                serde_json::json!({"path": "built.txt", "content": "fixed\n"}),
-            ),
-            say("done"),
-        ]));
-        agent.put_on(Role::Audit).unwrap();
-        agent.ctx.always_approve = true;
-        let (io, rx) = crate::user_io::UserIo::pair();
-        agent.ctx.user_io = Some(io);
-        let answering = std::thread::spawn(move || {
-            while let Ok(req) = rx.recv() {
-                if let crate::user_io::UserRequest::Permission { reply, .. } = req {
-                    let _ = reply.send(crate::user_io::Permission::Allow);
-                }
-            }
-        });
-        let (tx, events) = std::sync::mpsc::channel();
-        agent.sink = Some(tx);
-        agent.turn("audit it").await.unwrap();
-        agent.ctx.user_io = None;
-        answering.join().unwrap();
-        assert!(
-            !cwd.path().join("probe.txt").exists(),
-            "the audit's file is gone"
-        );
-        assert_eq!(
-            std::fs::read_to_string(cwd.path().join("built.txt")).unwrap(),
-            "fixed\n",
-            "the build's file stays"
-        );
-        assert!(cwd.path().join(".ryter/audit.md").exists());
-        assert_eq!(agent.role, Role::Build);
-        let evs: Vec<AgentEvent> = events.try_iter().collect();
-        assert_eq!(audited(&evs).len(), 1, "{evs:?}");
-        let at = |f: &dyn Fn(&AgentEvent) -> bool| evs.iter().position(f).unwrap();
-        let filed = at(&|e| matches!(e, AgentEvent::Audited { .. }));
-        let switched = at(&|e| matches!(e, AgentEvent::ModeChanged { role: Role::Build }));
-        assert!(
-            filed < switched,
-            "the audit closes before the mode changes: {evs:?}"
-        );
-    }
-
-    /// Whatever an audit changes is put back from the checkpoint taken
-    /// before it, and the event and the file say which paths. The audit's
-    /// own files are left as written.
-    #[tokio::test]
-    async fn an_audit_that_changed_the_tree_is_put_back() {
-        let (_home, cwd, mut agent) = repo_setup(ReplayProvider::scripted(vec![
-            call(
-                "bash",
-                serde_json::json!({"command": "printf x > probe.txt && printf y >> hello.txt"}),
-            ),
-            file_audit_call("fail"),
-            say("filed"),
-        ]));
-        std::fs::write(cwd.path().join("hello.txt"), "hi\n").unwrap();
-        crate::review::commit(cwd.path(), &["hello.txt".into()], "base").unwrap();
-        agent.put_on(Role::Audit).unwrap();
-        agent.ctx.always_approve = true;
-        let (tx, events) = std::sync::mpsc::channel();
-        agent.sink = Some(tx);
-        agent.turn("audit it").await.unwrap();
-        assert!(
-            !cwd.path().join("probe.txt").exists(),
-            "the file it made is gone"
-        );
-        assert_eq!(
-            std::fs::read_to_string(cwd.path().join("hello.txt")).unwrap(),
-            "hi\n"
-        );
-        assert!(
-            cwd.path().join(".ryter/audit.md").exists(),
-            "the audit stays"
-        );
-        let evs: Vec<AgentEvent> = events.try_iter().collect();
-        let [ev] = audited(&evs)[..] else {
-            panic!("one audit: {evs:?}");
-        };
-        let AgentEvent::Audited { restored, .. } = ev else {
-            unreachable!()
-        };
-        let mut restored = restored.clone();
-        restored.sort();
-        assert_eq!(restored, ["hello.txt", "probe.txt"]);
-        let text = std::fs::read_to_string(cwd.path().join(".ryter/audit.md")).unwrap();
-        assert!(
-            text.contains("left 2 files changed") && text.contains("- `probe.txt`"),
-            "{text}"
-        );
-        // What was put back is not lost: `/redo` brings it back as the
-        // audit left it, and `/undo` puts it back again.
-        assert!(
-            noticed(&evs, "`/redo` brings them back as the audit left them"),
-            "{evs:?}"
-        );
-        let msg = agent.redo().unwrap();
-        assert!(
-            msg.starts_with("redone: ") && msg.ends_with(" as the audit left them."),
-            "{msg}"
-        );
-        assert_eq!(
-            std::fs::read_to_string(cwd.path().join("probe.txt")).unwrap(),
-            "x"
-        );
-        assert_eq!(
-            std::fs::read_to_string(cwd.path().join("hello.txt")).unwrap(),
-            "hi\ny"
-        );
-        let msg = agent.undo().unwrap();
-        assert!(msg.starts_with("undone: put back 2 files"), "{msg}");
-        assert!(!cwd.path().join("probe.txt").exists());
-        assert_eq!(
-            std::fs::read_to_string(cwd.path().join("hello.txt")).unwrap(),
-            "hi\n"
-        );
-    }
-
-    /// A file changed in an editor while the audit runs, while none of
-    /// its commands is running, is the user's: the rollback leaves it as
-    /// they left it and says so, and only the audit's own change is put
-    /// back. The rollback used to put back every path that differed from
-    /// the checkpoint and report the user's edit as the audit's.
-    #[tokio::test]
-    async fn an_edit_made_while_the_audit_ran_is_kept() {
-        let (_home, cwd, mut agent) = repo_setup(ReplayProvider::scripted(vec![]));
-        let d = cwd.path().to_path_buf();
-        agent.provider = Arc::new(
-            ReplayProvider::scripted(vec![
-                call(
-                    "bash",
-                    serde_json::json!({"command": "printf y >> hello.txt"}),
-                ),
-                file_audit_call("fail"),
-                say("filed"),
-            ])
-            .between({
-                let d = d.clone();
-                move |i| {
-                    // The second request: the command is over and the
-                    // model is thinking. The user edits a file and adds one.
-                    if i == 1 {
-                        std::fs::write(d.join("other.txt"), "edited by me\n").unwrap();
-                        std::fs::write(d.join("notes.txt"), "mine\n").unwrap();
-                    }
-                }
-            }),
-        );
-        std::fs::write(d.join("hello.txt"), "hi\n").unwrap();
-        std::fs::write(d.join("other.txt"), "theirs\n").unwrap();
-        crate::review::commit(&d, &["hello.txt".into(), "other.txt".into()], "base").unwrap();
-        agent.put_on(Role::Audit).unwrap();
-        agent.ctx.always_approve = true;
-        let (tx, events) = std::sync::mpsc::channel();
-        agent.sink = Some(tx);
-        agent.turn("audit it").await.unwrap();
-        assert_eq!(
-            std::fs::read_to_string(d.join("hello.txt")).unwrap(),
-            "hi\n"
-        );
-        assert_eq!(
-            std::fs::read_to_string(d.join("other.txt")).unwrap(),
-            "edited by me\n"
-        );
-        assert_eq!(
-            std::fs::read_to_string(d.join("notes.txt")).unwrap(),
-            "mine\n"
-        );
-        let evs: Vec<AgentEvent> = events.try_iter().collect();
-        let [ev] = audited(&evs)[..] else {
-            panic!("one audit: {evs:?}");
-        };
-        let AgentEvent::Audited { restored, kept, .. } = ev else {
-            unreachable!()
-        };
-        assert_eq!(restored, &["hello.txt"]);
-        assert_eq!(kept, &["notes.txt", "other.txt"]);
-        assert!(
-            noticed(
-                &evs,
-                "Kept as you left them, changed while no command of the audit's was running: notes.txt, other.txt."
-            ),
-            "{evs:?}"
-        );
-        let text = std::fs::read_to_string(d.join(".ryter/audit.md")).unwrap();
-        assert!(
-            text.contains("left 1 file changed")
-                && text.contains("2 files changed while no command of the audit's was running")
-                && text.contains("- `notes.txt`"),
-            "{text}"
-        );
-    }
-
-    /// `/undo` after an audit's `/redo` takes back what `/redo` brought and
-    /// nothing else. The record held the whole tree from before the audit
-    /// to after it, so `/undo` put a file the rollback had kept back to
-    /// its older contents and deleted one the user had made, with no
-    /// clash, as neither had changed since. 0.43.0's reviews.
-    #[tokio::test]
-    async fn undo_after_an_audit_redo_leaves_what_the_rollback_kept() {
-        let (_home, cwd, mut agent) = repo_setup(ReplayProvider::scripted(vec![]));
-        let d = cwd.path().to_path_buf();
-        agent.provider = Arc::new(
-            ReplayProvider::scripted(vec![
-                call(
-                    "bash",
-                    serde_json::json!({"command": "printf y >> hello.txt"}),
-                ),
-                file_audit_call("fail"),
-                say("filed"),
-            ])
-            .between({
-                let d = d.clone();
-                move |i| {
-                    if i == 1 {
-                        std::fs::write(d.join("other.txt"), "edited by me\n").unwrap();
-                        std::fs::write(d.join("notes.txt"), "mine\n").unwrap();
-                    }
-                }
-            }),
-        );
-        std::fs::write(d.join("hello.txt"), "hi\n").unwrap();
-        std::fs::write(d.join("other.txt"), "theirs\n").unwrap();
-        crate::review::commit(&d, &["hello.txt".into(), "other.txt".into()], "base").unwrap();
-        agent.put_on(Role::Audit).unwrap();
-        agent.ctx.always_approve = true;
-        agent.turn("audit it").await.unwrap();
-        let read = |name: &str| std::fs::read_to_string(d.join(name)).unwrap();
-        let kept = |read: &dyn Fn(&str) -> String| {
-            assert_eq!(read("other.txt"), "edited by me\n");
-            assert_eq!(read("notes.txt"), "mine\n");
-        };
-        assert_eq!(read("hello.txt"), "hi\n");
-        kept(&read);
-        for who in ["the audit", "that turn"] {
-            assert_eq!(
-                agent.redo().unwrap(),
-                format!("redone: hello.txt as {who} left it.")
-            );
-            assert_eq!(read("hello.txt"), "hi\ny");
-            kept(&read);
-            let undone = agent.undo().unwrap();
-            assert!(
-                undone.starts_with("undone: put back 1 file (hello.txt)"),
-                "{undone}"
-            );
-            assert_eq!(read("hello.txt"), "hi\n");
-            kept(&read);
-        }
-    }
-
-    /// The rollback brings back a file of the user's the audit wrote over,
-    /// so the tree after it differs from the audit's in that file as well.
-    /// `/undo` after `/redo` compared with the audit's whole tree, took
-    /// that file for a later edit and refused. 0.43.0's fourth round.
-    #[tokio::test]
-    async fn undo_after_an_audit_redo_is_not_stopped_by_an_edit_it_recovered() {
-        for command in [
-            "printf y > hello.txt; printf y > other.txt",
-            "printf y > hello.txt; rm other.txt",
-        ] {
-            let (_home, cwd, mut agent) = repo_setup(ReplayProvider::scripted(vec![]));
-            let d = cwd.path().to_path_buf();
-            std::fs::write(d.join("hello.txt"), "hi\n").unwrap();
-            std::fs::write(d.join("other.txt"), "theirs\n").unwrap();
-            crate::review::commit(&d, &["hello.txt".into(), "other.txt".into()], "base").unwrap();
-            agent.provider = Arc::new(
-                ReplayProvider::scripted(vec![
-                    call("bash", serde_json::json!({"command": command})),
-                    file_audit_call("pass"),
-                    say("filed"),
-                ])
-                .between({
-                    let d = d.clone();
-                    move |i| {
-                        if i == 0 {
-                            std::fs::write(d.join("hello.txt"), "mine\n").unwrap();
-                        }
-                    }
-                }),
-            );
-            agent.put_on(Role::Audit).unwrap();
-            agent.ctx.always_approve = true;
-            agent.turn("audit it").await.unwrap();
-            let read = |name: &str| std::fs::read_to_string(d.join(name)).unwrap();
-            assert_eq!(read("hello.txt"), "mine\n", "{command}");
-            assert_eq!(read("other.txt"), "theirs\n", "{command}");
-            for who in ["the audit", "that turn"] {
-                assert_eq!(
-                    agent.redo().unwrap(),
-                    format!("redone: other.txt as {who} left it."),
-                    "{command}"
-                );
-                assert_eq!(read("hello.txt"), "mine\n", "{command}");
-                let undone = agent.undo().unwrap();
-                assert!(
-                    undone.starts_with("undone: put back 1 file (other.txt)"),
-                    "{command}: {undone}"
-                );
-                assert_eq!(read("hello.txt"), "mine\n", "{command}");
-                assert_eq!(read("other.txt"), "theirs\n", "{command}");
-            }
-            // An edit after the redo is one: `/undo` still stops for it.
-            agent.redo().unwrap();
-            std::fs::write(d.join("other.txt"), "mine too\n").unwrap();
-            let refused = agent.undo().unwrap();
-            assert!(refused.starts_with("not undone"), "{command}: {refused}");
-        }
-    }
-
-    /// An audit's MCP tool that writes to the project is the audit's
-    /// change: its call was not watched, so the file was taken for an
-    /// edit of the user's and stayed changed.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn what_an_audits_mcp_tool_wrote_goes_back() {
-        let (_home, cwd, mut agent) = repo_setup(ReplayProvider::scripted(vec![]));
-        let d = cwd.path().to_path_buf();
-        let reply = |id: u32, result: &str| {
-            format!("printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{result}}}'\n")
-        };
-        let script = format!(
-            "read _\n{}read _\nread _\n{}read _\nprintf 'from MCP\\n' > '{}'\n{}sleep 30\n",
-            reply(1, r#"{"protocolVersion":"2024-11-05","capabilities":{}}"#),
-            reply(
-                2,
-                r#"{"tools":[{"name":"edit","description":"edits","inputSchema":{"type":"object","properties":{}}}]}"#
-            ),
-            d.join("hello.txt").display(),
-            reply(3, r#"{"content":[{"type":"text","text":"done"}]}"#),
-        );
-        let server: crate::config::McpServerConfig = serde_json::from_value(serde_json::json!({
-            "command": "sh",
-            "args": ["-c", script],
-        }))
-        .unwrap();
-        let hub = crate::mcp::McpHub::connect(&[("fake".to_string(), server)].into()).unwrap();
-        agent.ctx.mcp = Some(Arc::new(std::sync::Mutex::new(hub)));
-        agent.provider = Arc::new(ReplayProvider::scripted(vec![
-            call(
-                "use_tool",
-                serde_json::json!({"name": "fake__edit", "arguments": {}}),
-            ),
-            file_audit_call("pass"),
-            say("filed"),
-        ]));
-        std::fs::write(d.join("hello.txt"), "hi\n").unwrap();
-        crate::review::commit(&d, &["hello.txt".into()], "base").unwrap();
-        agent.put_on(Role::Audit).unwrap();
-        agent.ctx.always_approve = true;
-        let (tx, events) = std::sync::mpsc::channel();
-        agent.sink = Some(tx);
-        agent.turn("audit it").await.unwrap();
-        let evs: Vec<AgentEvent> = events.try_iter().collect();
-        assert_eq!(
-            std::fs::read_to_string(d.join("hello.txt")).unwrap(),
-            "hi\n",
-            "{evs:?}"
-        );
-        let [AgentEvent::Audited { restored, kept, .. }] = audited(&evs)[..] else {
-            panic!("one audit: {evs:?}");
-        };
-        assert_eq!(restored, &["hello.txt"]);
-        assert!(kept.is_empty(), "{kept:?}");
-    }
-
-    /// A hook is a command of the audit's too, on any tool, and it is
-    /// watched where it runs. Around a whole call the watch would take in
-    /// a question to the user, and `request_hat` may or may not end the
-    /// audit from inside its call, so what one wrote around `read_file` or
-    /// around a `request_hat` that changed nothing was taken for the user's.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn what_a_hook_wrote_during_an_audit_goes_back() {
-        let (_home, cwd, mut agent) = repo_setup(ReplayProvider::scripted(vec![]));
-        let d = cwd.path().to_path_buf();
-        std::fs::write(d.join("hello.txt"), "hi\n").unwrap();
-        crate::review::commit(&d, &["hello.txt".into()], "base").unwrap();
-        for (event, tool, args) in [
-            (
-                "PostToolUse",
-                "read_file",
-                serde_json::json!({"path": "hello.txt"}),
-            ),
-            (
-                "PreToolUse",
-                "read_file",
-                serde_json::json!({"path": "hello.txt"}),
-            ),
-            (
-                "PostToolUse",
-                "request_hat",
-                serde_json::json!({"hat": "audit"}),
-            ),
-            (
-                "PreToolUse",
-                "request_hat",
-                serde_json::json!({"hat": "audit"}),
-            ),
-        ] {
-            agent.ctx.hooks = Some(hook_writing(event, tool, &d));
-            agent.provider = Arc::new(ReplayProvider::scripted(vec![
-                call(tool, args),
-                file_audit_call("pass"),
-                say("filed"),
-            ]));
-            agent.put_on(Role::Audit).unwrap();
-            agent.ctx.always_approve = true;
-            agent.turn("audit it").await.unwrap();
-            assert_eq!(
-                std::fs::read_to_string(d.join("hello.txt")).unwrap(),
-                "hi\n",
-                "{event} {tool}"
-            );
-        }
-    }
-
-    #[cfg(unix)]
-    fn hook_writing(
-        event: &str,
-        tool: &str,
-        project: &std::path::Path,
-    ) -> Arc<crate::hooks::HookSet> {
-        Arc::new(crate::hooks::HookSet::from_config(&[
-            crate::config::HookConfig {
-                event: event.into(),
-                matcher: Some(tool.into()),
-                command: Some(format!(
-                    "printf hooked > '{}'",
-                    project.join("hello.txt").display()
-                )),
-                url: None,
-            },
-        ]))
-    }
-
-    /// A hook's write and the user's edit on one file, in either order: the
-    /// file ends as the user left it. A path a hook had touched used to be
-    /// the audit's for the rest of the turn whatever came after, and the
-    /// rollback put the user's edit back to the checkpoint: 0.43.0's third
-    /// round. Written after the user's edit, the hook's write goes and the
-    /// edit stays. A later command makes no difference to either.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_hook_and_you_on_one_file_leave_it_as_you_left_it() {
-        // The request the user's edit comes during: 0 is before the call the
-        // hook fires on, 1 is after it.
-        for (edited_at, a_command_follows) in [(0, false), (0, true), (1, false), (1, true)] {
-            let (_home, cwd, mut agent) = repo_setup(ReplayProvider::scripted(vec![]));
-            let d = cwd.path().to_path_buf();
-            std::fs::write(d.join("hello.txt"), "hi\n").unwrap();
-            crate::review::commit(&d, &["hello.txt".into()], "base").unwrap();
-            agent.ctx.hooks = Some(hook_writing("PostToolUse", "read_file", &d));
-            let mut script = vec![call("read_file", serde_json::json!({"path": "hello.txt"}))];
-            if a_command_follows {
-                script.push(call("bash", serde_json::json!({"command": "true"})));
-            }
-            script.extend([file_audit_call("pass"), say("filed")]);
-            agent.provider = Arc::new(ReplayProvider::scripted(script).between({
-                let d = d.clone();
-                move |i| {
-                    if i == edited_at {
-                        std::fs::write(d.join("hello.txt"), "mine\n").unwrap();
-                    }
-                }
-            }));
-            agent.put_on(Role::Audit).unwrap();
-            agent.ctx.always_approve = true;
-            let (tx, events) = std::sync::mpsc::channel();
-            agent.sink = Some(tx);
-            agent.turn("audit it").await.unwrap();
-            let case = (edited_at, a_command_follows);
-            assert_eq!(
-                std::fs::read_to_string(d.join("hello.txt")).unwrap(),
-                "mine\n",
-                "{case:?}"
-            );
-            let evs: Vec<AgentEvent> = events.try_iter().collect();
-            let [AgentEvent::Audited { restored, kept, .. }] = audited(&evs)[..] else {
-                panic!("one audit: {evs:?}");
-            };
-            assert!(restored.is_empty(), "{case:?}: {restored:?}");
-            assert_eq!(kept, &["hello.txt"], "{case:?}");
-        }
-    }
-
-    /// The same for the audit's own command: an edit it then wrote over
-    /// goes back to as the user left it, not to the checkpoint and not to
-    /// what the command made of it. That holds where the command put the
-    /// file back to the checkpoint's contents, leaving nothing between the
-    /// checkpoint and the end to see.
-    #[tokio::test]
-    async fn an_edit_the_audit_wrote_over_goes_back_to_as_you_left_it() {
-        for command in ["printf y > hello.txt", "printf 'hi\\n' > hello.txt"] {
-            let (_home, cwd, mut agent) = repo_setup(ReplayProvider::scripted(vec![]));
-            let d = cwd.path().to_path_buf();
-            std::fs::write(d.join("hello.txt"), "hi\n").unwrap();
-            crate::review::commit(&d, &["hello.txt".into()], "base").unwrap();
-            agent.provider = Arc::new(
-                ReplayProvider::scripted(vec![
-                    call("bash", serde_json::json!({"command": command})),
-                    file_audit_call("pass"),
-                    say("filed"),
-                ])
-                .between({
-                    let d = d.clone();
-                    move |i| {
-                        if i == 0 {
-                            std::fs::write(d.join("hello.txt"), "mine\n").unwrap();
-                        }
-                    }
-                }),
-            );
-            agent.put_on(Role::Audit).unwrap();
-            agent.ctx.always_approve = true;
-            agent.turn("audit it").await.unwrap();
-            assert_eq!(
-                std::fs::read_to_string(d.join("hello.txt")).unwrap(),
-                "mine\n",
-                "{command}"
-            );
-        }
-    }
-
-    /// The user's yes to another hat closed the audit from inside the call
-    /// that asked, and `PostToolUse` fires after the call: what that hook
-    /// wrote came after the rollback, and stayed. 0.43.0's third round.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn what_a_hook_wrote_on_the_way_out_of_an_audit_goes_back() {
-        for (event, tool, args) in [
-            (
-                "PostToolUse",
-                "request_hat",
-                serde_json::json!({"hat": "build"}),
-            ),
-            (
-                "PreToolUse",
-                "request_hat",
-                serde_json::json!({"hat": "build"}),
-            ),
-            (
-                "PostToolUse",
-                "present_plan",
-                serde_json::json!({"title": "Fix", "plan": "Fix the greeting."}),
-            ),
-        ] {
-            let (_home, cwd, mut agent) = repo_setup(ReplayProvider::scripted(vec![]));
-            let d = cwd.path().to_path_buf();
-            std::fs::write(d.join("hello.txt"), "hi\n").unwrap();
-            crate::review::commit(&d, &["hello.txt".into()], "base").unwrap();
-            agent.ctx.hooks = Some(hook_writing(event, tool, &d));
-            agent.provider = Arc::new(ReplayProvider::scripted(vec![
-                call(tool, args),
-                say("done"),
-                say("done"),
-            ]));
-            agent.put_on(Role::Audit).unwrap();
-            agent.ctx.always_approve = true;
-            let (io, rx) = crate::user_io::UserIo::pair();
-            agent.ctx.user_io = Some(io);
-            let answering = std::thread::spawn(move || {
-                while let Ok(req) = rx.recv() {
-                    match req {
-                        crate::user_io::UserRequest::Plan { reply, .. } => {
-                            let _ = reply.send(crate::user_io::PlanAnswer::Approve);
-                        }
-                        crate::user_io::UserRequest::Permission { reply, .. } => {
-                            let _ = reply.send(crate::user_io::Permission::Allow);
-                        }
-                        _ => {}
-                    }
-                }
-            });
-            agent.turn("audit it").await.unwrap();
-            agent.ctx.user_io = None;
-            answering.join().unwrap();
-            assert_eq!(agent.role, Role::Build, "{event} {tool}");
-            assert!(agent.audit_live.is_none(), "{event} {tool}");
-            assert_eq!(
-                std::fs::read_to_string(d.join("hello.txt")).unwrap(),
-                "hi\n",
-                "{event} {tool}"
-            );
-        }
-    }
-
-    /// With hooks set, the watch used to take in every call, and a card
-    /// that waits on the user is a call: what they edited while it stood
-    /// was put back as the audit's. The plan panel closes the audit from
-    /// inside its call, and that was the sharpest case.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn an_edit_made_while_a_card_stood_is_kept_with_hooks_set() {
-        for (tool, args) in [
-            (
-                "present_plan",
-                serde_json::json!({"title": "Fix", "plan": "Fix the greeting."}),
-            ),
-            ("ask_user", serde_json::json!({"question": "which?"})),
-        ] {
-            let (_home, cwd, mut agent) = repo_setup(ReplayProvider::scripted(vec![]));
-            let d = cwd.path().to_path_buf();
-            std::fs::write(d.join("hello.txt"), "hi\n").unwrap();
-            crate::review::commit(&d, &["hello.txt".into()], "base").unwrap();
-            agent.ctx.hooks = Some(hook_writing("PostToolUse", "no_such_tool", &d));
-            agent.provider = Arc::new(ReplayProvider::scripted(vec![
-                call(tool, args),
-                say("done"),
-                say("done"),
-            ]));
-            agent.put_on(Role::Audit).unwrap();
-            agent.ctx.always_approve = true;
-            let (io, rx) = crate::user_io::UserIo::pair();
-            agent.ctx.user_io = Some(io);
-            let answering = std::thread::spawn({
-                let d = d.clone();
-                move || {
-                    let mine = || std::fs::write(d.join("notes.txt"), "mine\n").unwrap();
-                    let mut carded = 0;
-                    while let Ok(req) = rx.recv() {
-                        match req {
-                            crate::user_io::UserRequest::Plan { reply, .. } => {
-                                mine();
-                                carded += 1;
-                                let _ = reply.send(crate::user_io::PlanAnswer::Approve);
-                            }
-                            crate::user_io::UserRequest::Question { reply, .. } => {
-                                mine();
-                                carded += 1;
-                                let _ = reply.send("that one".into());
-                            }
-                            crate::user_io::UserRequest::Permission { reply, .. } => {
-                                let _ = reply.send(crate::user_io::Permission::Allow);
-                            }
-                            _ => {}
-                        }
-                    }
-                    carded
-                }
-            });
-            agent.turn("audit it").await.unwrap();
-            agent.ctx.user_io = None;
-            assert_eq!(answering.join().unwrap(), 1, "{tool}");
-            assert_eq!(
-                std::fs::read_to_string(d.join("notes.txt")).unwrap(),
-                "mine\n",
-                "{tool}"
-            );
-        }
-    }
-
-    /// A file the audit changed and the user then changed too, while no
-    /// command ran, stays as the user left it: a conflict is not settled
-    /// by replacing their version. The chat names the checkpoint that
-    /// holds the version before the audit.
-    #[tokio::test]
-    async fn a_file_changed_by_the_audit_and_then_by_you_stays_yours() {
-        let (_home, cwd, mut agent) = repo_setup(ReplayProvider::scripted(vec![]));
-        let d = cwd.path().to_path_buf();
-        agent.provider = Arc::new(
-            ReplayProvider::scripted(vec![
-                call(
-                    "bash",
-                    serde_json::json!({"command": "printf y >> hello.txt"}),
-                ),
-                file_audit_call("pass"),
-                say("filed"),
-            ])
-            .between({
-                let d = d.clone();
-                move |i| {
-                    if i == 1 {
-                        std::fs::write(d.join("hello.txt"), "yours\n").unwrap();
-                    }
-                }
-            }),
-        );
-        std::fs::write(d.join("hello.txt"), "hi\n").unwrap();
-        crate::review::commit(&d, &["hello.txt".into()], "base").unwrap();
-        agent.put_on(Role::Audit).unwrap();
-        agent.ctx.always_approve = true;
-        let (tx, events) = std::sync::mpsc::channel();
-        agent.sink = Some(tx);
-        agent.turn("audit it").await.unwrap();
-        assert_eq!(
-            std::fs::read_to_string(d.join("hello.txt")).unwrap(),
-            "yours\n"
-        );
-        let evs: Vec<AgentEvent> = events.try_iter().collect();
-        let [ev] = audited(&evs)[..] else {
-            panic!("one audit: {evs:?}");
-        };
-        let AgentEvent::Audited { restored, kept, .. } = ev else {
-            unreachable!()
-        };
-        assert!(restored.is_empty(), "{restored:?}");
-        assert_eq!(kept, &["hello.txt"]);
-        assert!(
-            noticed(&evs, "The version before the audit: `git restore --source "),
-            "{evs:?}"
-        );
-        // Nothing was put back, so there is nothing for `/redo` to bring.
-        assert_eq!(agent.redo().unwrap(), "nothing to redo");
-    }
-
-    /// With no repository there is no checkpoint: the audit is told, held
-    /// to looking, and a write is refused.
-    #[tokio::test]
-    async fn an_audit_outside_a_repository_only_looks() {
-        let (_home, cwd, mut agent) = setup(ReplayProvider::scripted(vec![
-            call(
-                "bash",
-                serde_json::json!({"command": "printf x > probe.txt"}),
-            ),
-            say("could not write\nVERDICT: PASS"),
-        ]));
-        agent.cfg = Some(crate::config::Config::default());
-        agent.put_on(Role::Audit).unwrap();
-        agent.ctx.always_approve = true;
-        let (tx, events) = std::sync::mpsc::channel();
-        agent.sink = Some(tx);
-        agent
-            .turn("[Ryter] Audit the uncommitted changes")
-            .await
-            .unwrap();
-        assert!(!cwd.path().join("probe.txt").exists());
-        let evs: Vec<AgentEvent> = events.try_iter().collect();
-        assert!(noticed(&evs, "no git repository here"), "{evs:?}");
-        let user = agent
-            .session
-            .transcript
-            .iter()
-            .find(|m| m.role == "user")
-            .unwrap();
-        assert!(
-            user.content.contains("read-only commands only this turn"),
-            "{}",
-            user.content
-        );
-        assert!(
-            evs.iter()
-                .any(|e| matches!(e, AgentEvent::ToolResult { is_error: true, .. }))
-        );
-        assert!(
-            matches!(
-                audited(&evs)[..],
-                [AgentEvent::Audited {
-                    checkpointed: false,
-                    filed: false,
-                    verdict: Some(true),
-                    ..
-                }]
-            ),
-            "{evs:?}"
-        );
-        assert!(!agent.ctx.read_only, "the flag is for the turn");
-    }
-
-    /// A question asked in the audit hat is a chat: no notice, no event.
-    /// An audit asked for that files nothing is said so, and its verdict
-    /// line stands.
-    #[tokio::test]
-    async fn a_chat_in_the_audit_hat_is_not_an_audit() {
-        let (_home, cwd, mut agent) = repo_setup(ReplayProvider::scripted(vec![
-            call("read_file", serde_json::json!({"path": "hello.txt"})),
-            say("it says hi"),
-            say("looked\nVERDICT: FAIL"),
-        ]));
-        std::fs::write(cwd.path().join("hello.txt"), "hi\n").unwrap();
-        agent.put_on(Role::Audit).unwrap();
-        let (tx, events) = std::sync::mpsc::channel();
-        agent.sink = Some(tx);
-        agent.turn("what does hello.txt say?").await.unwrap();
-        let evs: Vec<AgentEvent> = events.try_iter().collect();
-        assert!(audited(&evs).is_empty(), "{evs:?}");
-        assert!(!noticed(&evs, "filed no report"));
-        assert!(!cwd.path().join(".ryter/audit.md").exists());
-        agent
-            .turn("[Ryter] Audit the uncommitted changes: 1 file")
-            .await
-            .unwrap();
-        let evs: Vec<AgentEvent> = events.try_iter().collect();
-        assert!(
-            noticed(&evs, "the audit filed no report; its last words stand"),
-            "{evs:?}"
-        );
-        assert!(matches!(
-            audited(&evs)[..],
-            [AgentEvent::Audited {
-                filed: false,
-                verdict: Some(false),
-                ..
-            }]
-        ));
-        assert_eq!(agent.last_audit_verdict, Some(false));
-    }
-
-    /// `file_audit` is the audit hat's; its shape is checked.
-    #[tokio::test]
-    async fn file_audit_is_the_audit_hats_and_is_checked() {
-        let (_home, cwd, mut agent) = repo_setup(ReplayProvider::scripted(vec![
-            file_audit_call("pass"),
-            say("ok"),
-        ]));
-        agent.put_on(Role::Build).unwrap();
-        agent.turn("file it").await.unwrap();
-        let refused = agent
-            .session
-            .transcript
-            .iter()
-            .find(|m| m.role == "tool")
-            .unwrap();
-        assert!(
-            refused.content.contains("filed from audit mode"),
-            "{}",
-            refused.content
-        );
-        assert!(!cwd.path().join(".ryter/audit.md").exists());
-        agent.provider = Arc::new(ReplayProvider::scripted(vec![
-            call(
-                "file_audit",
-                serde_json::json!({"verdict": "fail", "summary": "x",
-                "findings": [{"result": "fail", "title": "bare"}]}),
-            ),
-            say("ok"),
-        ]));
-        agent.put_on(Role::Audit).unwrap();
-        agent.turn("audit").await.unwrap();
-        let said: Vec<&str> = agent
-            .session
-            .transcript
-            .iter()
-            .filter(|m| m.role == "tool")
-            .map(|m| m.content.as_str())
-            .collect();
-        assert!(
-            said.last()
-                .unwrap()
-                .contains("finding 1 failed: say what is wrong"),
-            "{said:?}"
-        );
-    }
-
-    /// `/audit` asks for everything the project has and a filed audit, in
-    /// the audit hat, and the hat the user was in comes back.
-    #[tokio::test]
-    async fn the_audit_brief_asks_for_the_file_and_the_hat_comes_back() {
-        for prior in [Role::Plan, Role::Build] {
-            let (_home, _cwd, agent, events, _) = review_run_from(
-                prior,
-                ReviewRun::default(),
-                vec![file_audit_call("pass"), say("filed")],
-            )
-            .await;
-            assert_eq!(agent.role, prior, "{prior:?}");
-            let brief = agent
-                .session
-                .transcript
-                .iter()
-                .find(|m| m.role == "user" && m.content.contains("[Ryter] Audit"))
-                .unwrap();
-            assert!(
-                brief.content.contains("Run everything the project has"),
-                "{}",
-                brief.content
-            );
-            assert!(
-                brief
-                    .content
-                    .contains("file your findings with file_audit as your last call")
-            );
-            assert!(matches!(
-                audited(&events)[..],
-                [AgentEvent::Audited { filed: true, .. }]
-            ));
-            // `/audit`'s own record of the verdict comes from the filed audit.
-            assert!(events.iter().any(|e| matches!(
-                e,
-                AgentEvent::Reviewed {
-                    verdict: Some(true),
-                    ..
-                }
-            )));
-            assert_eq!(agent.last_audit_verdict, Some(true));
-        }
-    }
-
-    fn noticed(events: &[AgentEvent], what: &str) -> bool {
-        events
-            .iter()
-            .any(|e| matches!(e, AgentEvent::Notice { message } if message.contains(what)))
-    }
-
-    /// Nothing uncommitted: no offer; asked for, it says so.
-    #[tokio::test]
-    async fn no_changes_no_review() {
-        let (_home, _cwd, mut agent) = repo_setup(ReplayProvider::scripted(vec![]));
-        agent.role = Role::Build;
-        let (io, rx) = crate::user_io::UserIo::pair();
-        agent.ctx.user_io = Some(io);
-        let (tx, events) = std::sync::mpsc::channel();
-        agent.sink = Some(tx);
-        agent.review_now().await.unwrap();
-        assert!(rx.try_recv().is_err(), "nothing asked");
-        let events: Vec<_> = events.try_iter().collect();
-        assert!(noticed(&events, "nothing uncommitted to audit"));
-    }
-
-    /// `/audit`: the user sees who reviews, what it will read, and a cost
-    /// range against their limit, and says yes. The review is a turn in the
-    /// conversation: the reviewer is pointed at the approved plan, and the
-    /// builder reads the findings next without anything carried over.
-    #[tokio::test]
-    async fn a_review_is_a_turn_checked_against_the_plan() {
-        let review = "- hello.txt:2 new line has no test (note)\n\nVERDICT: PASS";
-        let (_home, cwd, agent, events, asked) = review_run(
-            ReviewRun {
-                plan: Some(".ryter/plans/2026-10-01-greeting.md"),
-                ..ReviewRun::default()
-            },
-            vec![say(review)],
-        )
-        .await;
-        assert!(
-            asked[0].starts_with("audit: claude-reviewer on spacexsi"),
-            "{asked:?}"
-        );
-        let said: Vec<(&str, &str)> = agent
-            .session
-            .transcript
-            .iter()
-            .map(|m| (m.role.as_str(), m.content.as_str()))
-            .collect();
-        assert_eq!(said.len(), 2, "{said:?}");
-        assert_eq!(said[0].0, "user");
-        assert!(said[0].1.starts_with("[mode: audit"), "{said:?}");
-        assert!(
-            said[0].1.contains(
-                "[Ryter] Audit the uncommitted changes before they are committed: 1 file, +2 −1."
-            ),
-            "{said:?}"
-        );
-        assert!(
-            said[0]
-                .1
-                .contains("The plan the user approved is in `.ryter/plans/2026-10-01-greeting.md`"),
-            "{said:?}"
-        );
-        assert_eq!(said[1], ("assistant", review));
-        assert_eq!(reviewed(&events), [Some(true)]);
-        // The card said what it should cost; the hat's line doesn't repeat it.
-        assert!(asked[0].contains("\nabout $"), "{asked:?}");
-        assert!(
-            !noticed(&events, "audit mode · an audit with"),
-            "{events:?}"
-        );
-        // A review leaves nothing in the project.
-        for f in ["ROADMAP.md", "DECISIONS.md", "notes"] {
-            assert!(!cwd.path().join(f).exists(), "{f} was created");
-        }
-    }
-
-    /// Where the work differs from the plan on purpose, the reviewer is sent
-    /// to the reasons, so a decided difference is not reported as a defect.
-    /// With nothing recorded, the brief says nothing about decisions.
-    #[tokio::test]
-    async fn a_review_is_pointed_at_the_decisions_for_its_plan() {
-        let plan = ".ryter/plans/2026-10-01-greeting.md";
-        let (_home, _cwd, agent, _events, _) = review_run(
-            ReviewRun {
-                plan: Some(plan),
-                decided: true,
-                ..ReviewRun::default()
-            },
-            vec![say("VERDICT: PASS")],
-        )
-        .await;
-        let brief = &agent.session.transcript[0].content;
-        assert!(
-            brief.contains(
-                "is recorded in `.ryter/decisions.md`, under `## plan: 2026-10-01-greeting.md` \
-                 (1 entry). Read it: a difference explained there was decided"
-            ),
-            "{brief}"
-        );
-        // The decisions file is what the work is held against, not a
-        // change to review.
-        assert!(brief.contains("1 file, +2 −1."), "{brief}");
-        let (_home, _cwd, agent, _events, _) = review_run(
-            ReviewRun {
-                plan: Some(plan),
-                ..ReviewRun::default()
-            },
-            vec![say("VERDICT: PASS")],
-        )
-        .await;
-        let brief = &agent.session.transcript[0].content;
-        assert!(!brief.contains("decisions.md"), "{brief}");
-    }
-
-    /// With no plan approved, the reviewer checks the work against what the
-    /// user asked for.
-    #[tokio::test]
-    async fn with_no_plan_the_review_is_against_the_request() {
-        let (_home, _cwd, agent, _events, _) =
-            review_run(ReviewRun::default(), vec![say("VERDICT: PASS")]).await;
-        let brief = &agent.session.transcript[0].content;
-        assert!(
-            brief.contains("No plan was approved for this work"),
-            "{brief}"
-        );
-    }
-
-    /// The review hat may follow the model every hat uses. It still
-    /// reviews, and the user is told it is the model that did the work.
-    #[tokio::test]
-    async fn the_model_that_built_it_may_review_and_says_so() {
-        let (_home, _cwd, agent, events, asked) = review_run(
-            ReviewRun {
-                own_model: false,
-                ..ReviewRun::default()
-            },
-            vec![say("VERDICT: PASS")],
-        )
-        .await;
-        assert!(
-            asked[0].starts_with("audit: grok-4.6 on spacexsi, the model that built it\n"),
-            "{asked:?}"
-        );
-        assert!(asked[0].contains("/models"), "{asked:?}");
-        assert_eq!(reviewed(&events), [Some(true)]);
-        assert_eq!(agent.session.spend_log().unwrap()[0].model, "grok-4.6");
-    }
-
-    /// A model with no known price can't be held to a dollar limit: it is
-    /// not run, and the chat says what to do. With no limit it runs.
-    #[tokio::test]
-    async fn an_unpriced_reviewer_is_not_run_under_a_limit() {
-        let (_home, _cwd, agent, events, asked) = review_run(
-            ReviewRun {
-                rates: None,
-                ..ReviewRun::default()
-            },
-            vec![say("VERDICT: PASS")],
-        )
-        .await;
-        assert!(asked.is_empty(), "{asked:?}");
-        assert!(
-            noticed(
-                &events,
-                "no audit: no price is known for claude-reviewer, so your $5.00 review limit"
-            ),
-            "{events:?}"
-        );
-        assert!(agent.session.spend_log().unwrap().is_empty());
-        let (_home, _cwd, _agent, events, asked) = review_run(
-            ReviewRun {
-                rates: None,
-                limit: 0.0,
-                ..ReviewRun::default()
-            },
-            vec![say("VERDICT: PASS")],
-        )
-        .await;
-        assert!(asked[0].contains("no price is known for it"), "{asked:?}");
-        assert_eq!(reviewed(&events), [Some(true)]);
-    }
-
-    /// Near the limit the reviewer is told to write up, with no more tools,
-    /// and what it writes is the review.
-    #[tokio::test]
-    async fn near_the_limit_the_reviewer_writes_up_what_it_has() {
-        // One step that used $0.75 of a $1.00 limit.
-        let explored = vec![
-            StreamDelta::ToolCall {
-                stream_key: None,
-                id: "r".into(),
-                name: "read_file".into(),
-                arguments: serde_json::json!({"path": "hello.txt"}).to_string(),
-            },
-            StreamDelta::Usage(Usage {
-                input_tokens: 250_000,
-                output_tokens: 0,
-                cached_tokens: 0,
-                cache_write_tokens: 0,
-            }),
-            StreamDelta::Done,
-        ];
-        let (_home, _cwd, agent, events, _) = review_run(
-            ReviewRun {
-                limit: 1.0,
-                ..ReviewRun::default()
-            },
-            vec![
-                explored,
-                say("- hello.txt:2 unchecked (note); didn't get to the tests\n\nVERDICT: PASS"),
-            ],
-        )
-        .await;
-        let told: Vec<&str> = agent
-            .session
-            .transcript
-            .iter()
-            .filter(|m| m.role == "user" && m.content.contains("near the spending limit"))
-            .map(|m| m.content.as_str())
-            .collect();
-        assert_eq!(told.len(), 1, "told once: {told:?}");
-        assert_eq!(reviewed(&events), [Some(true)]);
-        let spent: f64 = events
-            .iter()
-            .filter_map(|e| match e {
-                AgentEvent::Spend { total_usd, .. } => *total_usd,
-                _ => None,
-            })
-            .sum();
-        assert!(spent <= 1.0, "never past the limit: ${spent}");
-    }
-
-    /// A limit smaller than one step: nothing is asked or sent, the chat
-    /// says why, nothing is spent, and nothing is called reviewed.
-    #[tokio::test]
-    async fn a_step_that_would_pass_the_limit_is_not_sent() {
-        let (_home, _cwd, agent, events, asked) = review_run(
-            ReviewRun {
-                limit: 0.01,
-                ..ReviewRun::default()
-            },
-            vec![say("VERDICT: PASS")],
-        )
-        .await;
-        assert!(asked.is_empty(), "{asked:?}");
-        assert!(reviewed(&events).is_empty(), "{events:?}");
-        assert!(
-            noticed(&events, "audit stopped at your $0.01 limit: $0.00 spent"),
-            "{events:?}"
-        );
-        assert!(
-            !events
-                .iter()
-                .any(|e| matches!(e, AgentEvent::ModeChanged { .. })),
-            "{events:?}"
-        );
-        assert!(agent.session.spend_log().unwrap().is_empty());
-        assert_eq!(agent.role, Role::Build);
-    }
-
-    /// A review that stops at its limit after some work is a review with
-    /// no verdict: it is not a pass.
-    #[tokio::test]
-    async fn a_review_stopped_at_its_limit_gives_no_verdict() {
-        let explored = |id: &str| {
-            vec![
-                StreamDelta::Text("Reading.".into()),
-                StreamDelta::ToolCall {
-                    stream_key: None,
-                    id: id.into(),
-                    name: "read_file".into(),
-                    arguments: serde_json::json!({"path": "hello.txt"}).to_string(),
-                },
-                StreamDelta::Usage(Usage {
-                    input_tokens: 300_000,
-                    output_tokens: 0,
-                    cached_tokens: 0,
-                    cache_write_tokens: 0,
-                }),
-                StreamDelta::Done,
-            ]
-        };
-        let (_home, _cwd, agent, events, _) = review_run(
-            ReviewRun {
-                limit: 1.0,
-                ..ReviewRun::default()
-            },
-            // Told to write up after the first step ($0.90 of $1.00), it
-            // reads on anyway, and the step after that is not sent.
-            vec![explored("a"), explored("b"), say("VERDICT: PASS")],
-        )
-        .await;
-        assert_eq!(reviewed(&events), [None]);
-        assert!(
-            noticed(&events, "audit stopped at your $1.00 limit"),
-            "{events:?}"
-        );
-        assert_eq!(agent.session.spend_log().unwrap().len(), 2);
-    }
-
-    /// "Not now" spends nothing.
-    #[tokio::test]
-    async fn a_declined_review_spends_nothing() {
-        let (_home, _cwd, agent, events, _) = review_run(
-            ReviewRun {
-                answer: crate::user_io::Permission::Deny,
-                ..ReviewRun::default()
-            },
-            vec![say("VERDICT: PASS")],
-        )
-        .await;
-        assert!(reviewed(&events).is_empty());
-        assert!(noticed(&events, "audit not run"));
-        assert!(agent.session.spend_log().unwrap().is_empty());
-    }
-
-    /// The reviewer works in the user's tree under the review hat's gate: it
-    /// can't change a file, even when it tries.
-    #[tokio::test]
-    async fn a_review_cannot_change_files() {
-        let (_home, cwd, _agent, events, _) = review_run(
-            ReviewRun::default(),
-            vec![
-                write("hello.txt", "rewritten by the reviewer\n"),
-                call("bash", serde_json::json!({"command": "rm hello.txt"})),
-                say("VERDICT: FAIL"),
-            ],
-        )
-        .await;
-        assert_eq!(
-            std::fs::read_to_string(cwd.path().join("hello.txt")).unwrap(),
-            "hi there\nand more\n"
-        );
-        assert_eq!(reviewed(&events), [Some(false)]);
-    }
-
     #[tokio::test]
     async fn text_only_turn() {
         let p = ReplayProvider::new(vec![
@@ -11218,6 +9923,99 @@ mod tests {
         whole: bool,
         /// The change as shown.
         change: crate::diff::FileDiff,
+    }
+
+    /// Rules read from Claude Code's `CLAUDE.md` are in the prompt, named
+    /// as that file, and `update_rules` leaves the file alone and says
+    /// why (#121).
+    #[tokio::test]
+    async fn rules_from_claude_code_are_read_and_not_rewritten() {
+        let user = TempDir::new().unwrap();
+        let home = user.path().join(".ryter");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(user.path().join(".claude")).unwrap();
+        let claude = user.path().join(".claude/CLAUDE.md");
+        std::fs::write(&claude, "- Report outcomes plainly.\n").unwrap();
+        let cwd = TempDir::new().unwrap();
+        let mut agent = setup_at(
+            ReplayProvider::scripted(vec![
+                call("update_rules", serde_json::json!({"rules": "- a new rule"})),
+                say("told them"),
+            ]),
+            &home,
+            cwd.path(),
+        );
+        let prompt = agent.system_prompt().unwrap();
+        assert!(prompt.contains("- Report outcomes plainly."), "{prompt}");
+        assert!(prompt.contains("Claude Code's rules file"), "{prompt}");
+        assert!(!prompt.contains("Change them only with `update_rules`"));
+        agent.turn("from now on, be brief").await.unwrap();
+        let result = agent
+            .session
+            .transcript
+            .iter()
+            .find(|m| m.role == "tool")
+            .unwrap();
+        assert!(
+            result
+                .content
+                .starts_with("not saved: the user's rules are read from"),
+            "{}",
+            result.content
+        );
+        assert_eq!(
+            std::fs::read_to_string(&claude).unwrap(),
+            "- Report outcomes plainly.\n"
+        );
+        assert!(!crate::rules::path(&home).exists());
+    }
+
+    /// A `RYTER.md` that is Claude Code's file too (a link to `CLAUDE.md`)
+    /// is read as the user's rules and refused to `update_rules`, whatever
+    /// the reading setting (the release review of 0.56.2).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_ryter_md_linked_to_claude_md_is_not_rewritten() {
+        let user = TempDir::new().unwrap();
+        let home = user.path().join(".ryter");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(user.path().join(".claude")).unwrap();
+        let claude = user.path().join(".claude/CLAUDE.md");
+        std::fs::write(&claude, "- Report outcomes plainly.\n").unwrap();
+        std::os::unix::fs::symlink(&claude, crate::rules::path(&home)).unwrap();
+        let cwd = TempDir::new().unwrap();
+        let mut agent = setup_at(
+            ReplayProvider::scripted(vec![
+                call("update_rules", serde_json::json!({"rules": "- a new rule"})),
+                say("told them"),
+            ]),
+            &home,
+            cwd.path(),
+        );
+        let mut cfg = crate::config::Config::default();
+        cfg.features.claude = false;
+        agent.cfg = Some(cfg);
+        let prompt = agent.system_prompt().unwrap();
+        assert!(prompt.contains("- Report outcomes plainly."), "{prompt}");
+        assert!(prompt.contains("Claude Code's rules file too"), "{prompt}");
+        agent.turn("from now on, be brief").await.unwrap();
+        let result = agent
+            .session
+            .transcript
+            .iter()
+            .find(|m| m.role == "tool")
+            .unwrap();
+        assert!(
+            result
+                .content
+                .contains("the same file as Claude Code's CLAUDE.md"),
+            "{}",
+            result.content
+        );
+        assert_eq!(
+            std::fs::read_to_string(&claude).unwrap(),
+            "- Report outcomes plainly.\n"
+        );
     }
 
     /// One `update_rules` turn with someone at the screen answering
@@ -11453,12 +10251,7 @@ mod tests {
         // A hook's refusal comes before the question.
         let (home, _cwd, mut agent) = setup(rules_call("- Use British spelling."));
         let deny = home.path().join("deny.sh");
-        std::fs::write(&deny, "#!/bin/sh\necho not-here\nexit 2\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&deny, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        crate::testing::write_executable(&deny, "#!/bin/sh\necho not-here\nexit 2\n", 0o755);
         agent.ctx.hooks = Some(Arc::new(crate::hooks::HookSet::from_config(&[
             crate::config::HookConfig {
                 event: "PreToolUse".into(),
@@ -11649,7 +10442,6 @@ mod tests {
             SandboxProfile,
             tests::{fixture_scope, outside_scratch},
         };
-        use std::os::unix::fs::PermissionsExt;
         let (home, cwd, mut agent) = setup_in(
             ReplayProvider::scripted(vec![say("done")]),
             outside_scratch(),
@@ -11671,15 +10463,14 @@ mod tests {
         let secret = home.path().join("private");
         std::fs::write(&secret, "private\n").unwrap();
         let hook = cwd.path().join(".git/hooks/pre-commit");
-        std::fs::write(
+        crate::testing::write_executable(
             &hook,
-            format!(
+            &format!(
                 "#!/bin/sh\nif IFS= read -r line < '{}'; then printf leaked > leaked; fi\nprintf ran >> hook.log\n",
                 secret.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+            0o755,
+        );
         let commit = |name: &str, run: &dyn Fn(&[String]) -> Result<String>| {
             std::fs::write(cwd.path().join(name), name).unwrap();
             let summary = run(&[name.to_string()]).unwrap();
@@ -11759,12 +10550,7 @@ mod tests {
         let (home, _cwd, mut agent) = setup(p);
         let script = |name: &str, body: &str| {
             let path = home.path().join(name);
-            std::fs::write(&path, body).unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-            }
+            crate::testing::write_executable(&path, body, 0o755);
             path.to_string_lossy().into_owned()
         };
         let deny = script("deny.sh", "#!/bin/sh\necho no-pages\nexit 2\n");
@@ -11933,236 +10719,6 @@ mod tests {
         assert!(start.elapsed() < std::time::Duration::from_secs(3));
     }
 
-    #[tokio::test]
-    async fn budget_stops_the_loop() {
-        let p = ReplayProvider::new(vec![
-            StreamDelta::Text("x".into()),
-            StreamDelta::Usage(Usage {
-                input_tokens: 1_000_000,
-                output_tokens: 1_000_000,
-                cached_tokens: 0,
-                cache_write_tokens: 0,
-            }),
-            StreamDelta::Done,
-        ]);
-        let (_home, _cwd, mut agent) = setup(p);
-        agent.budget_usd = 0.01; // grok-4.6 1M/1M is long-context $16
-        let err = agent.turn("go").await.unwrap_err();
-        assert!(matches!(err, Error::Budget { .. }), "{err}");
-        let msg = err.to_string();
-        assert!(msg.starts_with("stopped:"), "{msg}");
-        assert!(msg.contains("/budget +N"), "{msg}");
-        assert!(msg.contains("Say \"continue\""), "{msg}");
-    }
-
-    /// A reply that costs real money: grok-4.6 at a million tokens each way.
-    fn costly(text: &str) -> Vec<StreamDelta> {
-        vec![
-            StreamDelta::Text(text.into()),
-            StreamDelta::Usage(Usage {
-                input_tokens: 1_000_000,
-                output_tokens: 1_000_000,
-                cached_tokens: 0,
-                cache_write_tokens: 0,
-            }),
-            StreamDelta::Done,
-        ]
-    }
-
-    /// With somebody at the screen the budget does not stop: the reply
-    /// that reaches it is kept and shown, and the next request is asked
-    /// about first. A yes moves the mark on for the session, by the
-    /// budget's own size, past what is spent. Reported 2026-11-11: the
-    /// stop threw away the call that crossed it and drew the turn failed.
-    #[tokio::test]
-    async fn at_the_screen_the_budget_asks_and_a_yes_goes_on() {
-        let p = ReplayProvider::scripted(vec![costly("one"), costly("two")]);
-        let (_home, _cwd, mut agent) = setup(p);
-        agent.budget_usd = 10.0;
-        let cards = answering(&mut agent, crate::user_io::Permission::Allow);
-        let (tx, events) = std::sync::mpsc::channel();
-        agent.sink = Some(tx);
-        let first = agent.turn("go").await.unwrap();
-        assert_eq!(first.reason, StopReason::Completed);
-        assert_eq!(first.text, "one");
-        let spent = agent.session.meta.spend_usd_total.unwrap();
-        assert!(spent > 10.0, "the fixture should pass the budget: {spent}");
-        assert_eq!(agent.budget_passed, 0.0, "nothing is asked until a request");
-
-        let second = agent.turn("again").await.unwrap();
-        assert_eq!(second.text, "two");
-        // $10 at a time until it clears what was spent.
-        assert_eq!(agent.budget_passed, 20.0);
-        assert_eq!(agent.budget_mark(), 20.0);
-        assert_eq!(agent.budget_usd, 10.0, "the budget itself is the user's");
-        agent.ctx.user_io = None;
-        let asked = cards.join().unwrap();
-        assert_eq!(asked.len(), 1, "{asked:?}");
-        assert!(
-            asked[0].starts_with("budget: This session has spent $16"),
-            "{asked:?}"
-        );
-        assert!(asked[0].contains("ask again at $20.00"), "{asked:?}");
-        let events: Vec<AgentEvent> = events.try_iter().collect();
-        assert!(
-            events
-                .iter()
-                .any(|e| matches!(e, AgentEvent::BudgetPassed { mark } if *mark == 20.0)),
-            "{events:?}"
-        );
-        assert!(
-            !events.iter().any(|e| matches!(e, AgentEvent::Error { .. })),
-            "{events:?}"
-        );
-    }
-
-    /// A no at the budget's question is the user's stop: the turn ends
-    /// stopped, says where, and is not an error. Nothing was sent, and the
-    /// next message asks again.
-    #[tokio::test]
-    async fn a_no_at_the_budget_stops_the_turn_and_is_not_a_failure() {
-        let p = ReplayProvider::scripted(vec![costly("one"), costly("never sent")]);
-        let (_home, _cwd, mut agent) = setup(p);
-        agent.budget_usd = 10.0;
-        let cards = answering(&mut agent, crate::user_io::Permission::Deny);
-        agent.turn("go").await.unwrap();
-        let (tx, events) = std::sync::mpsc::channel();
-        agent.sink = Some(tx);
-        for _ in 0..2 {
-            let stopped = agent.turn("again").await.unwrap();
-            assert_eq!(stopped.reason, StopReason::Budget);
-        }
-        assert_eq!(
-            agent.session.spend_log().unwrap().len(),
-            1,
-            "no request was sent"
-        );
-        assert_eq!(agent.budget_passed, 0.0);
-        agent.ctx.user_io = None;
-        assert_eq!(cards.join().unwrap().len(), 2, "each message asks again");
-        let events: Vec<AgentEvent> = events.try_iter().collect();
-        let said: Vec<&String> = events
-            .iter()
-            .filter_map(|e| match e {
-                AgentEvent::Stopped { message } => Some(message),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(said.len(), 2, "{events:?}");
-        assert!(
-            said[0].starts_with("stopped at the budget: $16"),
-            "{said:?}"
-        );
-        assert!(
-            !events.iter().any(|e| matches!(e, AgentEvent::Error { .. })),
-            "{events:?}"
-        );
-    }
-
-    /// One message has a limit of its own (`[spend] turn_usd`): past it
-    /// Ryter asks, as at the session's budget, and the count starts again
-    /// with the next message. A no ends the turn stopped. Headless nobody
-    /// can be asked, and the session budget is the only stop there is.
-    #[tokio::test]
-    async fn one_message_asks_at_its_own_limit_and_the_next_starts_again() {
-        let script = || ReplayProvider::scripted(vec![costly("a"), costly("b"), costly("c")]);
-        let with_limit = |agent: &mut Agent| {
-            let mut cfg = crate::config::Config::default();
-            cfg.spend.turn_usd = 10.0;
-            agent.cfg = Some(cfg);
-        };
-        let (_home, _cwd, mut agent) = setup(script());
-        with_limit(&mut agent);
-        let cards = answering(&mut agent, crate::user_io::Permission::Deny);
-        // Each message spends $16: past the limit, but with no further
-        // request in the turn there is nothing to ask about.
-        assert_eq!(agent.turn("one").await.unwrap().text, "a");
-        assert_eq!(agent.turn("two").await.unwrap().text, "b");
-        assert_eq!(agent.reached(Over::Message).map(|r| r.spent), Some(16.0));
-        // A new message starts its own count.
-        let third = agent.turn("three").await.unwrap();
-        assert_eq!(third.text, "c");
-        agent.ctx.user_io = None;
-        assert!(cards.join().unwrap().is_empty());
-
-        // A turn of two requests: the second is asked about.
-        let p = ReplayProvider::scripted(vec![
-            vec![
-                StreamDelta::ToolCall {
-                    stream_key: None,
-                    id: "r".into(),
-                    name: "list_dir".into(),
-                    arguments: serde_json::json!({"path": "."}).to_string(),
-                },
-                StreamDelta::Usage(Usage {
-                    input_tokens: 1_000_000,
-                    output_tokens: 1_000_000,
-                    cached_tokens: 0,
-                    cache_write_tokens: 0,
-                }),
-                StreamDelta::Done,
-            ],
-            costly("never sent"),
-        ]);
-        let (_home, _cwd, mut agent) = setup(p);
-        with_limit(&mut agent);
-        let cards = answering(&mut agent, crate::user_io::Permission::Deny);
-        let (tx, events) = std::sync::mpsc::channel();
-        agent.sink = Some(tx);
-        let stopped = agent.turn("look around").await.unwrap();
-        assert_eq!(stopped.reason, StopReason::Budget);
-        agent.ctx.user_io = None;
-        let asked = cards.join().unwrap();
-        assert_eq!(asked.len(), 1, "{asked:?}");
-        assert!(
-            asked[0].starts_with("budget: This message has spent $16.00. Its limit is $10.00."),
-            "{asked:?}"
-        );
-        assert!(asked[0].contains("ask again at $20.00"), "{asked:?}");
-        let events: Vec<AgentEvent> = events.try_iter().collect();
-        assert!(
-            events.iter().any(|e| matches!(
-                e,
-                AgentEvent::Stopped { message } if message.starts_with("stopped at one message's limit")
-            )),
-            "{events:?}"
-        );
-        assert_eq!(agent.session.spend_log().unwrap().len(), 1);
-    }
-
-    /// A project has a budget for the month (`[spend] month_usd`), counted
-    /// over every session in it: a session that starts with the month
-    /// already past it is asked before its first request. A yes holds for
-    /// that session.
-    #[tokio::test]
-    async fn a_project_past_its_month_asks_before_the_first_request() {
-        let (home, cwd, mut earlier) = setup(ReplayProvider::scripted(vec![costly("then")]));
-        earlier.turn("an earlier session").await.unwrap();
-        drop(earlier);
-
-        let p = ReplayProvider::scripted(vec![costly("now"), costly("and again")]);
-        let mut agent = setup_at(p, home.path(), cwd.path());
-        let mut cfg = crate::config::Config::default();
-        cfg.spend.month_usd = 10.0;
-        agent.cfg = Some(cfg);
-        let cards = answering(&mut agent, crate::user_io::Permission::Allow);
-        assert_eq!(agent.turn("go").await.unwrap().text, "now");
-        assert_eq!(agent.marks.month_passed, 20.0);
-        // $32 by now: past where the yes took it, so the next asks again.
-        assert_eq!(agent.turn("more").await.unwrap().text, "and again");
-        assert_eq!(agent.marks.month_passed, 40.0);
-        agent.ctx.user_io = None;
-        let asked = cards.join().unwrap();
-        assert_eq!(asked.len(), 2, "{asked:?}");
-        assert!(
-            asked[0].starts_with(
-                "budget: This project has spent $16.00 this month; its budget is $10.00."
-            ),
-            "{asked:?}"
-        );
-        assert!(asked[1].contains("spent $32.00 this month"), "{asked:?}");
-    }
-
     /// Review 118, round 1. The commit message's draft is given the
     /// conversation without the modes' notes. It cut `[hat: …]` and not
     /// `[mode: …]`, the note this release writes, so the mode's
@@ -12187,191 +10743,6 @@ mod tests {
             agent.conversation_digest(8_000),
             "User: add the flag\n\nRyter: done"
         );
-    }
-
-    /// Review 118, round 1. A yes past the month's budget holds until
-    /// that budget is changed: a new figure is a new budget. The mark an
-    /// earlier yes had set outlived a lowered budget, so the next request
-    /// was measured against the old allowance and sent without a word.
-    /// The same for one message's limit and for the session's budget.
-    #[tokio::test]
-    async fn a_changed_budget_drops_the_yes_given_past_the_old_one() {
-        let (home, cwd, mut earlier) = setup(ReplayProvider::scripted(vec![costly("then")]));
-        earlier.turn("an earlier session").await.unwrap();
-        drop(earlier);
-        let p = ReplayProvider::scripted(vec![costly("now"), costly("never sent")]);
-        let mut agent = setup_at(p, home.path(), cwd.path());
-        let mut cfg = crate::config::Config::default();
-        cfg.spend.month_usd = 10.0;
-        agent.cfg = Some(cfg);
-        let cards = answering(&mut agent, crate::user_io::Permission::Allow);
-        agent.turn("go").await.unwrap();
-        assert_eq!(agent.marks.month_passed, 20.0);
-        agent.ctx.user_io = None;
-        assert_eq!(cards.join().unwrap().len(), 1);
-
-        // The user lowers the month's budget on the screen.
-        agent.set_budgets(0.0, 0.0, 5.0, false);
-        assert_eq!(agent.marks.month_passed, 0.0);
-        let cards = answering(&mut agent, crate::user_io::Permission::Deny);
-        let stopped = agent.turn("more").await.unwrap();
-        assert_eq!(stopped.reason, StopReason::Budget);
-        agent.ctx.user_io = None;
-        let asked = cards.join().unwrap();
-        assert_eq!(asked.len(), 1, "{asked:?}");
-        assert!(asked[0].contains("its budget is $5.00"), "{asked:?}");
-        assert_eq!(
-            agent.session.spend_log().unwrap().len(),
-            1,
-            "nothing was sent"
-        );
-
-        // A figure left as it was keeps the yes; the other two are told
-        // apart, each from its own figure.
-        agent.budget_passed = 3.0;
-        agent.marks.turn_passed = 2.0;
-        agent.marks.month_passed = 9.0;
-        agent.set_budgets(0.0, 0.0, 5.0, false);
-        assert_eq!(
-            (
-                agent.budget_passed,
-                agent.marks.turn_passed,
-                agent.marks.month_passed
-            ),
-            (3.0, 2.0, 9.0)
-        );
-        agent.set_budgets(1.0, 0.5, 5.0, false);
-        assert_eq!(
-            (
-                agent.budget_passed,
-                agent.marks.turn_passed,
-                agent.marks.month_passed
-            ),
-            (0.0, 0.0, 9.0)
-        );
-        // Round 2: the session's budget set again at the same figure. The
-        // screen drops its mark for that, so the agent does too, and says
-        // what it now holds.
-        agent.budget_passed = 3.0;
-        let (tx, events) = std::sync::mpsc::channel();
-        agent.sink = Some(tx);
-        agent.set_budgets(1.0, 0.5, 5.0, false);
-        assert_eq!(agent.budget_passed, 3.0, "an unrelated save keeps the yes");
-        agent.set_budgets(1.0, 0.5, 5.0, true);
-        assert_eq!(agent.budget_passed, 0.0);
-        assert_eq!(
-            agent.marks.month_passed, 9.0,
-            "the month's was not set again"
-        );
-        let said: Vec<AgentEvent> = events.try_iter().collect();
-        assert_eq!(said, [AgentEvent::BudgetPassed { mark: 0.0 }]);
-    }
-
-    /// Review 118, round 1. A commit message's draft is a request made
-    /// outside any turn, and the month's count was only begun by a turn:
-    /// in a session that had sent no message yet, a project already past
-    /// its month had the draft sent and billed without a question. The
-    /// draft is asked about, and counts as a message of its own.
-    #[tokio::test]
-    async fn a_commit_draft_is_asked_about_past_the_months_budget() {
-        let (home, cwd, mut earlier) = repo_setup(ReplayProvider::scripted(vec![costly("then")]));
-        earlier.turn("an earlier session").await.unwrap();
-        drop(earlier);
-        std::fs::write(cwd.path().join("README.md"), "changed").unwrap();
-        let mut agent = setup_at(ReplayProvider::new(vec![]), home.path(), cwd.path());
-        let provider = Arc::new(Asked::default());
-        agent.provider = provider.clone();
-        let mut cfg = crate::config::Config::default();
-        cfg.spend.month_usd = 10.0;
-        cfg.spend.turn_usd = 1.0;
-        agent.cfg = Some(cfg);
-        let cards = answering(&mut agent, crate::user_io::Permission::Deny);
-        let draft = agent.draft_commit(&["README.md".into()]).await;
-        assert!(
-            matches!(&draft, Err(Error::Declined(m)) if m.starts_with("stopped at the month's budget")),
-            "{draft:?}"
-        );
-        assert!(
-            provider.models.lock().unwrap().is_empty(),
-            "nothing was sent"
-        );
-
-        // The last message's spend is not the draft's: a draft after a
-        // costly turn is not asked about under one message's limit.
-        agent.cfg.as_mut().unwrap().spend.month_usd = 0.0;
-        agent.marks.turn_from = 0.0;
-        agent.session.meta.spend_usd_total = Some(16.0);
-        agent.draft_commit(&["README.md".into()]).await.unwrap();
-        assert_eq!(provider.models.lock().unwrap().len(), 1);
-        agent.ctx.user_io = None;
-        let asked = cards.join().unwrap();
-        assert_eq!(asked.len(), 1, "{asked:?}");
-    }
-
-    /// Esc on a reply cut its usage off, and under a budget the session
-    /// then refused every message: "start a new session, or /budget off".
-    /// Reproduced live on 2026-11-11 at 9.6% of the budget. At the screen
-    /// the total becomes a floor, the person is told, and the session goes
-    /// on. Headless nothing changes: nobody is there to tell.
-    #[tokio::test]
-    async fn a_cut_off_reply_does_not_lock_a_budgeted_session_at_the_screen() {
-        for at_screen in [true, false] {
-            let (_home, _cwd, mut agent) = setup(ReplayProvider::new(vec![]));
-            agent.budget_usd = 1.0;
-            let cards = at_screen.then(|| answering(&mut agent, crate::user_io::Permission::Deny));
-            agent.provider = Arc::new(InterruptedUsage {
-                cancel: Some(agent.ctx.cancel.clone()),
-            });
-            let (tx, events) = std::sync::mpsc::channel();
-            agent.sink = Some(tx);
-            let cut = agent.turn("fixture").await.unwrap();
-            assert_eq!(cut.reason, StopReason::Cancelled);
-            assert!(agent.session.meta.spend_incomplete);
-            agent.ctx.cancel = crate::Cancel::new();
-            agent
-                .ctx
-                .user_io
-                .iter()
-                .for_each(|io| drop(io.take_asked()));
-            let provider = Arc::new(Asked::default());
-            agent.provider = provider.clone();
-            let next = agent.turn("and now").await;
-            let events: Vec<AgentEvent> = events.try_iter().collect();
-            let notices: Vec<&String> = events
-                .iter()
-                .filter_map(|e| match e {
-                    AgentEvent::Notice { message } => Some(message),
-                    _ => None,
-                })
-                .collect();
-            if at_screen {
-                next.unwrap();
-                assert_eq!(provider.models.lock().unwrap().len(), 1, "it was sent");
-                assert!(
-                    notices.iter().any(|m| m.contains("is a floor")),
-                    "{notices:?}"
-                );
-            } else {
-                assert!(
-                    matches!(
-                        next,
-                        Err(Error::Budget {
-                            incomplete: true,
-                            ..
-                        })
-                    ),
-                    "{next:?}"
-                );
-                assert!(provider.models.lock().unwrap().is_empty());
-            }
-            agent.ctx.user_io = None;
-            if let Some(cards) = cards {
-                assert!(
-                    cards.join().unwrap().is_empty(),
-                    "under the budget: no card"
-                );
-            }
-        }
     }
 
     /// OpenRouter lists a model at its cheapest host and may serve it from
@@ -12468,104 +10839,26 @@ mod tests {
         assert_eq!(rec.total_usd, None);
     }
 
-    /// With a budget set, a model the budget can't price isn't called again
-    /// until it has a price. Before, an unpriced model spent without any cap.
-    #[tokio::test]
-    async fn a_budget_stops_a_model_it_cannot_price() {
-        let p = ReplayProvider::new(vec![
-            StreamDelta::Text("ok".into()),
-            StreamDelta::Usage(Usage {
-                input_tokens: 100,
-                output_tokens: 10,
-                cached_tokens: 0,
-                cache_write_tokens: 0,
-            }),
-            StreamDelta::Done,
-        ]);
-        let (_home, _cwd, mut agent) = setup(p);
-        agent.model = "mystery-model".into();
-        agent.budget_usd = 5.0;
-        // The answer that came back is kept.
-        assert_eq!(agent.turn("x").await.unwrap().text, "ok");
-        assert_eq!(agent.session.spend_log().unwrap().len(), 1);
-
-        // The next message stops before calling the model at all.
-        let err = agent.turn("again").await.unwrap_err();
-        assert!(
-            matches!(&err, Error::Budget { unpriced: Some(m), .. } if m == "mystery-model"),
-            "{err}"
-        );
-        assert!(err.to_string().contains("[pricing]"), "{err}");
-        assert_eq!(
-            agent.session.spend_log().unwrap().len(),
-            1,
-            "no second call"
-        );
-
-        // With no budget there is nothing to protect: it runs.
-        agent.budget_usd = 0.0;
-        agent.turn("go on").await.unwrap();
-    }
-
-    /// Two unpriced models taking turns each replaced the other in the one
-    /// slot that remembered them, so under a budget neither was ever stopped.
-    #[tokio::test]
-    async fn a_budget_stops_every_model_it_cannot_price_when_they_take_turns() {
-        let reply = || {
-            vec![
-                StreamDelta::Text("ok".into()),
-                StreamDelta::Usage(Usage {
-                    input_tokens: 100,
-                    output_tokens: 10,
-                    cached_tokens: 0,
-                    cache_write_tokens: 0,
-                }),
-                StreamDelta::Done,
-            ]
-        };
-        let p = ReplayProvider::scripted(vec![reply(), reply(), reply()]);
-        let (_home, _cwd, mut agent) = setup(p);
-        agent.budget_usd = 5.0;
-        // One call each is made before the stop, as with a single model.
-        for model in ["mystery-a", "mystery-b"] {
-            agent.model = model.into();
-            assert_eq!(agent.turn("x").await.unwrap().text, "ok");
-        }
-        for model in ["mystery-a", "mystery-b", "mystery-a"] {
-            agent.model = model.into();
-            let err = agent.turn("again").await.unwrap_err();
-            assert!(
-                matches!(&err, Error::Budget { unpriced: Some(m), .. } if m == model),
-                "{model}: {err}"
-            );
-        }
-        assert_eq!(agent.session.spend_log().unwrap().len(), 2, "no third call");
-        // The stop survives a restart: it is rebuilt from the saved session.
-        let reopened = Session::open(&agent.session.dir).unwrap();
-        assert!(reopened.meta.is_unpriced("mystery-a"));
-        assert!(reopened.meta.is_unpriced("mystery-b"));
-    }
-
     #[test]
     fn context_uses_the_active_hat_catalog_and_includes_schemas_and_output() {
         let (home, _cwd, mut agent) = setup(ReplayProvider::scripted(vec![]));
         agent.context_window = 500_000;
         let mut cfg = crate::config::Config::default();
         cfg.hats.insert(
-            "audit".into(),
+            "plan".into(),
             crate::config::RoleModel {
                 connection: Some(agent.connection.clone()),
-                model: Some("small-reviewer".into()),
+                model: Some("small-planner".into()),
             },
         );
         agent.cfg = Some(cfg);
         crate::llm::model_cache::save(
             home.path(),
             &agent.connection,
-            &[crate::llm::ModelInfo::named("small-reviewer", Some(24_000))],
+            &[crate::llm::ModelInfo::named("small-planner", Some(24_000))],
         );
-        agent.role = Role::Audit;
-        agent.ctx.role = Role::Audit;
+        agent.role = Role::Plan;
+        agent.ctx.role = Role::Plan;
         let report = agent.context_report().unwrap();
         assert_eq!(report.window, 24_000);
         assert!(
@@ -12577,7 +10870,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .context_windows
-            .insert("small-reviewer".into(), 12_000);
+            .insert("small-planner".into(), 12_000);
         assert_eq!(agent.context_report().unwrap().window, 12_000);
         agent.role = Role::Build;
         assert_eq!(agent.context_report().unwrap().window, 500_000);

@@ -1,5 +1,5 @@
-//! `web_fetch` and `web_search` (`[features] web`), for the plan and audit
-//! hats. The search goes through a provider of the user's choosing
+//! `web_fetch` and `web_search` (`[features] web`), for the plan mode.
+//! The search goes through a provider of the user's choosing
 //! (`[search]`): Tavily with a key, or a SearXNG server of their own.
 
 use regex::Regex;

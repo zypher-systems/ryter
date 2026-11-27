@@ -29,7 +29,7 @@ RYTER_LIVE=1 cargo test -p ryter-core --lib live_tool_round_trip -- --ignored --
 
 | Variable | Meaning | Default |
 |---|---|---|
-| `RYTER_LIVE_BUDGET` | Dollars per connection. As with `/budget`, it stops the next call: the last one can pass it by its own cost | `0.50` |
+| `RYTER_LIVE_BUDGET` | Dollars per connection. The run checks it between prompts, so the last prompt can pass it by its own cost | `0.50` |
 | `RYTER_LIVE_MODELS` | `connection=model,connection=model` | each connection's default model |
 | `RYTER_LIVE_ONLY` | `connection,connection` | every connection |
 

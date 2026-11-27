@@ -81,7 +81,6 @@ pub struct Report {
     pub model: String,
     /// The level run, or every level.
     pub level: Option<Level>,
-    pub budget_usd: f64,
     pub timeout_seconds: u64,
     pub sandbox: String,
     pub total_usd: f64,
@@ -154,11 +153,10 @@ impl Report {
             format!("# Ryter bench — {}", self.date),
             String::new(),
             format!(
-                "Ryter {} on `{}` (connection `{}`), {which}; budget ${:.2}, spent {}; {} s per task; one attempt per task; sandbox {}.",
+                "Ryter {} on `{}` (connection `{}`), {which}; spent {}; {} s per task; one attempt per task; sandbox {}.",
                 self.ryter,
                 self.model,
                 self.connection,
-                self.budget_usd,
                 usd(Some(self.total_usd)),
                 self.timeout_seconds,
                 self.sandbox
@@ -298,7 +296,6 @@ mod tests {
             connection: "anthropic".into(),
             model: "claude-sonnet-4-5".into(),
             level: Some(Level::Hard),
-            budget_usd: 5.0,
             timeout_seconds: 600,
             sandbox: "workspace".into(),
             total_usd: 0.3,
@@ -352,7 +349,7 @@ mod tests {
     fn the_table_and_the_headline() {
         let md = report().markdown();
         assert!(md.contains("# Ryter bench — 2026-10-23"));
-        assert!(md.contains("the hard tasks; budget $5.00, spent $0.300"));
+        assert!(md.contains("the hard tasks; spent $0.300"), "{md}");
         assert!(
             md.contains("| 2/3 | $0.300 | $0.150 | 6.7 | 2.0 | 0 |"),
             "{md}"
@@ -368,15 +365,9 @@ mod tests {
             "2/3 solved for $0.300, 6.7 solved per dollar, 1 skipped"
         );
         let mut r = report();
-        r.stopped = Some("budget reserve reached before e".into());
-        assert!(
-            r.markdown()
-                .ends_with("Stopped: budget reserve reached before e.\n")
-        );
-        assert!(
-            r.headline()
-                .ends_with("; stopped: budget reserve reached before e")
-        );
+        r.stopped = Some("cancelled before e".into());
+        assert!(r.markdown().ends_with("Stopped: cancelled before e.\n"));
+        assert!(r.headline().ends_with("; stopped: cancelled before e"));
     }
 
     #[test]

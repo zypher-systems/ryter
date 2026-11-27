@@ -17,12 +17,9 @@ fn toggle_side(view: &mut View) {
     view.panel_visible = !view.panel_visible;
 }
 
-/// Route one key press. Whatever it did to the prompt, a line Ryter put
-/// there is its own only while the words stand as they were.
+/// Route one key press.
 pub fn handle(view: &mut View, key: KeyEvent) -> Action {
-    let action = route(view, key);
-    view.note_composer_edited();
-    action
+    route(view, key)
 }
 
 fn route(view: &mut View, key: KeyEvent) -> Action {
@@ -181,6 +178,11 @@ fn esc(view: &mut View) -> Action {
         view.system("cancelled");
         return Action::None;
     }
+    if !view.steering.is_empty() {
+        view.steering.clear();
+        view.system("steering message dropped");
+        return Action::DropSteer;
+    }
     if view.queued_prompt.take().is_some() {
         view.system("queued message dropped");
         return Action::None;
@@ -229,23 +231,33 @@ fn reasoning_scroll(view: &mut View, dir: i32) {
     view.activity.scroll = Some(next);
 }
 
+/// What `Tab` moves to: plan, build, auto, plan.
+pub(crate) fn tab(view: &View) -> Action {
+    use ryter_core::Role;
+    if view.auto {
+        Action::SetMode(Role::Plan)
+    } else if view.mode == Role::Build {
+        Action::SetAuto
+    } else {
+        Action::SetMode(view.mode.next())
+    }
+}
+
 /// Composer editing and submit (`R-COMP-09..13`).
 fn composer_key(view: &mut View, key: KeyEvent) -> Action {
-    // Tab cycles within the mode (Plan and Build, or Audit and Scribe).
-    // Shift+Tab switches mode, onto the hat last worn there.
+    // Tab goes plan, build, auto (#129), and back to plan. Shift+Tab,
+    // which went between the two rows of modes until the audit and scribe
+    // were removed, does the same.
     if matches!(view.composer.mode, crate::composer::Mode::Normal)
         && matches!(key.code, KeyCode::Tab | KeyCode::BackTab)
     {
-        return Action::SetMode(if key.code == KeyCode::BackTab {
-            view.other_row_hat()
-        } else {
-            view.mode.next_in_row()
-        });
+        return tab(view);
     }
     let action = keymap::lookup(Ctx::Composer, key);
     let mut edited = true;
     let result = match action {
         Some(KeyAction::Send) => return submit(view),
+        Some(KeyAction::Queue) => return queue(view),
         Some(KeyAction::Newline) => {
             view.composer.newline();
             Action::None
@@ -308,6 +320,7 @@ fn composer_key(view: &mut View, key: KeyEvent) -> Action {
         }
         Some(KeyAction::Backspace) => {
             view.composer.backspace();
+            view.last_typed_ms = Some(view.now_ms);
             Action::None
         }
         Some(KeyAction::Delete) => {
@@ -321,6 +334,7 @@ fn composer_key(view: &mut View, key: KeyEvent) -> Action {
                     .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
             {
                 view.composer.insert_char(c);
+                view.last_typed_ms = Some(view.now_ms);
                 Action::None
             }
             KeyCode::Tab => {
@@ -359,6 +373,18 @@ fn submit(view: &mut View) -> Action {
     }
     let shown = trimmed.to_string();
     view.submit_user(shown, text.trim().to_string())
+}
+
+/// `Ctrl+N` in the composer: the message waits for the turn under way to
+/// end instead of steering it.
+fn queue(view: &mut View) -> Action {
+    let trimmed = view.composer.text().trim().to_string();
+    if view.palette.is_some() || trimmed.is_empty() || trimmed.starts_with('/') {
+        return submit(view);
+    }
+    view.composer.take();
+    view.history.reset();
+    view.queue_user(trimmed.clone(), trimmed)
 }
 
 #[cfg(test)]

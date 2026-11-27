@@ -7,7 +7,7 @@
        ^d         quit when the composer is empty                          ┆
        ^r         toggle the reasoning pane                                ┆
        ^b         show or hide the rail beside the conversation            ┆
-       ^o         show every edit, audit, and folded turn whole, or folded ┆
+       ^o         show every edit and folded turn whole, or folded         ┆
        ^l         redraw                                                   ┆
        ^g         release/grab the mouse (release it to select and copy t… ┆
        f1         open /help                                               ┆
@@ -21,4 +21,4 @@
   │› typing goes to the search in the panel above                            │
   ╰──────────────────────────────────────────────────────────────────────────╯
 
-                                                                     Build · $0
+                                                                          Build

@@ -60,33 +60,19 @@ default_model = "gpt-6.1-sol"
 connection = "spacexsi"
 model = "grok-4.6"
 
-# A mode can have a model of its own: plan, build, audit, scribe. Set them in the
-# TUI (/models), or uncomment (`[specialists.*]` and `[modes.review]` still load;
-# `review` is audit). The scribe writes documentation only: a small, cheap model
-# does. Per-mode choices from /models are kept in ~/.ryter/modes.toml.
-# [modes.audit]
+# A mode can have a model of its own: plan, build. Set them in the TUI (/models),
+# or uncomment (`[specialists.*]` and `[hats.*]` still load). Per-mode choices
+# from /models are kept in ~/.ryter/modes.toml.
+# [modes.plan]
 # connection = "openrouter"
 # model = "anthropic/claude-sonnet-4.6"
-# [modes.scribe]
-# connection = "openrouter"
-# model = "anthropic/claude-haiku-4.5"
 
 [spend]
 enabled = true
 currency = "USD"
-# Off (0) by default: set one with /budget. In the TUI Ryter asks before going
-# past it; a headless run stops there (exit 3).
-session_budget_usd = 0
-# What one message may spend before Ryter asks, and what this project may spend
-# in a calendar month across its sessions. Both off (0) by default, both in
-# /budget, and both questions for a person: a headless run has the session
-# budget alone.
-turn_usd = 0
-month_usd = 0
-# Said in the chat once, as the session's spend passes it (0 = never).
-warn_usd = 1.00
-# The most one turn in audit mode may spend. Off (0) by default: set it in /settings.
-audit_usd = 0
+# Every call is priced and counted; /spend and `$` on an empty prompt show it.
+# Ryter sets no spend limit: the old session_budget_usd, turn_usd, month_usd
+# and warn_usd keys still load and are ignored, as does the audit mode's audit_usd.
 # Pull the public price catalog (models.dev) once a day, so a model the shipped
 # tables don't know is still priced, cache reads and writes included. It lands
 # in ~/.ryter/prices.json and prices only what the shipped tables don't know;
@@ -94,29 +80,29 @@ audit_usd = 0
 catalog = true
 
 # How far one message may go: model rounds (a reply with its tool calls)
-# before Ryter stops the turn and asks for "continue". The spend budget is
-# the real guard; 0 lifts this cap. Also `rounds a turn` in /settings and
+# before Ryter stops the turn and asks for "continue": the safety net under a
+# model going round in circles. 0 lifts it. Also `rounds a turn` in /settings and
 # `--rounds N` for one run.
 # [limits]
 # rounds = 150
 
-# The scout: the plan and audit modes send it one question at a time, and it
+# The scout: plan and build send it one question a call (several calls in
+# one reply go out together), and it
 # reads (read_file, list_dir, grep, glob) under the asking mode's gate and
 # answers with paths and lines; its reading stays out of the conversation.
 # It runs on the asking mode's model unless one is named here; a cheap one
-# does. The caps are per question; the session budget still applies.
+# does. Its rounds are per question.
 # [scout]
 # connection = "openrouter"
 # model = "deepseek/deepseek-v4.1-flash"
 # rounds = 12
-# max_usd = 0.25
 
 # TUI presentation. Every key is optional; defaults shown. Unknown keys warn once at
 # startup instead of failing. `/theme` persists its pick to ~/.ryter/settings.toml [ui].
 [ui]
 username = ""              # speaker name for your messages; "" → git user.name → $USER → "you"
 theme = "dark"             # dark | light | default-16 | <name> from ~/.ryter/themes/<name>.toml
-start_mode = "plan"         # the mode a new session opens in: plan | build | audit | last (the mode this project's last session ended in)
+start_mode = "plan"         # the mode a new session opens in: plan | build | auto | last (the mode this project's last session ended in)
 bell = false               # ring the terminal bell when a question opens (a permission, a plan, ask_user)
 nerd_font = false          # icons for modes, files, git, and status. Set true when the terminal uses a Nerd Font. RYTER_NERD_FONT=1 does the same when this key is absent
 caps = "auto"              # round ends on the mode chip: "round", "square", or "auto" (round in kitty, WezTerm, Ghostty, iTerm2 and Windows Terminal, which draw the glyphs themselves, and with nerd_font)
@@ -179,10 +165,13 @@ allow_dangerous = false
 # mode = "install"              # install | notify | off
 
 # Public web tools (SSRF-blocked: no localhost / private IPs). On by default.
-# The plan and audit modes use web_fetch and web_search; build and scribe do not.
+# The plan mode uses web_fetch and web_search; build does not.
 # A search still needs a provider, chosen in /provider or set as [search] in this file.
 # [features]
 # web = false                   # set false to turn the web tools off
+# claude = false                # don't read Claude Code's ~/.claude/CLAUDE.md (while there is
+#                               # no ~/.ryter/RYTER.md) or its skills (~/.claude/skills, a
+#                               # trusted project's .claude/skills)
 
 # Skills: ~/.ryter/skills/<name>/SKILL.md (user-invocable → /name)
 # User slash: ~/.ryter/commands/<name>.md  ($ARGUMENTS)

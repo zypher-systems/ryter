@@ -4,22 +4,22 @@
  ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ ryter  ⎇ 0.2.0-patch
    settings                                                           ┃ ┊
    STARTUP                                                            ┃ ┊ MODES
-  › start in                 ‹ plan ›                         default ┃ ┊ ● Plan   grok-4.6     $0
-      read and propose first                                          ┃ ┊ ┃ Build               $0
+  › start in                 ‹ plan ›                         default ┃ ┊ ● Plan   grok-4.6
+      read and propose first                                          ┃ ┊ ┃ Build
                                                                       ┃ ┊   grok-4.6
-   SPEND                                                              ┆ ┊   asks when risky
-    budget $ (0 = off)       ‹ 0.00 ›                         default ┆ ┊ ● Audit  grok-4.6     $0
-    warn at $                ‹ 1.00 ›                         default ┆ ┊ ● Scribe follows al…  $0
-    rounds a turn (0 = off)  ‹ 150 ›                          default ┆ ┊
-    audit $ (0 = off)        ‹ 0.00 ›                         default ┆ ┊
-                                                                      ┆ ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-   TOOLS                                                              ┆ ┊ Context
-    permission mode          ‹ ask ›                          default ┆ ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-    web tools                [ off ]                          default ┆ ┊ 12k of 256k           5%
+   TURNS                                                              ┆ ┊   asks when risky
+    rounds a turn (0 = off)  ‹ 150 ›                          default ┆ ┊ ◇ Auto  plans and builds
                                                                       ┆ ┊
-   SANDBOX                                                            ┆ ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-    profile                  ‹ off ›                          default ┆ ┊ Spend · no budget
-   ↑↓ move   space/←→ change   enter edit   esc done                  ┆ ┊ $0
+   TOOLS                                                              ┆ ┊
+    permission mode          ‹ ask ›                          default ┆ ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+    web tools                [ off ]                          default ┆ ┊ Context
+    read ~/.claude files     [ on ]                           default ┆ ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                                                                      ┆ ┊ 12k of 256k           5%
+   SANDBOX                                                            ┆ ┊
+    profile                  ‹ off ›                          default ┆ ┊
+                                                                      ┆ ┊
+                   OFF           workspace     read-only              ┆ ┊
+   ↑↓ move   space/←→ change   enter edit   esc done                  ┆ ┊
  ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊
                                                                         ┊
                                                                         ┊

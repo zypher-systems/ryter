@@ -16,9 +16,9 @@
          ┆     8 + test('a missing query finds nothing', async () => {
          ┆     9 +   assert.deepEqual(await search(), [])
          ┆    10 + })
-         ╰─ ✓ answered · 2 files (2 changed, +5 −1) · 1.2s · $0.009
+         ╰─ ✓ answered · 2 files (2 changed, +5 −1) · 1.2s
   ╭──────────────────────────────────────────────────────────────────────────╮
   │ Build  › what should change?                                             │
   ╰──────────────────────────────────────────────────────────────────────────╯
 
- tab mode  ⇧tab specialists  / commands  f2 rail                 Build · $0.065
+ tab mode  / commands  f2 rail                                            Build

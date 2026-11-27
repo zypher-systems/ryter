@@ -86,7 +86,8 @@ pub enum Work {
         hooks: Vec<ryter_core::HookConfig>,
     },
     /// Switch hats.
-    SetRole(ryter_core::Role),
+    /// The mode, and whether auto mode is on (#129).
+    SetRole(ryter_core::Role, bool),
     /// The user's reasoning levels per model changed.
     SetModelReasoning(std::collections::BTreeMap<String, String>),
     /// `/undo [force]`.
@@ -99,8 +100,6 @@ pub enum Work {
         /// Even over the user's edits since the undo.
         force: bool,
     },
-    /// `/audit`: the review hat reviews the uncommitted work.
-    ReviewNow,
     /// `/changes`: put one file back as `base` had it.
     Revert {
         /// Commit to restore from.
@@ -182,6 +181,8 @@ pub struct WorkerInit {
     pub ev_tx: mpsc::Sender<AgentEvent>,
     /// Shared cancel flag.
     pub cancel: Arc<Cancel>,
+    /// Messages typed while a turn runs, for the agent's next round (#131).
+    pub steer: ryter_core::steer::Steer,
     /// Status snapshot for inbound MCP.
     pub live_status: Arc<Mutex<StatusSnapshot>>,
     /// Spend text for inbound MCP.
@@ -314,6 +315,7 @@ pub fn run(init: WorkerInit) {
         work_rx,
         ev_tx,
         cancel,
+        steer,
         live_status,
         live_spend,
         live_transcript,
@@ -358,6 +360,7 @@ pub fn run(init: WorkerInit) {
             yolo,
             ev_tx: ev_tx.clone(),
             cancel: cancel.clone(),
+            steer: steer.clone(),
             user_io: user_io.clone(),
         });
         if let Err(e) = a.fire_session_start() {
@@ -366,6 +369,7 @@ pub fn run(init: WorkerInit) {
         emit_mcp_status(&a, &ev_tx);
         refresh_live(&a, &live_status, &live_spend, &live_transcript);
         let _ = ev_tx.send(a.checkpoint_event());
+        let _ = ev_tx.send(a.todos_event());
         let mut a = a;
         // A product an earlier session left running is still Ryter's to stop.
         let _ = a.announce_product();
@@ -472,9 +476,11 @@ pub fn run(init: WorkerInit) {
                         Ok(mut s) => {
                             // A new session stays in the mode the user is in.
                             let _ = s.set_mode(a.role);
+                            let _ = s.set_auto(a.auto());
                             swap_session(a, s);
                             let _ = ev_tx.send(session_event(a));
                             let _ = ev_tx.send(a.checkpoint_event());
+                            let _ = ev_tx.send(a.todos_event());
                         }
                         Err(e) => send_err(&ev_tx, e.to_string()),
                     }
@@ -498,6 +504,7 @@ pub fn run(init: WorkerInit) {
                             refresh_live(a, &live_status, &live_spend, &live_transcript);
                             let _ = ev_tx.send(session_event(a));
                             let _ = ev_tx.send(a.checkpoint_event());
+                            let _ = ev_tx.send(a.todos_event());
                         }
                         Err(e) => send_err(&ev_tx, e.to_string()),
                     }
@@ -570,22 +577,12 @@ pub fn run(init: WorkerInit) {
                     c.model_reasoning = levels;
                 }
             }
-            Ok(Work::SetRole(role)) => {
+            Ok(Work::SetRole(role, auto)) => {
                 if let Some(a) = &mut agent {
                     let _ = a.put_on(role);
+                    let _ = a.set_auto(auto);
                 }
                 let _ = ev_tx.send(AgentEvent::HatSet { role });
-            }
-            Ok(Work::ReviewNow) => {
-                if let Some(a) = &mut agent {
-                    a.ctx.cancel.reset();
-                    if let Err(e) = rt.block_on(a.review_now()) {
-                        send_err(&ev_tx, e.to_string());
-                    }
-                    refresh_live(a, &live_status, &live_spend, &live_transcript);
-                } else {
-                    send_err(&ev_tx, "no API key — /provider set-key".into());
-                }
             }
             Ok(Work::StopProduct { reply }) => {
                 let out = match &mut agent {
@@ -844,6 +841,7 @@ pub fn run(init: WorkerInit) {
                         yolo,
                         ev_tx: ev_tx.clone(),
                         cancel: cancel.clone(),
+                        steer: steer.clone(),
                         user_io: user_io.clone(),
                     });
                     if let Err(e) = a.fire_session_start() {
@@ -920,8 +918,8 @@ pub fn run(init: WorkerInit) {
                                 send_err(
                                     &ev_tx,
                                     format!(
-                                        "{name}'s model list didn't come ({e}). Its catalog \
-                                         endpoint is slow right now; /models again in a moment."
+                                        "{name}'s model list didn't come ({e}). Open /models to \
+                                         try again."
                                     ),
                                 );
                             }
@@ -1014,23 +1012,12 @@ fn session_event(a: &Agent) -> AgentEvent {
 /// them now.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LiveSettings {
-    /// The session's budget.
-    pub budget_usd: f64,
-    /// The screen set the session's budget and dropped its own mark for a
-    /// yes past the old one, whether or not the figure changed: the agent
-    /// drops its mark too, or the two would hold spend against different
-    /// figures.
-    pub budget_restated: bool,
-    /// What one message may spend before Ryter asks.
-    pub turn_usd: f64,
-    /// What the project may spend in a month before Ryter asks.
-    pub month_usd: f64,
     /// Rounds one message may use; `0` lifts the cap.
     pub rounds: u32,
-    /// Most one review may spend.
-    pub audit_usd: f64,
     /// Web tools.
     pub web: bool,
+    /// Claude Code's rules and skills (#121).
+    pub claude: bool,
     /// Open pages the model shows in the browser.
     pub open_pages: bool,
 }
@@ -1041,25 +1028,13 @@ fn apply_settings(cfg: &mut Config, agent: Option<&mut Agent>, live: &LiveSettin
     // The worker's copy too: an agent rebuilt later (a provider switch)
     // starts from it, and used to lose live changes.
     let apply = |c: &mut Config| {
-        c.spend.session_budget_usd = live.budget_usd;
-        c.spend.turn_usd = live.turn_usd;
-        c.spend.month_usd = live.month_usd;
         c.limits.rounds = live.rounds;
-        c.spend.audit_usd = live.audit_usd;
         c.features.web = live.web;
+        c.features.claude = live.claude;
         c.ui.open_pages = live.open_pages;
     };
     apply(cfg);
     if let Some(a) = agent {
-        // A budget that changed, or that the screen set again, is a new
-        // one: an earlier yes past the old one no longer counts. Before
-        // the copy below, which is what it compares with.
-        a.set_budgets(
-            live.budget_usd,
-            live.turn_usd,
-            live.month_usd,
-            live.budget_restated,
-        );
         a.max_turns = ryter_core::config::rounds_cap(live.rounds);
         a.ctx.web = live.web;
         if let Some(c) = &mut a.cfg {
@@ -1138,6 +1113,7 @@ struct BuildAgent<'a> {
     yolo: bool,
     ev_tx: mpsc::Sender<AgentEvent>,
     cancel: Arc<Cancel>,
+    steer: ryter_core::steer::Steer,
     user_io: UserIo,
 }
 
@@ -1175,7 +1151,6 @@ fn build_agent(b: BuildAgent<'_>) -> Agent {
             web: b.cfg.features.web,
             cwd: Default::default(),
             vars: Default::default(),
-            read_only: false,
             created: Vec::new(),
             kept: Vec::new(),
             sessions: Vec::new(),
@@ -1186,11 +1161,9 @@ fn build_agent(b: BuildAgent<'_>) -> Agent {
         model: b.model,
         role,
         max_turns: ryter_core::config::rounds_cap(b.cfg.limits.rounds),
-        budget_usd: b.cfg.spend.session_budget_usd,
-        budget_passed: 0.0,
-        marks: Default::default(),
         told_dearer: Vec::new(),
         sink: Some(b.ev_tx),
+        steer: b.steer,
         home: b.home.to_path_buf(),
         project_root: Some(b.cwd.to_path_buf()),
         trusted: b.trusted,
@@ -1198,10 +1171,6 @@ fn build_agent(b: BuildAgent<'_>) -> Agent {
         cfg: Some(b.cfg.clone()),
         machine: ryter_core::prompt::machine_for(b.profile),
         product: None,
-        audit_pending: None,
-        audit_live: None,
-        leaving_audit: None,
-        last_audit_verdict: None,
         told_no_checkpoints: None,
         turn: 0,
         last_input_tokens,
@@ -1218,124 +1187,6 @@ fn build_agent(b: BuildAgent<'_>) -> Agent {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Review 118, round 2. The screen and the agent each keep the mark a
-    /// yes past the budget set, and they must hold spend against the same
-    /// figure. With a $10 budget, $16 spent and a yes to $20, `/budget 10`
-    /// dropped the screen's mark (the rail read `of $10.00`, the chat said
-    /// the next message would ask) and left the agent's, because the
-    /// figure had not changed: the next request went out unasked. Every
-    /// set on the screen is told to the agent as one, and the agent says
-    /// back what it holds.
-    #[test]
-    fn the_screen_and_the_agent_hold_spend_against_the_same_mark() {
-        use crate::action::Action;
-        use crate::run::actions::{perform, test_ctx};
-        let home = tempfile::TempDir::new().unwrap();
-        let cwd = tempfile::TempDir::new().unwrap();
-        let mut cfg = Config::default();
-        let conn = cfg.connections["openrouter"].clone();
-        let session =
-            Session::create(home.path(), cwd.path(), "openrouter".into(), "m".into()).unwrap();
-        let (ev_tx, ev_rx) = mpsc::channel();
-        let (user_io, _asks) = UserIo::pair();
-        let mut a = build_agent(BuildAgent {
-            cfg: &cfg,
-            profile: SandboxProfile::Off,
-            conn,
-            key: "k".into(),
-            session,
-            cwd: cwd.path(),
-            home: home.path(),
-            trusted: false,
-            conn_name: "openrouter".into(),
-            model: "m".into(),
-            always_approve: false,
-            yolo: false,
-            ev_tx,
-            cancel: Cancel::new(),
-            user_io,
-        });
-        let mut view = crate::view::View::new("openrouter".into(), "m".into(), "/tmp".into());
-        let (mut cx, work) = test_ctx(home.path(), cwd.path());
-        // What the worker does with what the screen sent, and what the
-        // screen does with what the agent said back.
-        let settle = |view: &mut crate::view::View, a: &mut Agent, cfg: &mut Config| {
-            while let Ok(w) = work.try_recv() {
-                if let Work::SetSettings(live) = w {
-                    apply_settings(cfg, Some(a), &live);
-                }
-            }
-            while let Ok(ev) = ev_rx.try_recv() {
-                crate::run::events::apply(view, ev);
-            }
-        };
-        // A $10 budget, $16 spent, and a yes that carried the session to $20.
-        let yes_to_20 = |view: &mut crate::view::View, a: &mut Agent| {
-            view.budget_usd = 10.0;
-            view.budget_default = 10.0;
-            view.spend = Some(16.0);
-            view.budget_passed = 20.0;
-            a.budget_usd = 10.0;
-            a.budget_passed = 20.0;
-        };
-
-        // `/budget 10`: the same figure, set again.
-        yes_to_20(&mut view, &mut a);
-        perform(&mut view, &mut cx, Action::SetBudget(10.0));
-        let said = view.messages.last().unwrap().body.clone();
-        assert!(said.contains("your next message asks"), "{said}");
-        settle(&mut view, &mut a, &mut cfg);
-        assert_eq!((view.budget_mark(), a.budget_mark()), (10.0, 10.0));
-
-        // A save of the panel that changes another row: the yes stands,
-        // on both sides.
-        yes_to_20(&mut view, &mut a);
-        perform(
-            &mut view,
-            &mut cx,
-            Action::SaveBudget {
-                usd: 10.0,
-                warn: 2.0,
-                turn: 0.5,
-                month: 0.0,
-            },
-        );
-        settle(&mut view, &mut a, &mut cfg);
-        assert_eq!((view.budget_mark(), a.budget_mark()), (20.0, 20.0));
-        // And the chat does not promise a question the agent will not
-        // ask: at $16 of a yes to $20 the next message goes out.
-        let said = view.messages.last().unwrap().body.clone();
-        assert!(!said.contains("your next message asks"), "{said}");
-        assert!(said.contains("you said go on to $20.00"), "{said}");
-
-        // The saved budget moves to the figure the session already had
-        // from `/budget`: the screen takes it as set, and so does the agent.
-        yes_to_20(&mut view, &mut a);
-        view.budget_default = 5.0;
-        perform(
-            &mut view,
-            &mut cx,
-            Action::SaveBudget {
-                usd: 10.0,
-                warn: 2.0,
-                turn: 0.5,
-                month: 0.0,
-            },
-        );
-        settle(&mut view, &mut a, &mut cfg);
-        assert_eq!((view.budget_mark(), a.budget_mark()), (10.0, 10.0));
-
-        // A yes the agent was given after the screen had set the budget,
-        // in a turn still running: when the set arrives the agent drops
-        // it and says so, and the screen follows the agent.
-        yes_to_20(&mut view, &mut a);
-        perform(&mut view, &mut cx, Action::SetBudget(10.0));
-        a.budget_passed = 30.0;
-        view.budget_passed = 30.0;
-        settle(&mut view, &mut a, &mut cfg);
-        assert_eq!((view.budget_mark(), a.budget_mark()), (10.0, 10.0));
-    }
 
     /// A routing change reaches the live provider whole, without the key
     /// being resolved again: with no key resolvable anywhere, the live
@@ -1377,6 +1228,7 @@ mod tests {
             yolo: false,
             ev_tx,
             cancel: Cancel::new(),
+            steer: Default::default(),
             user_io,
         });
         let rules = Box::new(ryter_core::RoutingConfig {

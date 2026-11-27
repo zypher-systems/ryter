@@ -5,22 +5,22 @@
     New session                                                                            ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
     0.2.0-patch                                                                                                     ┊
                                                                                                                     ┊ MODES
-           ·  welcome · /help for keys                                                                              ┊ ● Plan   grok-4.6                     $0
-                                                                                                                    ┊ ┃ Build                               $0
+           ·  welcome · /help for keys                                                                              ┊ ● Plan   grok-4.6
+                                                                                                                    ┊ ┃ Build
                                                                                                                     ┊   grok-4.6
                                                                                                                     ┊   asks when risky
-      What are we building?                                                                                         ┊ ● Audit  grok-4.6                     $0
-                    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                  ┊ ● Scribe follows all modes            $0
+      What are we building?                                                                                         ┊ ◇ Auto  plans and builds
+                    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                  ┊
                       tool permissions                                                                              ┊
-                     ›● ask     current                                                                             ┊
-                         what the gate asks about (deleting, publishing, writing outside the                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                         project, the project's .env) pauses for a y/n.                                             ┊ Context
-                                                                                                                    ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-                      ○ always                                                                                      ┊ 12k of 256k                           5%
+                     ›● ask     current                                                                             ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                         what the gate asks about (deleting, publishing, writing outside the                        ┊ Context
+                         project, the project's .env) pauses for a y/n.                                             ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                                                                                                                    ┊ 12k of 256k                           5%
+                      ○ always                                                                                      ┊
                          a yes to everything inside the project; writes outside it and to the                       ┊
-                         project's .env still ask.                                                                  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                                                                    ┊ Spend · no budget
-                      ○ yolo                                                                                        ┊ $0
+                         project's .env still ask.                                                                  ┊
+                                                                                                                    ┊
+                      ○ yolo                                                                                        ┊
                          a yes to every question, outside the project too. Root still asks; what                    ┊
                          is refused (secrets, the disk) stays refused.                                              ┊
                       ↑↓ move   enter apply   esc   changes apply immediately                                       ┊

@@ -87,8 +87,8 @@ pub struct Meta {
     /// At least one request ended without a complete accounting record.
     #[serde(default)]
     pub spend_incomplete: bool,
-    /// The model whose last call had no price. With a budget set, it is not
-    /// called again until it has one: the budget could not see it.
+    /// The model whose last call had no price: its calls are left out of
+    /// the total, which reads as a floor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unpriced_model: Option<String>,
     /// Every model whose last call had no price. One slot was not enough:
@@ -117,6 +117,13 @@ pub struct Meta {
     /// mode (sessions from before it was removed), means build.
     #[serde(default)]
     pub mode: Option<crate::role::Role>,
+    /// The model's own list of the task's steps (#128), as it last saved it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub todos: Vec<crate::todo::Todo>,
+    /// Auto mode: Ryter goes between plan and build on its own (#129).
+    /// `mode` is where it was working.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto: bool,
 }
 
 impl Meta {
@@ -270,6 +277,8 @@ impl Session {
             redo: Vec::new(),
             turn_checkpoint: None,
             mode: None,
+            todos: Vec::new(),
+            auto: false,
         };
         let s = Self {
             dir,
@@ -414,24 +423,13 @@ impl Session {
     /// left in build, as a resume of it opens: one from before sessions
     /// started in plan, that never left the hat it began in.
     pub fn latest_hat(home: &Path, cwd: &Path) -> Option<crate::role::Role> {
-        let root = home.join("sessions").join(cwd_slug(cwd));
-        let rd = fs::read_dir(&root).ok()?;
-        let mut best: Option<(String, Option<crate::role::Role>)> = None;
-        for ent in rd.flatten() {
-            let Ok(text) = fs::read_to_string(ent.path().join("meta.json")) else {
-                continue;
-            };
-            let Ok(meta) = serde_json::from_str::<Meta>(&text) else {
-                continue;
-            };
-            if best
-                .as_ref()
-                .is_none_or(|(t, _)| meta.updated_at.as_str() > t.as_str())
-            {
-                best = Some((meta.updated_at, meta.mode));
-            }
-        }
-        best.map(|(_, mode)| mode.unwrap_or(crate::role::Role::Build))
+        latest_meta(home, cwd).map(|m| m.mode.unwrap_or(crate::role::Role::Build))
+    }
+
+    /// Whether the most recently updated session for `cwd` was left in auto
+    /// mode (#129), from its index alone.
+    pub fn latest_auto(home: &Path, cwd: &Path) -> bool {
+        latest_meta(home, cwd).is_some_and(|m| m.auto)
     }
 
     /// Sessions for `cwd`, newest `updated_at` first.
@@ -714,6 +712,18 @@ impl Session {
         Ok(c)
     }
 
+    /// Turn auto mode on or off for this session.
+    pub fn set_auto(&mut self, on: bool) -> Result<()> {
+        self.meta.auto = on;
+        self.touch()
+    }
+
+    /// Keep the model's todo list.
+    pub fn set_todos(&mut self, todos: Vec<crate::todo::Todo>) -> Result<()> {
+        self.meta.todos = todos;
+        self.touch()
+    }
+
     /// Remember the plan the user approved.
     pub fn set_plan_file(&mut self, path: Option<String>) -> Result<()> {
         self.meta.plan_file = path;
@@ -836,6 +846,28 @@ pub fn spend_record(
 
 fn is_zero(n: &u64) -> bool {
     *n == 0
+}
+
+/// The index of the most recently updated session for `cwd`.
+fn latest_meta(home: &Path, cwd: &Path) -> Option<Meta> {
+    let root = home.join("sessions").join(cwd_slug(cwd));
+    let rd = fs::read_dir(&root).ok()?;
+    let mut best: Option<Meta> = None;
+    for ent in rd.flatten() {
+        let Ok(text) = fs::read_to_string(ent.path().join("meta.json")) else {
+            continue;
+        };
+        let Ok(meta) = serde_json::from_str::<Meta>(&text) else {
+            continue;
+        };
+        if best
+            .as_ref()
+            .is_none_or(|b| meta.updated_at.as_str() > b.updated_at.as_str())
+        {
+            best = Some(meta);
+        }
+    }
+    best
 }
 
 fn is_false(b: &bool) -> bool {

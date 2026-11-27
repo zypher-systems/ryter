@@ -35,7 +35,7 @@ impl Seat {
     }
 }
 
-/// The runs of several models on the same tasks, with the same budget each.
+/// The runs of several models on the same tasks.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Comparison {
     pub date: String,
@@ -43,7 +43,6 @@ pub struct Comparison {
     /// The level run, or every level.
     pub level: Option<Level>,
     /// Per model.
-    pub budget_usd: f64,
     pub timeout_seconds: u64,
     pub sandbox: String,
     /// How many models were to run; `runs` is short of it when the
@@ -60,6 +59,28 @@ pub struct Comparison {
     /// Where the runs are: one folder per model under it, or the one run's
     /// own folder when there was one model.
     pub directory: PathBuf,
+}
+
+/// The same model run more than once on the same tasks (#132): how far
+/// its runs agree.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stability {
+    pub seat: Seat,
+    /// Tasks solved in each run, in run order.
+    pub solved: Vec<usize>,
+    /// Tasks scored in every run.
+    pub tasks: usize,
+    /// Tasks scored in every run whose result was not the same in all.
+    pub changed: Vec<String>,
+    /// Each run's median minutes per task.
+    pub median_minutes: Vec<Option<f64>>,
+}
+
+/// Each seat `n` times, a round of every seat at a time: `a b a b`, so
+/// what changes over the hours of a run (a provider's load) falls on
+/// every model alike.
+pub fn repeated(seats: &[Seat], n: usize) -> Vec<Seat> {
+    (0..n.max(1)).flat_map(|_| seats.iter().cloned()).collect()
 }
 
 /// One model's line in the comparison.
@@ -123,6 +144,68 @@ impl Comparison {
             .collect()
     }
 
+    /// How many models ran, each counted once however often it ran.
+    fn distinct(&self) -> usize {
+        let mut seen: Vec<Seat> = Vec::new();
+        for r in &self.runs {
+            let s = Seat::new(&r.connection, &r.model);
+            if !seen.contains(&s) {
+                seen.push(s);
+            }
+        }
+        seen.len()
+    }
+
+    /// For every model run more than once, how its runs agree.
+    pub fn stability(&self) -> Vec<Stability> {
+        let mut seats: Vec<Seat> = Vec::new();
+        for r in &self.runs {
+            let seat = Seat::new(&r.connection, &r.model);
+            if !seats.contains(&seat) {
+                seats.push(seat);
+            }
+        }
+        seats
+            .into_iter()
+            .filter_map(|seat| {
+                let runs: Vec<&Report> = self
+                    .runs
+                    .iter()
+                    .filter(|r| Seat::new(&r.connection, &r.model) == seat)
+                    .collect();
+                if runs.len() < 2 {
+                    return None;
+                }
+                let mut tasks = 0;
+                let mut changed = Vec::new();
+                for name in self.tasks() {
+                    let outcomes: Vec<Option<bool>> = runs
+                        .iter()
+                        .map(|r| {
+                            r.results
+                                .iter()
+                                .find(|t| t.name == name)
+                                .and_then(|t| t.solved)
+                        })
+                        .collect();
+                    if outcomes.iter().all(Option::is_some) {
+                        tasks += 1;
+                        if outcomes.windows(2).any(|w| w[0] != w[1]) {
+                            changed.push(name);
+                        }
+                    }
+                }
+                Some(Stability {
+                    seat,
+                    solved: runs.iter().map(|r| r.summary().solved).collect(),
+                    tasks,
+                    changed,
+                    median_minutes: runs.iter().map(|r| r.summary().median_minutes).collect(),
+                })
+            })
+            .collect()
+    }
+
     /// The models ranked for the job: most solved first, then the cheapest.
     pub fn ranked(&self) -> Vec<ModelRow> {
         let mut rows = self.rows();
@@ -150,12 +233,28 @@ impl Comparison {
             None => "every task".to_string(),
         };
         let home = self.home();
+        let distinct = self.distinct();
+        let (title, attempts) = if distinct < self.runs.len() {
+            (
+                format!(
+                    "{distinct} model{}, {} runs",
+                    if distinct == 1 { "" } else { "s" },
+                    self.runs.len()
+                ),
+                "one attempt per task in each run",
+            )
+        } else {
+            (
+                format!("{} models compared", self.runs.len()),
+                "one attempt per task",
+            )
+        };
         let mut lines = vec![
-            format!("# Ryter bench — {} models compared — {}", self.runs.len(), self.date),
+            format!("# Ryter bench — {title} — {}", self.date),
             String::new(),
             format!(
-                "Ryter {} on {which}; budget ${:.2} per model; {} s per task; one attempt per task; sandbox {}.",
-                self.ryter, self.budget_usd, self.timeout_seconds, self.sandbox
+                "Ryter {} on {which}; {} s per task; {attempts}; sandbox {}.",
+                self.ryter, self.timeout_seconds, self.sandbox
             ),
             String::new(),
             "| Model | Connection | Solved | Cost | Cost per solved | Solved per $ | Median minutes | Stopped |"
@@ -182,16 +281,58 @@ impl Comparison {
                 }
             ));
         }
+        let stable = self.stability();
+        if !stable.is_empty() {
+            lines.push(String::new());
+            lines.push("## Stability: the same model run again".into());
+            lines.push(String::new());
+            lines.push(
+                "| Model | Runs | Solved each run | Same result every run | Changed | Median minutes each run |"
+                    .into(),
+            );
+            lines.push("|---|---|---|---|---|---|".into());
+            for s in &stable {
+                lines.push(format!(
+                    "| `{}` | {} | {} | {}/{} | {} | {} |",
+                    s.seat.label(&home),
+                    s.solved.len(),
+                    s.solved
+                        .iter()
+                        .map(usize::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    s.tasks - s.changed.len(),
+                    s.tasks,
+                    if s.changed.is_empty() {
+                        "—".to_string()
+                    } else {
+                        s.changed.join(", ")
+                    },
+                    s.median_minutes
+                        .iter()
+                        .map(|m| one(*m))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                ));
+            }
+        }
         let tasks = self.tasks();
         if !tasks.is_empty() {
             lines.push(String::new());
             let mut head = "| Task |".to_string();
             let mut rule = "|---|".to_string();
+            let mut seen: Vec<Seat> = Vec::new();
             for r in &self.runs {
-                head.push_str(&format!(
-                    " `{}` |",
-                    Seat::new(&r.connection, &r.model).label(&home)
-                ));
+                // A model run again is named with its run's number.
+                let seat = Seat::new(&r.connection, &r.model);
+                let n = seen.iter().filter(|s| **s == seat).count() + 1;
+                seen.push(seat.clone());
+                let label = if n > 1 {
+                    format!("{} #{n}", seat.label(&home))
+                } else {
+                    seat.label(&home)
+                };
+                head.push_str(&format!(" `{label}` |"));
                 rule.push_str("---|");
             }
             lines.push(head);
@@ -265,13 +406,34 @@ impl Comparison {
                 p
             })
             .collect();
+        for s in self.stability() {
+            parts.push(format!(
+                "{} the same on {}/{} tasks over {} runs",
+                s.seat.label(&home),
+                s.tasks - s.changed.len(),
+                s.tasks,
+                s.solved.len()
+            ));
+        }
         if let Some(why) = &self.stopped {
             parts.push(format!("stopped: {why}"));
         }
         if let Some(e) = &self.save_error {
             parts.push(format!("the comparison could not be written: {e}"));
         }
-        let models = if self.runs.len() == self.seats.max(1) {
+        let distinct = self.distinct();
+        let models = if distinct < self.runs.len() {
+            // A model run again: runs, not models.
+            let of = if self.runs.len() == self.seats.max(1) {
+                format!("{} runs", self.runs.len())
+            } else {
+                format!("{} of {} runs", self.runs.len(), self.seats)
+            };
+            format!(
+                "{of} of {distinct} model{}",
+                if distinct == 1 { "" } else { "s" }
+            )
+        } else if self.runs.len() == self.seats.max(1) {
             format!("{} models", self.runs.len())
         } else {
             format!("{} of {} models", self.runs.len(), self.seats)
@@ -364,12 +526,10 @@ pub fn model_folders(seats: &[Seat]) -> Vec<String> {
     names
 }
 
-/// Every seat on the same tasks, in turn, each under `opts.budget_usd` of
-/// its own; `opts.connection` and `opts.model` are the seat's, `opts.dir`
+/// Every seat on the same tasks, in turn; `opts.connection` and `opts.model` are the seat's, `opts.dir`
 /// the comparison's, with a folder per model under it when there are
 /// several. A cancel ends the model in progress after its task and skips
-/// the rest. A model whose run stops (it did not start, or went unpriced)
-/// does not stop the next: that may be the model's own trouble.
+/// the rest. A model whose run stops (it did not start) does not stop the next: that may be the model's own trouble.
 pub fn run_models(
     tasks: &[&Task],
     seats: &[Seat],
@@ -385,7 +545,6 @@ pub fn run_models(
         date: ryter_core::clock::today(),
         ryter: ryter_core::VERSION.to_string(),
         level,
-        budget_usd: opts.budget_usd,
         timeout_seconds: opts.timeout.as_secs(),
         sandbox: opts.sandbox.clone(),
         seats: seats.len(),
@@ -474,7 +633,6 @@ mod tests {
             connection: connection.into(),
             model: model.into(),
             level: Some(Level::Hard),
-            budget_usd: 5.0,
             timeout_seconds: 600,
             sandbox: "workspace".into(),
             total_usd: results.iter().filter_map(|r| r.usd).sum(),
@@ -486,12 +644,58 @@ mod tests {
         }
     }
 
+    /// The same model run three times (#132): the runs come round by
+    /// round, the table says how far they agree and names each run, and
+    /// the headline counts runs, not models.
+    #[test]
+    fn a_model_run_again_says_how_far_its_runs_agree() {
+        let a = Seat::new("openrouter", "deepseek/deepseek-pro-latest");
+        let b = Seat::new("anthropic", "claude-sonnet-5-5");
+        assert_eq!(
+            repeated(&[a.clone(), b.clone()], 2),
+            vec![a.clone(), b.clone(), a.clone(), b]
+        );
+        let run = |solved: [bool; 3]| {
+            report(
+                "openrouter",
+                "deepseek/deepseek-pro-latest",
+                vec![
+                    result("expr-precedence", solved[0], 0.1),
+                    result("ts-debounce", solved[1], 0.1),
+                    result("rust-glob", solved[2], 0.1),
+                ],
+            )
+        };
+        let mut c = two();
+        c.seats = 3;
+        c.runs = vec![
+            run([true, true, false]),
+            run([true, false, false]),
+            run([true, true, false]),
+        ];
+        let s = c.stability();
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].solved, [2, 1, 2]);
+        assert_eq!(s[0].tasks, 3);
+        assert_eq!(s[0].changed, ["ts-debounce"]);
+        let md = c.markdown();
+        assert!(md.contains("# Ryter bench — 1 model, 3 runs"), "{md}");
+        assert!(md.contains("one attempt per task in each run"), "{md}");
+        assert!(md.contains("| 3 | 2, 1, 2 | 2/3 | ts-debounce |"), "{md}");
+        assert!(md.contains("#3`"), "{md}");
+        let line = c.headline();
+        assert!(line.starts_with("3 runs of 1 model on 3 tasks"), "{line}");
+        assert!(line.contains("the same on 2/3 tasks over 3 runs"), "{line}");
+        // Models each run once have no stability to speak of.
+        assert!(two().stability().is_empty());
+        assert!(!two().markdown().contains("Stability"));
+    }
+
     fn two() -> Comparison {
         Comparison {
             date: "2026-10-23".into(),
             ryter: "0.38.0".into(),
             level: Some(Level::Hard),
-            budget_usd: 5.0,
             timeout_seconds: 600,
             sandbox: "workspace".into(),
             seats: 2,
@@ -533,7 +737,8 @@ mod tests {
             .unwrap();
         assert!(sonnet < deepseek, "{md}");
         assert!(md.contains("| ts-debounce | ✗ $0.135 | ✓ $0.250 |"), "{md}");
-        assert!(md.contains("budget $5.00 per model"), "{md}");
+        assert!(md.contains("; 600 s per task;"), "{md}");
+        assert!(!md.contains("budget"), "{md}");
         assert!(
             md.contains(
                 "| Task | `deepseek/deepseek-pro-latest` | `claude-sonnet-5-5 (anthropic)` |"

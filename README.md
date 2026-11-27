@@ -2,11 +2,11 @@
 
 Ryter is Zypher Systems’ terminal AI coding harness.
 
-One model works in your project, with you, and `Tab` switches between its two working modes, **plan** and **build**; `Shift+Tab` reaches the specialists, **audit** and **scribe**. Each mode can run on a model of its own: a strong one to plan, a cheaper one to build, a different one to audit, a small one to write the docs. Bring your own keys: **SpaceXSI**, **OpenRouter**, **Anthropic** and **OpenAI** are built in, and local model servers (Ollama, LM Studio, llama.cpp) work without one.
+One model works in your project, with you, and `Tab` switches between its two modes, **plan** and **build**, or hands both to Ryter in **auto**. Each mode can run on a model of its own: a strong one to plan, a cheaper one to build. Bring your own keys: **SpaceXSI**, **OpenRouter**, **Anthropic** and **OpenAI** are built in, and local model servers (Ollama, LM Studio, llama.cpp) work without one.
 
-![Ryter in build mode: the conversation holds the request, the diff of app/server.js and the new test file, and the reply with its cost; the rail at the right has the four modes with their models and spend, the plan on record, the context ring, the spend per mode and the two uncommitted files.](docs/screenshots/build.png)
+![Ryter in build mode: the conversation holds the request, the diff of app/server.js and the new test file, and the reply; the rail at the right has the modes with their models and auto below them, the plan on record, the context gauge, the two uncommitted files and the model's todo list, every step done.](docs/screenshots/build.png)
 
-Linux first. The current release is 0.47.0. Apache-2.0.
+Linux first. The current release is 0.56.2. Apache-2.0.
 
 ## Install
 
@@ -34,7 +34,7 @@ ryter -p "say hi"               # one headless turn
 
 Copy `config.example.toml` to `~/.ryter/config.toml`. If you put `api_key` in that file, `chmod 600` it.
 
-Your standing rules for every project go in `~/.ryter/RYTER.md`, and a project's own go in `RYTER.md` at its top. Ryter gives both to the model on every message. Tell it "from now on…" or type `/rules`, and it offers to save the rule: you see the change and say yes before anything is written.
+Your standing rules for every project go in `~/.ryter/RYTER.md` (or, without one, Claude Code's `~/.claude/CLAUDE.md` is read, and the skills in `~/.claude/skills` too), and a project's own go in `RYTER.md` at its top. Ryter gives both to the model on every message. Tell it "from now on…" or type `/rules`, and it offers to save the rule: you see the change and say yes before anything is written.
 
 Full usage: [docs/guide.md](docs/guide.md).
 
@@ -46,17 +46,15 @@ One model works in your files. `Tab` cycles its mode, and the message box shows 
 | --- | --- |
 | **plan** | reads and proposes; shows you a plan to approve, adjust or reject; changes nothing |
 | **build** | changes your files; your toolchains and the project's containers run, and edits, deletions and publishing ask first |
-| **audit** | runs everything the project has against the plan you approved, the product included, and files its findings on a card you can hand to the builder; a checkpoint puts back what it changed, and what you edited meanwhile is kept |
-| **scribe** | writes the documentation and nothing else: `.md`, `.txt` and their kind; give it a cheap model |
+| **auto** | plans and builds on its own: takes its own plan, works down a todo list, and stops when the list is done, on a question, or on `Esc` |
 
 ![Ryter in plan mode. Plan is the filled chip on the prompt and the marked mode on the rail, read only on its own model; the conversation still holds the diff from the build.](docs/screenshots/plan.png)
 
-- **A plan is approved in its own panel.** `y` saves it as `.ryter/plan.md` (and a dated copy under `.ryter/plans/`) and the build starts from that file; that is the one mode change Ryter makes on its own. Where the work later differs from it, the difference and the reason are recorded in `.ryter/decisions.md`, which an audit reads.
-- **Each mode can have its own model** (`/models`). The modes share one conversation, and Ryter says what it costs when a different model takes over.
-- **An audit is a mode and `Enter`.** `Shift+Tab` puts the audit mode on with "Audit this project" in the prompt, `Enter` asks, and a card says what it will cost before it starts (`/audit` asks for one from any mode). It ends on a card: the verdict and the findings, written to `.ryter/audit.md`; `Enter` again hands them to build mode to repair.
+- **A plan is approved in its own panel.** `y` saves it as `.ryter/plan.md` (and a dated copy under `.ryter/plans/`) and the build starts from that file; outside auto mode, that is the one mode change Ryter makes on its own. Where the work later differs from it, the difference and the reason are recorded in `.ryter/decisions.md`, which every mode reads.
+- **Each mode can have its own model** (`/models`). The modes share one conversation, and Ryter says how much a different model has to read when it takes over.
 - **Before each build turn Ryter checkpoints your files**, and `/undo` puts them back. `/changes` shows what changed, file by file with diffs, and can undo a single file.
-- **`/commit`** drafts the message from the diff and from what the model said about why, and commits the files you choose. Its receipt trailer records the model, the cost, the test result and the review (`Ryter: deepseek-pro-latest · $0.34 · tests ✓ 13 passed · review ✓ grok-4.7`).
-- **Every call is priced** as it happens, for the session and for the project: cache reads and cache writes at their own rates, and where the provider states what it charged (SpaceXSI, OpenRouter), that figure. A model with no known price shows `$?.??`, never a fake `$0.00`. `/budget 5` sets a budget for the session: when spend reaches it, Ryter asks before it goes on (a headless run stops there). The `/budget` panel holds the budget every session starts with, a limit for one message, and a budget for the project's month.
+- **`/commit`** drafts the message from the diff and from what the model said about why, and commits the files you choose. Its receipt trailer records the model, the cost and the test result (`Ryter: deepseek-pro-latest · $0.34 · tests ✓ 13 passed`).
+- **Every call is priced** as it happens, for the session and for the project: cache reads and cache writes at their own rates, and where the provider states what it charged (SpaceXSI, OpenRouter), that figure. A model with no known price shows `$?.??`, never a fake `$0.00`. Cost stays off the main screen: `/spend` and `$` on an empty prompt show it. Ryter sets no spend limit and never stops or asks on cost.
 - **Web search** is a row under the connections in `/provider`: Tavily, your own SearXNG server, or off. The choice is saved, and the session you are in starts using it at once.
 
 Nothing is committed unless you commit it.
@@ -83,7 +81,7 @@ The same ten on `mistralai/mistral-large-4-0` through OpenRouter, every cost wha
 
 All three failed the same task the same way, which is the model's doing. The runs, how they were made and what they do not show are in [`docs/bench/`](docs/bench/README.md); `bench/compare.py` makes another with the tools you have installed.
 
-Run it yourself on Linux: `/benchmark` in the TUI, or `ryter bench --level hard --budget 5` from a shell, runs the same tasks on your model and key and writes the table under `~/.ryter/bench/`; `bench/compare.py` in this repository runs them through the other tools too.
+Run it yourself on Linux: `/benchmark` in the TUI, or `ryter bench --level hard` from a shell, runs the same tasks on your model and key and writes the table under `~/.ryter/bench/`; `bench/compare.py` in this repository runs them through the other tools too.
 
 ## CLI
 
@@ -91,7 +89,7 @@ Run it yourself on Linux: `/benchmark` in the TUI, or `ryter bench --level hard 
 ryter                         TUI
 ryter -p TEXT [--json]        one headless turn
 ryter -c -p TEXT              continue the latest session headless
-ryter --mode build|plan|audit|scribe -p TEXT    (default build)
+ryter --mode build|plan -p TEXT    (default build)
 ryter --mode build             the TUI in that mode, for this run
 ryter --connection spacexsi|openrouter|anthropic|openai
 ryter --sandbox off|workspace|read-only
@@ -110,7 +108,7 @@ ryter trust                   trust this dir’s .ryter/
 ryter --version               no config, keyring, or network
 ```
 
-Budget exceeded exits `3`. Unknown model prices display as `$?.??`, never a fake `$0.00`.
+Unknown model prices display as `$?.??`, never a fake `$0.00`.
 
 ## License
 
