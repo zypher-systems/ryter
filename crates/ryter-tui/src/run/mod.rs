@@ -33,9 +33,7 @@ use ryter_core::config::{self, resolve_secret};
 use ryter_core::ids::ConnectionId;
 use ryter_core::sandbox::{self, SandboxProfile};
 use ryter_core::session::Session;
-use ryter_core::{
-    AgentEvent, Cancel, HookSet, InboundHost, StatusSnapshot, UserIo, UserRequest, load_catalog,
-};
+use ryter_core::{AgentEvent, Cancel, HookSet, InboundHost, StatusSnapshot, UserIo, UserRequest};
 
 use crate::action::Action;
 use crate::activity::Mode as ActivityMode;
@@ -321,7 +319,7 @@ pub fn run(opts: TuiOpts) -> ryter_core::Result<()> {
     open_first_run(&mut view, any_key);
     // Asked first, over the provider list: a folder is trusted before
     // anything else is read from it.
-    if config::asks_for_trust(&cwd) && !trusted {
+    if config::asks_for_trust(&cwd, cfg.features.claude) && !trusted {
         view.panels.push(Box::new(TrustModal));
     }
 
@@ -514,7 +512,8 @@ pub(crate) fn populate_view(
     view.git_branch = ryter_core::git::branch(cwd).ok();
     view.perm_mode = start_tools_mode(opts, cfg).as_str().into();
     view.permissions = cfg.permissions.clone();
-    view.catalog = load_catalog(home, Some(cwd), trusted);
+    view.catalog =
+        ryter_core::skill::load_catalog_with(home, Some(cwd), trusted, cfg.features.claude);
     view.hooks = cfg.hooks.clone();
     view.theme_names = Theme::list(home);
     view.has_key = has_key;
@@ -525,6 +524,7 @@ pub(crate) fn populate_view(
     view.sandbox_profile = cfg.sandbox.profile.clone();
     view.update_mode = cfg.update.mode;
     view.web = cfg.features.web;
+    view.claude = cfg.features.claude;
     view.search = crate::view::SearchRow {
         provider: cfg.search.provider.clone(),
         url: cfg.search.url.clone(),

@@ -169,6 +169,9 @@ allow_dangerous = false
 # A search still needs a provider, chosen in /provider or set as [search] in this file.
 # [features]
 # web = false                   # set false to turn the web tools off
+# claude = false                # don't read Claude Code's ~/.claude/CLAUDE.md (while there is
+#                               # no ~/.ryter/RYTER.md) or its skills (~/.claude/skills, a
+#                               # trusted project's .claude/skills)
 
 # Skills: ~/.ryter/skills/<name>/SKILL.md (user-invocable → /name)
 # User slash: ~/.ryter/commands/<name>.md  ($ARGUMENTS)

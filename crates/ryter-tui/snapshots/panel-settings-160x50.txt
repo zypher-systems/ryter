@@ -17,9 +17,10 @@
                       TOOLS                                                                      ┃                  ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
                        permission mode          ‹ ask ›                                  default ┃                  ┊ 12k of 256k                           5%
                        web tools                [ off ]                                  default ┃                  ┊
+                       read ~/.claude files     [ on ]                                   default ┃                  ┊
                                                                                                  ┃                  ┊
                       SANDBOX                                                                    ┃                  ┊
-                       profile                  ‹ off ›                                  default ┃                  ┊
+                       profile                  ‹ off ›                                  default ┆                  ┊
                                                                                                  ┆                  ┊
                                       OFF           workspace     read-only                      ┆                  ┊
                       project files   read, write   read, write   read                           ┆                  ┊
@@ -32,7 +33,6 @@
                                                                                                  ┆                  ┊
                       use it when     you watch     tools run     you only want                  ┆                  ┊
                                       each step     unasked       a review                       ┆                  ┊
-                                                                                                 ┆                  ┊
                       ↑↓ move   space/←→ change   enter edit   esc done                          ┆                  ┊
                     ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘                  ┊
                                                                                                                     ┊

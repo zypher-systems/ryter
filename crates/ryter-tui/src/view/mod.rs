@@ -324,6 +324,8 @@ pub struct View {
     pub update_mode: ryter_core::config::UpdateMode,
     /// `[features] web`.
     pub web: bool,
+    /// Claude Code's rules and skills are read (`[features] claude`).
+    pub claude: bool,
     /// Where `web_search` looks, for the `/provider` panel's row.
     pub search: SearchRow,
     /// `[ui]` settings in effect.
@@ -582,6 +584,7 @@ impl View {
             sandbox_profile: "off".into(),
             update_mode: ryter_core::config::UpdateMode::default(),
             web: false,
+            claude: true,
             search: SearchRow::default(),
             ui: UiConfig::default(),
             caps_terminal: false,

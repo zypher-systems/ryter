@@ -69,6 +69,9 @@ struct RulesFile {
     lines: Vec<String>,
     /// There is a file.
     exists: bool,
+    /// Claude Code's rules file, read while there is no `RYTER.md` (#121):
+    /// shown, and opened in the editor, but not changed here.
+    claude: bool,
 }
 
 impl RulesFile {
@@ -81,6 +84,7 @@ impl RulesFile {
             shown,
             lines,
             exists,
+            claude: false,
         }
     }
 
@@ -117,6 +121,9 @@ pub struct Rules {
     pane: Pane,
     files: [RulesFile; 2],
     error: Option<String>,
+    /// Claude Code's rules are read where Ryter has none (`[features]
+    /// claude`).
+    claude: bool,
 }
 
 /// The project's rules file: `RYTER.md`, or `AGENTS.md` when that is the
@@ -147,6 +154,7 @@ impl Rules {
                 RulesFile::load(PathBuf::new(), String::new(), None),
             ],
             error: None,
+            claude: view.claude,
         };
         panel.reload();
         panel
@@ -154,11 +162,23 @@ impl Rules {
 
     /// Read both files again: after a change, and when the panel opens.
     fn reload(&mut self) {
-        self.files[0] = RulesFile::load(
-            ryter_core::rules::path(&self.home),
-            ryter_core::rules::shown(&self.home),
-            ryter_core::rules::read(&self.home),
-        );
+        self.files[0] = match ryter_core::rules::read_with(&self.home, self.claude) {
+            Some((source @ ryter_core::rules::Source::Claude(_), text)) => {
+                let shown = ryter_core::rules::shown_source(&self.home, &source);
+                let path = match source {
+                    ryter_core::rules::Source::Claude(path) => path,
+                    ryter_core::rules::Source::Own => ryter_core::rules::path(&self.home),
+                };
+                let mut f = RulesFile::load(path, shown, Some(text));
+                f.claude = true;
+                f
+            }
+            _ => RulesFile::load(
+                ryter_core::rules::path(&self.home),
+                ryter_core::rules::shown(&self.home),
+                ryter_core::rules::read(&self.home),
+            ),
+        };
         let (path, shown) = project_file(&self.project);
         let text = std::fs::read_to_string(&path).ok();
         self.files[1] = RulesFile::load(path, shown.to_string(), text);
@@ -197,6 +217,9 @@ impl Rules {
     /// Write the file on screen as `lines`.
     fn save(&mut self, lines: Vec<String>) -> Result<(), String> {
         let i = self.tab.index();
+        if self.files[i].claude {
+            return Err(self.claude_note());
+        }
         let mut next = self.files[i].clone();
         next.lines = lines;
         let text = next.text();
@@ -249,6 +272,11 @@ impl Rules {
         Ok(format!("rules · removed from {}", self.file().shown))
     }
 
+    /// Why Claude Code's rules aren't changed here.
+    fn claude_note(&self) -> String {
+        "Claude Code's file, read by other tools too: e edits it".to_string()
+    }
+
     fn back(&mut self, view: &mut View) {
         view.composer.clear();
         self.pane = Pane::Home;
@@ -266,6 +294,7 @@ impl Panel for Rules {
 
     fn legend(&self, _view: &View) -> String {
         match self.pane {
+            Pane::Home if self.file().claude => "tab file · e editor · esc close".into(),
             Pane::Home => "tab file · a add · d remove · e editor · esc close".into(),
             Pane::Add => "type the rule · enter add · esc back".into(),
             Pane::ConfirmRemove(_) => "⏎ remove · n keep".into(),
@@ -306,7 +335,12 @@ impl Panel for Rules {
         }
         lines.push(Line::from(tabs));
         let count = file.rules();
-        let state = if file.exists {
+        let state = if file.claude {
+            format!(
+                "{count} rule{} · Claude Code's, read-only here",
+                if count == 1 { "" } else { "s" }
+            )
+        } else if file.exists {
             format!("{count} rule{}", if count == 1 { "" } else { "s" })
         } else {
             "not created yet".to_string()
@@ -447,6 +481,10 @@ impl Panel for Rules {
                     self.step(1);
                     Outcome::Stay
                 }
+                KeyCode::Char('a' | 'A' | 'd' | 'D') if self.file().claude => {
+                    self.error = Some(self.claude_note());
+                    Outcome::Stay
+                }
                 KeyCode::Char('a' | 'A') => {
                     self.error = None;
                     view.composer.clear();
@@ -577,6 +615,57 @@ mod tests {
 
     fn press(p: &mut Rules, f: &mut Fixture, code: KeyCode) -> Outcome {
         p.key(KeyEvent::new(code, KeyModifiers::NONE), &mut f.view)
+    }
+
+    /// Rules read from Claude Code's `CLAUDE.md` are shown as that file,
+    /// and not changed here: adding one would have started a `RYTER.md`
+    /// with that rule alone, which then hides the rest (#121).
+    #[test]
+    fn claude_codes_rules_are_shown_and_not_changed_here() {
+        let user = TempDir::new().unwrap();
+        let home = user.path().join(".ryter");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(user.path().join(".claude")).unwrap();
+        let claude = user.path().join(".claude/CLAUDE.md");
+        std::fs::write(&claude, "- Report outcomes plainly.\n").unwrap();
+        let mut f = fixture();
+        let mut p = Rules::new(
+            &f.view,
+            &PanelEnv {
+                home: home.clone(),
+                cwd: f.project.path().to_path_buf(),
+                trusted: false,
+                sandbox: SandboxProfile::Off,
+            },
+        );
+        let shown = rows(&p, &f).join("\n");
+        assert!(shown.contains("CLAUDE.md"), "{shown}");
+        assert!(shown.contains("Claude Code's, read-only here"), "{shown}");
+        assert!(shown.contains("- Report outcomes plainly."), "{shown}");
+        assert_eq!(p.legend(&f.view), "tab file · e editor · esc close");
+        for key in ['a', 'd'] {
+            press(&mut p, &mut f, KeyCode::Char(key));
+            assert!(p.input(&f.view).is_none(), "{key} opened an input");
+            let shown = rows(&p, &f).join(" ");
+            assert!(shown.contains("e edits it"), "{shown}");
+        }
+        assert!(!ryter_core::rules::path(&home).exists());
+        assert!(matches!(
+            press(&mut p, &mut f, KeyCode::Char('e')),
+            Outcome::CloseAct(Action::EditCatalog(path)) if path == claude
+        ));
+        // Turned off, the tab is Ryter's own file, not created yet.
+        f.view.claude = false;
+        let p = Rules::new(
+            &f.view,
+            &PanelEnv {
+                home,
+                cwd: f.project.path().to_path_buf(),
+                trusted: false,
+                sandbox: SandboxProfile::Off,
+            },
+        );
+        assert!(rows(&p, &f).join(" ").contains("not created yet"));
     }
 
     /// Type a rule into the panel's input and press Enter.

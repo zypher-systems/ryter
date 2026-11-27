@@ -253,11 +253,19 @@ pub struct FeaturesConfig {
     /// default since 0.21: `web_search` needs a `[search]` provider, and
     /// `web_fetch` refuses every private address.
     pub web: bool,
+    /// Read Claude Code's files where Ryter's own are missing or beside
+    /// them (#121): `~/.claude/CLAUDE.md` as the user's rules while there
+    /// is no `~/.ryter/RYTER.md`, and the skills in `~/.claude/skills` and
+    /// a trusted project's `.claude/skills`. On by default.
+    pub claude: bool,
 }
 
 impl Default for FeaturesConfig {
     fn default() -> Self {
-        Self { web: true }
+        Self {
+            web: true,
+            claude: true,
+        }
     }
 }
 
@@ -1073,7 +1081,7 @@ pub fn load_at(home: &Path, project_root: Option<&Path>, trusted: bool) -> Resul
                 }
                 if cfg.features != own_features {
                     cfg.warnings.push(format!(
-                        "{}: [features] ignored; the web tools are turned on in your own settings only",
+                        "{}: [features] ignored; the web tools and Claude Code's files are turned on in your own settings only",
                         project.display()
                     ));
                     cfg.features = own_features;
@@ -1523,6 +1531,9 @@ struct SettingsFile {
     sandbox: Option<String>,
     inbound: Option<bool>,
     web: Option<bool>,
+    /// `[features] claude`: Claude Code's rules and skills.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    claude: Option<bool>,
     /// `[search]` as chosen in the TUI (`/provider`): the provider word,
     /// and a SearXNG server's address.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1562,6 +1573,9 @@ fn apply_settings_file(cfg: &mut Config, path: &Path) {
     if let Some(v) = file.web {
         cfg.features.web = v;
     }
+    if let Some(v) = file.claude {
+        cfg.features.claude = v;
+    }
     if let Some(p) = file.search_provider {
         cfg.search.provider = p;
     }
@@ -1583,6 +1597,7 @@ pub fn save_settings(home: &Path, cfg: &Config) -> Result<()> {
         tools: Some(cfg.tools_mode.clone()),
         inbound: Some(cfg.mcp.inbound),
         web: Some(cfg.features.web),
+        claude: Some(cfg.features.claude),
         search_provider: Some(cfg.search.provider.clone()),
         search_url: cfg.search.url.clone(),
         ui: Some(UiFile::from(&cfg.ui)),
@@ -2471,13 +2486,21 @@ fn trust_path() -> PathBuf {
 /// folder holding nothing else is not something to ask about. Asked anyway,
 /// every project Ryter had saved a plan in opened with "trust this
 /// project's .ryter/?".
-pub fn asks_for_trust(root: &Path) -> bool {
+pub fn asks_for_trust(root: &Path, claude: bool) -> bool {
     const OWN: &[&str] = &["plans", "tests", "decisions.md", "run.toml"];
     fs::read_dir(root.join(".ryter")).is_ok_and(|entries| {
         entries
             .flatten()
             .any(|e| !OWN.contains(&e.file_name().to_string_lossy().as_ref()))
-    })
+    }) || (claude && claude_skills_in(root))
+}
+
+/// Whether `root` has skills of its own for Claude Code
+/// (`.claude/skills` with something in it), which Ryter loads once the
+/// project is trusted.
+pub fn claude_skills_in(root: &Path) -> bool {
+    fs::read_dir(root.join(".claude").join("skills"))
+        .is_ok_and(|mut entries| entries.next().is_some())
 }
 
 /// Whether `root` is a trusted project folder.
@@ -2546,24 +2569,37 @@ mod tests {
     use std::io::Write;
     use tempfile::TempDir;
 
+    /// A project with Claude Code's skills and no `.ryter/` is asked about
+    /// too, while those are read (#121).
+    #[test]
+    fn claude_codes_project_skills_are_asked_about() {
+        let proj = tempfile::TempDir::new().unwrap();
+        let p = proj.path();
+        fs::create_dir_all(p.join(".claude/skills")).unwrap();
+        assert!(!asks_for_trust(p, true), "an empty folder");
+        fs::create_dir_all(p.join(".claude/skills/release")).unwrap();
+        assert!(asks_for_trust(p, true));
+        assert!(!asks_for_trust(p, false), "turned off");
+    }
+
     /// Trust is asked for what a project brings, not for Ryter's own
     /// record of the work in it.
     #[test]
     fn ryters_own_files_are_not_asked_about() {
         let proj = tempfile::TempDir::new().unwrap();
         let p = proj.path();
-        assert!(!asks_for_trust(p), "no .ryter folder");
+        assert!(!asks_for_trust(p, true), "no .ryter folder");
         fs::create_dir_all(p.join(".ryter/plans")).unwrap();
         fs::create_dir_all(p.join(".ryter/tests")).unwrap();
         fs::write(p.join(".ryter/plans/2026-10-01-cms.md"), "# plan\n").unwrap();
         fs::write(p.join(".ryter/decisions.md"), "# Decisions\n").unwrap();
         fs::write(p.join(".ryter/run.toml"), "start = \"x\"\n").unwrap();
-        assert!(!asks_for_trust(p), "only Ryter's own files");
+        assert!(!asks_for_trust(p, true), "only Ryter's own files");
         fs::create_dir_all(p.join(".ryter/skills/deploy")).unwrap();
-        assert!(asks_for_trust(p), "a project skill");
+        assert!(asks_for_trust(p, true), "a project skill");
         fs::remove_dir_all(p.join(".ryter/skills")).unwrap();
         fs::write(p.join(".ryter/config.toml"), "").unwrap();
-        assert!(asks_for_trust(p), "project configuration");
+        assert!(asks_for_trust(p, true), "project configuration");
     }
 
     /// A trusted project's config sets its models, never the gate's rules:

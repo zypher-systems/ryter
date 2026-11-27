@@ -1666,8 +1666,12 @@ impl Agent {
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|f| !f.is_empty());
-        let catalog =
-            crate::skill::load_catalog(&self.home, self.project_root.as_deref(), self.trusted);
+        let catalog = crate::skill::load_catalog_with(
+            &self.home,
+            self.project_root.as_deref(),
+            self.trusted,
+            self.claude(),
+        );
         match catalog.model_skill(name) {
             Some(skill) => match file {
                 None => crate::tools::ToolOutput::ok(skill.load_text()),
@@ -1765,6 +1769,21 @@ impl Agent {
             ));
         };
         let new = format!("{}\n", new.replace("\r\n", "\n").trim());
+        // Rules read from Claude Code's file are the user's to change:
+        // other tools read that file too (#121).
+        if let Some(source @ crate::rules::Source::Claude(_)) =
+            crate::rules::source(&self.home, self.claude())
+        {
+            return Ok(ToolOutput::err(format!(
+                "not saved: the user's rules are read from {}, Claude Code's rules file, \
+                 because there is no {}. Other tools read that file too, so Ryter doesn't \
+                 change it. Tell the user the change to make there; or they can start {} \
+                 for Ryter alone, which is then read instead.",
+                crate::rules::shown_source(&self.home, &source),
+                crate::rules::shown(&self.home),
+                crate::rules::shown(&self.home),
+            )));
+        }
         let shown = crate::rules::shown(&self.home);
         let max_kb = crate::rules::MAX_BYTES / 1024;
         let old = crate::rules::read(&self.home);
@@ -3216,6 +3235,12 @@ impl Agent {
     }
 
     /// A line from Ryter to the model, as the next message.
+    /// Whether Claude Code's rules and skills are read (`[features]
+    /// claude`, #121).
+    fn claude(&self) -> bool {
+        self.cfg.as_ref().is_none_or(|c| c.features.claude)
+    }
+
     fn push_ryter(&mut self, content: String) -> Result<()> {
         self.session.push_message(Message {
             role: "user".into(),
@@ -4537,8 +4562,12 @@ impl Agent {
     pub(crate) fn system_prompt(&self) -> Result<String> {
         // Every hat shares one prompt: the hat is a note on each message, so
         // switching doesn't change the prompt's prefix (or its cache).
-        let mut system =
-            crate::prompt::system(&self.home, self.project_root.as_deref(), self.trusted);
+        let mut system = crate::prompt::system_with(
+            &self.home,
+            self.project_root.as_deref(),
+            self.trusted,
+            self.claude(),
+        );
         system.push_str(&self.machine);
         if let Some(map) = self.project_map.as_deref().filter(|m| !m.is_empty()) {
             system.push('\n');
@@ -9617,6 +9646,51 @@ mod tests {
         whole: bool,
         /// The change as shown.
         change: crate::diff::FileDiff,
+    }
+
+    /// Rules read from Claude Code's `CLAUDE.md` are in the prompt, named
+    /// as that file, and `update_rules` leaves the file alone and says
+    /// why (#121).
+    #[tokio::test]
+    async fn rules_from_claude_code_are_read_and_not_rewritten() {
+        let user = TempDir::new().unwrap();
+        let home = user.path().join(".ryter");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(user.path().join(".claude")).unwrap();
+        let claude = user.path().join(".claude/CLAUDE.md");
+        std::fs::write(&claude, "- Report outcomes plainly.\n").unwrap();
+        let cwd = TempDir::new().unwrap();
+        let mut agent = setup_at(
+            ReplayProvider::scripted(vec![
+                call("update_rules", serde_json::json!({"rules": "- a new rule"})),
+                say("told them"),
+            ]),
+            &home,
+            cwd.path(),
+        );
+        let prompt = agent.system_prompt().unwrap();
+        assert!(prompt.contains("- Report outcomes plainly."), "{prompt}");
+        assert!(prompt.contains("Claude Code's rules file"), "{prompt}");
+        assert!(!prompt.contains("Change them only with `update_rules`"));
+        agent.turn("from now on, be brief").await.unwrap();
+        let result = agent
+            .session
+            .transcript
+            .iter()
+            .find(|m| m.role == "tool")
+            .unwrap();
+        assert!(
+            result
+                .content
+                .starts_with("not saved: the user's rules are read from"),
+            "{}",
+            result.content
+        );
+        assert_eq!(
+            std::fs::read_to_string(&claude).unwrap(),
+            "- Report outcomes plainly.\n"
+        );
+        assert!(!crate::rules::path(&home).exists());
     }
 
     /// One `update_rules` turn with someone at the screen answering

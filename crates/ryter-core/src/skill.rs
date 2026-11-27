@@ -276,15 +276,48 @@ impl SlashCatalog {
 
 /// Load user then trusted project overlays.
 pub fn load_catalog(home: &Path, project_root: Option<&Path>, trusted: bool) -> SlashCatalog {
+    load_catalog_with(home, project_root, trusted, true)
+}
+
+/// Claude Code's skills folder beside Ryter's home: `~/.claude/skills`
+/// when Ryter's home is `~/.ryter`.
+fn claude_skills(home: &Path) -> Option<PathBuf> {
+    if home.file_name()? != ".ryter" {
+        return None;
+    }
+    Some(home.parent()?.join(".claude").join("skills"))
+}
+
+/// Load the skills and commands. With `claude` on, Claude Code's skill
+/// folders are read too (#121): `~/.claude/skills` beside Ryter's home,
+/// and a trusted project's `.claude/skills`. Later wins on a name, and
+/// Ryter's own folder comes after Claude Code's at each level: built in,
+/// `~/.claude/skills`, `~/.ryter/skills`, the project's `.claude/skills`,
+/// the project's `.ryter/skills`. A skill reached twice through a link is
+/// one skill.
+pub fn load_catalog_with(
+    home: &Path,
+    project_root: Option<&Path>,
+    trusted: bool,
+    claude: bool,
+) -> SlashCatalog {
     let mut skills: BTreeMap<String, Skill> = BTreeMap::new();
     let mut commands: BTreeMap<String, UserCommand> = BTreeMap::new();
     for s in bundled_skills() {
         skills.insert(s.name.clone(), s);
     }
+    if claude {
+        if let Some(dir) = claude_skills(home) {
+            load_skills_dir(&dir, &mut skills);
+        }
+    }
     load_skills_dir(&home.join("skills"), &mut skills);
     load_commands_dir(&home.join("commands"), &mut commands);
     if trusted {
         if let Some(root) = project_root {
+            if claude {
+                load_skills_dir(&root.join(".claude").join("skills"), &mut skills);
+            }
             let base = root.join(".ryter");
             load_skills_dir(&base.join("skills"), &mut skills);
             load_commands_dir(&base.join("commands"), &mut commands);
@@ -362,25 +395,37 @@ fn load_skills_dir(dir: &Path, into: &mut BTreeMap<String, Skill>) {
     let Ok(rd) = fs::read_dir(dir) else {
         return;
     };
-    for ent in rd.flatten() {
+    let mut ents: Vec<_> = rd.flatten().collect();
+    ents.sort_by_key(fs::DirEntry::file_name);
+    for ent in ents {
         let path = ent.path();
-        if path.is_dir() {
+        let found = if path.is_dir() {
             let skill = path.join("SKILL.md");
-            if skill.is_file() {
-                let fallback = ent.file_name().to_string_lossy().into_owned();
-                if let Some(s) = parse_skill(&skill, &fallback) {
-                    into.insert(s.name.clone(), s);
-                }
-            }
+            let fallback = ent.file_name().to_string_lossy().into_owned();
+            skill
+                .is_file()
+                .then(|| parse_skill(&skill, &fallback))
+                .flatten()
         } else if path.extension().and_then(|e| e.to_str()) == Some("md") {
             let fallback = path
                 .file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            if let Some(s) = parse_skill(&path, &fallback) {
-                into.insert(s.name.clone(), s);
-            }
+            parse_skill(&path, &fallback)
+        } else {
+            None
+        };
+        let Some(s) = found else { continue };
+        // The same file under another name (a link in one folder to a
+        // skill in another) is the skill already loaded: one copy, the
+        // later folder's.
+        let real = fs::canonicalize(&s.source).ok();
+        if real.is_some() {
+            into.retain(|name, kept| {
+                *name == s.name || fs::canonicalize(&kept.source).ok() != real
+            });
         }
+        into.insert(s.name.clone(), s);
     }
 }
 
@@ -424,10 +469,13 @@ fn parse_skill_text(text: &str, fallback: &str, source: PathBuf) -> Option<Skill
         .or_else(|| fm.get("user_invocable"))
         .map(|s| parse_bool(s))
         .unwrap_or(true);
+    // Claude Code's skills mark a skill for the user alone with
+    // `disable-model-invocation: true`.
     let model_invocable = fm
         .get("model-invocable")
         .or_else(|| fm.get("model_invocable"))
         .map(|s| parse_bool(s))
+        .or_else(|| fm.get("disable-model-invocation").map(|s| !parse_bool(s)))
         .unwrap_or(true);
     Some(Skill {
         name,
@@ -489,9 +537,9 @@ fn split_frontmatter(text: &str) -> (BTreeMap<String, String>, String) {
         .strip_prefix('\n')
         .or_else(|| after.strip_prefix("\r\n"))
         .unwrap_or(after);
-    let mut fm = BTreeMap::new();
     let mut consumed = 0usize;
     let mut closed = false;
+    let mut block: Vec<&str> = Vec::new();
     for line in after.split_inclusive('\n') {
         let content = line.trim_end_matches(['\n', '\r']);
         consumed += line.len();
@@ -499,24 +547,91 @@ fn split_frontmatter(text: &str) -> (BTreeMap<String, String>, String) {
             closed = true;
             break;
         }
-        if let Some((k, v)) = content.split_once(':') {
-            let key = k.trim().to_ascii_lowercase();
-            let mut val = v.trim().to_string();
-            if val.len() >= 2
-                && ((val.starts_with('"') && val.ends_with('"'))
-                    || (val.starts_with('\'') && val.ends_with('\'')))
-            {
-                val = val[1..val.len() - 1].to_string();
-            }
-            if !key.is_empty() {
-                fm.insert(key, val);
-            }
-        }
+        block.push(content);
     }
     if !closed {
         return (BTreeMap::new(), t.to_string());
     }
-    (fm, after[consumed..].to_string())
+    (frontmatter_fields(&block), after[consumed..].to_string())
+}
+
+/// The front matter's top-level `key: value` pairs. A value may run on
+/// over indented lines, as YAML has it: a block scalar (`>`, `>-`, `|`,
+/// `|-`) or a plain value continued on the next lines. `>` and plain
+/// values fold onto one line, `|` keeps its lines. Quotes around a
+/// one-line value are taken off. Lists and maps under a key are left as
+/// they are written; nothing Ryter reads is one.
+fn frontmatter_fields(lines: &[&str]) -> BTreeMap<String, String> {
+    let mut fm = BTreeMap::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        i += 1;
+        if line.starts_with([' ', '\t']) || line.trim_start().starts_with('#') {
+            continue;
+        }
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
+        let key = k.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            continue;
+        }
+        let head = v.trim();
+        let mut more: Vec<&str> = Vec::new();
+        while i < lines.len() && (lines[i].trim().is_empty() || lines[i].starts_with([' ', '\t'])) {
+            more.push(lines[i].trim());
+            i += 1;
+        }
+        while more.last().is_some_and(|l| l.is_empty()) {
+            more.pop();
+        }
+        let literal = head.starts_with('|');
+        let val = if matches!(head, ">" | ">-" | ">+" | "|" | "|-" | "|+")
+            || (head.is_empty() && !more.is_empty())
+        {
+            if literal {
+                more.join("\n")
+            } else {
+                fold(&more)
+            }
+        } else if more.is_empty() {
+            unquote(head)
+        } else {
+            let mut all = vec![head];
+            all.extend(more);
+            fold(&all)
+        };
+        fm.insert(key, val);
+    }
+    fm
+}
+
+/// Lines folded as YAML folds them: one space between lines, a blank
+/// line a line break.
+fn fold(lines: &[&str]) -> String {
+    let mut out = String::new();
+    for l in lines {
+        if l.is_empty() {
+            out.push('\n');
+        } else {
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push(' ');
+            }
+            out.push_str(l);
+        }
+    }
+    out
+}
+
+fn unquote(v: &str) -> String {
+    if v.len() >= 2
+        && ((v.starts_with('"') && v.ends_with('"')) || (v.starts_with('\'') && v.ends_with('\'')))
+    {
+        v[1..v.len() - 1].to_string()
+    } else {
+        v.to_string()
+    }
 }
 
 #[cfg(test)]
@@ -754,5 +869,118 @@ mod tests {
         .unwrap();
         let cat = load_catalog(home.path(), None, false);
         assert!(own(&cat).is_empty());
+    }
+
+    fn skill_file(dir: &Path, name: &str, front: &str) {
+        fs::create_dir_all(dir.join(name)).unwrap();
+        fs::write(
+            dir.join(name).join("SKILL.md"),
+            format!("---\n{front}\n---\n\nDo the {name} thing.\n"),
+        )
+        .unwrap();
+    }
+
+    /// Claude Code's skill folders are read too (#121): `~/.claude/skills`
+    /// beside Ryter's home, and a trusted project's `.claude/skills`. On a
+    /// name, Ryter's own folder wins at each level; off, none are read.
+    #[test]
+    fn claude_codes_skills_load_beside_ryters() {
+        let user = TempDir::new().unwrap();
+        let home = user.path().join(".ryter");
+        let claude = user.path().join(".claude/skills");
+        let proj = TempDir::new().unwrap();
+        skill_file(&claude, "deploy", "name: deploy\ndescription: from claude");
+        skill_file(
+            &claude,
+            "shared",
+            "name: shared\ndescription: claude's copy",
+        );
+        skill_file(
+            &home.join("skills"),
+            "shared",
+            "name: shared\ndescription: ryter's copy",
+        );
+        skill_file(
+            &proj.path().join(".claude/skills"),
+            "release",
+            "name: release\ndescription: the project's",
+        );
+        let desc = |cat: &SlashCatalog, name: &str| {
+            cat.skills
+                .iter()
+                .find(|s| s.name == name)
+                .map(|s| s.description.clone())
+        };
+        let cat = load_catalog_with(&home, Some(proj.path()), false, true);
+        assert_eq!(desc(&cat, "deploy").as_deref(), Some("from claude"));
+        assert_eq!(desc(&cat, "shared").as_deref(), Some("ryter's copy"));
+        assert_eq!(desc(&cat, "release"), None, "an untrusted project's");
+        let cat = load_catalog_with(&home, Some(proj.path()), true, true);
+        assert_eq!(desc(&cat, "release").as_deref(), Some("the project's"));
+        let off = load_catalog_with(&home, Some(proj.path()), true, false);
+        assert_eq!(desc(&off, "deploy"), None);
+        assert_eq!(desc(&off, "release"), None);
+        assert_eq!(desc(&off, "shared").as_deref(), Some("ryter's copy"));
+        // A home elsewhere (RYTER_HOME) has no Claude Code beside it.
+        let elsewhere = TempDir::new().unwrap();
+        let cat = load_catalog_with(elsewhere.path(), None, false, true);
+        assert!(own(&cat).is_empty());
+    }
+
+    /// A skill linked into Ryter's folder under another name is one skill.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_skill_is_one_skill() {
+        let user = TempDir::new().unwrap();
+        let home = user.path().join(".ryter");
+        let claude = user.path().join(".claude/skills");
+        skill_file(&claude, "deploy", "description: ship it");
+        fs::create_dir_all(home.join("skills")).unwrap();
+        std::os::unix::fs::symlink(claude.join("deploy"), home.join("skills/ship")).unwrap();
+        let cat = load_catalog_with(&home, None, false, true);
+        let names: Vec<&str> = own(&cat).iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["ship"], "{names:?}");
+    }
+
+    /// Claude Code's front matter: `disable-model-invocation: true` keeps a
+    /// skill for the user, and a folded or literal description is read as
+    /// YAML reads it, not as the literal `>-`.
+    #[test]
+    fn claude_code_front_matter_is_understood() {
+        let s = parse_skill_text(
+            "---\nname: commit\ndescription: >-\n  Write the commit message\n  from the staged diff.\ndisable-model-invocation: true\n---\nbody\n",
+            "x",
+            PathBuf::from("x"),
+        )
+        .unwrap();
+        assert_eq!(
+            s.description,
+            "Write the commit message from the staged diff."
+        );
+        assert!(!s.model_invocable);
+        assert!(s.user_invocable);
+        let s = parse_skill_text(
+            "---\nname: notes\ndescription: |\n  one\n  two\nallowed-tools:\n  - Read\n  - Grep\n---\nbody\n",
+            "x",
+            PathBuf::from("x"),
+        )
+        .unwrap();
+        assert_eq!(s.description, "one\ntwo");
+        assert!(s.model_invocable);
+        let s = parse_skill_text(
+            "---\nname: plain\ndescription: a value that\n  runs on\nmodel-invocable: false\ndisable-model-invocation: false\n---\n",
+            "x",
+            PathBuf::from("x"),
+        )
+        .unwrap();
+        assert_eq!(s.description, "a value that runs on");
+        assert!(!s.model_invocable, "Ryter's own key wins");
+        let s = parse_skill_text(
+            "---\nname: q\ndescription: \"quoted: yes\"\n---\n",
+            "x",
+            PathBuf::from("x"),
+        )
+        .unwrap();
+        assert_eq!(s.description, "quoted: yes");
     }
 }

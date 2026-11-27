@@ -9,7 +9,7 @@ use ryter_core::config::{self, resolve_secret};
 use ryter_core::ids::ConnectionId;
 use ryter_core::sandbox::SandboxProfile;
 use ryter_core::session::Session;
-use ryter_core::{Config, HookSet, InboundHost, Permission, Provider, load_catalog};
+use ryter_core::{Config, HookSet, InboundHost, Permission, Provider};
 
 use super::worker::Work;
 use crate::action::{Action, PanelId};
@@ -1336,6 +1336,8 @@ fn save_settings(view: &mut View, cx: &mut Ctx) {
     cx.cfg.sandbox.profile = view.sandbox_profile.clone();
     cx.cfg.mcp.inbound = view.mcp_inbound;
     cx.cfg.features.web = view.web;
+    let claude_was = cx.cfg.features.claude;
+    cx.cfg.features.claude = view.claude;
     cx.cfg.ui = view.ui.clone();
     cx.cfg.update.mode = view.update_mode;
     cx.cfg.tools_mode = view.perm_mode.clone();
@@ -1367,6 +1369,10 @@ fn save_settings(view: &mut View, cx: &mut Ctx) {
         let name = view.theme_name.clone();
         apply_theme(view, cx, &name);
     }
+    // Claude Code's skills come and go with the setting.
+    if claude_was != view.claude {
+        reload_catalog(view, cx);
+    }
     send_live_settings(view, cx);
 }
 
@@ -1375,6 +1381,7 @@ fn send_live_settings(view: &View, cx: &mut Ctx) {
     cx.send(Work::SetSettings(super::worker::LiveSettings {
         rounds: view.rounds,
         web: view.web,
+        claude: view.claude,
         open_pages: view.ui.open_pages,
     }));
 }
@@ -1446,7 +1453,12 @@ fn start_mcp_tcp(view: &mut View, cx: &mut Ctx) {
 // -- catalog --------------------------------------------------------------------
 
 fn reload_catalog(view: &mut View, cx: &Ctx) {
-    view.catalog = load_catalog(&cx.home, Some(&cx.workspace), cx.trusted);
+    view.catalog = ryter_core::skill::load_catalog_with(
+        &cx.home,
+        Some(&cx.workspace),
+        cx.trusted,
+        cx.cfg.features.claude,
+    );
 }
 
 // -- spend export ---------------------------------------------------------------

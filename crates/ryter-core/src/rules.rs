@@ -4,6 +4,11 @@
 //! project's own `RYTER.md`. The model changes it only through
 //! `update_rules`, which shows the user the change and asks every time: the
 //! file steers every later session, so nothing writes it unseen.
+//!
+//! With no `RYTER.md`, Claude Code's `~/.claude/CLAUDE.md` is read in its
+//! place (#121), so one rules file can serve every tool; `[features]
+//! claude = false` turns that off. Ryter never writes that file: other
+//! tools read it too.
 
 use std::path::{Path, PathBuf};
 
@@ -40,14 +45,65 @@ fn shown_from(home: &Path, user_home: Option<&Path>) -> String {
 /// never to something else in Ryter's own folder: the keys are there, and
 /// the rules go to every model on every call.
 pub fn read(home: &Path) -> Option<String> {
-    let file = path(home);
+    read_linked(&path(home), home)
+}
+
+fn read_linked(file: &Path, home: &Path) -> Option<String> {
     if file.symlink_metadata().ok()?.file_type().is_symlink() {
-        let target = std::fs::canonicalize(&file).ok()?;
+        let target = std::fs::canonicalize(file).ok()?;
         if target.starts_with(std::fs::canonicalize(home).ok()?) {
             return None;
         }
     }
     std::fs::read_to_string(file).ok()
+}
+
+/// Claude Code's rules file beside Ryter's home: `~/.claude/CLAUDE.md`
+/// when Ryter's home is `~/.ryter`. A home somewhere else has none.
+pub fn claude_path(home: &Path) -> Option<PathBuf> {
+    if home.file_name()? != ".ryter" {
+        return None;
+    }
+    Some(home.parent()?.join(".claude").join("CLAUDE.md"))
+}
+
+/// Where the user's rules come from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    /// `~/.ryter/RYTER.md`, Ryter's own.
+    Own,
+    /// Claude Code's `~/.claude/CLAUDE.md`, read while there is no
+    /// `RYTER.md`; Ryter does not write it.
+    Claude(PathBuf),
+}
+
+/// The rules as they are on disk and where they come from: Ryter's own
+/// file, or, with none and `claude` on, Claude Code's.
+pub fn read_with(home: &Path, claude: bool) -> Option<(Source, String)> {
+    if let Some(text) = read(home) {
+        return Some((Source::Own, text));
+    }
+    let file = claude_path(home).filter(|_| claude)?;
+    let text = read_linked(&file, home)?;
+    Some((Source::Claude(file), text))
+}
+
+/// Where the rules come from now, if there are any.
+pub fn source(home: &Path, claude: bool) -> Option<Source> {
+    read_with(home, claude).map(|(s, _)| s)
+}
+
+/// A source's file as the user knows it.
+pub fn shown_source(home: &Path, source: &Source) -> String {
+    match source {
+        Source::Own => shown(home),
+        Source::Claude(file) => {
+            match dirs::home_dir().and_then(|h| file.strip_prefix(h).ok().map(Path::to_path_buf)) {
+                Some(rest) => format!("~/{}", rest.display()),
+                None => file.display().to_string(),
+            }
+        }
+    }
 }
 
 /// A character in `text` a screen won't show as it is, if there is one.
@@ -81,7 +137,17 @@ pub fn unshowable(text: &str) -> Option<char> {
 /// The rules to put in a prompt: `None` when there are none. A file past
 /// [`MAX_BYTES`] is cut there, on a line, and says so.
 pub fn load(home: &Path) -> Option<String> {
-    let text = read(home)?;
+    cut(&read(home)?)
+}
+
+/// The rules to put in a prompt and where they come from
+/// ([`read_with`]), cut as [`load`] cuts them.
+pub fn load_with(home: &Path, claude: bool) -> Option<(Source, String)> {
+    let (source, text) = read_with(home, claude)?;
+    Some((source, cut(&text)?))
+}
+
+fn cut(text: &str) -> Option<String> {
     let text = text.trim();
     if text.is_empty() {
         return None;
@@ -211,6 +277,57 @@ mod tests {
         assert!(unshowable(&format!("- Be brief.{tagged}")).is_some());
         assert_eq!(unshowable("- a\u{200B}b"), Some('\u{200B}'));
         assert_eq!(unshowable("\u{FEFF}- a"), Some('\u{FEFF}'));
+    }
+
+    /// With no `RYTER.md`, Claude Code's `CLAUDE.md` beside Ryter's home
+    /// is the user's rules (#121); Ryter's own file wins when there is one,
+    /// the setting turns it off, and a home elsewhere has none.
+    #[test]
+    fn claude_codes_rules_stand_in_for_a_missing_ryter_md() {
+        let user = TempDir::new().unwrap();
+        let home = user.path().join(".ryter");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(user.path().join(".claude")).unwrap();
+        let claude = user.path().join(".claude/CLAUDE.md");
+        assert_eq!(claude_path(&home).as_deref(), Some(claude.as_path()));
+        assert_eq!(read_with(&home, true), None);
+        std::fs::write(&claude, "- one file for every tool\n").unwrap();
+        assert_eq!(
+            load_with(&home, true),
+            Some((
+                Source::Claude(claude.clone()),
+                "- one file for every tool".into()
+            ))
+        );
+        assert_eq!(load_with(&home, false), None, "turned off");
+        assert_eq!(load(&home), None, "Ryter's own file alone");
+        // Ryter's own file is read instead, and only it.
+        save(&home, "- Ryter's own").unwrap();
+        assert_eq!(
+            load_with(&home, true),
+            Some((Source::Own, "- Ryter's own".into()))
+        );
+        // A home not named .ryter (RYTER_HOME) has no Claude Code beside it.
+        let elsewhere = TempDir::new().unwrap();
+        assert_eq!(claude_path(elsewhere.path()), None);
+    }
+
+    /// One file linked from both places is read once, as Ryter's own.
+    #[cfg(unix)]
+    #[test]
+    fn one_rules_file_linked_from_both_is_read_once() {
+        let user = TempDir::new().unwrap();
+        let home = user.path().join(".ryter");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(user.path().join(".claude")).unwrap();
+        let rules = user.path().join("RULES.md");
+        std::fs::write(&rules, "- the rule\n").unwrap();
+        std::os::unix::fs::symlink(&rules, path(&home)).unwrap();
+        std::os::unix::fs::symlink(&rules, user.path().join(".claude/CLAUDE.md")).unwrap();
+        assert_eq!(
+            load_with(&home, true),
+            Some((Source::Own, "- the rule".into()))
+        );
     }
 
     /// A file larger than Ryter loads is cut on a line, and says so.

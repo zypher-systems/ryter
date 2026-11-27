@@ -1016,6 +1016,8 @@ pub struct LiveSettings {
     pub rounds: u32,
     /// Web tools.
     pub web: bool,
+    /// Claude Code's rules and skills (#121).
+    pub claude: bool,
     /// Open pages the model shows in the browser.
     pub open_pages: bool,
 }
@@ -1028,6 +1030,7 @@ fn apply_settings(cfg: &mut Config, agent: Option<&mut Agent>, live: &LiveSettin
     let apply = |c: &mut Config| {
         c.limits.rounds = live.rounds;
         c.features.web = live.web;
+        c.features.claude = live.claude;
         c.ui.open_pages = live.open_pages;
     };
     apply(cfg);

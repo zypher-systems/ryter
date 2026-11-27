@@ -11,8 +11,8 @@
       TOOLS                                                                ┆
        permission mode          ‹ ask ›                            default ┆
        web tools                [ off ]                            default ┆
+       read ~/.claude files     [ on ]                             default ┆
                                                                            ┆
-      SANDBOX                                                              ┆
       ↑↓ move   space/←→ change   enter edit   esc done                    ┆
     ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
 

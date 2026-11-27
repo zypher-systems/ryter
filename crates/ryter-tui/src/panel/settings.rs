@@ -112,6 +112,8 @@ impl Settings {
             ),
             Field::new("web", "web tools", Kind::Toggle(view.web))
                 .origin(origin(&view.web, &false)),
+            Field::new("claude", "read ~/.claude files", Kind::Toggle(view.claude))
+                .origin(origin(&view.claude, &true)),
             Field::new("g_sandbox", "sandbox", Kind::Header),
             select(
                 "sandbox",
@@ -228,6 +230,9 @@ impl Settings {
         }
         if let Some(v) = toggle("web") {
             view.web = v;
+        }
+        if let Some(v) = toggle("claude") {
+            view.claude = v;
         }
         if let Some(v) = sel("sandbox") {
             view.sandbox_profile = v;

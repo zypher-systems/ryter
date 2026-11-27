@@ -1307,13 +1307,24 @@ fn answer_row(answers: &[(&str, &str, ratatui::style::Color)], theme: Theme) -> 
 #[derive(Debug, Clone, Default)]
 pub struct TrustModal;
 
+/// The project has Claude Code's skills and no `.ryter/` of its own: the
+/// card says what trusting it does then.
+fn claude_only(view: &View) -> bool {
+    let root = std::path::Path::new(&view.cwd);
+    !root.join(".ryter").is_dir() && ryter_core::config::claude_skills_in(root)
+}
+
 impl Panel for TrustModal {
     fn kind(&self) -> &'static str {
         "trust"
     }
 
-    fn title(&self, _view: &View) -> String {
-        "trust this project's .ryter/?".into()
+    fn title(&self, view: &View) -> String {
+        if claude_only(view) {
+            "trust this project's .claude/skills?".into()
+        } else {
+            "trust this project's .ryter/?".into()
+        }
     }
 
     fn legend(&self, _view: &View) -> String {
@@ -1335,22 +1346,30 @@ impl Panel for TrustModal {
     fn render(&self, view: &View, width: u16, _height: u16, theme: Theme) -> Body {
         let w = usize::from(width);
         let mut lines: Vec<Line<'static>> = Vec::new();
-        for row in wrap::wrap_plain(
-            &format!(
+        let said = if claude_only(view) {
+            format!(
+                "{} has skills for Claude Code in .claude/skills. Trusted, Ryter offers them \
+                 to the model and as slash commands. Your gate rules stay yours.",
+                view.cwd
+            )
+        } else {
+            format!(
                 "{} has a .ryter/ folder. Trusted, it can add skills and slash commands, put \
-                 RYTER.md into the system prompt, and set models, a budget and hooks in its \
+                 RYTER.md into the system prompt, and set models and hooks in its \
                  config.toml: hooks are commands Ryter runs. Your gate rules stay yours.",
                 view.cwd
-            ),
-            w.saturating_sub(2),
-        ) {
+            )
+        };
+        for row in wrap::wrap_plain(&said, w.saturating_sub(2)) {
             lines.push(widgets::text(&row, theme));
         }
         lines.push(widgets::blank(theme));
-        lines.push(answer_row(
-            &[("⏎", "trust: load what is in .ryter/", theme.success)],
-            theme,
-        ));
+        let load = if claude_only(view) {
+            "trust: load its skills"
+        } else {
+            "trust: load what is in .ryter/"
+        };
+        lines.push(answer_row(&[("⏎", load, theme.success)], theme));
         lines.push(answer_row(
             &[("n", "skip: user-level config only", theme.dim)],
             theme,

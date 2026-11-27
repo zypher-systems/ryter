@@ -612,7 +612,7 @@ Status and spend remain available during a prompt; the CLI reports the last comp
 | --- | --- |
 | Prompt | `prompts/solo.md`, the one prompt every mode shares; override with `~/.ryter/prompts/solo.md`, then a trusted project's `.ryter/prompts/solo.md` |
 | Rules | `~/.ryter/RYTER.md` for every project; `RYTER.md` (or `AGENTS.md`) at a project's top for that project. See [Your rules](#your-rules). |
-| Skills | `/skills` panel. Files: `~/.ryter/skills/<name>/SKILL.md` (frontmatter `user-invocable`, `model-invocable`). `Enter` runs (optional args), `e` opens the file in `$EDITOR`, `a` writes a stub, `d` deletes a user skill (not a project overlay or a built-in one; it asks, and `Enter` deletes). |
+| Skills | `/skills` panel. Files: `~/.ryter/skills/<name>/SKILL.md` (frontmatter `user-invocable`, `model-invocable`), and Claude Code's `~/.claude/skills` (see below). `Enter` runs (optional args), `e` opens the file in `$EDITOR`, `a` writes a stub, `d` deletes a user skill (not a project overlay or a built-in one; it asks, and `Enter` deletes). |
 | User slash | Same `/skills` list (`command` rows). `~/.ryter/commands/<name>.md` (`$ARGUMENTS`) |
 | Hooks | `/hooks` panel. `a` adds: event (`PreToolUse`, `PostToolUse`, `SessionStart`) → command or URL → optional matcher. `d` removes. Live list is `~/.ryter/hooks.toml` (does not rewrite `config.toml`). Command gets JSON on stdin; exit 2 or HTTP 403 denies. |
 | Themes | `/theme` panel previews as you move: `dark`, `light`, `default-16`, or `~/.ryter/themes/<name>.toml`. `Enter` persists to `~/.ryter/settings.toml`. `NO_COLOR` or a 16-color `TERM` degrades automatically. |
@@ -638,6 +638,8 @@ Look at `git diff` and report findings.
 
 **Built-in skills:** Ryter ships with two, `canvas` and `rules`.
 
+**Claude Code's skills.** Ryter also reads the skills you keep for Claude Code, so one folder serves both: `~/.claude/skills`, and a trusted project's `.claude/skills`. On a name, Ryter's own folder wins: the order is built in, `~/.claude/skills`, `~/.ryter/skills`, the project's `.claude/skills`, the project's `.ryter/skills`, later winning. A skill linked into both is one skill. Claude Code's front matter is understood: `disable-model-invocation: true` keeps a skill to the palette as `model-invocable: false` does, and a `description` written over several lines (`description: >-` and indented lines) reads as one line. A project whose only skills are in `.claude/skills` is asked about the first time, as one with a `.ryter/` folder is. `~/.claude` is read when Ryter's home is `~/.ryter` (not under `RYTER_HOME` elsewhere); `read ~/.claude files` in `/settings` (`[features] claude = false`) turns all of this off.
+
 ### Your rules
 
 Ryter keeps your standing rules in two plain Markdown files, and puts both into the model's instructions on every message, whichever mode it is in:
@@ -646,6 +648,8 @@ Ryter keeps your standing rules in two plain Markdown files, and puts both into 
 - **`RYTER.md` at the top of a project** (or `AGENTS.md` when there's no `RYTER.md`): rules for that project.
 
 Your rules come first, and where the two differ the project's win. You can edit either file by hand at any time. Ryter loads up to 32 KB of the every-project file.
+
+**Claude Code's rules file.** While there is no `~/.ryter/RYTER.md`, Ryter reads Claude Code's `~/.claude/CLAUDE.md` as your every-project rules, so one file can serve both; the 32 KB holds for it too. Other tools read that file, so Ryter doesn't change it: `/rules` shows it read-only (`e` opens it in your editor), and the model tells you what to change instead of saving. Starting `~/.ryter/RYTER.md` gives Ryter rules of its own, which are then read instead. A `RYTER.md` that links to the same file is read once. `read ~/.claude files` in `/settings` turns this off.
 
 **The `/rules` panel.** `/rules` opens both files, one at a time, with no model involved:
 

@@ -4923,3 +4923,28 @@ fn a_message_sent_while_the_model_works_steers_it() {
     assert_eq!(v.queued_prompt.as_deref(), Some("then the docs"));
     assert!(v.composer.is_empty());
 }
+
+/// A project with Claude Code's skills and no `.ryter/` is asked about in
+/// those words (#121); the settings screen turns the reading off.
+#[test]
+fn the_trust_card_names_claude_codes_skills_and_settings_turn_them_off() {
+    let proj = tempfile::TempDir::new().unwrap();
+    std::fs::create_dir_all(proj.path().join(".claude/skills/release")).unwrap();
+    let mut v = View::new("c".into(), "m".into(), proj.path().display().to_string());
+    v.panels.push(Box::new(crate::panel::modal::TrustModal));
+    let shown = render_to_string(&v, 140, 40);
+    assert!(
+        shown.contains("trust this project's .claude/skills?"),
+        "{shown}"
+    );
+    assert!(shown.contains("load its skills"), "{shown}");
+    assert!(!shown.contains("budget"), "{shown}");
+    std::fs::create_dir_all(proj.path().join(".ryter/skills")).unwrap();
+    let shown = render_to_string(&v, 140, 40);
+    assert!(shown.contains("trust this project's .ryter/?"), "{shown}");
+    v.panels.clear();
+    v.panels
+        .push(Box::new(crate::panel::settings::Settings::new(&v)));
+    let shown = render_to_string(&v, 140, 60);
+    assert!(shown.contains("read ~/.claude files"), "{shown}");
+}
