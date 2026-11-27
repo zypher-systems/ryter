@@ -410,6 +410,12 @@ const LOOKS: &[&str] = &[
 const AUTO_LIST_BY: u32 = 3;
 /// …and this many rounds after that with none still: the turn stops.
 const AUTO_GRACE: u32 = 2;
+/// Auto mode: this many rounds of a message with no todo list, edits or
+/// not, and the model is told to decide; [`AUTO_GRACE`] more and the turn
+/// stops. Edits start [`AUTO_LIST_BY`]'s count again; this one they don't,
+/// so a model going round a failing test without a list is still bounded
+/// (the release review of 0.56.2). A small change takes fewer.
+const AUTO_UNLISTED: u32 = 12;
 /// Auto mode: this many rounds with no step of the list moved, and the
 /// model is told to decide; [`AUTO_GRACE`] more and the turn stops.
 const AUTO_STALL: u32 = 8;
@@ -434,8 +440,12 @@ struct AutoWatch {
     /// Rounds of this message that called tools.
     rounds: u32,
     /// Rounds in a row with no todo list that changed no file: what the
-    /// list's deadline counts. A round that changes a file sets it to 0.
+    /// list's deadline counts. A round that changes a file sets it to 0,
+    /// and so does a list.
     idle: u32,
+    /// Rounds with no todo list, edits or not, since the last list: the
+    /// bound under the edits' relief. A list sets it to 0.
+    unlisted: u32,
     /// The list as the last round left it, and rounds since it changed.
     last: Vec<crate::todo::Todo>,
     still: u32,
@@ -448,6 +458,7 @@ struct AutoWatch {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AutoTold {
     List,
+    Unlisted,
     Stall,
 }
 
@@ -472,6 +483,7 @@ impl AutoWatch {
         Self {
             rounds: 0,
             idle: 0,
+            unlisted: 0,
             last: list.to_vec(),
             still: 0,
             told: None,
@@ -483,6 +495,9 @@ impl AutoWatch {
     fn why(&self) -> String {
         match self.told {
             Some((AutoTold::List, _)) => format!("{} rounds and no todo list", self.rounds),
+            Some((AutoTold::Unlisted, _)) => {
+                format!("{} rounds of work and no todo list", self.unlisted)
+            }
             _ => format!("no step moved in {} rounds", self.still),
         }
     }
@@ -491,14 +506,20 @@ impl AutoWatch {
     /// file.
     fn after_round(&mut self, list: &[crate::todo::Todo], changed: bool) -> AutoRound {
         self.rounds += 1;
-        if changed {
-            // Acting is a decision as a list is: the count starts again.
+        if !list.is_empty() {
             self.idle = 0;
-            if matches!(self.told, Some((AutoTold::List, _))) {
-                self.told = None;
+            self.unlisted = 0;
+        } else {
+            self.unlisted += 1;
+            if changed {
+                // Acting is a decision as a list is: the count starts again.
+                self.idle = 0;
+                if matches!(self.told, Some((AutoTold::List, _))) {
+                    self.told = None;
+                }
+            } else {
+                self.idle += 1;
             }
-        } else if list.is_empty() {
-            self.idle += 1;
         }
         if list == self.last.as_slice() {
             self.still += 1;
@@ -516,6 +537,25 @@ impl AutoWatch {
                          model was asked to make one or finish. Say how to go on, or Tab to \
                          plan or build.",
                         self.rounds
+                    ))
+                }
+                Some((AutoTold::Unlisted, at)) if self.unlisted >= at + AUTO_GRACE => {
+                    AutoRound::Stop(format!(
+                        "auto · stopped: {} rounds of work and no todo list, {AUTO_GRACE} \
+                         after the model was asked to make one or finish. Say how to go on, \
+                         or Tab to plan or build.",
+                        self.unlisted
+                    ))
+                }
+                None if self.unlisted >= AUTO_UNLISTED => {
+                    self.told = Some((AutoTold::Unlisted, self.unlisted));
+                    AutoRound::Decide(format!(
+                        "[Ryter] Auto mode: {} rounds of work on this message and still no \
+                         todo list. Decide now. If the work goes on, write its steps with \
+                         todo_write and mark them as you go. If it is done, finish: say what \
+                         you did. If you are going round the same failure, say what is in the \
+                         way in one line starting with `Blocked:` and stop.",
+                        self.unlisted
                     ))
                 }
                 None if self.idle >= AUTO_LIST_BY => {
@@ -6225,11 +6265,34 @@ mod tests {
             panic!("not stopped after two idle rounds past the note");
         };
         assert!(said.contains("no todo list"), "{said}");
-        // Editing all along, nothing is asked at all.
+        // Editing all along with no list: not asked until the bound
+        // under the relief, then stopped (the release review).
         let mut w = AutoWatch::new(&[]);
-        for _ in 0..10 {
+        for _ in 1..AUTO_UNLISTED {
             assert!(matches!(w.after_round(&[], true), AutoRound::Fine));
         }
+        let AutoRound::Decide(note) = w.after_round(&[], true) else {
+            panic!("no decision asked after {AUTO_UNLISTED} rounds of edits");
+        };
+        assert!(note.contains("still no todo list"), "{note}");
+        assert!(matches!(w.after_round(&[], true), AutoRound::Fine));
+        let AutoRound::Stop(said) = w.after_round(&[], true) else {
+            panic!("not stopped {AUTO_GRACE} rounds after");
+        };
+        assert!(said.contains("rounds of work and no todo list"), "{said}");
+        // A list is the decision, and resets both counts: cleared later,
+        // the three idle rounds start from nothing.
+        use crate::todo::Status::InProgress;
+        let mut w = AutoWatch::new(&[]);
+        w.after_round(&[], false);
+        w.after_round(&[], false);
+        let list = vec![step("a", InProgress)];
+        for _ in 0..3 {
+            assert!(matches!(w.after_round(&list, false), AutoRound::Fine));
+        }
+        assert!(matches!(w.after_round(&[], false), AutoRound::Fine));
+        assert!(matches!(w.after_round(&[], false), AutoRound::Fine));
+        assert!(matches!(w.after_round(&[], false), AutoRound::Decide(_)));
     }
 
     /// Auto mode's watch on one message (#129): no list by the third round
