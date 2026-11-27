@@ -1,5 +1,4 @@
-//! The columns beside the conversation (`docs/sidebar-design.md` §3, §4):
-//! the sidebar at the right, and on a wide screen the rail at the left
+//! The columns beside the conversation: the sidebar at the right, and on a wide screen the rail at the left
 //! that takes its header and its hats. Every row on them is a
 //! measurement, an event or a name: the hats as a ledger, what the model
 //! is doing now, the context gauge, the files touched, and what the hat

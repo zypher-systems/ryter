@@ -1085,9 +1085,8 @@ fn check_model(cx: &mut Ctx, connection: String, model: String, seat: String) {
 
 /// Switch hats: the hat the next message goes to, now. The agent takes
 /// the switch when it is idle, so one made during a turn is held until
-/// the turn ends: the hat working finishes on its own model, and the
-/// screen marks it apart from the hat on (`docs/sidebar-design.md`
-/// R-KEY-05).
+/// the turn ends: the mode working finishes on its own model, and the
+/// screen marks it apart from the mode chosen.
 fn set_mode(view: &mut View, cx: &mut Ctx, role: ryter_core::Role) {
     view.set_mode(role);
     let role = view.mode;

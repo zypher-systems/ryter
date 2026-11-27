@@ -605,8 +605,8 @@ pub struct Ground {
 
 /// Draw the focused panel (and the ones beneath it, dimmed) over `body`.
 /// A docked panel sits at the foot of `dock`: the prompt's columns, which
-/// are the body's unless the conversation is centred between three panes
-/// (`docs/sidebar-design.md` §17). Returns where the terminal cursor goes
+/// are the body's unless the conversation is centred between three panes.
+/// Returns where the terminal cursor goes
 /// when the panel draws its own input row.
 pub fn draw(
     frame: &mut Frame,

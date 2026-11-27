@@ -237,8 +237,7 @@ impl Theme {
     }
 
     /// Shipped truecolor dark theme. This is what the TUI starts with:
-    /// the values of `docs/sidebar-design.md` §8.2, one background, muted
-    /// hat colors, the hairlines a step apart.
+    /// one background, muted mode colors, the hairlines a step apart.
     pub fn truecolor_dark() -> Self {
         let mut t = derive(dark_base(), &ThemeFile::default()).unwrap_or_else(|_| unreachable());
         // A softer red than the one derived from the warning color: it is
@@ -475,8 +474,8 @@ impl Theme {
         match mode {
             ryter_core::Role::Build => self.build,
             ryter_core::Role::Plan => self.plan,
-            // Every specialist is the one specialist color: a new hat
-            // needs no new color (`docs/sidebar-design.md` R-COLOR-01).
+            // The modes that are gone share one color: what loads in
+            // them needs no color of its own.
             ryter_core::Role::Audit | ryter_core::Role::Scribe => self.audit,
             ryter_core::Role::Crew => self.build,
         }
@@ -982,7 +981,7 @@ mod tests {
             }
             // Every color that names a thing is read as text on the
             // background, and the composer's chip puts the background's
-            // color on each hat's (`docs/sidebar-design.md` R-COLOR-06).
+            // color on each mode's.
             // The sixteen are the terminal's own, and only approximated
             // here.
             if t.mode == ColorMode::Ansi16 {

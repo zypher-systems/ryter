@@ -270,8 +270,7 @@ is the cheapest host for any tool that passes the id through.
 
 ## Recorded live result
 
-See [the October 2 acceptance report](../docs/acceptance-2026-10-02.md), made on
-0.12.0 with four modes: six of ten implementations passed hidden checks, five
+The October 2 acceptance run, made on 0.12.0 with four modes: six of ten implementations passed hidden checks, five
 completed with both verification modes passing, and three incorrect
 implementations received false passes from each mode. The authorized $5 run
 recorded $0.418755831. That run had an audit phase; since 0.47.3 the benchmark

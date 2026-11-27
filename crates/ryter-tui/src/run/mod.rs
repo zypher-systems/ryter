@@ -944,8 +944,7 @@ fn on_mouse(view: &mut View, m: MouseEvent, hit: &Hit) -> Action {
             && m.column >= hit.chat.x
             && m.column < hit.chat.x + hit.chat.width + 1);
     let over_composer = inside(hit.composer);
-    // A panel that is open owns the wheel: three rows a notch, as `↑`/`↓`
-    // (`docs/specialists-design.md` R-PLAN-03).
+    // A panel that is open owns the wheel: three rows a notch, as `↑`/`↓`.
     if !view.panels.is_empty() {
         let code = match m.kind {
             MouseEventKind::ScrollUp => Some(crossterm::event::KeyCode::Up),

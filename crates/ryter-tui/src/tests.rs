@@ -1046,9 +1046,8 @@ fn hat_turn(v: &mut View, turn: u64, role: Role, ask: &str, events: Vec<AgentEve
     );
 }
 
-/// The events of the session the design's mockups show: a plan approved,
-/// built, reviewed and failed, and the fix being built. Each hat on a
-/// model of its own.
+/// The events of a session with a plan approved, built, reviewed and
+/// failed, and the fix being built. Each mode on a model of its own.
 fn racked_events() -> Vec<(Role, &'static str, Vec<AgentEvent>)> {
     let old =
         "app.get('/search', (req, res) => {\n  const q = req.query.q\n  res.json(find(q))\n})\n";
@@ -1094,8 +1093,8 @@ fn racked_events() -> Vec<(Role, &'static str, Vec<AgentEvent>)> {
     ]
 }
 
-/// The solo screen with its side columns (`docs/hat-rack-design.md`), in
-/// the build hat, with that session on it.
+/// The screen with its side columns, in build mode, with that session on
+/// it.
 fn racked() -> View {
     use ryter_core::review::{FileChange, Status};
     let mut v = idle();

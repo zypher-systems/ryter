@@ -593,8 +593,7 @@ impl Agent {
             self.put_on(Role::Plan)?;
         }
         // A plan approved in an earlier session, or put there by hand:
-        // `.ryter/plan.md` is the plan when this session has none on record
-        // (`docs/specialists-design.md` R-PLAN-02).
+        // `.ryter/plan.md` is the plan when this session has none on record.
         if self.session.meta.plan_file.is_none() {
             let root = self
                 .project_root
