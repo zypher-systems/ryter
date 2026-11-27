@@ -1128,7 +1128,7 @@ fn converses(id: &str, m: &Value) -> bool {
 mod tests {
 
     /// A failed response's body, as the chat gets it: JSON whole for what
-    /// reads it, a web page as its title (the 0.52.0 drives showed a whole
+    /// reads it, a web page as its title (the drives showed a whole
     /// `<!DOCTYPE HTML>` error page in the chat), other text on one line.
     #[test]
     fn a_failed_body_is_said_in_a_line() {

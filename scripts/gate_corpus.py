@@ -13,8 +13,10 @@ Only commands are kept, never what a tool read or wrote. In each command:
 - the project's folder is `/work/p1`, `/work/p2`… (one per project), your
   home folder `/home/user`, your login name and each `--name` word `user`,
   and an email address `user@example.com`;
-- a value that looks like a key or a token, and the value of a variable
-  named like one (`API_KEY=…`), is `REDACTED`;
+- a value that looks like a key or a token, the value of a variable named
+  like one (`API_KEY=…`), an `Authorization:` or `Bearer` header's value,
+  `-u user:pass`, and a credential given as its own word (`--password …`,
+  `--token=…`) are `REDACTED`;
 - the body of a here-document (`cat <<EOF … EOF`), which is a file's text,
   is one line, `(body left out)`.
 
@@ -50,6 +52,21 @@ SECRET_VAR = re.compile(
     re.IGNORECASE,
 )
 URL_CREDS = re.compile(r'(\b[a-z][a-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@', re.IGNORECASE)
+# An HTTP header's credentials: `Authorization: Bearer …`, `Basic …`, and a
+# bare `Bearer …` anywhere.
+AUTH_HEADER = re.compile(
+    r'\b((?:proxy-)?authorization:\s*(?:bearer|basic|token|digest)?\s*)[^\s\'"]+'
+    r'|\b(bearer\s+)[A-Za-z0-9._~+/=-]{8,}',
+    re.IGNORECASE,
+)
+# `-u user:pass` / `--user=user:pass` (curl and the like).
+USER_PASS = re.compile(r'(\s(?:-u|--user)(?:\s+|=)([\'"]?))[^\s:\'"]+:[^\s\'"]+(\2)')
+# A credential passed as its own word: `--password VALUE`, `--token=VALUE`.
+SECRET_FLAG = re.compile(
+    r'(--(?:[a-z0-9]+-)*(?:password|passwd|pass|token|secret|api-?key|key|auth|credentials?)'
+    r'(?:\s+|=))("[^"]*"|\'[^\']*\'|[^\s-][^\s]*)',
+    re.IGNORECASE,
+)
 EMAIL = re.compile(r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b')
 HEREDOC = re.compile(r'<<-?\s*([\'"]?)([A-Za-z_][A-Za-z0-9_]*)\1')
 
@@ -93,6 +110,9 @@ class Redactor:
     def __call__(self, command, cwd):
         text = strip_heredocs(command)
         text = URL_CREDS.sub(r'\1REDACTED@', text)
+        text = AUTH_HEADER.sub(lambda m: (m.group(1) or m.group(2)) + 'REDACTED', text)
+        text = USER_PASS.sub(r'\1REDACTED\3', text)
+        text = SECRET_FLAG.sub(r'\1REDACTED', text)
         text = SECRET_VAR.sub(lambda m: f'{m.group(1)}=REDACTED', text)
         text = KEYLIKE.sub('REDACTED', text)
         text = EMAIL.sub('user@example.com', text)

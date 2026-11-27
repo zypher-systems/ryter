@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "01a21dac-6945-75e6-b9ec-3ed6f479b0d0",
+  "id": "01a21dc0-791e-749e-bf26-525bcb297f1f",
   "cwd": "/work/fixture",
-  "created_at": "1795794168133",
-  "updated_at": "1795794168237",
+  "created_at": "1795795482910",
+  "updated_at": "1795795483037",
   "connection": "anthropic",
   "model": "claude-opus-5-5",
   "title": "The kettle number",
@@ -26,5 +26,16 @@
   },
   "redo": [],
   "turn_checkpoint": "0123456789abcdef",
-  "mode": "plan"
+  "mode": "plan",
+  "todos": [
+    {
+      "content": "Read the kettle's number",
+      "status": "completed"
+    },
+    {
+      "content": "Show it on the page",
+      "status": "in_progress"
+    }
+  ],
+  "auto": true
 }

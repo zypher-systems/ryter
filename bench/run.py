@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 from simulated_provider import Fixture, Provider, reply
 
 
-# The two modes. The review phase went with the audit mode in 0.47.3.
+# The two modes. The review phase went with the audit mode in 0.56.2.
 PHASES = ['plan', 'build']
 
 

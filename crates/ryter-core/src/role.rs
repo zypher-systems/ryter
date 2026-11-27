@@ -180,7 +180,7 @@ impl FromStr for Role {
             "plan" => Ok(Self::Plan),
             "build" => Ok(Self::Build),
             other @ ("audit" | "review" | "scribe") => Err(Error::Config(format!(
-                "the {other} mode was removed in 0.47.3: the modes are build and plan"
+                "the {other} mode was removed in 0.56.2: the modes are build and plan"
             ))),
             other => Err(Error::Config(format!(
                 "unknown mode {other:?}: build or plan"

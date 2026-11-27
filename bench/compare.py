@@ -315,7 +315,7 @@ def execute(run, task, spec, directory, binary, env, timeout, cap_usd, price):
         (ryter / 'run.toml').write_text('test = ' + json.dumps(spec['checks']) + '\n'
                                         + 'check = ' + json.dumps(spec['checks'][0]) + '\n')
         # The arm's own settings (an ablation's `[map] chars = 0`) go after
-        # what every arm has alike. Ryter has no spend cap since 0.47.2: this
+        # what every arm has alike. Ryter has no spend cap since 0.56.2: this
         # script's own run cap, checked between tasks, is what holds it.
         (ryter / 'config.toml').write_text('[update]\nmode = "off"\n' + run.config_text)
         trust = subprocess.run([str(binary), 'trust'], cwd=project, env=env, capture_output=True,

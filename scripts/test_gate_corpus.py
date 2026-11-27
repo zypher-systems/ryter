@@ -63,5 +63,24 @@ class GateCorpus(unittest.TestCase):
                                        'asked': False, 'expect': 'free'})
 
 
+    def test_credentials_in_their_common_shapes_are_redacted(self):
+        redact = gate_corpus.Redactor(Path('/home/alice'), [])
+        cases = {
+            "curl -H 'Authorization: Bearer opaque.tok-en_123' https://api.example.org":
+                "curl -H 'Authorization: Bearer REDACTED' https://api.example.org",
+            'curl -H "Authorization: abcdef0123" x':
+                'curl -H "Authorization: REDACTED" x',
+            'http GET x "Bearer abcdefghij"': 'http GET x "Bearer REDACTED"',
+            'curl -u bob:hunter2 https://x': 'curl -u REDACTED https://x',
+            "curl --user='bob:hunter2' https://x": "curl --user='REDACTED' https://x",
+            'tool --password hunter2 --verbose': 'tool --password REDACTED --verbose',
+            'tool --api-key=abc123 run': 'tool --api-key=REDACTED run',
+            'gh auth login --with-token': 'gh auth login --with-token',
+            'PGPASSWORD=a=b=c psql': 'PGPASSWORD=REDACTED psql',
+        }
+        for raw, want in cases.items():
+            self.assertEqual(redact(raw, ''), want, raw)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -163,11 +163,11 @@ impl Rules {
     /// Read both files again: after a change, and when the panel opens.
     fn reload(&mut self) {
         self.files[0] = match ryter_core::rules::read_with(&self.home, self.claude) {
-            Some((source @ ryter_core::rules::Source::Claude(_), text)) => {
+            Some((source, text)) if !source.writable() => {
                 let shown = ryter_core::rules::shown_source(&self.home, &source);
                 let path = match source {
                     ryter_core::rules::Source::Claude(path) => path,
-                    ryter_core::rules::Source::Own => ryter_core::rules::path(&self.home),
+                    _ => ryter_core::rules::path(&self.home),
                 };
                 let mut f = RulesFile::load(path, shown, Some(text));
                 f.claude = true;

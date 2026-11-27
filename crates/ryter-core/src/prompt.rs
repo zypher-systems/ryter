@@ -115,6 +115,9 @@ pub fn system_with(
                  read it too, so you don't change it: tell the user what to change.",
                 crate::rules::shown(home)
             ),
+            crate::rules::Source::Shared => "It is Claude Code's rules file too, which other \
+                 tools read, so you don't change it: tell the user what to change."
+                .to_string(),
         };
         s.push_str(&format!(
             "\n## The user's rules (every project)\nThe user's own standing rules, from \

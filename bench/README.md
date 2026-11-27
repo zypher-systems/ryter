@@ -20,7 +20,7 @@ builder writes reference answers; its charges are synthetic. Those scores
 validate the harness, not a model's ability. The broken-builder control leaves
 the fixture unchanged; the hidden checks must catch that, and the run exits
 non-zero if one of them passes. The review phase went with the audit mode in
-0.47.3; `--rescore` leaves a saved report's review phase out.
+0.56.2; `--rescore` leaves a saved report's review phase out.
 
 Live runs are opt-in and use the app's existing configured connection and key.
 The runner never copies credentials. It explicitly selects the model for every
@@ -35,7 +35,7 @@ python3 bench/run.py --mode live --connection openrouter \
 Live mode writes ordinary session/spending records and remembers its last route
 in the configured Ryter home. It trusts only its newly generated fixture projects
 for their run-file configuration. The runner's own `--budget` is checked between
-tasks, with a $0.10 reserve; since 0.47.2 Ryter has no spend cap of its own, so a
+tasks, with a $0.10 reserve; since 0.56.2 Ryter has no spend cap of its own, so a
 single task can pass its $0.35 allowance by what it costs. It stops on incomplete
 accounting. This is the runner's budget, not an OpenRouter account credit limit. The model and conservative fallback rates are pinned in the
 runner; review current provider pricing before changing them. Reported provider
@@ -167,7 +167,7 @@ to `grep`; a cover, not a secret. The run goes to
 `~/.ryter/bench/<date-time>-<model>/` (`-2`, `-3` when the minute's name is
 taken): `report.json`, `RESULTS.md`, and per task the prompt, the build mode's
 events and stderr; the project copies are removed once scored. `ryter bench` has no
-spend cap (since 0.47.2): the level and the models picked set its cost. `--sandbox` is
+spend cap (since 0.56.2): the level and the models picked set its cost. `--sandbox` is
 the build mode's (`workspace` on a Linux whose kernel has Landlock, else
 `off`). Ctrl-C, or quitting the TUI, ends the task in progress with
 everything it started and skips the rest; a task cut short, in the model's
@@ -221,7 +221,7 @@ python3 bench/compare.py --run ryter=openai:gpt-5.2 --run codex=gpt-5.2 \
 - `--budget` is dollars for the whole run, all tools together, from $0.11 to
   50. The runner stops before a task when what is left, past the reserve
   ($0.10), is under a cent; where a tool has a cap of its own (Claude Code's
-  `--max-budget-usd`) it gets what is left. Ryter (since 0.47.2), Codex and
+  `--max-budget-usd`) it gets what is left. Ryter (since 0.56.2), Codex and
   OpenCode have none, so the per-task `--timeout` (600 s) is their only bound.
 - One attempt per task, tasks in order, every tool on a task before the next
   task, so a stopped run compares the same tasks. `--level hard` (or
@@ -281,7 +281,7 @@ is the cheapest host for any tool that passes the id through.
 The October 2 acceptance run, made on 0.12.0 with four modes: six of ten implementations passed hidden checks, five
 completed with both verification modes passing, and three incorrect
 implementations received false passes from each mode. The authorized $5 run
-recorded $0.418755831. That run had an audit phase; since 0.47.3 the benchmark
+recorded $0.418755831. That run had an audit phase; since 0.56.2 the benchmark
 runs two phases, plan and build. No live calls run in CI.
 
 `completed` measures hidden acceptance; `flow_completed` additionally requires both

@@ -4,7 +4,7 @@ rounds = 40
 sandbox = "workspace"
 inbound = true
 web = false
-claude = true
+claude = false
 search_provider = ""
 update = "install"
 
@@ -19,7 +19,7 @@ timestamps = true
 line_numbers = true
 receipts = true
 open_pages = true
-start_mode = "plan"
+start_mode = "auto"
 bell = false
 nerd_font = false
 caps = "auto"

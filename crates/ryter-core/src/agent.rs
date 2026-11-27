@@ -1771,20 +1771,30 @@ impl Agent {
         let new = format!("{}\n", new.replace("\r\n", "\n").trim());
         // Rules read from Claude Code's file are the user's to change:
         // other tools read that file too (#121).
-        if let Some(source @ crate::rules::Source::Claude(_)) =
-            crate::rules::source(&self.home, self.claude())
-        {
-            return Ok(ToolOutput::err(format!(
-                "not saved: the user's rules are read from {}, Claude Code's rules file, \
-                 because there is no {}. Other tools read that file too, so Ryter doesn't \
-                 change it. Tell the user the change to make there; or they can start {} \
-                 for Ryter alone, which is then read instead.",
-                crate::rules::shown_source(&self.home, &source),
-                crate::rules::shown(&self.home),
-                crate::rules::shown(&self.home),
-            )));
+        match crate::rules::source(&self.home, self.claude()) {
+            Some(source @ crate::rules::Source::Claude(_)) => {
+                return Ok(ToolOutput::err(format!(
+                    "not saved: the user's rules are read from {}, Claude Code's rules file, \
+                     because there is no {}. Other tools read that file too, so Ryter doesn't \
+                     change it. Tell the user the change to make there; or they can start {} \
+                     for Ryter alone, which is then read instead.",
+                    crate::rules::shown_source(&self.home, &source),
+                    crate::rules::shown(&self.home),
+                    crate::rules::shown(&self.home),
+                )));
+            }
+            Some(crate::rules::Source::Shared) => {
+                return Ok(ToolOutput::err(format!(
+                    "not saved: {} is the same file as Claude Code's CLAUDE.md. Other tools \
+                     read that file too, so Ryter doesn't change it. Tell the user the change \
+                     to make there.",
+                    crate::rules::shown(&self.home),
+                )));
+            }
+            _ => {}
         }
-        let shown = crate::rules::shown(&self.home);
+        // The file the change lands in, named as it is: a link's target.
+        let shown = crate::rules::shown_target(&self.home);
         let max_kb = crate::rules::MAX_BYTES / 1024;
         let old = crate::rules::read(&self.home);
         // A file larger than Ryter loads was cut in the prompt: sending that
@@ -3333,6 +3343,11 @@ impl Agent {
             })
             .collect();
         let mut made: Vec<(usize, ToolOutput, std::time::Duration)> = Vec::new();
+        // What each file made holds once the patch wrote it: a file that
+        // holds something else when the patch is put back was changed since
+        // (by the user while a later file's question was open, a hook,
+        // another program), and is left as it is.
+        let mut wrote: Vec<Option<String>> = vec![None; calls.len()];
         let mut stop: Option<(usize, std::result::Result<String, Error>)> = None;
         for (k, (sub, one)) in calls.iter().enumerate() {
             if self.ctx.cancel.is_cancelled() {
@@ -3352,7 +3367,12 @@ impl Agent {
             let out = gated_execute("search_replace", one, &self.ctx);
             self.emit_asked(Some(sub))?;
             match out {
-                Ok(out) if !out.is_error => made.push((k, out, t0.elapsed())),
+                Ok(out) if !out.is_error => {
+                    let abs = &planned[k].0;
+                    let ctx = &self.ctx;
+                    wrote[k] = ctx.sandboxed(|| Ok(std::fs::read_to_string(abs).ok()))?;
+                    made.push((k, out, t0.elapsed()));
+                }
                 Ok(out) => {
                     stop = Some((k, Ok(out.text)));
                     break;
@@ -3381,12 +3401,20 @@ impl Agent {
                 lines.join("\n")
             )));
         };
-        // Put back what was made, newest first, and say so on every row.
+        // Put back what was made, newest first, and say so on every row; a
+        // file changed since the patch wrote it keeps the change.
         let ctx = &self.ctx;
+        let mut kept: Vec<usize> = Vec::new();
         for (k, _, _) in made.iter().rev() {
             let (abs, before) = &planned[*k];
-            ctx.sandboxed(|| crate::tools::restore(abs, before, ctx))?;
+            let now = ctx.sandboxed(|| Ok(std::fs::read_to_string(abs).ok()))?;
+            if wrote[*k].is_some() && now == wrote[*k] {
+                ctx.sandboxed(|| crate::tools::restore(abs, before, ctx))?;
+            } else {
+                kept.push(*k);
+            }
         }
+        kept.reverse();
         let raw = &files[at].0;
         // Only the rows up to the one that stopped it are on the screen.
         for (k, (sub, _)) in calls.iter().enumerate().take(at + 1) {
@@ -3395,6 +3423,11 @@ impl Agent {
                     Ok(text) => text.clone(),
                     Err(e) => format!("not made: {e}"),
                 }
+            } else if kept.contains(&k) {
+                format!(
+                    "left as it is: it changed after the patch wrote it, so the patch's \
+                     change was not taken back (the patch stopped at {raw})"
+                )
             } else {
                 format!("put back: the patch stopped at {raw}")
             };
@@ -3406,19 +3439,35 @@ impl Agent {
                 diff: None,
             });
         }
+        let put_back = made.len() - kept.len();
+        let left = if kept.is_empty() {
+            "No file was changed.".to_string()
+        } else {
+            format!(
+                "Left as {} now: {}, changed after the patch wrote {} (by the user, a hook \
+                 or another program), so the patch's change there was not taken back: read \
+                 {} before going on.",
+                if kept.len() == 1 { "it is" } else { "they are" },
+                kept.iter()
+                    .map(|k| files[*k].0.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                if kept.len() == 1 { "it" } else { "them" },
+                if kept.len() == 1 { "it" } else { "them" },
+            )
+        };
         match why {
             Err(e) => Err(e),
             Ok(text) => Ok(ToolOutput::err(format!(
-                "patch not made: {raw}: {text}. {}No file was changed.",
-                if made.is_empty() {
+                "patch not made: {raw}: {text}. {}{left}",
+                if put_back == 0 {
                     String::new()
                 } else {
                     format!(
-                        "The {} file{} made before it {} back as {} were. ",
-                        made.len(),
-                        if made.len() == 1 { "" } else { "s" },
-                        if made.len() == 1 { "is" } else { "are" },
-                        if made.len() == 1 { "it" } else { "they" },
+                        "The {put_back} file{} made before it {} back as {} were. ",
+                        if put_back == 1 { "" } else { "s" },
+                        if put_back == 1 { "is" } else { "are" },
+                        if put_back == 1 { "it" } else { "they" },
                     )
                 }
             ))),
@@ -6514,6 +6563,51 @@ mod tests {
             [("c0/1".into(), true, None), ("c0/2".into(), true, None)]
         );
         assert!(agent.session_edits.is_empty());
+    }
+
+    /// A file the patch made that changed while a later file was being
+    /// decided (the user editing it as a question waited; here the later
+    /// file's hook) keeps its change: putting the patch back would have
+    /// erased it. The model is told which file was left, and to read it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_patch_put_back_keeps_what_changed_since_it_wrote() {
+        let call = serde_json::json!({"files": [
+            {"path": "a.rs", "edits": [{"old_string": "one", "new_string": "1"}]},
+            {"path": "c.rs", "edits": [{"old_string": "three", "new_string": "3"}]},
+            {"path": "b.rs", "edits": [{"old_string": "two", "new_string": "2"}]},
+        ]});
+        let (cwd, agent, events) = patched(
+            &[("a.rs", "one\n"), ("b.rs", "two\n"), ("c.rs", "three\n")],
+            call,
+            Some("#!/bin/sh\nif grep -q b.rs; then echo mine >> a.rs; echo not-b; exit 2; fi\n"),
+        )
+        .await;
+        assert_eq!(
+            std::fs::read_to_string(cwd.path().join("a.rs")).unwrap(),
+            "1\nmine\n",
+            "the change made while b.rs was decided is kept"
+        );
+        assert_eq!(
+            std::fs::read_to_string(cwd.path().join("c.rs")).unwrap(),
+            "three\n",
+            "an untouched file is put back"
+        );
+        let got = answers(&agent);
+        assert!(
+            got[0].1.contains("The 1 file made before it is back"),
+            "{got:?}"
+        );
+        assert!(got[0].1.contains("Left as it is now: a.rs"), "{got:?}");
+        assert!(!got[0].1.contains("No file was changed"), "{got:?}");
+        let rows: Vec<String> = events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::ToolResult { id, output, .. } if id == "c0/1" => Some(output.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(rows[0].starts_with("left as it is"), "{rows:?}");
     }
 
     /// The gate's word on each file is taken first: a secret, a file outside
@@ -9691,6 +9785,54 @@ mod tests {
             "- Report outcomes plainly.\n"
         );
         assert!(!crate::rules::path(&home).exists());
+    }
+
+    /// A `RYTER.md` that is Claude Code's file too (a link to `CLAUDE.md`)
+    /// is read as the user's rules and refused to `update_rules`, whatever
+    /// the reading setting (the release review of 0.56.2).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_ryter_md_linked_to_claude_md_is_not_rewritten() {
+        let user = TempDir::new().unwrap();
+        let home = user.path().join(".ryter");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(user.path().join(".claude")).unwrap();
+        let claude = user.path().join(".claude/CLAUDE.md");
+        std::fs::write(&claude, "- Report outcomes plainly.\n").unwrap();
+        std::os::unix::fs::symlink(&claude, crate::rules::path(&home)).unwrap();
+        let cwd = TempDir::new().unwrap();
+        let mut agent = setup_at(
+            ReplayProvider::scripted(vec![
+                call("update_rules", serde_json::json!({"rules": "- a new rule"})),
+                say("told them"),
+            ]),
+            &home,
+            cwd.path(),
+        );
+        let mut cfg = crate::config::Config::default();
+        cfg.features.claude = false;
+        agent.cfg = Some(cfg);
+        let prompt = agent.system_prompt().unwrap();
+        assert!(prompt.contains("- Report outcomes plainly."), "{prompt}");
+        assert!(prompt.contains("Claude Code's rules file too"), "{prompt}");
+        agent.turn("from now on, be brief").await.unwrap();
+        let result = agent
+            .session
+            .transcript
+            .iter()
+            .find(|m| m.role == "tool")
+            .unwrap();
+        assert!(
+            result
+                .content
+                .contains("the same file as Claude Code's CLAUDE.md"),
+            "{}",
+            result.content
+        );
+        assert_eq!(
+            std::fs::read_to_string(&claude).unwrap(),
+            "- Report outcomes plainly.\n"
+        );
     }
 
     /// One `update_rules` turn with someone at the screen answering

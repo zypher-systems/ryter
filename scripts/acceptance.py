@@ -86,7 +86,7 @@ class Acceptance(unittest.TestCase):
                         .startswith('[mode: plan — auto:'))
 
     def test_interrupted_usage_is_kept_and_the_session_goes_on(self):
-        # No spend limits since 0.47.2: an old budget key loads and is
+        # No spend limits since 0.56.2: an old budget key loads and is
         # ignored, and an incomplete bill is a floor, never a stop.
         self.fixture.configure('\n[spend]\nsession_budget_usd = 0.0001\n')
         self.provider.responses.append(reply(complete=False))

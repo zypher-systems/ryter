@@ -75,13 +75,49 @@ pub enum Source {
     /// Claude Code's `~/.claude/CLAUDE.md`, read while there is no
     /// `RYTER.md`; Ryter does not write it.
     Claude(PathBuf),
+    /// `RYTER.md`, which is Claude Code's file too: a link to
+    /// `~/.claude/CLAUDE.md`, to the file that one links to, or into
+    /// `~/.claude`. Read as Ryter's own, and written as Claude Code's
+    /// file is: never (#121, the release review of 0.56.2).
+    Shared,
+}
+
+impl Source {
+    /// Whether Ryter may write the rules where they come from.
+    pub fn writable(&self) -> bool {
+        matches!(self, Self::Own)
+    }
+}
+
+/// Whether `RYTER.md` is Claude Code's file as well: it leads to the
+/// file `~/.claude/CLAUDE.md` leads to, or into the `.claude` folder
+/// beside Ryter's home.
+fn shared_with_claude(home: &Path) -> bool {
+    let Ok(own) = std::fs::canonicalize(path(home)) else {
+        return false;
+    };
+    let Some(claude) = claude_path(home) else {
+        return false;
+    };
+    if std::fs::canonicalize(&claude).is_ok_and(|c| c == own) {
+        return true;
+    }
+    claude
+        .parent()
+        .and_then(|dir| std::fs::canonicalize(dir).ok())
+        .is_some_and(|dir| own.starts_with(dir))
 }
 
 /// The rules as they are on disk and where they come from: Ryter's own
 /// file, or, with none and `claude` on, Claude Code's.
 pub fn read_with(home: &Path, claude: bool) -> Option<(Source, String)> {
     if let Some(text) = read(home) {
-        return Some((Source::Own, text));
+        let source = if shared_with_claude(home) {
+            Source::Shared
+        } else {
+            Source::Own
+        };
+        return Some((source, text));
     }
     let file = claude_path(home).filter(|_| claude)?;
     let text = read_linked(&file, home)?;
@@ -97,6 +133,7 @@ pub fn source(home: &Path, claude: bool) -> Option<Source> {
 pub fn shown_source(home: &Path, source: &Source) -> String {
     match source {
         Source::Own => shown(home),
+        Source::Shared => format!("{}, the same file as Claude Code's CLAUDE.md", shown(home)),
         Source::Claude(file) => {
             match dirs::home_dir().and_then(|h| file.strip_prefix(h).ok().map(Path::to_path_buf)) {
                 Some(rest) => format!("~/{}", rest.display()),
@@ -177,19 +214,53 @@ fn cut(text: &str) -> Option<String> {
 /// link stays. A link into Ryter's own folder, or to nothing, is replaced
 /// by a file of its own, as [`read`] never follows it.
 pub fn save(home: &Path, text: &str) -> Result<()> {
+    // Claude Code's file, by any road, is not Ryter's to write.
+    if shared_with_claude(home) {
+        return Err(Error::Config(format!(
+            "{} is the same file as Claude Code's CLAUDE.md, which Ryter doesn't change",
+            shown(home)
+        )));
+    }
     let target = write_target(home);
     let io = |e: std::io::Error| Error::Io(format!("{}: {e}", target.display()));
     std::fs::create_dir_all(home).map_err(io)?;
+    let body = format!("{}\n", text.trim_end());
     let dir = target.parent().unwrap_or(home);
     let name = target
         .file_name()
         .map_or_else(|| FILE.into(), |n| n.to_string_lossy().into_owned());
     let tmp = dir.join(format!(".{name}.{}", std::process::id()));
-    std::fs::write(&tmp, format!("{}\n", text.trim_end())).map_err(io)?;
+    match std::fs::write(&tmp, &body) {
+        Ok(()) => {}
+        // A kept file whose folder the user can't write is written where
+        // it is: not all at once, but the only way it can be.
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && target.is_file() => {
+            return std::fs::write(&target, &body).map_err(io);
+        }
+        Err(e) => return Err(io(e)),
+    }
+    // The kept file keeps its own permissions (a private rules file stays
+    // private).
+    if let Ok(meta) = std::fs::metadata(&target) {
+        let _ = std::fs::set_permissions(&tmp, meta.permissions());
+    }
     std::fs::rename(&tmp, &target).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         io(e)
     })
+}
+
+/// The file a save writes, as the user knows it: `RYTER.md`, or the file
+/// it links to.
+pub fn shown_target(home: &Path) -> String {
+    let target = write_target(home);
+    if target == path(home) {
+        return shown(home);
+    }
+    match dirs::home_dir().and_then(|h| target.strip_prefix(h).ok().map(Path::to_path_buf)) {
+        Some(rest) => format!("~/{} (linked from {})", rest.display(), shown(home)),
+        None => format!("{} (linked from {})", target.display(), shown(home)),
+    }
 }
 
 /// The file a save writes: a link's target when it leads to a file
@@ -387,7 +458,71 @@ mod tests {
         std::os::unix::fs::symlink(&rules, user.path().join(".claude/CLAUDE.md")).unwrap();
         assert_eq!(
             load_with(&home, true),
-            Some((Source::Own, "- the rule".into()))
+            Some((Source::Shared, "- the rule".into()))
+        );
+        // It is Claude Code's file too: Ryter doesn't write it.
+        assert!(save(&home, "- changed").is_err());
+        assert_eq!(std::fs::read_to_string(&rules).unwrap(), "- the rule\n");
+    }
+
+    /// A RYTER.md that links straight to CLAUDE.md, or into ~/.claude, is
+    /// Claude Code's file: read, and never written (the release review).
+    #[cfg(unix)]
+    #[test]
+    fn a_ryter_md_leading_to_claude_md_is_never_written() {
+        let user = TempDir::new().unwrap();
+        let home = user.path().join(".ryter");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(user.path().join(".claude")).unwrap();
+        let claude = user.path().join(".claude/CLAUDE.md");
+        std::fs::write(&claude, "- Claude's\n").unwrap();
+        std::os::unix::fs::symlink(&claude, path(&home)).unwrap();
+        assert_eq!(source(&home, true), Some(Source::Shared));
+        assert_eq!(
+            source(&home, false),
+            Some(Source::Shared),
+            "with the reading off too"
+        );
+        assert!(!Source::Shared.writable());
+        assert!(save(&home, "- mine").is_err());
+        assert_eq!(std::fs::read_to_string(&claude).unwrap(), "- Claude's\n");
+        assert!(
+            path(&home)
+                .symlink_metadata()
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        // Into the folder, another file there.
+        std::fs::remove_file(path(&home)).unwrap();
+        let other = user.path().join(".claude/notes.md");
+        std::fs::write(&other, "- notes\n").unwrap();
+        std::os::unix::fs::symlink(&other, path(&home)).unwrap();
+        assert!(save(&home, "- mine").is_err());
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "- notes\n");
+    }
+
+    /// Written through a link, the kept file keeps its permissions.
+    #[cfg(unix)]
+    #[test]
+    fn a_kept_rules_file_keeps_its_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = TempDir::new().unwrap();
+        let elsewhere = TempDir::new().unwrap();
+        let kept = elsewhere.path().join("RULES.md");
+        std::fs::write(&kept, "- a\n").unwrap();
+        std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&kept, path(home.path())).unwrap();
+        save(home.path(), "- a\n- b").unwrap();
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "- a\n- b\n");
+        assert_eq!(
+            std::fs::metadata(&kept).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert!(
+            shown_target(home.path()).contains("linked from"),
+            "{}",
+            shown_target(home.path())
         );
     }
 

@@ -337,7 +337,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     spec(
         "spend",
-        // `/budget` was the spend limits' command until 0.47.2; the habit
+        // `/budget` was the spend limits' command until 0.56.2; the habit
         // lands on what is spent.
         &["budget"],
         Category::Context,
@@ -550,7 +550,7 @@ pub fn run_command(view: &mut View, raw: &str) -> Action {
         ));
         return Action::None;
     }
-    // The audit and scribe modes' commands, removed with them in 0.47.3.
+    // The audit and scribe modes' commands, removed with them in 0.56.2.
     if matches!(
         cmd,
         "audit" | "review" | "second" | "second-opinion" | "scribe" | "docs"
