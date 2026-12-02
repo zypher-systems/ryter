@@ -1,0 +1,327 @@
+// The settings sheet: connections and keys, models, the session's settings,
+// permissions, hooks, MCP, skills and commands, rules, doctor, storage and
+// the window's look. It shows what the session sends ("settings") and asks
+// for one change at a time; saving is the session's, through the same calls
+// the TUI makes.
+"use strict";
+
+const ST = { snap: null, section: "connections", tests: {}, doctor: null, storage: null, token: null, file: null };
+
+function act(change) { return call("settings", { action: change }); }
+
+function openSettings(section) {
+  if (section) ST.section = section;
+  act({ do: "get" });
+  act({ do: "list_models" });
+  drawSettings();
+}
+
+const SECTIONS = [
+  ["connections", "Connections"], ["models", "Models"], ["session", "Session"],
+  ["permissions", "Permissions"], ["hooks", "Hooks"], ["mcp", "MCP"],
+  ["skills", "Skills & commands"], ["rules", "Rules"], ["doctor", "Doctor"],
+  ["storage", "Storage"], ["appearance", "Appearance"],
+];
+
+function field(label, input, note) {
+  return el("label", { class: "field" }, el("span", { class: "field-label" }, label), input, note ? el("span", { class: "field-note" }, note) : null);
+}
+function select(options, value, onchange) {
+  const s = el("select", { onchange: (e) => onchange(e.target.value) },
+    options.map(([v, l]) => el("option", { value: v, selected: String(v) === String(value) ? true : null }, l)));
+  return s;
+}
+function toggle(checked, onchange) {
+  const i = el("input", { type: "checkbox", class: "switch" });
+  i.checked = !!checked;
+  i.addEventListener("change", () => onchange(i.checked));
+  return i;
+}
+function text(value, placeholder, extra) {
+  return el("input", { type: "text", value: value || "", placeholder: placeholder || "", ...(extra || {}) });
+}
+function h(title, sub) { return el("div", { class: "set-h" }, el("h3", {}, title), sub ? el("p", { class: "muted" }, sub) : null); }
+
+function drawSettings() {
+  const nav = el("nav", { class: "set-nav" }, SECTIONS.map(([k, label]) =>
+    el("button", { type: "button", class: "set-nav-item" + (ST.section === k ? " on" : ""), onclick: () => {
+      ST.section = k;
+      if (k === "doctor") act({ do: "doctor" });
+      if (k === "storage") act({ do: "storage" });
+      drawSettings();
+    } }, label)));
+  const body = el("div", { class: "set-body" });
+  const s = ST.snap;
+  if (!s && !["appearance"].includes(ST.section)) body.append(el("div", { class: "muted" }, "Reading the settings…"));
+  else {
+    const draw = DRAW[ST.section];
+    try { body.append(...[].concat(draw(s))); } catch (e) { body.append(el("div", { class: "sys err" }, "This part didn't draw: " + e)); }
+  }
+  const sheet = el("div", { class: "sheet", role: "dialog", "aria-label": "Settings" },
+    sheetHead("Settings", "Saved to ~/.ryter, the same files the TUI uses"),
+    el("div", { class: "sheet-body set-wrap" }, nav, body));
+  showSheet("settings", sheet);
+}
+
+function redraw() { if (P.open === "settings") drawSettings(); }
+
+const DRAW = {
+  connections(s) {
+    const rows = s.connections.map((c) => {
+      const t = ST.tests[c.name];
+      const keyIn = el("input", { type: "password", placeholder: c.has_key ? "Replace the key" : "Paste the API key", autocomplete: "off" });
+      const saveKey = () => { const k = keyIn.value; keyIn.value = ""; if (k.trim()) act({ do: "set_key", name: c.name, key: k }); };
+      keyIn.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); saveKey(); } });
+      return el("div", { class: "conn" + (c.active ? " active" : "") },
+        el("div", { class: "conn-top" },
+          el("span", { class: "conn-name" }, c.name), el("span", { class: "tag" }, c.kind),
+          c.active ? el("span", { class: "tag tag-on" }, "in use") : null,
+          el("span", { class: "conn-key " + (c.has_key ? "good" : "warn") }, c.has_key ? "key set" : "no key"),
+          el("span", { class: "sheet-fill" }),
+          c.active ? null : el("button", { type: "button", class: "btn btn-sm", disabled: !c.has_key || null, onclick: () => act({ do: "use_connection", name: c.name }) }, "Use"),
+          el("button", { type: "button", class: "btn btn-sm", onclick: () => { ST.tests[c.name] = { pending: true }; redraw(); act({ do: "test_connection", name: c.name }); } }, "Test"),
+          c.removable && !c.active ? el("button", { type: "button", class: "btn btn-sm btn-no", onclick: () => confirmDialog("Remove " + c.name + "?", "It goes from ~/.ryter/connections.toml, with its routing rules. Its key stays where it is.", "Remove", true, () => { act({ do: "remove_connection", name: c.name }); setTimeout(() => openSettings("connections"), 300); }) }, "Remove") : null),
+        el("div", { class: "conn-sub muted" }, (c.model || "no default model") + " · " + (c.base_url || "")),
+        t ? el("div", { class: "conn-sub " + (t.pending ? "muted" : t.ok ? "good" : "bad") }, t.pending ? "testing…" : t.ok ? `answered in ${t.ms} ms · ${t.models} models` : `failed: ${t.error}`) : null,
+        el("div", { class: "row" }, keyIn, el("button", { type: "button", class: "btn btn-sm", onclick: saveKey }, "Save key")));
+    });
+    const add = { name: "", kind: "openai_compat", base_url: "", env_key: "", model: "" };
+    const kinds = [["openai_compat", "OpenAI-compatible"], ["openrouter", "OpenRouter"], ["anthropic", "Anthropic"], ["openai", "OpenAI"], ["spacexsi", "SpaceXSI"], ["ollama", "Ollama (local)"], ["lmstudio", "LM Studio (local)"], ["llamacpp", "llama.cpp (local)"]];
+    const sp = s.search;
+    const spKey = el("input", { type: "password", placeholder: sp.has_key ? "Replace the key" : "Tavily's API key", autocomplete: "off" });
+    return [
+      h("Connections", "Where Ryter's models come from. Keys are kept in ~/.ryter/keys (0600), or the system keychain on macOS."),
+      ...rows,
+      h("Add a connection"),
+      el("div", { class: "grid2" },
+        field("Name", text("", "my-provider", { oninput: (e) => { add.name = e.target.value; } })),
+        field("Kind", select(kinds, add.kind, (v) => { add.kind = v; })),
+        field("Address", text("", "https://api.example.com/v1", { oninput: (e) => { add.base_url = e.target.value; } }), "Empty: the kind's own"),
+        field("Default model", text("", "", { oninput: (e) => { add.model = e.target.value; } })),
+        field("Key variable", text("", "MY_PROVIDER_API_KEY", { oninput: (e) => { add.env_key = e.target.value; } }), "Optional: an environment variable that holds the key")),
+      el("div", { class: "row" }, el("button", { type: "button", class: "btn btn-yes", onclick: () => { act({ do: "add_connection", ...add }); } }, "Add")),
+      h("Web search", "For plan mode's web_search: Tavily (a key) or your own SearXNG."),
+      el("div", { class: "grid2" },
+        field("Provider", select([["", "Off"], ["tavily", "Tavily"], ["searxng", "SearXNG"]], sp.provider, (v) => act({ do: "set_search", provider: v, url: sp.url }))),
+        sp.provider === "searxng" ? field("SearXNG address", text(sp.url, "http://localhost:8080", { onchange: (e) => act({ do: "set_search", provider: "searxng", url: e.target.value }) })) : null,
+        sp.provider === "tavily" ? field("Tavily key", el("div", { class: "row" }, spKey, el("button", { type: "button", class: "btn btn-sm", onclick: () => { const k = spKey.value; spKey.value = ""; if (k.trim()) act({ do: "set_key", name: "tavily", key: k }); } }, sp.has_key ? "Replace" : "Save")), sp.has_key ? "Key set" : "No key yet") : null),
+    ];
+  },
+
+  models(s) {
+    const keyed = new Set(s.connections.filter((c) => c.has_key).map((c) => c.name));
+    const options = S.models.filter((m) => keyed.has(m.connection)).map((m) => [m.connection + "\u0000" + m.id, m.connection + " · " + m.id]);
+    const all = s.active.connection + "\u0000" + s.active.model;
+    if (!options.some(([v]) => v === all)) options.unshift([all, s.active.connection + " · " + s.active.model]);
+    const split = (v) => { const [connection, model] = v.split("\u0000"); return { connection, model }; };
+    const levels = [["", "auto"], ["low", "low"], ["medium", "medium"], ["high", "high"], ["default", "the model's own"]];
+    const modeRow = (role) => {
+      const own = s.hats[role];
+      const value = own && own.model ? (own.connection || s.active.connection) + "\u0000" + own.model : "";
+      return field(role[0].toUpperCase() + role.slice(1) + " mode", select([["", "the model every mode uses"], ...options], value, (v) => act(v ? { do: "set_mode_model", role, ...split(v) } : { do: "set_mode_model", role })));
+    };
+    const models = [...new Set([s.active.model, ...Object.values(s.hats).map((m) => m.model).filter(Boolean)])];
+    return [
+      h("Models", options.length > 1 ? "From your keyed connections' model lists." : "The model lists are on their way; this fills in as they come."),
+      field("Every mode", select(options, all, (v) => act({ do: "set_model_all", ...split(v) })), "Choosing one here makes each mode follow it again."),
+      ...s.modes.map(modeRow),
+      h("Reasoning", "How hard a model thinks, where it can be told."),
+      ...models.map((m) => field(m, select(levels, s.reasoning[m] || "", (v) => act({ do: "set_reasoning", model: m, level: v || null })))),
+    ];
+  },
+
+  session(s) {
+    const v = { ...s.settings };
+    const save = () => act({ do: "save_settings", ...v });
+    return [
+      h("Session", "Saved to ~/.ryter/settings.toml."),
+      el("div", { class: "grid2" },
+        field("Rounds a message may use", text(String(v.rounds), "", { type: "number", min: "0", onchange: (e) => { v.rounds = Math.max(0, parseInt(e.target.value || "0", 10)); } }), "0 lifts the cap"),
+        field("Tools mode", select([["ask", "Ask when risky"], ["always", "Always (refusals hold)"], ["yolo", "Yolo: every ask is yes"]], v.tools_mode, (x) => { v.tools_mode = x; })),
+        field("Start in", select([["plan", "Plan"], ["build", "Build"], ["auto", "Auto"], ["last", "The mode last used"]], v.start_mode, (x) => { v.start_mode = x; })),
+        field("Sandbox", select([["off", "Off"], ["workspace", "Workspace"], ["read-only", "Read-only"]], v.sandbox, (x) => { v.sandbox = x; }), "Linux's Landlock; takes effect at the next start"),
+        field("Updates", select([["install", "Install at launch"], ["notify", "Say when one is out"], ["off", "Don't check"]], v.update, (x) => { v.update = x; }))),
+      el("div", { class: "toggles" },
+        field("Web tools (search and fetch)", toggle(v.web, (b) => { v.web = b; })),
+        field("Claude Code's rules and skills", toggle(v.claude, (b) => { v.claude = b; })),
+        field("Open pages the model shows", toggle(v.open_pages, (b) => { v.open_pages = b; })),
+        field("Receipts on commits", toggle(v.receipts, (b) => { v.receipts = b; })),
+        field("Inbound MCP (other agents can prompt this session)", toggle(v.mcp_inbound, (b) => { v.mcp_inbound = b; }))),
+      el("div", { class: "row" }, el("button", { type: "button", class: "btn btn-yes", onclick: save }, "Save settings")),
+    ];
+  },
+
+  permissions(s) {
+    const p = { edit: s.permissions.edit || null, bash: { ...(s.permissions.bash || {}) } };
+    const answers = [["allow", "allow"], ["ask", "ask"], ["deny", "deny"]];
+    const save = () => act({ do: "permissions", permissions: p });
+    const pat = text("", "cargo test*"); let ans = "allow";
+    return [
+      h("Permissions", "Durable answers the gate gives before it asks. What it refuses stays refused."),
+      field("Edits in the project", select([["", "the gate decides"], ...answers], p.edit || "", (v) => { p.edit = v || null; save(); })),
+      h("Commands"),
+      el("div", { class: "table" }, Object.entries(p.bash).map(([k, a]) => el("div", { class: "tr" },
+        el("span", { class: "mono grow" }, k),
+        select(answers, a, (v) => { p.bash[k] = v; save(); }),
+        el("button", { type: "button", class: "btn btn-sm btn-no", onclick: () => { delete p.bash[k]; save(); } }, "Remove"))),
+        Object.keys(p.bash).length ? null : el("div", { class: "muted" }, "No command rules.")),
+      el("div", { class: "row" }, pat, select(answers, ans, (v) => { ans = v; }), el("button", { type: "button", class: "btn btn-sm", onclick: () => { const k = pat.value.trim(); if (k) { p.bash[k] = ans; save(); } } }, "Add")),
+    ];
+  },
+
+  hooks(s) {
+    const hooks = s.hooks.map((x) => ({ ...x }));
+    const save = () => act({ do: "hooks", hooks });
+    const add = { event: "PreToolUse", command: "", matcher: "" };
+    return [
+      h("Hooks", "Commands Ryter runs around tool calls and at a session's start. A PreToolUse hook that exits 2 refuses the call."),
+      el("div", { class: "table" }, hooks.map((x, i) => el("div", { class: "tr" },
+        el("span", { class: "tag" }, x.event), el("span", { class: "mono grow" }, x.command || x.url || ""),
+        x.matcher ? el("span", { class: "muted" }, "on " + x.matcher) : null,
+        el("button", { type: "button", class: "btn btn-sm btn-no", onclick: () => { hooks.splice(i, 1); save(); } }, "Remove"))),
+        hooks.length ? null : el("div", { class: "muted" }, "No hooks.")),
+      el("div", { class: "grid2" },
+        field("Event", select([["PreToolUse", "Before a tool runs"], ["PostToolUse", "After a tool runs"], ["SessionStart", "A session starts"]], add.event, (v) => { add.event = v; })),
+        field("Command", text("", "./scripts/check.sh", { oninput: (e) => { add.command = e.target.value; } })),
+        field("Only for tools", text("", "bash, write", { oninput: (e) => { add.matcher = e.target.value; } }), "Optional")),
+      el("div", { class: "row" }, el("button", { type: "button", class: "btn btn-sm", onclick: () => { if (!add.command.trim()) return; hooks.push({ event: add.event, command: add.command.trim(), matcher: add.matcher.trim() || null }); save(); } }, "Add hook")),
+    ];
+  },
+
+  mcp(s) {
+    const servers = JSON.parse(JSON.stringify(s.mcp.servers || {}));
+    const save = (inbound) => act({ do: "mcp", servers, inbound });
+    const add = { name: "", command: "", args: "" };
+    return [
+      h("MCP servers", "Tools from other programs, offered to the model."),
+      el("div", { class: "table" }, Object.entries(servers).map(([name, c]) => el("div", { class: "tr" },
+        toggle(c.enabled !== false, (b) => { c.enabled = b; save(); }),
+        el("span", { class: "conn-name" }, name), el("span", { class: "mono grow" }, [c.command, ...(c.args || [])].join(" ")),
+        el("button", { type: "button", class: "btn btn-sm btn-no", onclick: () => { delete servers[name]; save(); } }, "Remove"))),
+        Object.keys(servers).length ? null : el("div", { class: "muted" }, "No servers.")),
+      el("div", { class: "grid2" },
+        field("Name", text("", "github", { oninput: (e) => { add.name = e.target.value; } })),
+        field("Command", text("", "npx", { oninput: (e) => { add.command = e.target.value; } })),
+        field("Arguments", text("", "-y @modelcontextprotocol/server-github", { oninput: (e) => { add.args = e.target.value; } }))),
+      el("div", { class: "row" }, el("button", { type: "button", class: "btn btn-sm", onclick: () => {
+        if (!add.name.trim() || !add.command.trim()) return;
+        servers[add.name.trim()] = { command: add.command.trim(), args: add.args.trim() ? add.args.trim().split(/\s+/) : [], enabled: true, env: {} };
+        save();
+      } }, "Add server")),
+      h("Inbound", "Other agents prompting this session, over " + (s.mcp.socket || "a local socket") + "."),
+      field("Inbound MCP", toggle(s.mcp.inbound, (b) => save(b)), "Takes effect at the next start"),
+      el("div", { class: "muted" }, "Client tokens: " + (s.mcp.tokens.length ? s.mcp.tokens.join(", ") : "none")),
+      ST.token ? el("div", { class: "card" }, el("div", { class: "card-note" }, `Token “${ST.token.name}”. It's shown once: copy it now.`), el("div", { class: "card-cmd" }, ST.token.token)) : null,
+      el("div", { class: "row" }, el("button", { type: "button", class: "btn btn-sm", onclick: () => promptDialog("A new client token", "A name for the client", "default", "Make it", (name) => act({ do: "mcp_token", name })) }, "New client token")),
+    ];
+  },
+
+  skills(s) {
+    return [
+      h("Skills & commands", "Skills the model can load, and your own slash commands."),
+      el("div", { class: "table" }, s.skills.map((k) => el("div", { class: "tr" },
+        el("span", { class: "tag" }, k.kind), el("span", { class: "conn-name" }, "/" + k.name),
+        el("span", { class: "muted grow" }, k.description || ""),
+        k.own ? el("button", { type: "button", class: "btn btn-sm", onclick: () => act({ do: "catalog_open", path: k.path }) }, "Edit") : el("span", { class: "muted small" }, "built in or Claude Code's"),
+        k.own ? el("button", { type: "button", class: "btn btn-sm btn-no", onclick: () => confirmDialog("Remove /" + k.name + "?", k.path, "Remove", true, () => { act({ do: "catalog_remove", path: k.path }); }) }, "Remove") : null))),
+      el("div", { class: "row" },
+        el("button", { type: "button", class: "btn btn-sm", onclick: () => promptDialog("A new skill", "Its name (letters, digits, -)", "", "Next", (name) => promptDialog("A new skill", "What it's for, in a line", "", "Make it", (description) => act({ do: "skill_new", name, description }))) }, "New skill"),
+        el("button", { type: "button", class: "btn btn-sm", onclick: () => promptDialog("A new command", "Its name: /name runs it", "", "Make it", (name) => act({ do: "command_new", name })) }, "New command")),
+    ];
+  },
+
+  rules(s) {
+    const g = el("textarea", { class: "commit-msg rules", readonly: s.rules.global_writable ? null : true });
+    g.value = s.rules.global;
+    const p = el("textarea", { class: "commit-msg rules" });
+    p.value = s.rules.project;
+    return [
+      h("Your rules", "Read at the start of every message, in every project. " + s.rules.global_where),
+      g,
+      s.rules.global_writable ? el("div", { class: "row" }, el("button", { type: "button", class: "btn btn-sm", onclick: () => act({ do: "rules_save", scope: "global", text: g.value }) }, "Save")) : el("div", { class: "muted" }, "This is Claude Code's file: Ryter reads it and doesn't write it."),
+      h("This project's rules", s.rules.project_where),
+      p,
+      el("div", { class: "row" }, el("button", { type: "button", class: "btn btn-sm", onclick: () => act({ do: "rules_save", scope: "project", text: p.value }) }, "Save")),
+    ];
+  },
+
+  doctor() {
+    const d = ST.doctor;
+    if (!d) return [h("Doctor"), el("div", { class: "muted" }, "Checking…")];
+    const mark = { pass: "✓", ok: "✓", warn: "!", fail: "✗", info: "·" };
+    return [
+      h("Doctor", d.failed ? "Something failed: see the ✗ rows." : "Environment, keys, sandbox and provider checks."),
+      el("div", { class: "table" }, d.checks.map((c) => el("div", { class: "tr" },
+        el("span", { class: "check-mark " + c.status }, mark[c.status] || "·"), el("span", { class: "conn-name" }, c.name), el("span", { class: "muted grow" }, c.detail)))),
+      el("div", { class: "row" }, el("button", { type: "button", class: "btn btn-sm", onclick: () => { ST.doctor = null; redraw(); act({ do: "doctor" }); } }, "Run again")),
+    ];
+  },
+
+  storage() {
+    const st = ST.storage;
+    if (!st) return [h("Storage"), el("div", { class: "muted" }, "Reading…")];
+    if (st.error) return [h("Storage"), el("div", { class: "sys err" }, st.error)];
+    return [
+      h("Storage", `This project: ${st.sessions} sessions, ${st.session_bytes}` + (st.checkpoints != null ? `; ${st.checkpoints} checkpoints${st.checkpoint_bytes ? ", " + st.checkpoint_bytes : ""}` : "") + `. Every project: ${st.all_sessions} sessions, ${st.all_bytes}.`),
+      el("div", { class: "table" }, st.plans.map((p) => el("div", { class: "tr" },
+        el("span", { class: "grow" }, p.label), el("span", { class: "muted" }, p.empty ? "nothing" : `${p.sessions} sessions · ${p.checkpoints} checkpoints · ${p.copies} copies · ${p.bytes}`),
+        el("button", { type: "button", class: "btn btn-sm btn-no", disabled: p.empty || null, onclick: () => confirmDialog("Clean up?", p.label + ": " + `${p.sessions} sessions, ${p.checkpoints} checkpoints and ${p.copies} copies go (${p.bytes}). The open session stays.`, "Clean up", true, () => act({ do: "storage_clean", cleanup: p.key, days: p.days })) }, "Clean up")))),
+    ];
+  },
+
+  appearance() {
+    const cur = themePref();
+    return [
+      h("Appearance", "The window's look, kept in this window."),
+      field("Theme", select([["system", "Follow the system"], ["dark", "Dark"], ["light", "Light"]], cur, (v) => { setThemePref(v); redraw(); })),
+    ];
+  },
+};
+
+// ── the window's theme ────────────────────────────────────────────────────
+
+function themePref() { try { return localStorage.getItem("ryter-theme") || "system"; } catch (_) { return "system"; } }
+function setThemePref(v) {
+  try { localStorage.setItem("ryter-theme", v); } catch (_) { /* the choice lasts this window only */ }
+  applyTheme(v);
+}
+function applyTheme(v) {
+  const light = v === "light" || (v === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches);
+  document.documentElement.dataset.theme = light ? "light" : "dark";
+}
+applyTheme(themePref());
+if (window.matchMedia) window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => applyTheme(themePref()));
+
+// ── a file editor, for your skills and commands ───────────────────────────
+
+function drawFile(f) {
+  const area = el("textarea", { class: "commit-msg file-edit", spellcheck: "false" });
+  area.value = f.text;
+  showSheet("file", el("div", { class: "sheet", role: "dialog", "aria-label": f.name },
+    sheetHead(f.name, f.path),
+    el("div", { class: "sheet-body", style: "padding:12px 16px" }, area),
+    el("div", { class: "sheet-foot" }, el("span", { class: "sheet-fill" }),
+      el("button", { type: "button", class: "btn", onclick: () => openSettings("skills") }, "Back"),
+      el("button", { type: "button", class: "btn btn-yes", onclick: () => { act({ do: "catalog_save", path: f.path, text: area.value }); openSettings("skills"); } }, "Save"))));
+  setTimeout(() => area.focus(), 20);
+}
+
+// ── wiring ────────────────────────────────────────────────────────────────
+
+listen("settings", (e) => {
+  if (e.payload.token_shown) { ST.token = e.payload.token_shown; redraw(); return; }
+  ST.snap = e.payload;
+  redraw();
+});
+listen("settings_test", (e) => { ST.tests[e.payload.name] = e.payload; redraw(); });
+listen("doctor", (e) => { ST.doctor = e.payload; redraw(); });
+listen("storage", (e) => { ST.storage = e.payload; redraw(); });
+listen("settings_file", (e) => drawFile(e.payload));
+listen("notice", (e) => {
+  // Switching connections here changes the model the chip shows.
+  if (e.payload.model) { S.connection = e.payload.model.connection; S.model = e.payload.model.model; drawModel(); }
+});
+listen("agent", (e) => {
+  if (e.payload.kind === "models_listed" && P.open === "settings" && ST.section === "models") redraw();
+});
+$("settings-btn").addEventListener("click", () => openSettings());

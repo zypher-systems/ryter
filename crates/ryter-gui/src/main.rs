@@ -180,6 +180,12 @@ fn drive(app: tauri::AppHandle) {
     });
 }
 
+/// The settings sheet: read it (`{"do": "get"}`) or change one thing.
+#[tauri::command]
+fn settings(action: serde_json::Value, cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::Settings(action));
+}
+
 fn on_signal(app: tauri::AppHandle) {
     std::thread::spawn(move || {
         let Ok(rt) = tokio::runtime::Builder::new_current_thread()
@@ -273,7 +279,8 @@ fn main() -> ExitCode {
             revert,
             commit_open,
             draft_commit,
-            commit
+            commit,
+            settings
         ])
         .setup(move |app| {
             bridge::spawn(dir.take(), latest, app.handle().clone(), rx);

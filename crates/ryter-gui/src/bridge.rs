@@ -13,6 +13,9 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter};
 
+#[path = "settings.rs"]
+mod settings;
+
 use ryter_app::{Engine, Prepared, StartOpts, Work};
 use ryter_core::config::{self, Config, resolve_secret};
 use ryter_core::ids::ConnectionId;
@@ -100,6 +103,8 @@ pub enum Cmd {
         message: String,
         receipt: bool,
     },
+    /// A change from the settings sheet: `{"do": ..., ...}`.
+    Settings(Value),
     /// The window is closing.
     Quit,
 }
@@ -145,6 +150,8 @@ struct Session {
     tool_names: HashMap<String, String>,
     /// The tools mode this session runs in.
     tools_mode: String,
+    /// Whether the project's `.ryter/` is trusted.
+    trusted: bool,
 }
 
 /// Start the session for `dir` (the working directory when `None`) and run
@@ -268,6 +275,7 @@ fn start(p: Prepared, opts: StartOpts) -> Session {
         tests: ryter_app::TestsSeen::default(),
         tool_names: HashMap::new(),
         tools_mode,
+        trusted,
     }
 }
 
@@ -708,6 +716,7 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
             };
             let _ = s.engine.work.send(Work::Commit { paths, message });
         }
+        Cmd::Settings(v) => settings::act(s, app, &v),
         Cmd::Quit => {}
     }
 }
