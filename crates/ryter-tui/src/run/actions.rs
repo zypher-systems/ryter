@@ -11,13 +11,13 @@ use ryter_core::sandbox::SandboxProfile;
 use ryter_core::session::Session;
 use ryter_core::{Config, HookSet, InboundHost, Permission, Provider};
 
-use super::worker::Work;
 use crate::action::{Action, PanelId};
 use crate::activity::Verb;
 use crate::chat::MessageKind;
 use crate::panel::{self, Notice, PanelEnv};
 use crate::theme::{ColorMode, Theme};
 use crate::view::{ConnRow, View};
+use ryter_app::Work;
 use ryter_core::AgentEvent;
 
 /// Loop-owned state the actions need besides the view.
@@ -834,7 +834,7 @@ pub(crate) fn reprice(view: &mut View, cfg: &Config, home: &Path) {
 /// part. The picker's in-memory price for the pair is the fallback when
 /// the book has none.
 fn apply_pricing(view: &mut View, cfg: &Config, home: &Path, model: &str) {
-    let mut book = super::worker::book_for(cfg, home, &view.connection);
+    let mut book = ryter_app::book_for(cfg, home, &view.connection);
     if book.rates(model).is_none() {
         let key = (view.connection.clone(), model.to_string());
         if let Some(&(i, o)) = view.catalog_rates.get(&key) {
@@ -1378,7 +1378,7 @@ fn save_settings(view: &mut View, cx: &mut Ctx) {
 
 /// Send the worker the settings as the screen has them.
 fn send_live_settings(view: &View, cx: &mut Ctx) {
-    cx.send(Work::SetSettings(super::worker::LiveSettings {
+    cx.send(Work::SetSettings(ryter_app::LiveSettings {
         rounds: view.rounds,
         web: view.web,
         claude: view.claude,
@@ -1629,7 +1629,7 @@ mod tests {
         apply_pricing(&mut v, &cfg, home.path(), "grok-4.6");
         assert_ne!(shipped, 7.0);
         assert_eq!((v.price_in, v.price_out), (Some(7.0), Some(8.0)));
-        let book = super::super::worker::book_for(&cfg, home.path(), "openrouter");
+        let book = ryter_app::book_for(&cfg, home.path(), "openrouter");
         assert_eq!(
             book.rates("grok-4.6").map(|r| r.input_per_million),
             Some(7.0)

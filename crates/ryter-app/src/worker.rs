@@ -1,5 +1,5 @@
 //! Agent thread: owns the `Agent`, the tokio runtime, and the sandbox.
-//! The UI talks to it over [`Work`]; it answers with [`AgentEvent`]s.
+//! A front end talks to it over [`Work`]; it answers with [`AgentEvent`]s.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -34,7 +34,7 @@ pub enum Work {
         /// Optional reply channel.
         reply: Option<mpsc::Sender<String>>,
         /// Per-request cancellation when this turn came from MCP.
-        inbound: Option<Arc<super::InboundTurn>>,
+        inbound: Option<Arc<crate::host::InboundTurn>>,
     },
     /// Fresh session.
     New,
@@ -270,7 +270,7 @@ fn note_after(standing: &BTreeMap<String, String>, in_flight: bool) -> Option<Op
 /// them for the models they don't know. One connection's list, not every
 /// connection's: the book keeps the first rate it sees for an id, and one
 /// id can be on two connections at two prices.
-pub(super) fn book_for(cfg: &Config, home: &Path, connection: &str) -> PriceBook {
+pub fn book_for(cfg: &Config, home: &Path, connection: &str) -> PriceBook {
     let mut book = PriceBook::load(cfg, home);
     if let Some((models, _)) = ryter_core::llm::model_cache::load(home, connection) {
         book.ingest_model_info(&models);

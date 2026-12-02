@@ -8,12 +8,11 @@ pub(crate) use actions::fill_view_from_session;
 pub(crate) use actions::load_project_spend;
 pub(crate) mod events;
 pub(crate) mod keys;
-mod worker;
 
 use std::io::{self, Write, stdout};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crossterm::ExecutableCommand;
@@ -29,11 +28,10 @@ use crossterm::terminal::{
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::Rect;
-use ryter_core::config::{self, resolve_secret};
-use ryter_core::ids::ConnectionId;
-use ryter_core::sandbox::{self, SandboxProfile};
+use ryter_app::Work;
+use ryter_core::config;
 use ryter_core::session::Session;
-use ryter_core::{AgentEvent, Cancel, HookSet, InboundHost, StatusSnapshot, UserIo, UserRequest};
+use ryter_core::{AgentEvent, HookSet, InboundHost, UserRequest};
 
 use crate::action::Action;
 use crate::activity::Mode as ActivityMode;
@@ -43,141 +41,14 @@ use crate::panel::{self, Notice};
 use crate::theme::{ColorMode, Theme};
 use crate::view::{ConnRow, View, resolve_username};
 use actions::Ctx;
-use worker::{Work, WorkerInit};
 
 pub use actions::display_home_path;
 
 /// Redraw budget: 30 fps.
 const FRAME: Duration = Duration::from_millis(33);
 
-/// Launch flags from the CLI.
-pub struct TuiOpts {
-    /// Treat Ask as Allow.
-    pub always_approve: bool,
-    /// A yes to every question (`--yolo`).
-    pub yolo: bool,
-    /// `--rounds`: the rounds one message may use, for this run.
-    pub rounds: Option<u32>,
-    /// Connection override.
-    pub connection: Option<String>,
-    /// Model override.
-    pub model: Option<String>,
-    /// Landlock profile override (`off`/`workspace`/`read-only`).
-    pub sandbox: Option<String>,
-    /// Resume this session id (`latest` = most recent for cwd). `None` creates a new session.
-    pub session: Option<String>,
-    /// The mode to open in (`--mode`), whatever `[ui] start_mode` and the
-    /// session say, and whether that is auto (#129).
-    pub hat: Option<(ryter_core::Role, bool)>,
-}
-
-#[derive(Default)]
-struct InboundState {
-    cancelled: bool,
-    running: bool,
-}
-
-/// A queued MCP turn owns cancellation independently of the UI's current turn.
-#[derive(Default)]
-pub(super) struct InboundTurn(Mutex<InboundState>);
-
-impl InboundTurn {
-    fn start(&self, cancel: &Cancel) -> bool {
-        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if state.cancelled {
-            return false;
-        }
-        cancel.reset();
-        state.running = true;
-        true
-    }
-    fn finish(&self) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).running = false;
-    }
-    fn cancel(&self, cancel: &Cancel) {
-        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        state.cancelled = true;
-        if state.running {
-            cancel.cancel();
-        }
-    }
-    fn cancelled(&self) -> bool {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).cancelled
-    }
-}
-
-struct TuiAttach {
-    prompting: Mutex<()>,
-    inbound: Mutex<Arc<InboundTurn>>,
-    work: mpsc::Sender<Work>,
-    cancel: Arc<Cancel>,
-    status: Arc<Mutex<StatusSnapshot>>,
-    spend: Arc<Mutex<String>>,
-    transcript: Arc<Mutex<String>>,
-}
-
-impl InboundHost for TuiAttach {
-    fn prepare_prompt(&self) {
-        *self.inbound.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(InboundTurn::default());
-    }
-
-    fn prompt(&self, text: &str) -> ryter_core::Result<String> {
-        let _turn = self.prompting.try_lock().map_err(|_| {
-            ryter_core::Error::Config("busy; an MCP prompt is already running".into())
-        })?;
-        let inbound = self
-            .inbound
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        let (tx, rx) = mpsc::channel();
-        self.work
-            .send(Work::Turn {
-                text: text.to_string(),
-                reply: Some(tx),
-                inbound: Some(inbound.clone()),
-            })
-            .map_err(|e| ryter_core::Error::Io(e.to_string()))?;
-        loop {
-            if inbound.cancelled() {
-                return Err(ryter_core::Error::Cancelled);
-            }
-            match rx.recv_timeout(Duration::from_millis(20)) {
-                Ok(text) => return Ok(text),
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(_) if inbound.cancelled() => return Err(ryter_core::Error::Cancelled),
-                Err(e) => return Err(ryter_core::Error::Io(e.to_string())),
-            }
-        }
-    }
-
-    fn status(&self) -> StatusSnapshot {
-        self.status.lock().map(|g| g.clone()).unwrap_or_default()
-    }
-
-    fn spend(&self) -> String {
-        self.spend.lock().map(|g| g.clone()).unwrap_or_default()
-    }
-
-    fn transcript(&self) -> String {
-        self.transcript
-            .lock()
-            .map(|s| s.clone())
-            .unwrap_or_default()
-    }
-
-    fn cancel(&self) {
-        self.cancel_prompt();
-        self.cancel.cancel();
-    }
-
-    fn cancel_prompt(&self) {
-        self.inbound
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .cancel(&self.cancel);
-    }
-}
+/// Launch flags from the CLI: the ones every front end takes.
+pub use ryter_app::StartOpts as TuiOpts;
 
 fn io_err(e: impl std::fmt::Display) -> ryter_core::Error {
     ryter_core::Error::Io(e.to_string())
@@ -201,78 +72,22 @@ pub(crate) fn open_first_run(view: &mut View, any_key: bool) -> bool {
 
 /// Run the fullscreen TUI. Restores the terminal on exit.
 pub fn run(opts: TuiOpts) -> ryter_core::Result<()> {
-    let cwd = std::env::current_dir().map_err(io_err)?;
-    let trusted = config::is_trusted(&cwd);
-    let cfg = config::load(Some(&cwd), trusted)?;
-    let home = config::home_dir();
-    let last = config::load_last_route(&home);
-    let (mut conn_name, mut model) = config::resolve_route(
-        &cfg,
-        last.as_ref(),
-        opts.connection.as_deref(),
-        opts.model.as_deref(),
-        |c| config::has_secret(&cfg, c),
-    );
-    let mut conn = cfg
-        .connections
-        .get(&conn_name)
-        .ok_or_else(|| ryter_core::Error::Config(format!("unknown connection {conn_name}")))?
-        .clone();
-    let profile: SandboxProfile = if let Some(s) = opts.sandbox.as_deref() {
-        s.parse()?
-    } else {
-        cfg.sandbox.profile()?
-    };
-    if profile != SandboxProfile::Off {
-        let probe = sandbox::probe();
-        if probe != "available" {
-            return Err(ryter_core::Error::Config(format!(
-                "sandbox {profile} requested but Landlock is unavailable ({probe})"
-            )));
-        }
-    }
-
-    // Read before a session is made: the new one would be the latest.
-    let last_hat = Session::latest_hat(&home, &cwd);
-    let last_auto = Session::latest_auto(&home, &cwd);
-    let (mut session, resumed) = match opts.session.as_deref() {
-        Some("latest") | Some("") => match Session::latest(&home, &cwd)? {
-            Some(s) => (s, true),
-            None => (
-                Session::create(&home, &cwd, conn_name.clone(), model.clone())?,
-                false,
-            ),
-        },
-        Some(id) => (Session::find(&home, Some(&cwd), id)?, true),
-        None => (
-            Session::create(&home, &cwd, conn_name.clone(), model.clone())?,
-            false,
-        ),
-    };
-    // A session saved before a connection was renamed resumes on its new name.
-    let saved_conn = ryter_core::canonical_connection(&session.meta.connection).to_string();
-    if resumed && cfg.connections.contains_key(&saved_conn) {
-        conn_name = saved_conn;
-        model = session.meta.model.clone();
-        if let Some(c) = cfg.connections.get(&conn_name) {
-            conn = c.clone();
-        }
-    }
-    // A new session opens in the hat the setting names; a resumed one in
-    // the hat it was left in. `--hat` overrides either, for this run.
-    let start = match (opts.hat, resumed) {
-        (Some(choice), _) => Some(choice),
-        (None, false) => Some((
-            ryter_core::role::start_hat(&cfg.ui.start_hat, last_hat),
-            ryter_core::role::start_auto(&cfg.ui.start_hat, last_auto),
-        )),
-        (None, true) => None,
-    };
-    if let Some((hat, auto)) = start {
-        session.set_mode(hat)?;
-        session.set_auto(auto)?;
-    }
-    let key = resolve_secret(&cfg, &ConnectionId::new(&conn_name)).ok();
+    let ryter_app::Prepared {
+        cwd,
+        home,
+        trusted,
+        cfg,
+        last,
+        conn_name,
+        model,
+        conn,
+        profile,
+        session,
+        resumed,
+        start,
+        key,
+        any_key,
+    } = ryter_app::prepare(&opts)?;
 
     // -- view -----------------------------------------------------------------
     let mut view = View::new(conn_name.clone(), model.clone(), display_home_path(&cwd));
@@ -308,7 +123,6 @@ pub fn run(opts: TuiOpts) -> ryter_core::Result<()> {
     for w in cfg.warnings.clone() {
         view.warn(w);
     }
-    let any_key = cfg.connections.keys().any(|c| config::has_secret(&cfg, c));
     if key.is_none() && any_key {
         view.warn(format!(
             "no API key for {conn_name} — /provider set-key, or export XAI_API_KEY / OPENROUTER_API_KEY"
@@ -337,52 +151,17 @@ pub fn run(opts: TuiOpts) -> ryter_core::Result<()> {
     };
 
     // -- channels & worker ------------------------------------------------------
-    let (user_io, prompt_rx) = UserIo::pair();
-    let (ev_tx, ev_rx) = mpsc::channel::<AgentEvent>();
-    let (work_tx, work_rx) = mpsc::channel::<Work>();
     let (notice_tx, notice_rx) = mpsc::channel::<Notice>();
-    let cancel = Cancel::new();
-    let steer = ryter_core::steer::Steer::default();
-    let live_status = Arc::new(Mutex::new(StatusSnapshot {
-        model: model.clone(),
-        connection: conn_name.clone(),
-        session: session.meta.id.to_string(),
-        last_error: String::new(),
-    }));
-    let live_spend = Arc::new(Mutex::new(String::new()));
-    let live_transcript = Arc::new(Mutex::new(String::new()));
-
-    // A newer release: checked at most once a day on a thread of its own,
-    // never the worker's, which may be sandboxed.
-    {
-        let tx = ev_tx.clone();
-        let home = home.clone();
-        let mode = cfg.update.mode;
-        std::thread::spawn(move || {
-            if let Some(message) = ryter_core::update::on_launch(&home, mode) {
-                let _ = tx.send(AgentEvent::Notice { message });
-            }
-        });
-    }
-
-    // The price catalog: pulled at most once a day, on its own thread; the
-    // worker prices with it once it is in.
-    {
-        let work = work_tx.clone();
-        let home = home.clone();
-        let enabled = cfg.spend.catalog;
-        std::thread::spawn(move || {
-            if ryter_core::prices::on_launch(&home, enabled).is_some() {
-                let _ = work.send(Work::ReloadPrices);
-            }
-        });
-    }
-
-    let start_mode = start_tools_mode(&opts, &cfg);
-    // `--rounds` is for this run: the worker gets it, the loaded config
-    // that `/settings` and `/theme` save does not.
-    let init = WorkerInit {
-        cfg: worker_config(&cfg, opts.rounds),
+    let ryter_app::Engine {
+        work: work_tx,
+        events: ev_rx,
+        prompts: prompt_rx,
+        cancel,
+        steer,
+        host,
+    } = ryter_app::spawn(ryter_app::Spawn {
+        cfg: &cfg,
+        opts: &opts,
         conn,
         key,
         session,
@@ -391,30 +170,9 @@ pub fn run(opts: TuiOpts) -> ryter_core::Result<()> {
         trusted,
         conn_name: conn_name.clone(),
         model: model.clone(),
-        always_approve: start_mode != ryter_core::ToolsMode::Ask,
-        yolo: start_mode == ryter_core::ToolsMode::Yolo,
         profile,
-        work_rx,
-        ev_tx,
-        cancel: cancel.clone(),
-        steer: steer.clone(),
-        live_status: live_status.clone(),
-        live_spend: live_spend.clone(),
-        live_transcript: live_transcript.clone(),
-        user_io,
-    };
-    let _ = work_tx.send(Work::ListModels);
-    std::thread::spawn(move || worker::run(init));
-
-    let attach_host: Arc<dyn InboundHost> = Arc::new(TuiAttach {
-        prompting: Mutex::new(()),
-        inbound: Mutex::new(Arc::new(InboundTurn::default())),
-        work: work_tx.clone(),
-        cancel: cancel.clone(),
-        status: live_status,
-        spend: live_spend,
-        transcript: live_transcript,
     });
+    let attach_host: Arc<dyn InboundHost> = host;
     let sock_path = start_inbound(&mut view, &cfg, &home, attach_host.clone());
 
     // -- terminal -------------------------------------------------------------
@@ -510,7 +268,7 @@ pub(crate) fn populate_view(
     );
     view.tz_offset = ryter_core::clock::local_offset();
     view.git_branch = ryter_core::git::branch(cwd).ok();
-    view.perm_mode = start_tools_mode(opts, cfg).as_str().into();
+    view.perm_mode = ryter_app::start_tools_mode(opts, cfg).as_str().into();
     view.permissions = cfg.permissions.clone();
     view.catalog =
         ryter_core::skill::load_catalog_with(home, Some(cwd), trusted, cfg.features.claude);
@@ -548,7 +306,7 @@ pub(crate) fn populate_view(
     // The book the agent is built with: this connection's last list over
     // the shipped and pulled tables. The header shows what the turns are
     // charged at from the first frame, not the tables' price alone.
-    let book = worker::book_for(cfg, home, &view.connection);
+    let book = ryter_app::book_for(cfg, home, &view.connection);
     view.price_label = book.format_model_rates(&view.model);
     if let Some(r) = book.rates(&view.model) {
         view.price_in = Some(r.input_per_million);
@@ -569,62 +327,22 @@ pub(crate) fn populate_view(
     let _ = HookSet::from_config(&cfg.hooks);
 }
 
-/// Start inbound MCP listeners (unix socket, optional TCP) if enabled.
+/// Start inbound MCP listeners (unix socket, optional TCP) if enabled,
+/// and show where they listen.
 fn start_inbound(
     view: &mut View,
     cfg: &ryter_core::Config,
     home: &Path,
     host: Arc<dyn InboundHost>,
 ) -> Option<PathBuf> {
-    if !cfg.mcp.inbound {
-        return None;
+    let tokens: Vec<String> = view.mcp_tokens.iter().map(|(_, t)| t.clone()).collect();
+    let listening = ryter_app::start_inbound(cfg, home, tokens, host);
+    view.mcp_listen = listening.socket.as_ref().map(|p| p.display().to_string());
+    view.mcp_tcp_listen = listening.tcp;
+    for w in listening.warnings {
+        view.warn(w);
     }
-    let mut sock_path = None;
-    #[cfg(unix)]
-    {
-        let path = cfg
-            .mcp
-            .socket
-            .as_ref()
-            .map(PathBuf::from)
-            .unwrap_or_else(|| ryter_core::default_socket_path(home));
-        match ryter_core::bind_unix(&path) {
-            Ok(listener) => {
-                view.mcp_listen = Some(path.display().to_string());
-                sock_path = Some(path);
-                let host = host.clone();
-                std::thread::spawn(move || {
-                    for stream in listener.incoming() {
-                        let Ok(stream) = stream else {
-                            continue;
-                        };
-                        let host = host.clone();
-                        std::thread::spawn(move || {
-                            let Ok(clone) = stream.try_clone() else {
-                                return;
-                            };
-                            let _ = ryter_core::serve_session(clone, stream, host.as_ref(), &[]);
-                        });
-                    }
-                });
-            }
-            Err(e) => view.warn(format!("inbound MCP socket: {e}")),
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = home;
-    if let Some(bind) = cfg.mcp.bind.as_deref() {
-        if let Ok(addr) = bind.parse::<std::net::SocketAddr>() {
-            let tokens: Vec<String> = view.mcp_tokens.iter().map(|(_, t)| t.clone()).collect();
-            if !tokens.is_empty() && ryter_core::check_tcp(addr, &tokens[0], false).is_ok() {
-                view.mcp_tcp_listen = Some(bind.to_string());
-                std::thread::spawn(move || {
-                    let _ = ryter_core::serve_tcp(addr, host, tokens);
-                });
-            }
-        }
-    }
-    sock_path
+    listening.socket
 }
 
 fn enter_terminal(mouse: bool) -> ryter_core::Result<()> {
@@ -1261,103 +979,5 @@ fn edit_with_editor(
         Ok(s) if s.success() => view.system(format!("edited {}", path.display())),
         Ok(s) => view.warn(format!("{editor} exited with {s}")),
         Err(e) => view.error(format!("{editor}: {e}")),
-    }
-}
-
-/// The config the worker runs with: the loaded one, with `--rounds` on
-/// top for this run. The loaded config is what a later save writes, so
-/// the flag never lands in `settings.toml`.
-fn worker_config(
-    cfg: &ryter_core::config::Config,
-    rounds: Option<u32>,
-) -> ryter_core::config::Config {
-    let mut c = cfg.clone();
-    if let Some(r) = rounds {
-        c.limits.rounds = r;
-    }
-    c
-}
-
-/// The tools mode a session starts in: the flags win; otherwise the mode
-/// `/settings` saved.
-fn start_tools_mode(opts: &TuiOpts, cfg: &ryter_core::config::Config) -> ryter_core::ToolsMode {
-    if opts.yolo {
-        ryter_core::ToolsMode::Yolo
-    } else if opts.always_approve {
-        ryter_core::ToolsMode::Always
-    } else {
-        ryter_core::ToolsMode::parse(&cfg.tools_mode).unwrap_or(ryter_core::ToolsMode::Ask)
-    }
-}
-
-#[cfg(test)]
-mod rounds_flag_tests {
-    use super::*;
-
-    /// `--rounds` reaches the worker and never the config a save writes.
-    #[test]
-    fn the_rounds_flag_is_for_this_run_only() {
-        let mut cfg = ryter_core::config::Config::default();
-        cfg.limits.rounds = 150;
-        let w = worker_config(&cfg, Some(0));
-        assert_eq!(w.limits.rounds, 0);
-        assert_eq!(cfg.limits.rounds, 150, "the loaded config keeps its value");
-        assert_eq!(worker_config(&cfg, None).limits.rounds, 150);
-    }
-}
-
-#[cfg(test)]
-mod inbound_cancel_tests {
-    use super::*;
-
-    #[test]
-    fn queued_and_finished_mcp_cancellation_does_not_cancel_ui_work() {
-        let cancel = Cancel::new();
-        let queued = InboundTurn::default();
-        queued.cancel(&cancel);
-        assert!(!cancel.is_cancelled());
-        assert!(!queued.start(&cancel));
-        let active = InboundTurn::default();
-        assert!(active.start(&cancel));
-        active.cancel(&cancel);
-        assert!(cancel.is_cancelled());
-        active.finish();
-        cancel.reset();
-        active.cancel(&cancel);
-        assert!(!cancel.is_cancelled());
-    }
-
-    #[test]
-    fn disconnected_queued_prompt_returns_without_waiting_for_the_ui_worker() {
-        let (work, queued) = mpsc::channel();
-        let host = Arc::new(TuiAttach {
-            prompting: Mutex::new(()),
-            inbound: Mutex::new(Arc::new(InboundTurn::default())),
-            work,
-            cancel: Cancel::new(),
-            status: Default::default(),
-            spend: Default::default(),
-            transcript: Default::default(),
-        });
-        host.prepare_prompt();
-        let caller = host.clone();
-        let waiting = std::thread::spawn(move || caller.prompt("queued"));
-        let work = queued.recv_timeout(Duration::from_secs(1)).unwrap();
-        let Work::Turn {
-            inbound: Some(ticket),
-            ..
-        } = &work
-        else {
-            panic!("expected turn")
-        };
-        *host.transcript.lock().unwrap() = "completed conversation".into();
-        assert_eq!(host.transcript(), "completed conversation");
-        host.cancel_prompt();
-        assert!(matches!(
-            waiting.join().unwrap(),
-            Err(ryter_core::Error::Cancelled)
-        ));
-        assert!(!host.cancel.is_cancelled());
-        assert!(!ticket.start(&host.cancel));
     }
 }

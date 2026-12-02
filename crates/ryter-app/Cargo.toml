@@ -1,0 +1,19 @@
+[package]
+name = "ryter-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "What every Ryter front end shares: session start, the worker, the inbound MCP host"
+
+[dependencies]
+ryter-core.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

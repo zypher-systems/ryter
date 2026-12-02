@@ -1,0 +1,269 @@
+//! The session as inbound MCP sees it: prompts queued on the worker, the
+//! live status, spend and transcript, and cancellation that belongs to the
+//! MCP caller's turn, never to the turn a person started in the front end.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use ryter_core::{Cancel, InboundHost, StatusSnapshot};
+
+use crate::worker::Work;
+
+#[derive(Default)]
+struct InboundState {
+    cancelled: bool,
+    running: bool,
+}
+
+/// A queued MCP turn owns cancellation independently of the UI's current turn.
+#[derive(Default)]
+pub struct InboundTurn(Mutex<InboundState>);
+
+impl InboundTurn {
+    /// The worker is about to run this turn: false when it was cancelled
+    /// while queued, and the turn is dropped.
+    pub fn start(&self, cancel: &Cancel) -> bool {
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if state.cancelled {
+            return false;
+        }
+        cancel.reset();
+        state.running = true;
+        true
+    }
+    /// The worker finished this turn.
+    pub fn finish(&self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).running = false;
+    }
+    /// Cancel this turn: the shared flag only while it runs.
+    pub fn cancel(&self, cancel: &Cancel) {
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        state.cancelled = true;
+        if state.running {
+            cancel.cancel();
+        }
+    }
+    /// Whether this turn was cancelled.
+    pub fn cancelled(&self) -> bool {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).cancelled
+    }
+}
+
+/// The running session behind the inbound MCP listeners.
+pub struct SessionHost {
+    prompting: Mutex<()>,
+    inbound: Mutex<Arc<InboundTurn>>,
+    work: mpsc::Sender<Work>,
+    cancel: Arc<Cancel>,
+    status: Arc<Mutex<StatusSnapshot>>,
+    spend: Arc<Mutex<String>>,
+    transcript: Arc<Mutex<String>>,
+}
+
+impl SessionHost {
+    /// A host over the worker's request channel and its live copies.
+    pub fn new(
+        work: mpsc::Sender<Work>,
+        cancel: Arc<Cancel>,
+        status: Arc<Mutex<StatusSnapshot>>,
+        spend: Arc<Mutex<String>>,
+        transcript: Arc<Mutex<String>>,
+    ) -> Self {
+        Self {
+            prompting: Mutex::new(()),
+            inbound: Mutex::new(Arc::new(InboundTurn::default())),
+            work,
+            cancel,
+            status,
+            spend,
+            transcript,
+        }
+    }
+}
+
+impl InboundHost for SessionHost {
+    fn prepare_prompt(&self) {
+        *self.inbound.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(InboundTurn::default());
+    }
+
+    fn prompt(&self, text: &str) -> ryter_core::Result<String> {
+        let _turn = self.prompting.try_lock().map_err(|_| {
+            ryter_core::Error::Config("busy; an MCP prompt is already running".into())
+        })?;
+        let inbound = self
+            .inbound
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let (tx, rx) = mpsc::channel();
+        self.work
+            .send(Work::Turn {
+                text: text.to_string(),
+                reply: Some(tx),
+                inbound: Some(inbound.clone()),
+            })
+            .map_err(|e| ryter_core::Error::Io(e.to_string()))?;
+        loop {
+            if inbound.cancelled() {
+                return Err(ryter_core::Error::Cancelled);
+            }
+            match rx.recv_timeout(Duration::from_millis(20)) {
+                Ok(text) => return Ok(text),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(_) if inbound.cancelled() => return Err(ryter_core::Error::Cancelled),
+                Err(e) => return Err(ryter_core::Error::Io(e.to_string())),
+            }
+        }
+    }
+
+    fn status(&self) -> StatusSnapshot {
+        self.status.lock().map(|g| g.clone()).unwrap_or_default()
+    }
+
+    fn spend(&self) -> String {
+        self.spend.lock().map(|g| g.clone()).unwrap_or_default()
+    }
+
+    fn transcript(&self) -> String {
+        self.transcript
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default()
+    }
+
+    fn cancel(&self) {
+        self.cancel_prompt();
+        self.cancel.cancel();
+    }
+
+    fn cancel_prompt(&self) {
+        self.inbound
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .cancel(&self.cancel);
+    }
+}
+
+/// What [`start_inbound`] opened, for the front end to show.
+#[derive(Debug, Default)]
+pub struct Listening {
+    /// The unix socket, to remove at exit.
+    pub socket: Option<PathBuf>,
+    /// The TCP address it listens on.
+    pub tcp: Option<String>,
+    /// What went wrong, in words for the user.
+    pub warnings: Vec<String>,
+}
+
+/// Start inbound MCP listeners (unix socket, optional TCP) if enabled.
+/// `tokens` are the saved MCP tokens; TCP listens only when there is one.
+pub fn start_inbound(
+    cfg: &ryter_core::Config,
+    home: &Path,
+    tokens: Vec<String>,
+    host: Arc<dyn InboundHost>,
+) -> Listening {
+    let mut out = Listening::default();
+    if !cfg.mcp.inbound {
+        return out;
+    }
+    #[cfg(unix)]
+    {
+        let path = cfg
+            .mcp
+            .socket
+            .as_ref()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| ryter_core::default_socket_path(home));
+        match ryter_core::bind_unix(&path) {
+            Ok(listener) => {
+                out.socket = Some(path);
+                let host = host.clone();
+                std::thread::spawn(move || {
+                    for stream in listener.incoming() {
+                        let Ok(stream) = stream else {
+                            continue;
+                        };
+                        let host = host.clone();
+                        std::thread::spawn(move || {
+                            let Ok(clone) = stream.try_clone() else {
+                                return;
+                            };
+                            let _ = ryter_core::serve_session(clone, stream, host.as_ref(), &[]);
+                        });
+                    }
+                });
+            }
+            Err(e) => out.warnings.push(format!("inbound MCP socket: {e}")),
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = home;
+    if let Some(bind) = cfg.mcp.bind.as_deref() {
+        if let Ok(addr) = bind.parse::<std::net::SocketAddr>() {
+            if !tokens.is_empty() && ryter_core::check_tcp(addr, &tokens[0], false).is_ok() {
+                out.tcp = Some(bind.to_string());
+                std::thread::spawn(move || {
+                    let _ = ryter_core::serve_tcp(addr, host, tokens);
+                });
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queued_and_finished_mcp_cancellation_does_not_cancel_ui_work() {
+        let cancel = Cancel::new();
+        let queued = InboundTurn::default();
+        queued.cancel(&cancel);
+        assert!(!cancel.is_cancelled());
+        assert!(!queued.start(&cancel));
+        let active = InboundTurn::default();
+        assert!(active.start(&cancel));
+        active.cancel(&cancel);
+        assert!(cancel.is_cancelled());
+        active.finish();
+        cancel.reset();
+        active.cancel(&cancel);
+        assert!(!cancel.is_cancelled());
+    }
+
+    #[test]
+    fn disconnected_queued_prompt_returns_without_waiting_for_the_ui_worker() {
+        let (work, queued) = mpsc::channel();
+        let host = Arc::new(SessionHost::new(
+            work,
+            Cancel::new(),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+        ));
+        host.prepare_prompt();
+        let caller = host.clone();
+        let waiting = std::thread::spawn(move || caller.prompt("queued"));
+        let work = queued.recv_timeout(Duration::from_secs(1)).unwrap();
+        let Work::Turn {
+            inbound: Some(ticket),
+            ..
+        } = &work
+        else {
+            panic!("expected turn")
+        };
+        *host.transcript.lock().unwrap() = "completed conversation".into();
+        assert_eq!(host.transcript(), "completed conversation");
+        host.cancel_prompt();
+        assert!(matches!(
+            waiting.join().unwrap(),
+            Err(ryter_core::Error::Cancelled)
+        ));
+        assert!(!host.cancel.is_cancelled());
+        assert!(!ticket.start(&host.cancel));
+    }
+}
