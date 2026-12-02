@@ -5,13 +5,104 @@ name: ci
 on:
   push:
     branches: [main, dev, "*-patch", "*-hotfix"]
+    # Documentation runs no CI. Keep in step with IGNORED_* in tools/ci/decide.py.
+    paths-ignore: ["docs/**", "README.md", "ROADMAP.md", "DECISIONS.md", "LICENSE", ".github/README.md", "bench/README.md"]
   pull_request:
+    paths-ignore: ["docs/**", "README.md", "ROADMAP.md", "DECISIONS.md", "LICENSE", ".github/README.md", "bench/README.md"]
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Skips the long jobs when an earlier push or PR run of this same commit
+  # already passed them, or passed an ancestor with only documentation changed
+  # since: a patch branch reaches dev, and dev reaches main, by fast-forward,
+  # and a pull request's diff against its base still holds code after a notes
+  # commit.
+  decide:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # The job's own token reads this repository's runs; `checks: read` lets it.
+    permissions:
+      contents: read
+      checks: read
+    outputs:
+      skip: ${{ steps.check.outputs.skip }}
+      reason: ${{ steps.check.outputs.reason }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # The script comes from a trusted copy: the PR's base, the previous tip
+      # for a push to dev or main, or dev for any other branch. None (the
+      # first run after it lands, say) means a full run.
+      - id: check
+        shell: bash
+        run: |
+          set -uo pipefail
+          case "$EVENT:$CI_REF" in
+            pull_request:*) base=$PR_BASE ;;
+            push:refs/heads/dev | push:refs/heads/main) base=$PUSH_BEFORE ;;
+            *) base=$(git rev-parse -q --verify origin/dev) ;;
+          esac
+          script=$(mktemp -d)/decide.py
+          if [ -n "$base" ] && [ "${base//0/}" != "" ] && git show "$base:tools/ci/decide.py" > "$script" 2>/dev/null; then
+            CI_BASE=$base python3 "$script"
+          else
+            echo "Running everything: no trusted copy of the decision script (base: ${base:-none})"
+            { echo "skip=false"; echo "reason=no trusted decision script"; } >> "$GITHUB_OUTPUT"
+          fi
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          CI_API: https://codevault.sh/api
+          CI_REPO: ${{ github.repository }}
+          CI_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          CI_REF: ${{ github.ref }}
+          CI_WORKFLOW: ${{ github.workflow }}
+          CI_LONG_JOBS: clippy,test,deps
+          CI_TOKEN: ${{ github.token }}
+
+  # Quick checks that build nothing: always run.
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # rustup from rust-lang.org; rust-toolchain.toml picks 1.88.0 with
+      # rustfmt and clippy on the first cargo call.
+      - name: Rust
+        run: |
+          curl -fsSL --proto '=https' --tlsv1.2 https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: fmt
+        run: cargo fmt --all -- --check
+      - name: decision script
+        run: python3 -m unittest discover -s tools/ci -p 'test_*.py'
+
+  clippy:
+    needs: decide
+    if: needs.decide.outputs.skip != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust
+        run: |
+          curl -fsSL --proto '=https' --tlsv1.2 https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
   test:
+    needs: decide
+    if: needs.decide.outputs.skip != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     # As on a machine: --init reaps what a test leaves behind when its parent
@@ -41,10 +132,7 @@ jobs:
           SH
           chmod 0755 /usr/local/bin/as-ci
           as-ci sh -c "curl -fsSL --proto '=https' --tlsv1.2 https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none"
-      - name: fmt
-        run: as-ci cargo fmt --all -- --check
-      - name: clippy
-        run: as-ci cargo clippy --workspace --all-targets -- -D warnings
+      # cargo test runs each crate's tests in parallel threads.
       - name: test
         run: as-ci cargo test --workspace
       - name: version
@@ -59,9 +147,25 @@ jobs:
         run: as-ci python3 bench/run.py --mode simulated --simulate-broken-build --task pager-off-by-one
       - name: Installer signature fixtures
         run: as-ci python3 scripts/test_install.py
+
+  # The dependency audit: advisories, licences and sources, and the notice
+  # bundle every release carries.
+  deps:
+    needs: decide
+    if: needs.decide.outputs.skip != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust
+        run: |
+          curl -fsSL --proto '=https' --tlsv1.2 https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: Dependency advisories, licenses and sources
         run: |
-          as-ci cargo install cargo-deny --version 0.20.2 --locked
-          as-ci cargo deny --locked check advisories licenses sources
+          cargo install cargo-deny --version 0.20.2 --locked
+          cargo deny --locked check advisories licenses sources
       - name: Dependency notice bundle
-        run: as-ci python3 scripts/license_bundle.py target/dependency-notices
+        run: python3 scripts/license_bundle.py target/dependency-notices
