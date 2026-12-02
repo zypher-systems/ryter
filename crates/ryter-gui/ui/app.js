@@ -222,7 +222,7 @@ function drawSessions(rows) {
         title: r.title, onclick: () => resume(r.id),
       },
       el("span", { class: "sess-title" }, r.title || "untitled"),
-      el("span", { class: "sess-meta" }, `${ago(r.updated_ms)} · ${r.messages} messages`)),
+      el("span", { class: "sess-meta" }, `${ago(r.updated_ms)} · ${r.messages} message${r.messages === 1 ? "" : "s"}`)),
       more));
   }
 }

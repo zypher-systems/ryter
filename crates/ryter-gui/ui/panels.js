@@ -92,7 +92,7 @@ function sessionMenu(row, anchor) {
   else items.push({ label: "Open", run: () => resume(row.id) });
   items.push({ label: "Delete…", danger: true, run: () => confirmDialog(
     "Delete this session?",
-    `“${row.title || "untitled"}” and its ${row.messages} messages go. This can't be undone.`,
+    `“${row.title || "untitled"}” and its ${row.messages} message${row.messages === 1 ? "" : "s"} go. This can't be undone.`,
     "Delete", true, () => call("delete_session", { id: row.id })) });
   popMenu(anchor, items);
 }
