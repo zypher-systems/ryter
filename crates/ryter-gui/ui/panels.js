@@ -292,7 +292,7 @@ function commands() {
     ["Modes", "auto", "Auto mode: plan and build on its own", "Tab", () => setMode("plan", true)],
     ["Model", "models", "One model for every mode, or one each; reasoning", null, () => openSettings("models")],
     ["Model", "provider", "Switch or add a connection, set API keys", null, () => openSettings("connections")],
-    ["Model", "benchmark", "Tasks solved per dollar on a model", null, tui("/benchmark")],
+    ["Model", "benchmark", "Tasks solved per dollar on the models you pick", null, () => openSettings("benchmark")],
     ["Context", "context", "Window use and what fills it", null, openContext],
     ["Context", "compact", "Summarize and shrink the transcript", null, () => call("compact")],
     ["Config", "tools", "How build mode asks this session: ask, always, yolo", null, () => toolsMenu($("tools-mode"))],

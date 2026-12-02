@@ -28,6 +28,8 @@ pub const DOCTOR_EVENT: &str = "doctor";
 pub const STORAGE_EVENT: &str = "storage";
 /// A skill's or command's file, to edit in the window.
 pub const FILE_EVENT: &str = "settings_file";
+/// A benchmark run's progress, step by step, and its end.
+pub const BENCH_EVENT: &str = "bench";
 
 /// The modes that can have a model of their own.
 const MODES: [&str; 2] = ["plan", "build"];
@@ -440,6 +442,53 @@ pub fn act(s: &mut Session, app: &AppHandle, v: &Value) {
             let _ = app.emit(super::SESSIONS_EVENT, &super::sessions(&s.home, &s.cwd));
             return;
         }
+        "set_routing" => {
+            let name = str_of(v, "name").to_string();
+            if !s.cfg.connections.contains_key(&name) {
+                return notice(app, &format!("No connection called {name}."));
+            }
+            let routing = match v.get("routing") {
+                None | Some(Value::Null) => None,
+                Some(r) => match serde_json::from_value::<ryter_core::RoutingConfig>(r.clone()) {
+                    // The rules OpenRouter applies anyway are no rules.
+                    Ok(r) if r == ryter_core::RoutingConfig::default() => None,
+                    Ok(r) => Some(Box::new(r)),
+                    Err(e) => return notice(app, &format!("Those rules didn't read: {e}")),
+                },
+            };
+            // Saved first, applied after, as the TUI does; a clear is saved
+            // as an empty table so config.toml's rules can't come back.
+            let mut file = config::load_routing(&s.home);
+            file.insert(
+                name.clone(),
+                routing.as_deref().cloned().unwrap_or_default(),
+            );
+            if let Err(e) = config::save_routing(&s.home, &file) {
+                return notice(app, &e.to_string());
+            }
+            if let Some(c) = s.cfg.connections.get_mut(&name) {
+                c.routing = routing.clone();
+            }
+            let _ = s.engine.work.send(Work::SetRouting {
+                name: name.clone(),
+                routing,
+            });
+            notice(
+                app,
+                &format!("{name}: routing saved to ~/.ryter/routing.toml."),
+            );
+        }
+        "bench_start" => {
+            start_bench(s, app, v);
+            return;
+        }
+        "bench_cancel" => {
+            if let Some(c) = s.bench.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                c.cancel();
+                notice(app, "Stopping the benchmark after the task that's running.");
+            }
+            return;
+        }
         other => return notice(app, &format!("The window doesn't know “{other}”.")),
     }
     refresh(s, app);
@@ -697,4 +746,151 @@ fn open_file(app: &AppHandle, p: &Path) {
         FILE_EVENT,
         &json!({ "path": p, "name": p.file_name().map(|n| n.to_string_lossy().into_owned()), "text": text }),
     );
+}
+
+/// The `ryter` binary the bench runs each task with: the one beside this
+/// window, or the one on `PATH`. The window's own binary runs no headless
+/// turn.
+fn ryter_binary() -> Result<std::path::PathBuf, String> {
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|d| d.join("ryter")));
+    if let Some(b) = beside.filter(|b| b.is_file()) {
+        return Ok(b);
+    }
+    std::env::var_os("PATH")
+        .into_iter()
+        .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+        .map(|d| d.join("ryter"))
+        .find(|b| b.is_file())
+        .ok_or_else(|| {
+            "the bench runs the ryter binary, and none is beside this window or on PATH".to_string()
+        })
+}
+
+/// `/benchmark`: the bench's tasks on the chosen models, in a thread, as the
+/// TUI runs them; each step comes back as [`BENCH_EVENT`], and the table
+/// lands under `~/.ryter/bench/`.
+fn start_bench(s: &mut Session, app: &AppHandle, v: &Value) {
+    if s.bench.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+        return notice(app, "A benchmark run is already going.");
+    }
+    if s.busy {
+        return notice(app, "Wait for the turn to finish before a benchmark run.");
+    }
+    if let Err(why) = ryter_bench::guard_available() {
+        return notice(app, &format!("Benchmark: {why}"));
+    }
+    let seats: Vec<ryter_bench::Seat> = v
+        .get("seats")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|x| {
+            Some(ryter_bench::Seat {
+                connection: x.get("connection")?.as_str()?.to_string(),
+                model: x.get("model")?.as_str()?.to_string(),
+            })
+        })
+        .collect();
+    if seats.is_empty() {
+        return notice(app, "Pick a model to run the bench on.");
+    }
+    for seat in &seats {
+        if !config::has_secret(&s.cfg, &seat.connection) {
+            return notice(app, &format!("{} has no API key.", seat.connection));
+        }
+    }
+    let level = match str_of(v, "level") {
+        "standard" => Some(ryter_bench::Level::Standard),
+        "hard" => Some(ryter_bench::Level::Hard),
+        _ => None,
+    };
+    let tasks = ryter_bench::select(&[], level);
+    if tasks.is_empty() {
+        return notice(app, "No task at that level.");
+    }
+    let binary = match ryter_binary() {
+        Ok(b) => b,
+        Err(e) => return notice(app, &format!("Benchmark: {e}")),
+    };
+    let sandbox =
+        opt_str(v, "sandbox").unwrap_or_else(|| ryter_bench::default_sandbox().to_string());
+    let stamp = ryter_core::clock::stamp().replace([' ', ':'], "-");
+    let dir =
+        match ryter_bench::fresh_dir(&s.home.join("bench"), &ryter_bench::folder(&stamp, &seats)) {
+            Ok(d) => d,
+            Err(e) => {
+                return notice(
+                    app,
+                    &format!("Benchmark: couldn't make the run's folder: {e}"),
+                );
+            }
+        };
+    let cancel = ryter_bench::Cancel::default();
+    let opts = ryter_bench::Options {
+        binary,
+        connection: seats[0].connection.clone(),
+        model: seats[0].model.clone(),
+        timeout: std::time::Duration::from_secs(600),
+        sandbox,
+        dir: dir.clone(),
+        cancel: cancel.clone(),
+        // The window's own commands run under this process too.
+        adopts_orphans: false,
+    };
+    let _ = app.emit(
+        BENCH_EVENT,
+        &json!({
+            "step": "start", "tasks": tasks.len(), "dir": dir, "sandbox": opts.sandbox,
+            "note": ryter_bench::guard_note(&opts.sandbox),
+        }),
+    );
+    *s.bench.lock().unwrap_or_else(|e| e.into_inner()) = Some(cancel);
+    let slot = s.bench.clone();
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let progress = app.clone();
+        let comparison = ryter_bench::run_models(&tasks, &seats, &opts, |p| {
+            let _ = progress.emit(BENCH_EVENT, &bench_step(&p));
+        });
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let _ = app.emit(
+            BENCH_EVENT,
+            &json!({
+                "step": "done",
+                "headline": comparison.headline(),
+                "dir": dir,
+                "stopped": comparison.stopped,
+                "save_error": comparison.save_error,
+            }),
+        );
+    });
+}
+
+fn bench_step(p: &ryter_bench::Progress) -> Value {
+    use ryter_bench::Progress;
+    match p {
+        Progress::Model {
+            connection,
+            model,
+            index,
+            total,
+        } => {
+            json!({ "step": "model", "connection": connection, "model": model, "index": index, "total": total })
+        }
+        Progress::Started { name, index, total } => {
+            json!({ "step": "task", "name": name, "index": index, "total": total })
+        }
+        Progress::Activity { name, what } => {
+            json!({ "step": "activity", "name": name, "what": what })
+        }
+        Progress::Spent { name, usd } => json!({ "step": "spent", "name": name, "usd": usd }),
+        Progress::Scoring { name } => json!({ "step": "scoring", "name": name }),
+        Progress::Finished(r) => json!({
+            "step": "finished", "name": r.name, "solved": r.solved, "usd": r.usd,
+            "seconds": r.seconds, "timed_out": r.timed_out, "error": r.error,
+        }),
+        Progress::Stopped { why } => json!({ "step": "stopped", "why": why }),
+    }
 }

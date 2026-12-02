@@ -5,7 +5,7 @@
 // the TUI makes.
 "use strict";
 
-const ST = { snap: null, section: "connections", tests: {}, doctor: null, storage: null, token: null, file: null };
+const ST = { snap: null, section: "connections", tests: {}, doctor: null, storage: null, token: null, file: null, routing: null, bench: { running: false, log: [], seats: new Set(), level: "standard", sandbox: "workspace" } };
 
 function act(change) { return call("settings", { action: change }); }
 
@@ -20,7 +20,7 @@ const SECTIONS = [
   ["connections", "Connections"], ["models", "Models"], ["session", "Session"],
   ["permissions", "Permissions"], ["hooks", "Hooks"], ["mcp", "MCP"],
   ["skills", "Skills & commands"], ["rules", "Rules"], ["doctor", "Doctor"],
-  ["storage", "Storage"], ["appearance", "Appearance"],
+  ["storage", "Storage"], ["benchmark", "Benchmark"], ["appearance", "Appearance"],
 ];
 
 function field(label, input, note) {
@@ -55,7 +55,7 @@ function drawSettings() {
   if (!s && !["appearance"].includes(ST.section)) body.append(el("div", { class: "muted" }, "Reading the settings…"));
   else {
     const draw = DRAW[ST.section];
-    try { body.append(...[].concat(draw(s))); } catch (e) { body.append(el("div", { class: "sys err" }, "This part didn't draw: " + e)); }
+    try { body.append(...[].concat(draw(s)).filter((x) => x !== null && x !== undefined && x !== false)); } catch (e) { body.append(el("div", { class: "sys err" }, "This part didn't draw: " + e)); }
   }
   const sheet = el("div", { class: "sheet", role: "dialog", "aria-label": "Settings" },
     sheetHead("Settings", "Saved to ~/.ryter, the same files the TUI uses"),
@@ -80,6 +80,7 @@ const DRAW = {
           el("span", { class: "sheet-fill" }),
           c.active ? null : el("button", { type: "button", class: "btn btn-sm", disabled: !c.has_key || null, onclick: () => act({ do: "use_connection", name: c.name }) }, "Use"),
           el("button", { type: "button", class: "btn btn-sm", onclick: () => { ST.tests[c.name] = { pending: true }; redraw(); act({ do: "test_connection", name: c.name }); } }, "Test"),
+          c.openrouter ? el("button", { type: "button", class: "btn btn-sm", title: "Which hosts serve this connection's models", onclick: () => { ST.routing = c.name; ST.section = "routing"; drawSettings(); } }, "Routing…") : null,
           c.removable && !c.active ? el("button", { type: "button", class: "btn btn-sm btn-no", onclick: () => confirmDialog("Remove " + c.name + "?", "It goes from ~/.ryter/connections.toml, with its routing rules. Its key stays where it is.", "Remove", true, () => { act({ do: "remove_connection", name: c.name }); setTimeout(() => openSettings("connections"), 300); }) }, "Remove") : null),
         el("div", { class: "conn-sub muted" }, (c.model || "no default model") + " · " + (c.base_url || "")),
         t ? el("div", { class: "conn-sub " + (t.pending ? "muted" : t.ok ? "good" : "bad") }, t.pending ? "testing…" : t.ok ? `answered in ${t.ms} ms · ${t.models} models` : `failed: ${t.error}`) : null,
@@ -269,6 +270,88 @@ const DRAW = {
     ];
   },
 
+  routing(s) {
+    const c = s.connections.find((x) => x.name === ST.routing);
+    if (!c) return [h("Routing"), el("div", { class: "muted" }, "That connection is gone.")];
+    const r = JSON.parse(JSON.stringify(c.routing || {}));
+    // An unset field is OpenRouter's default: it leaves the table.
+    const unset = (k) => { r[k] = undefined; };
+    const list = (k) => (r[k] || []).join(", ");
+    const setList = (k, v) => { const a = v.split(",").map((x) => x.trim()).filter(Boolean); if (a.length) r[k] = a; else unset(k); };
+    const tri = (k) => select([["", "OpenRouter's default"], ["true", "yes"], ["false", "no"]], r[k] === undefined || r[k] === null ? "" : String(r[k]), (v) => { if (v === "") unset(k); else r[k] = v === "true"; });
+    const num = (v) => { const n = parseFloat(v); return Number.isFinite(n) ? n : null; };
+    const sortVal = typeof r.sort === "string" ? r.sort : r.sort && r.sort.by ? r.sort.by : "";
+    const mp = r.max_price || {};
+    const median = (k) => typeof r[k] === "number" ? String(r[k]) : r[k] && r[k].p50 != null ? String(r[k].p50) : "";
+    const price = (k, v) => {
+      const n = num(v);
+      const m = { ...(r.max_price || {}) };
+      if (n === null) m[k] = undefined; else m[k] = n;
+      r.max_price = Object.values(m).some((x) => x != null) ? m : undefined;
+    };
+    // undefined drops out of the JSON sent; the session reads what's left.
+    const save = () => act({ do: "set_routing", name: c.name, routing: JSON.parse(JSON.stringify(r)) });
+    return [
+      el("div", { class: "row" }, el("button", { type: "button", class: "btn btn-sm", onclick: () => { ST.section = "connections"; drawSettings(); } }, "← Connections")),
+      h("Routing · " + c.name, "Which of OpenRouter's hosts serve this connection's models. Saved to ~/.ryter/routing.toml; an empty field is OpenRouter's default."),
+      el("div", { class: "grid2" },
+        field("Order by", select([["", "OpenRouter's load balancing"], ["price", "price"], ["throughput", "throughput"], ["latency", "latency"]], sortVal, (v) => { if (v) r.sort = v; else unset("sort"); })),
+        field("Try these hosts first", text(list("order"), "baseten, wafer", { onchange: (e) => setList("order", e.target.value) }), "OpenRouter's host slugs, comma-separated"),
+        field("Fall back to other hosts", tri("allow_fallbacks")),
+        field("Only these hosts", text(list("only"), "", { onchange: (e) => setList("only", e.target.value) })),
+        field("Never these hosts", text(list("ignore"), "", { onchange: (e) => setList("ignore", e.target.value) })),
+        field("Quantizations allowed", text(list("quantizations"), "fp8, bf16", { onchange: (e) => setList("quantizations", e.target.value) }), "Empty allows any"),
+        field("Hosts that keep prompts", select([["", "OpenRouter's default (allow)"], ["allow", "allow"], ["deny", "deny"]], r.data_collection || "", (v) => { if (v) r.data_collection = v; else unset("data_collection"); })),
+        field("Zero data retention only", tri("zdr")),
+        field("Hosts that take every parameter", tri("require_parameters")),
+        field("Tokens per second, at least (median)", text(median("preferred_min_throughput"), "", { onchange: (e) => { const n = num(e.target.value); if (n === null) unset("preferred_min_throughput"); else r.preferred_min_throughput = n; } }), "A preference, not a bar"),
+        field("Seconds to the first token, at most (median)", text(median("preferred_max_latency"), "", { onchange: (e) => { const n = num(e.target.value); if (n === null) unset("preferred_max_latency"); else r.preferred_max_latency = n; } }), "A preference, not a bar"),
+        field("Most per million prompt tokens ($)", text(mp.prompt != null ? String(mp.prompt) : "", "", { onchange: (e) => price("prompt", e.target.value) }), "A bar: a dearer request fails"),
+        field("Most per million completion tokens ($)", text(mp.completion != null ? String(mp.completion) : "", "", { onchange: (e) => price("completion", e.target.value) }))),
+      el("div", { class: "row" },
+        el("button", { type: "button", class: "btn btn-yes", onclick: save }, "Save routing"),
+        el("button", { type: "button", class: "btn btn-no", onclick: () => confirmDialog("Clear every rule?", "OpenRouter chooses the host again for " + c.name + ".", "Clear", true, () => act({ do: "set_routing", name: c.name, routing: null })) }, "Clear every rule")),
+    ];
+  },
+
+  benchmark(s) {
+    const b = ST.bench;
+    const keyed = new Set(s.connections.filter((c) => c.has_key).map((c) => c.name));
+    const listed = S.models.filter((m) => keyed.has(m.connection));
+    const known = [{ connection: s.active.connection, id: s.active.model }]
+      .concat(s.connections.filter((c) => c.has_key && c.model).map((c) => ({ connection: c.name, id: c.model })));
+    const models = listed.concat(known.filter((k) => !listed.some((m) => m.connection === k.connection && m.id === k.id)))
+      .filter((m, i, all) => all.findIndex((x) => x.connection === m.connection && x.id === m.id) === i);
+    const key = (m) => m.connection + "\u0000" + m.id;
+    const picks = el("div", { class: "table bench-picks" }, models.length
+      ? models.slice(0, 300).map((m) => {
+        const box = el("input", { type: "checkbox" });
+        box.checked = b.seats.has(key(m));
+        box.addEventListener("change", () => { if (box.checked) b.seats.add(key(m)); else b.seats.delete(key(m)); });
+        return el("label", { class: "tr" }, box, el("span", { class: "mono grow" }, m.connection + " · " + m.id),
+          m.input_per_million != null ? el("span", { class: "muted small" }, `$${(+m.input_per_million).toFixed(2)} / $${(+(m.output_per_million ?? 0)).toFixed(2)}`) : null);
+      })
+      : el("div", { class: "muted" }, "The model lists are on their way."));
+    const start = () => {
+      const seats = [...b.seats].map((k) => { const [connection, model] = k.split("\u0000"); return { connection, model }; });
+      if (!seats.length) { toast("Pick at least one model."); return; }
+      b.log = []; b.done = null;
+      act({ do: "bench_start", seats, level: b.level, sandbox: b.sandbox });
+    };
+    return [
+      h("Benchmark", "The bench's tasks run in build mode on the models you pick, scored by hidden tests: tasks solved per dollar. It runs the ryter binary beside this window. A task may take up to 10 minutes, and the calls are charged to your keys."),
+      el("div", { class: "grid2" },
+        field("Level", select([["standard", "Standard"], ["hard", "Hard"], ["", "Every task"]], b.level, (v) => { b.level = v; })),
+        field("Sandbox for the tasks", select([["workspace", "Workspace (Linux's Landlock)"], ["off", "Off"]], b.sandbox, (v) => { b.sandbox = v; }), "Off when Ryter's home is under /tmp, which the sandbox can't isolate")),
+      picks,
+      el("div", { class: "row" },
+        b.running ? el("button", { type: "button", class: "btn btn-no", onclick: () => act({ do: "bench_cancel" }) }, "Stop the run")
+          : el("button", { type: "button", class: "btn btn-yes", onclick: start }, "Run the bench")),
+      b.done ? el("div", { class: "card" }, el("div", { class: "card-title" }, el("span", { class: "card-tag" }, "result"), el("span", {}, b.done.headline)), el("div", { class: "card-note mono" }, b.done.dir + "/RESULTS.md"), b.done.stopped ? el("div", { class: "card-note warn" }, "Stopped: " + b.done.stopped) : null) : null,
+      b.log.length ? el("pre", { class: "tool-out bench-log" }, b.log.slice(-60).join("\n")) : null,
+    ];
+  },
+
   appearance() {
     const cur = themePref();
     return [
@@ -317,6 +400,25 @@ listen("settings_test", (e) => { ST.tests[e.payload.name] = e.payload; redraw();
 listen("doctor", (e) => { ST.doctor = e.payload; redraw(); });
 listen("storage", (e) => { ST.storage = e.payload; redraw(); });
 listen("settings_file", (e) => drawFile(e.payload));
+listen("bench", (e) => {
+  const p = e.payload, b = ST.bench;
+  const line = {
+    start: () => { b.running = true; return `${p.tasks} tasks · sandbox ${p.sandbox} · ${p.dir}` + (p.note ? "\n" + p.note : ""); },
+    model: () => `── ${p.model} (${p.connection}), ${p.index + 1} of ${p.total}`,
+    task: () => `${p.index + 1}/${p.total} ${p.name}`,
+    activity: () => `   ${p.what}`,
+    spent: () => null,
+    scoring: () => `   scoring ${p.name}`,
+    finished: () => `   ${p.solved === true ? "✓ solved" : p.solved === false ? "✗ not solved" : "· unscored"} · ${p.usd != null ? "$" + p.usd.toFixed(3) : "$?.??"} · ${Math.round(p.seconds)}s${p.error ? " · " + p.error : ""}`,
+    stopped: () => `stopped: ${p.why}`,
+    done: () => { b.running = false; b.done = p; return p.headline; },
+  }[p.step];
+  const t = line ? line() : null;
+  if (t) b.log.push(t);
+  if (P.open === "settings" && ST.section === "benchmark") redraw();
+  if (p.step === "done") toast("Benchmark: " + p.headline);
+});
+
 listen("notice", (e) => {
   // Switching connections here changes the model the chip shows.
   if (e.payload.model) { S.connection = e.payload.model.connection; S.model = e.payload.model.model; drawModel(); }

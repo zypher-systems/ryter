@@ -152,6 +152,8 @@ struct Session {
     tools_mode: String,
     /// Whether the project's `.ryter/` is trusted.
     trusted: bool,
+    /// A benchmark run in progress: what stops it.
+    bench: std::sync::Arc<std::sync::Mutex<Option<ryter_bench::Cancel>>>,
 }
 
 /// Start the session for `dir` (the working directory when `None`) and run
@@ -276,6 +278,7 @@ fn start(p: Prepared, opts: StartOpts) -> Session {
         tool_names: HashMap::new(),
         tools_mode,
         trusted,
+        bench: Default::default(),
     }
 }
 
