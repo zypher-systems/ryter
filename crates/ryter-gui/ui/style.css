@@ -286,3 +286,83 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
   .app { grid-template-columns: 220px 1fr 0; }
   .rail { display: none; }
 }
+
+/* ── title bar buttons ─────────────────────────────────── */
+.tbtn {
+  display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px;
+  border-radius: 6px; border: 0; background: transparent; color: var(--dim); cursor: pointer; font-size: 12.5px;
+}
+.tbtn:hover { background: var(--sel); color: var(--fg); }
+.tbtn svg { width: 15px; height: 15px; }
+.tbtn .count { font-family: var(--mono); font-size: 11px; background: var(--sel); border-radius: 9px; padding: 0 6px; }
+.btn-sm { padding: 4px 10px; font-size: 12.5px; }
+.linkish { border: 0; background: transparent; color: var(--dim); cursor: pointer; font: inherit; padding: 0; }
+.linkish:hover { color: var(--fg); text-decoration: underline; }
+.row-label { display: flex; align-items: center; gap: 10px; }
+.row-label .linkish { text-transform: none; letter-spacing: 0; font-weight: 500; font-size: 11.5px; }
+.row-label .linkish:first-of-type { margin-left: auto; }
+.mode-row .linkish { font-size: 12px; color: var(--faint); text-align: right; }
+.product { display: flex; align-items: center; gap: 8px; font-size: 12.5px; font-family: var(--mono); margin-bottom: 8px; word-break: break-all; }
+.live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--build); flex: none; box-shadow: 0 0 0 3px rgba(143,201,162,.2); }
+
+/* ── session row actions ───────────────────────────────── */
+.sess-row { position: relative; }
+.sess-row .sess { padding-right: 34px; }
+.sess-more { position: absolute; right: 4px; top: 6px; opacity: 0; }
+.sess-row:hover .sess-more, .sess-more:focus-visible { opacity: 1; }
+.pop {
+  position: absolute; z-index: 20; background: var(--card); border: 1px solid var(--border);
+  border-radius: 8px; padding: 4px; min-width: 150px; box-shadow: 0 10px 30px rgba(0,0,0,.5);
+}
+.pop button { display: block; width: 100%; text-align: left; border: 0; background: transparent; padding: 6px 10px; border-radius: 5px; cursor: pointer; font-size: 13px; }
+.pop button:hover { background: var(--sel); }
+.pop button.danger { color: var(--err); }
+.pop .note { font-size: 11.5px; color: var(--faint); padding: 4px 10px; }
+
+/* ── overlay panels ────────────────────────────────────── */
+.overlay {
+  position: fixed; inset: 0; z-index: 40; background: rgba(5,6,8,.6);
+  display: flex; align-items: flex-start; justify-content: center; padding: 64px 32px 32px;
+}
+.sheet {
+  background: var(--bg); border: 1px solid var(--border); border-radius: 12px;
+  width: min(1240px, 100%); max-height: 100%; display: flex; flex-direction: column;
+  box-shadow: 0 20px 60px rgba(0,0,0,.6); overflow: hidden;
+}
+.sheet.narrow { width: min(640px, 100%); }
+.sheet-head { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--rule); background: var(--side); }
+.sheet-title { font-weight: 600; }
+.sheet-sub { color: var(--faint); font-size: 12.5px; }
+.sheet-fill { flex: 1; }
+.sheet-body { flex: 1; min-height: 0; overflow: auto; }
+.sheet-foot { display: flex; align-items: center; gap: 10px; padding: 10px 16px; border-top: 1px solid var(--rule); background: var(--side); }
+.split2 { display: grid; grid-template-columns: 300px 1fr; min-height: 420px; height: 100%; }
+.filelist { border-right: 1px solid var(--rule); overflow-y: auto; padding: 6px; }
+.fileitem { display: flex; gap: 8px; width: 100%; border: 0; background: transparent; padding: 6px 8px; border-radius: 6px; cursor: pointer; font-family: var(--mono); font-size: 12px; text-align: left; align-items: center; }
+.fileitem:hover, .fileitem.on { background: var(--sel); }
+.fileitem .st { width: 14px; flex: none; color: var(--faint); }
+.fileitem .p { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+.fileitem input { margin: 0; }
+.diffpane { padding: 12px 16px; overflow: auto; display: flex; flex-direction: column; gap: 10px; }
+.hunk-head { display: flex; align-items: center; justify-content: space-between; color: var(--faint); font-size: 12px; font-family: var(--mono); padding: 4px 0; }
+.rawdiff { font-family: var(--mono); font-size: 12px; white-space: pre; margin: 0; color: var(--dim); }
+.palette { width: min(620px, 100%); }
+.palette input { width: 100%; background: transparent; border: 0; outline: none; padding: 14px 16px; font-size: 15px; border-bottom: 1px solid var(--rule); }
+.pal-list { max-height: 420px; overflow-y: auto; padding: 6px; }
+.pal-group { font-size: 11px; color: var(--faint); text-transform: uppercase; letter-spacing: .06em; padding: 8px 10px 4px; }
+.pal-item { display: flex; gap: 12px; width: 100%; border: 0; background: transparent; padding: 7px 10px; border-radius: 6px; cursor: pointer; text-align: left; align-items: baseline; }
+.pal-item .n { font-family: var(--mono); font-size: 12.5px; min-width: 110px; color: var(--fg); }
+.pal-item .d { color: var(--dim); font-size: 13px; flex: 1; }
+.pal-item .k { font-family: var(--mono); font-size: 11px; color: var(--faint); }
+.pal-item.on, .pal-item:hover { background: var(--sel); }
+.pal-item.tui .n, .pal-item.tui .d { color: var(--faint); }
+.commit-msg { width: 100%; min-height: 120px; resize: vertical; background: var(--code); border: 1px solid var(--rule); border-radius: 8px; padding: 10px 12px; font-family: var(--mono); font-size: 12.5px; outline: none; }
+.commit-msg:focus { border-color: var(--mode); }
+.receipt-line { font-family: var(--mono); font-size: 12px; color: var(--dim); }
+.ctx-rows { display: grid; grid-template-columns: 1fr auto; gap: 6px 16px; font-size: 13px; padding: 16px; }
+.ctx-rows .v { font-family: var(--mono); color: var(--dim); text-align: right; }
+.dialog-body { padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+.dialog-body input { background: var(--code); border: 1px solid var(--rule); border-radius: 6px; padding: 8px 10px; outline: none; }
+.dialog-body input:focus { border-color: var(--mode); }
+.btn-danger { background: var(--err); color: #200b0a; border-color: transparent; }
+.seg-btn.on-plain { background: var(--sel); color: var(--fg); }

@@ -212,15 +212,18 @@ function drawSessions(rows) {
     list.append(el("div", { class: "empty" }, "No earlier sessions here."));
     return;
   }
+  S.sessionRows = rows;
   for (const r of rows) {
-    list.append(
+    const more = el("button", { type: "button", class: "ibtn sess-more", title: "Rename or delete", "aria-label": "Session actions" }, "⋯");
+    more.addEventListener("click", (e) => { e.stopPropagation(); sessionMenu(r, more); });
+    list.append(el("div", { class: "sess-row" },
       el("button", {
         type: "button", class: "sess", "aria-current": r.id === S.sessionId ? "true" : null,
         title: r.title, onclick: () => resume(r.id),
       },
       el("span", { class: "sess-title" }, r.title || "untitled"),
       el("span", { class: "sess-meta" }, `${ago(r.updated_ms)} · ${r.messages} messages`)),
-    );
+      more));
   }
 }
 
@@ -229,10 +232,12 @@ function drawChanges(files) {
   ul.replaceChildren();
   if (files === null || files === undefined) {
     $("changes-count").textContent = "—";
+    $("changes-btn-count").textContent = "—";
     ul.append(el("li", { class: "empty" }, "Not a git repository."));
     return;
   }
   $("changes-count").textContent = files.length;
+  $("changes-btn-count").textContent = files.length;
   if (!files.length) { ul.append(el("li", { class: "empty" }, "Nothing uncommitted.")); return; }
   for (const f of files.slice(0, 40)) {
     ul.append(el("li", { title: `${f.path} (${f.status})` },
@@ -594,6 +599,8 @@ function onInit(init) {
   $("project").title = init.cwd;
   if (init.branch) { $("branch").hidden = false; $("branch-name").textContent = init.branch; }
   $("session-title").textContent = init.session.title || "";
+  S.toolsMode = init.tools_mode || "ask";
+  S.checkpoint = !!init.checkpoint;
   $("tools-mode").textContent = init.tools_mode === "yolo" ? "every ask is yes" : init.tools_mode === "always" ? "approves every call" : "asks when risky";
   drawBanner(init);
   drawModel(); drawSpend(); drawBusy();
@@ -731,6 +738,11 @@ function wire() {
     if ((e.ctrlKey || e.metaKey) && e.key === "n") { e.preventDefault(); $("new-session").click(); }
   });
 }
+
+// A script error says so on screen, rather than leaving a part of the
+// window quietly undrawn.
+window.addEventListener("error", (e) => toast("Window error: " + e.message));
+window.addEventListener("unhandledrejection", (e) => toast("Window error: " + (e.reason && e.reason.message || e.reason)));
 
 async function main() {
   wire();

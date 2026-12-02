@@ -76,6 +76,110 @@ fn trust(cmds: Cmds<'_>) {
 /// Ctrl+C in the terminal, or a `kill`, closes the window the way its
 /// close button does: the session saves its route and the inbound socket
 /// is removed. Left behind, the next window would find it and not listen.
+/// Set the session's title.
+#[tauri::command]
+fn rename(title: String, cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::Rename(title));
+}
+
+/// Delete a saved session.
+#[tauri::command]
+fn delete_session(id: String, cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::DeleteSession(id));
+}
+
+/// `/redo`.
+#[tauri::command]
+fn redo(cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::Redo);
+}
+
+/// `/compact`.
+#[tauri::command]
+fn compact(cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::Compact);
+}
+
+/// `/context`.
+#[tauri::command]
+fn context(cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::Context);
+}
+
+/// `/tools`: ask, always or yolo.
+#[tauri::command]
+fn set_tools(mode: String, cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::SetTools(mode));
+}
+
+/// `/stop`: stop the product Ryter started.
+#[tauri::command]
+fn stop_product(cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::StopProduct);
+}
+
+/// `/changes`: `turn` or `uncommitted`.
+#[tauri::command]
+fn changes_view(scope: String, cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::ChangesView(scope));
+}
+
+/// Put a file back, or one change of it.
+#[tauri::command]
+fn revert(base: String, path: String, hunk: Option<usize>, cmds: Cmds<'_>) {
+    let _ = cmds.send(match hunk {
+        Some(hunk) => Cmd::RevertHunk { base, path, hunk },
+        None => Cmd::Revert { base, path },
+    });
+}
+
+/// `/commit`: open the panel.
+#[tauri::command]
+fn commit_open(cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::CommitOpen);
+}
+
+/// Draft a commit message for these files.
+#[tauri::command]
+fn draft_commit(paths: Vec<String>, cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::DraftCommit(paths));
+}
+
+/// Commit these files.
+#[tauri::command]
+fn commit(paths: Vec<String>, message: String, receipt: bool, cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::Commit {
+        paths,
+        message,
+        receipt,
+    });
+}
+
+/// Debug builds only: `RYTER_GUI_DRIVE=<file.js>` runs that script in the
+/// page once it has loaded, so a test can press the window's buttons where
+/// no input can be sent (a headless compositor). A release build has no such
+/// door.
+#[cfg(debug_assertions)]
+fn drive(app: tauri::AppHandle) {
+    use tauri::Manager;
+    let Some(path) = std::env::var_os("RYTER_GUI_DRIVE") else {
+        return;
+    };
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(2500));
+        let Ok(js) = std::fs::read_to_string(&path) else {
+            eprintln!(
+                "ryter-gui: RYTER_GUI_DRIVE: can't read {}",
+                path.to_string_lossy()
+            );
+            return;
+        };
+        if let Some(w) = app.get_webview_window("main") {
+            let _ = w.eval(&js);
+        }
+    });
+}
+
 fn on_signal(app: tauri::AppHandle) {
     std::thread::spawn(move || {
         let Ok(rt) = tokio::runtime::Builder::new_current_thread()
@@ -157,11 +261,25 @@ fn main() -> ExitCode {
             answer,
             undo,
             set_model,
-            trust
+            trust,
+            rename,
+            delete_session,
+            redo,
+            compact,
+            context,
+            set_tools,
+            stop_product,
+            changes_view,
+            revert,
+            commit_open,
+            draft_commit,
+            commit
         ])
         .setup(move |app| {
             bridge::spawn(dir.take(), latest, app.handle().clone(), rx);
             on_signal(app.handle().clone());
+            #[cfg(debug_assertions)]
+            drive(app.handle().clone());
             Ok(())
         })
         .build(tauri::generate_context!());

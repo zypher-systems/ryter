@@ -4,7 +4,7 @@ members = ["crates/ryter-core", "crates/ryter-app", "crates/ryter-bench", "crate
 default-members = ["crates/ryter-cli"]
 
 [workspace.package]
-version = "0.57.0"
+version = "0.58.0"
 edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0"

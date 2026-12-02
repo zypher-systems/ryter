@@ -36,6 +36,10 @@ pub const SESSIONS_EVENT: &str = "sessions";
 pub const HISTORY_EVENT: &str = "history";
 /// A line for the person: what the window could not do, and why.
 pub const NOTICE_EVENT: &str = "notice";
+/// The Changes view: the files a scope changed, each with its diff.
+pub const CHANGES_VIEW_EVENT: &str = "changes_view";
+/// The commit panel: the files to commit and the receipt's line.
+pub const COMMIT_VIEW_EVENT: &str = "commit_view";
 
 /// What the window asks of the session.
 #[derive(Debug, Clone, PartialEq)]
@@ -61,6 +65,41 @@ pub enum Cmd {
     Model { connection: String, model: String },
     /// Trust this project's `.ryter/` settings.
     Trust,
+    /// Set the session's title.
+    Rename(String),
+    /// Delete a saved session.
+    DeleteSession(String),
+    /// Reverse the last undo.
+    Redo,
+    /// Shrink the transcript now.
+    Compact,
+    /// Ask for the context gauge, with what fills it.
+    Context,
+    /// `ask`, `always` or `yolo`, for this session.
+    SetTools(String),
+    /// Stop the product Ryter started, with the project's stop command.
+    StopProduct,
+    /// Show what changed: `turn` (since the last build turn's checkpoint) or
+    /// `uncommitted` (since the last commit).
+    ChangesView(String),
+    /// Put one file back as `base` had it.
+    Revert { base: String, path: String },
+    /// Put one change of a file back.
+    RevertHunk {
+        base: String,
+        path: String,
+        hunk: usize,
+    },
+    /// Open the commit panel.
+    CommitOpen,
+    /// Draft a message for these paths.
+    DraftCommit(Vec<String>),
+    /// Commit these paths with this message, and the receipt when asked.
+    Commit {
+        paths: Vec<String>,
+        message: String,
+        receipt: bool,
+    },
     /// The window is closing.
     Quit,
 }
@@ -77,7 +116,6 @@ enum Pending {
 struct Session {
     engine: Engine,
     cfg: Config,
-    opts: StartOpts,
     cwd: PathBuf,
     home: PathBuf,
     connection: String,
@@ -99,6 +137,14 @@ struct Session {
     next: u64,
     /// The inbound MCP socket, removed at exit.
     socket: Option<PathBuf>,
+    /// The newest undo checkpoint: what "since the last turn" compares with.
+    checkpoint: Option<String>,
+    /// The latest test result, for a commit's receipt.
+    tests: ryter_app::TestsSeen,
+    /// Each tool call's name, by id, for reading its result.
+    tool_names: HashMap<String, String>,
+    /// The tools mode this session runs in.
+    tools_mode: String,
 }
 
 /// Start the session for `dir` (the working directory when `None`) and run
@@ -187,6 +233,9 @@ fn start(p: Prepared, opts: StartOpts) -> Session {
         model: model.clone(),
         profile,
     });
+    let tools_mode = ryter_app::start_tools_mode(&opts, &cfg)
+        .as_str()
+        .to_string();
     // Inbound MCP, as the TUI starts it: another agent can prompt this
     // session, and what it asks shows in the window.
     let tokens: Vec<String> = config::list_mcp_tokens(&home).into_values().collect();
@@ -198,7 +247,6 @@ fn start(p: Prepared, opts: StartOpts) -> Session {
     Session {
         engine,
         cfg,
-        opts,
         cwd,
         home,
         connection: conn_name,
@@ -216,6 +264,10 @@ fn start(p: Prepared, opts: StartOpts) -> Session {
         open: Vec::new(),
         next: 1,
         socket: listening.socket,
+        checkpoint: None,
+        tests: ryter_app::TestsSeen::default(),
+        tool_names: HashMap::new(),
+        tools_mode,
     }
 }
 
@@ -275,7 +327,9 @@ fn send_init(s: &Session, app: &AppHandle) {
         "changes": changes(&s.cwd),
         "warnings": s.warnings,
         "trust_needed": s.trust_needed,
-        "tools_mode": ryter_app::start_tools_mode(&s.opts, &s.cfg).as_str(),
+        "tools_mode": s.tools_mode,
+        "receipts": s.cfg.ui.receipts,
+        "checkpoint": s.checkpoint.is_some(),
         "connections": s.cfg.connections.keys().collect::<Vec<_>>(),
         "version": env!("CARGO_PKG_VERSION"),
     });
@@ -318,8 +372,28 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
             s.session_title = title.clone();
             let _ = app.emit(SESSIONS_EVENT, &sessions(&s.home, &s.cwd));
         }
-        AgentEvent::Reverted { .. } | AgentEvent::Committed { .. } => {
+        AgentEvent::Reverted { .. } => {
             let _ = app.emit(CHANGES_EVENT, &changes(&s.cwd));
+        }
+        AgentEvent::Committed { summary, .. } => {
+            if summary.is_some() {
+                s.tests.clear();
+            }
+            let _ = app.emit(CHANGES_EVENT, &changes(&s.cwd));
+        }
+        AgentEvent::Checkpoint { sha } => s.checkpoint = sha.clone(),
+        AgentEvent::ToolCall { id, name, .. } => {
+            s.tool_names.insert(id.clone(), name.clone());
+        }
+        AgentEvent::ToolResult {
+            id,
+            output,
+            is_error,
+            ..
+        } => {
+            if let Some(name) = s.tool_names.remove(id) {
+                s.tests.saw(&name, output, *is_error);
+            }
         }
         _ => {}
     }
@@ -500,8 +574,213 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
             }
             Err(e) => notice(app, &format!("Couldn't trust the project: {e}")),
         },
+        Cmd::Rename(title) => {
+            let title = title.trim().to_string();
+            if title.is_empty() {
+                return;
+            }
+            s.session_title = title.clone();
+            let _ = s.engine.work.send(Work::Rename(title.clone()));
+            // The worker doesn't say a rename back: the list shows it now.
+            let mut rows = sessions(&s.home, &s.cwd);
+            for r in rows.iter_mut().filter(|r| r.id == s.session_id) {
+                r.title = title.clone();
+            }
+            let _ = app.emit(SESSIONS_EVENT, &rows);
+        }
+        Cmd::DeleteSession(id) => {
+            if s.busy && id == s.session_id {
+                return notice(app, "A turn is running in that session: stop it first.");
+            }
+            match ryter_core::session::Session::find(&s.home, Some(&s.cwd), &id) {
+                Ok(found) => match ryter_core::session::Session::remove(&found.dir) {
+                    Ok(()) => {
+                        if id == s.session_id {
+                            s.log.clear();
+                            s.history.clear();
+                            let _ = s.engine.work.send(Work::New);
+                        }
+                        let _ = app.emit(SESSIONS_EVENT, &sessions(&s.home, &s.cwd));
+                        notice(app, "Session deleted.");
+                    }
+                    Err(e) => notice(app, &format!("Couldn't delete it: {e}")),
+                },
+                Err(e) => notice(app, &format!("Couldn't find it: {e}")),
+            }
+        }
+        Cmd::Redo => {
+            if s.busy {
+                return notice(app, "A turn is running: stop it first.");
+            }
+            let _ = s.engine.work.send(Work::Redo { force: false });
+        }
+        Cmd::Compact => {
+            if s.busy {
+                return notice(app, "A turn is running: stop it first.");
+            }
+            let _ = s.engine.work.send(Work::Compact);
+        }
+        Cmd::Context => {
+            let _ = s.engine.work.send(Work::Context);
+        }
+        Cmd::SetTools(mode) => match ryter_core::ToolsMode::parse(&mode) {
+            Some(m) => {
+                s.tools_mode = m.as_str().to_string();
+                let _ = s.engine.work.send(Work::SetTools { mode: m });
+            }
+            None => notice(app, &format!("No tools mode called {mode}.")),
+        },
+        Cmd::StopProduct => {
+            let _ = s.engine.work.send(Work::StopProduct { reply: None });
+        }
+        Cmd::ChangesView(scope) => {
+            let base = match scope.as_str() {
+                "turn" => match &s.checkpoint {
+                    Some(b) => Ok(b.clone()),
+                    None => Err("No build turn has changed files in this session yet.".to_string()),
+                },
+                _ => Ok(ryter_core::review::head_base(&s.cwd)),
+            };
+            let view = match base {
+                Ok(b) => changes_view(&s.cwd, &b),
+                Err(e) => json!({ "error": e }),
+            };
+            let mut view = view;
+            view["scope"] = json!(scope);
+            let _ = app.emit(CHANGES_VIEW_EVENT, &view);
+        }
+        Cmd::Revert { base, path } => {
+            if s.busy {
+                return notice(app, "A turn is running: stop it first.");
+            }
+            let _ = s.engine.work.send(Work::Revert { base, path });
+        }
+        Cmd::RevertHunk { base, path, hunk } => {
+            if s.busy {
+                return notice(app, "A turn is running: stop it first.");
+            }
+            let _ = s.engine.work.send(Work::RevertHunk { base, path, hunk });
+        }
+        Cmd::CommitOpen => {
+            let base = ryter_core::review::head_base(&s.cwd);
+            let files = match ryter_core::review::changes(&s.cwd, &base) {
+                Ok(c) => c
+                    .files
+                    .into_iter()
+                    .map(|f| {
+                        json!({
+                            "path": f.path, "status": format!("{:?}", f.status).to_lowercase(),
+                            "added": f.added, "removed": f.removed, "binary": f.binary,
+                        })
+                    })
+                    .collect::<Vec<_>>(),
+                Err(e) => {
+                    return notice(app, &format!("Nothing to commit: {e}"));
+                }
+            };
+            let receipt = receipt(s);
+            let _ = app.emit(
+                COMMIT_VIEW_EVENT,
+                &json!({ "files": files, "receipt": receipt.line(), "receipts": s.cfg.ui.receipts }),
+            );
+        }
+        Cmd::DraftCommit(paths) => {
+            if paths.is_empty() {
+                return notice(app, "Choose at least one file.");
+            }
+            let _ = s.engine.work.send(Work::DraftCommit(paths));
+        }
+        Cmd::Commit {
+            paths,
+            message,
+            receipt: with,
+        } => {
+            if s.busy {
+                return notice(app, "Wait for the turn to finish before committing.");
+            }
+            if paths.is_empty() || message.trim().is_empty() {
+                return notice(app, "Choose files and write a message first.");
+            }
+            let message = if with {
+                ryter_core::review::with_receipt(&message, &receipt(s))
+            } else {
+                format!("{}\n", message.trim_end())
+            };
+            let _ = s.engine.work.send(Work::Commit { paths, message });
+        }
         Cmd::Quit => {}
     }
+}
+
+/// What went into the work since the last commit: the models and what they
+/// cost, and the latest tests.
+fn receipt(s: &Session) -> ryter_core::review::Receipt {
+    let since = ryter_core::review::head_time_ms(&s.cwd).unwrap_or(0);
+    let spend = ryter_core::project::spend_since(&s.home, &s.cwd, since);
+    ryter_core::review::Receipt {
+        models: spend.models.into_iter().map(|(m, _)| m).collect(),
+        usd: spend.usd,
+        partial: spend.unpriced > 0,
+        tests: s.tests.last.clone(),
+        tests_stale: s.tests.stale,
+    }
+}
+
+/// The most files the Changes view lists with their diffs.
+const VIEW_FILES: usize = 200;
+
+/// Every file `base` differs in, with its changes as the TUI's `/changes`
+/// shows them: the whole diff when it can be taken apart (so one change can
+/// be put back alone), git's text otherwise.
+fn changes_view(cwd: &Path, base: &str) -> Value {
+    let c = match ryter_core::review::changes(cwd, base) {
+        Ok(c) => c,
+        Err(e) => return json!({ "error": e.to_string() }),
+    };
+    let files: Vec<Value> = c
+        .files
+        .iter()
+        .take(VIEW_FILES)
+        .map(|f| {
+            let deleted = f.status == ryter_core::review::Status::Deleted;
+            let mut diff = None;
+            if !f.binary {
+                if let Ok((old, new)) = ryter_core::review::file_versions(cwd, &c.base, &f.path) {
+                    diff = ryter_core::diff::FileDiff::whole(
+                        f.path.clone(),
+                        old.as_deref(),
+                        new.as_deref().unwrap_or(""),
+                    )
+                    .filter(|d| !d.hunks.is_empty());
+                }
+            }
+            let text = if diff.is_none() {
+                ryter_core::review::file_diff(cwd, &c, &f.path)
+                    .lines()
+                    .skip_while(|l| !l.starts_with("@@") && !l.starts_with("Binary"))
+                    .take(2000)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            } else {
+                String::new()
+            };
+            json!({
+                "path": f.path,
+                "status": format!("{:?}", f.status).to_lowercase(),
+                "added": f.added,
+                "removed": f.removed,
+                "binary": f.binary,
+                "hunks_revertable": diff.is_some() && !deleted,
+                "diff": diff,
+                "text": text,
+            })
+        })
+        .collect();
+    json!({
+        "base": c.base,
+        "files": files,
+        "more": c.files.len().saturating_sub(VIEW_FILES),
+    })
 }
 
 fn answer_card(s: &mut Session, app: &AppHandle, id: u64, answer: &Value) {

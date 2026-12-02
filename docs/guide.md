@@ -71,7 +71,9 @@ What it has:
 
 Typing while a turn runs steers it, as in the TUI, and `Esc` or *Stop* stops it. The window takes inbound MCP prompts when `[mcp] inbound` is on.
 
-Settings (connections and keys, routing, the rest of the slash panels) and the changes review aren't in the window yet: use the TUI for those. Both read and write the same `~/.ryter`, so a key set in the TUI works in the window. Run one at a time in a project.
+The title bar's *Commands* (or `Ctrl+K`, or `/` in an empty box) lists every command the TUI has. In the window, these work: new, rename and delete a session; undo and redo; *Changes*, comparing with the last build turn or the last commit, where a file or one change can be put back; *Commit*, with a drafted message and the receipt; the context breakdown and *Compact*; the tools mode (also on the rail, under *Build*); and *Stop it* when Ryter started the project.
+
+Settings (connections and keys, routing, models per mode, permissions, MCP, skills, rules, hooks, doctor, storage, the bench) aren't in the window yet: those commands say so, and the TUI has them. Both read and write the same `~/.ryter`, so a key set in the TUI works in the window. Run one at a time in a project.
 
 ## Keys and connections
 
