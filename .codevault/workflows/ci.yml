@@ -190,5 +190,16 @@ jobs:
         run: |
           cargo install cargo-deny --version 0.20.2 --locked
           cargo deny --locked check advisories licenses sources
+      # deny.toml ignores six unmaintained notices in the window's Tauri
+      # tree. cargo-deny applies them to the whole graph, so this keeps
+      # them out of what the ryter binary is built from.
+      - name: The window's ignored crates stay out of ryter
+        run: |
+          set -eu
+          cargo tree -p ryter-cli --target all -e normal,build --prefix none > ryter-tree.txt
+          if grep -E '^(proc-macro-error|unic-char-property|unic-char-range|unic-common|unic-ucd-ident|unic-ucd-version) ' ryter-tree.txt; then
+            echo "::error::a crate whose advisory deny.toml ignores for the window is now in ryter"
+            exit 1
+          fi
       - name: Dependency notice bundle
         run: python3 scripts/license_bundle.py target/dependency-notices

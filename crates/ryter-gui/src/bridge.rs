@@ -156,6 +156,11 @@ struct Session {
     bench: std::sync::Arc<std::sync::Mutex<Option<ryter_bench::Cancel>>>,
 }
 
+/// Whether a product Ryter started is running: the window asks before it
+/// closes, as the TUI does before it quits.
+pub static PRODUCT_RUNNING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 /// Start the session for `dir` (the working directory when `None`) and run
 /// its thread until the window closes.
 pub fn spawn(dir: Option<PathBuf>, resume: bool, app: AppHandle, cmds: Receiver<Cmd>) {
@@ -393,6 +398,9 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
             let _ = app.emit(CHANGES_EVENT, &changes(&s.cwd));
         }
         AgentEvent::Checkpoint { sha } => s.checkpoint = sha.clone(),
+        AgentEvent::Product { running, .. } => {
+            PRODUCT_RUNNING.store(*running, std::sync::atomic::Ordering::SeqCst);
+        }
         AgentEvent::ToolCall { id, name, .. } => {
             s.tool_names.insert(id.clone(), name.clone());
         }
@@ -413,8 +421,21 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
     };
     // Live output is for the screen only: a reloaded page has no use for
     // the newest three lines of a command long finished.
-    if !matches!(ev, AgentEvent::ToolLive { .. }) {
-        s.log.push(v.clone());
+    match &ev {
+        AgentEvent::ToolLive { .. } => {}
+        // Streamed text is kept as one event per run of it: a reload draws
+        // the same reply, without replaying every token.
+        AgentEvent::Token { text } | AgentEvent::Reasoning { text } => {
+            let kind = v["kind"].clone();
+            match s.log.last_mut() {
+                Some(last) if last["kind"] == kind => {
+                    let joined = format!("{}{text}", last["text"].as_str().unwrap_or(""));
+                    last["text"] = Value::String(joined);
+                }
+                _ => s.log.push(v.clone()),
+            }
+        }
+        _ => s.log.push(v.clone()),
     }
     let _ = app.emit(AGENT_EVENT, &v);
 }

@@ -356,23 +356,21 @@ pub fn act(s: &mut Session, app: &AppHandle, v: &Value) {
             Err(e) => return notice(app, &e.to_string()),
         },
         "catalog_open" => {
-            let p = std::path::PathBuf::from(str_of(v, "path"));
-            if !p.starts_with(&s.home) {
+            let Some(p) = own_catalog_file(&s.home, str_of(v, "path")) else {
                 return notice(
                     app,
                     "Only your own skills and commands, under ~/.ryter, open here.",
                 );
-            }
+            };
             open_file(app, &p);
         }
         "catalog_save" => {
-            let p = std::path::PathBuf::from(str_of(v, "path"));
-            if !p.starts_with(&s.home) || !p.is_file() {
+            let Some(p) = own_catalog_file(&s.home, str_of(v, "path")) else {
                 return notice(
                     app,
                     "Only your own skills and commands, under ~/.ryter, are written here.",
                 );
-            }
+            };
             if let Err(e) = std::fs::write(&p, str_of(v, "text")) {
                 return notice(app, &format!("Couldn't save it: {e}"));
             }
@@ -629,46 +627,58 @@ fn add_connection(s: &mut Session, app: &AppHandle, v: &Value) {
 }
 
 fn save_settings(s: &mut Session, app: &AppHandle, v: &Value) {
+    // Built on a copy and kept only once it's saved: a value that doesn't
+    // read, or a save that fails, leaves the session's config as it was,
+    // so a later save can't write what this one refused.
+    let mut cfg = s.cfg.clone();
     let g = |k: &str| v.get(k);
     if let Some(r) = g("rounds").and_then(Value::as_u64) {
-        s.cfg.limits.rounds = u32::try_from(r).unwrap_or(u32::MAX);
+        cfg.limits.rounds = u32::try_from(r).unwrap_or(u32::MAX);
     }
     if let Some(b) = g("web").and_then(Value::as_bool) {
-        s.cfg.features.web = b;
+        cfg.features.web = b;
     }
     if let Some(b) = g("claude").and_then(Value::as_bool) {
-        s.cfg.features.claude = b;
+        cfg.features.claude = b;
     }
     if let Some(b) = g("open_pages").and_then(Value::as_bool) {
-        s.cfg.ui.open_pages = b;
+        cfg.ui.open_pages = b;
     }
     if let Some(b) = g("receipts").and_then(Value::as_bool) {
-        s.cfg.ui.receipts = b;
+        cfg.ui.receipts = b;
     }
     if let Some(b) = g("mcp_inbound").and_then(Value::as_bool) {
-        s.cfg.mcp.inbound = b;
+        cfg.mcp.inbound = b;
     }
     if let Some(p) = opt_str(v, "sandbox") {
         if p.parse::<ryter_core::sandbox::SandboxProfile>().is_err() {
             return notice(app, &format!("No sandbox profile called {p}."));
         }
-        s.cfg.sandbox.profile = p;
+        cfg.sandbox.profile = p;
     }
     if let Some(u) = g("update") {
-        if let Ok(m) = serde_json::from_value(u.clone()) {
-            s.cfg.update.mode = m;
+        match serde_json::from_value(u.clone()) {
+            Ok(m) => cfg.update.mode = m,
+            Err(_) => return notice(app, "Updates is install, notify or off."),
         }
     }
     if let Some(m) = opt_str(v, "start_mode") {
-        s.cfg.ui.start_hat = m;
+        cfg.ui.start_hat = m;
     }
-    let tools = opt_str(v, "tools_mode").and_then(|m| ToolsMode::parse(&m));
+    let tools = match opt_str(v, "tools_mode") {
+        Some(m) => match ToolsMode::parse(&m) {
+            Some(t) => Some(t),
+            None => return notice(app, &format!("No tools mode called {m}.")),
+        },
+        None => None,
+    };
     if let Some(t) = tools {
-        s.cfg.tools_mode = t.as_str().to_string();
+        cfg.tools_mode = t.as_str().to_string();
     }
-    if let Err(e) = config::save_settings(&s.home, &s.cfg) {
+    if let Err(e) = config::save_settings(&s.home, &cfg) {
         return notice(app, &e.to_string());
     }
+    s.cfg = cfg;
     if let Some(t) = tools {
         s.tools_mode = t.as_str().to_string();
         let _ = s.engine.work.send(Work::SetTools { mode: t });
@@ -738,6 +748,23 @@ fn storage_view(s: &Session) -> Value {
         "all_bytes": storage::format_bytes(report.all_bytes),
         "plans": plans,
     })
+}
+
+/// `path` when it is one of your own skills or commands: a file under
+/// `~/.ryter/skills` or `~/.ryter/commands` once every link and `..` is
+/// resolved. Anything else under `~/.ryter` (keys, settings, permissions)
+/// is not the window's editor's to read or write.
+fn own_catalog_file(home: &Path, path: &str) -> Option<std::path::PathBuf> {
+    let p = std::fs::canonicalize(path).ok()?;
+    if !p.is_file() {
+        return None;
+    }
+    let under = |dir: &str| {
+        std::fs::canonicalize(home.join(dir))
+            .map(|d| p.starts_with(d))
+            .unwrap_or(false)
+    };
+    (under("skills") || under("commands")).then_some(p)
 }
 
 fn open_file(app: &AppHandle, p: &Path) {
@@ -892,5 +919,46 @@ fn bench_step(p: &ryter_bench::Progress) -> Value {
             "seconds": r.seconds, "timed_out": r.timed_out, "error": r.error,
         }),
         Progress::Stopped { why } => json!({ "step": "stopped", "why": why }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The window's editor opens and writes your own skills and commands,
+    /// and nothing else under `~/.ryter`: not through `..`, not a key, not
+    /// a settings file, not a link out of the folder.
+    #[test]
+    fn only_your_own_skills_and_commands_are_editable() {
+        let home = tempfile::TempDir::new().unwrap();
+        let h = home.path();
+        std::fs::create_dir_all(h.join("skills/review")).unwrap();
+        std::fs::create_dir_all(h.join("commands")).unwrap();
+        std::fs::create_dir_all(h.join("keys")).unwrap();
+        std::fs::write(h.join("skills/review/SKILL.md"), "# review").unwrap();
+        std::fs::write(h.join("commands/notes.md"), "# notes").unwrap();
+        std::fs::write(h.join("keys/openrouter"), "sk-secret").unwrap();
+        std::fs::write(h.join("settings.toml"), "rounds = 1").unwrap();
+        let s = |p: &std::path::Path| p.to_string_lossy().into_owned();
+        assert!(own_catalog_file(h, &s(&h.join("skills/review/SKILL.md"))).is_some());
+        assert!(own_catalog_file(h, &s(&h.join("commands/notes.md"))).is_some());
+        assert!(own_catalog_file(h, &s(&h.join("keys/openrouter"))).is_none());
+        assert!(own_catalog_file(h, &s(&h.join("settings.toml"))).is_none());
+        assert!(own_catalog_file(h, &s(&h.join("commands/../keys/openrouter"))).is_none());
+        assert!(
+            own_catalog_file(h, &s(&h.join("commands"))).is_none(),
+            "a folder"
+        );
+        assert!(own_catalog_file(h, &s(&h.join("commands/missing.md"))).is_none());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(h.join("keys/openrouter"), h.join("commands/key.md"))
+                .unwrap();
+            assert!(
+                own_catalog_file(h, &s(&h.join("commands/key.md"))).is_none(),
+                "a link out"
+            );
+        }
     }
 }

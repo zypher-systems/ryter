@@ -368,6 +368,19 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "/" && document.activeElement === $("input") && !$("input").value && !P.open) { e.preventDefault(); openPalette(); }
 }, true);
 
+// Closing with a product Ryter started still running: stop it, leave it,
+// or stay. The TUI asks the same before it quits.
+listen("confirm_close", () => {
+  const win = tauri.window.getCurrentWindow();
+  const leave = () => { closeSheet(); win.destroy(); };
+  showSheet("dialog", el("div", { class: "sheet narrow", role: "dialog", "aria-label": "Close Ryter?" },
+    sheetHead("The project is still running"),
+    el("div", { class: "dialog-body" }, "Ryter started it" + (P.product && P.product.address ? " at " + P.product.address : "") + ". Stop it with the project's own stop command before closing, or leave it running? A later session can still stop it."),
+    el("div", { class: "sheet-foot" }, el("span", { class: "sheet-fill" }),
+      el("button", { type: "button", class: "btn", onclick: closeSheet }, "Cancel"),
+      el("button", { type: "button", class: "btn", onclick: leave }, "Leave it running"),
+      el("button", { type: "button", class: "btn btn-yes", onclick: () => { call("stop_product"); setTimeout(leave, 1500); } }, "Stop it and close"))));
+});
 listen("changes_view", (e) => drawChangesView(e.payload));
 listen("commit_view", (e) => {
   const v = e.payload;

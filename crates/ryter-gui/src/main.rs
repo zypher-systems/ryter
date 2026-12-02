@@ -73,9 +73,6 @@ fn trust(cmds: Cmds<'_>) {
     let _ = cmds.send(Cmd::Trust);
 }
 
-/// Ctrl+C in the terminal, or a `kill`, closes the window the way its
-/// close button does: the session saves its route and the inbound socket
-/// is removed. Left behind, the next window would find it and not listen.
 /// Set the session's title.
 #[tauri::command]
 fn rename(title: String, cmds: Cmds<'_>) {
@@ -186,6 +183,9 @@ fn settings(action: serde_json::Value, cmds: Cmds<'_>) {
     let _ = cmds.send(Cmd::Settings(action));
 }
 
+/// Ctrl+C in the terminal, or a `kill`, closes the window the way its
+/// close button does: the session saves its route and the inbound socket
+/// is removed. Left behind, the next window would find it and not listen.
 fn on_signal(app: tauri::AppHandle) {
     std::thread::spawn(move || {
         let Ok(rt) = tokio::runtime::Builder::new_current_thread()
@@ -282,6 +282,17 @@ fn main() -> ExitCode {
             commit,
             settings
         ])
+        // With a product Ryter started still running, closing asks first,
+        // as the TUI asks before it quits: the page offers to stop it.
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if bridge::PRODUCT_RUNNING.load(std::sync::atomic::Ordering::SeqCst) {
+                    use tauri::Emitter;
+                    api.prevent_close();
+                    let _ = window.emit("confirm_close", ());
+                }
+            }
+        })
         .setup(move |app| {
             bridge::spawn(dir.take(), latest, app.handle().clone(), rx);
             on_signal(app.handle().clone());
