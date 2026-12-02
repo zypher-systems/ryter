@@ -29,6 +29,15 @@ Limits by decision, not work to do. Each is said in the guide.
 
 ## Done
 
+### 0.56.4 — The shared app crate, and the dependency audit (2026-12-02)
+
+Released 2026-12-02 (PR #172, one round: both approved `c40ef8c`; the notes after went in without review). dev's two patches since 0.56.2, built and signed by codevault's release workflow and published the same day. The work is in milestone 0.56.4 (2 issues) and the release notes, `docs/releases/v0.56.4.md`.
+
+- **A GUI beside the TUI, step 1 (#168):** session start, the worker and the inbound MCP host moved into `ryter-app`; the TUI runs on it unchanged. The user's choices: Tauri for the GUI, the 2026-12-02 mockup canvas as its direction, and the work after this release (#169, #170, milestone 0.57.0).
+- **Dependencies (#171):** `ed25519-dalek` 3 (`curve25519-dalek` 5.1.0, RUSTSEC-2026-0620; stable builds never affected), `pin-project-lite` off a yanked release.
+
+Open after it: the README check still runs when `README.md` changes (the user's rule is no CI for documentation; their call pending); review agents re-review documentation-only commits until codevault#235; the GitHub mirror is still not set up.
+
 ### 0.56.2 — Auto mode, tools at once, the todo list, steering, and no spend limits (2026-11-27)
 
 Released 2026-11-27 (PR #165, five rounds: both rejected `19cad38`; Release gate approved and Security rejected `0e5d921`; both approved `0d29465`; after the live test's change to auto mode, Security approved and Release gate rejected `068b465`; both approved `0f2b2e1`; the notes after went in without review). Everything in dev since 0.47.0, the patches 0.47.1 to 0.56.2, built and signed by codevault's release workflow and published the same day. The work is in milestone 0.56.2 (20 issues) and the release notes, `docs/releases/v0.56.2.md`.
