@@ -62,7 +62,7 @@ jobs:
           CI_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           CI_REF: ${{ github.ref }}
           CI_WORKFLOW: ${{ github.workflow }}
-          CI_LONG_JOBS: clippy,test,deps
+          CI_LONG_JOBS: clippy,test,gui,deps
           CI_TOKEN: ${{ github.token }}
 
   # Quick checks that build nothing: always run.
@@ -98,7 +98,7 @@ jobs:
           curl -fsSL --proto '=https' --tlsv1.2 https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --exclude ryter-gui --all-targets -- -D warnings
 
   test:
     needs: decide
@@ -134,7 +134,7 @@ jobs:
           as-ci sh -c "curl -fsSL --proto '=https' --tlsv1.2 https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none"
       # cargo test runs each crate's tests in parallel threads.
       - name: test
-        run: as-ci cargo test --workspace
+        run: as-ci cargo test --workspace --exclude ryter-gui
       - name: version
         run: as-ci cargo run -p ryter-cli -- --version
       - name: Benchmark scoring fixtures
@@ -147,6 +147,29 @@ jobs:
         run: as-ci python3 bench/run.py --mode simulated --simulate-broken-build --task pager-off-by-one
       - name: Installer signature fixtures
         run: as-ci python3 scripts/test_install.py
+
+  # The window (Tauri) links webkit2gtk, so it builds where those libraries
+  # are, in a job of its own (Reeve's window does the same).
+  gui:
+    needs: decide
+    if: needs.decide.outputs.skip != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: webkit2gtk and Rust
+        run: |
+          set -eu
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends libwebkit2gtk-4.1-dev libxdo-dev librsvg2-dev > /dev/null
+          curl -fsSL --proto '=https' --tlsv1.2 https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: clippy
+        run: cargo clippy -p ryter-gui --all-targets -- -D warnings
+      - name: test
+        run: cargo test -p ryter-gui
 
   # The dependency audit: advisories, licences and sources, and the notice
   # bundle every release carries.

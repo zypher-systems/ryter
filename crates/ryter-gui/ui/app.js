@@ -1,0 +1,757 @@
+// Ryter's window. It draws what the session sends (the worker's events,
+// as the session log writes them) and asks the session for things through
+// commands; the gate, the agent and every decision stay in Rust. Everything
+// shown is set as text, never as HTML.
+"use strict";
+
+const tauri = window.__TAURI__;
+const invoke = tauri.core.invoke;
+const listen = tauri.event.listen;
+
+// ── small DOM helpers ─────────────────────────────────────────────────────
+
+function el(tag, attrs, ...kids) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === "class") n.className = v;
+    else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+    else n.setAttribute(k, v === true ? "" : v);
+  }
+  for (const k of kids.flat()) {
+    if (k === null || k === undefined || k === false) continue;
+    n.append(k instanceof Node ? k : document.createTextNode(String(k)));
+  }
+  return n;
+}
+const $ = (id) => document.getElementById(id);
+
+function call(cmd, args) {
+  return invoke(cmd, args || {}).catch((e) => toast(String(e)));
+}
+
+let toastTimer = null;
+function toast(text) {
+  const t = $("toast");
+  t.textContent = text;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, 6000);
+}
+
+// A small, safe Markdown subset: paragraphs, headings, lists, fenced code,
+// `code`, **bold** and *italic*. (Reeve's window has the same.)
+function inline(text) {
+  const out = [];
+  const re = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*\s][^*]*\*)/g;
+  let last = 0;
+  for (const m of text.matchAll(re)) {
+    if (m.index > last) out.push(text.slice(last, m.index));
+    const t = m[0];
+    if (t.startsWith("`")) out.push(el("code", {}, t.slice(1, -1)));
+    else if (t.startsWith("**")) out.push(el("strong", {}, t.slice(2, -2)));
+    else out.push(el("em", {}, t.slice(1, -1)));
+    last = m.index + t.length;
+  }
+  if (last < text.length) out.push(text.slice(last));
+  return out;
+}
+function markdown(src) {
+  const root = el("div", { class: "md" });
+  const lines = src.replace(/\r/g, "").split("\n");
+  let para = [], list = null;
+  const flushPara = () => { if (para.length) root.append(el("p", {}, inline(para.join(" ")))); para = []; };
+  const flushList = () => { if (list) root.append(list); list = null; };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.startsWith("```")) {
+      flushPara(); flushList();
+      const code = [];
+      for (i++; i < lines.length && !lines[i].startsWith("```"); i++) code.push(lines[i]);
+      root.append(el("pre", {}, el("code", {}, code.join("\n"))));
+      continue;
+    }
+    const h = line.match(/^(#{1,4})\s+(.*)$/);
+    const ul = line.match(/^\s*[-*•]\s+(.*)$/);
+    const ol = line.match(/^\s*\d+[.)]\s+(.*)$/);
+    if (h) { flushPara(); flushList(); root.append(el("h4", {}, inline(h[2]))); }
+    else if (ul || ol) {
+      flushPara();
+      const tag = ul ? "ul" : "ol";
+      if (!list || list.tagName.toLowerCase() !== tag) { flushList(); list = el(tag); }
+      list.append(el("li", {}, inline((ul || ol)[1])));
+    } else if (!line.trim()) { flushPara(); flushList(); }
+    else { flushList(); para.push(line.trim()); }
+  }
+  flushPara(); flushList();
+  return root;
+}
+
+const usd = (v) => "$" + (v < 0.01 && v > 0 ? v.toFixed(3) : v.toFixed(2));
+const secs = (ms) => (ms < 1000 ? (ms / 1000).toFixed(1) : ms < 60000 ? (ms / 1000).toFixed(1) : Math.round(ms / 1000)) + "s";
+function kTokens(n) { return n >= 1000 ? Math.round(n / 1000) + "k" : String(n); }
+function ago(ms) {
+  if (!ms) return "";
+  const s = (Date.now() - ms) / 1000;
+  if (s < 60) return "just now";
+  if (s < 3600) return Math.round(s / 60) + " min ago";
+  if (s < 86400) return Math.round(s / 3600) + " h ago";
+  return new Date(ms).toLocaleDateString();
+}
+
+// ── state ─────────────────────────────────────────────────────────────────
+
+const S = {
+  init: null,
+  mode: "build",
+  auto: false,
+  busy: false,
+  model: "",
+  connection: "",
+  spend: 0,
+  spendUnknown: false,
+  turnTools: 0,
+  turnStart: 0,
+  models: [],          // ModelsListed rows
+  sessionId: "",
+  cards: new Map(),    // id → { card, node }
+  tools: new Map(),    // tool id → { node, stat, body, live, name }
+  assistant: null,     // the reply streaming now: { node, text, body }
+  reasoning: null,     // { node, pre, text }
+  checkpoint: false,
+};
+
+const convo = () => $("convo-inner");
+
+function ensureInner() {
+  let inner = $("convo-inner");
+  if (!inner) {
+    inner = el("div", { class: "convo-inner", id: "convo-inner" });
+    $("convo").replaceChildren(inner);
+  }
+  return inner;
+}
+
+function atBottom() {
+  const c = $("convo");
+  return c.scrollHeight - c.scrollTop - c.clientHeight < 80;
+}
+function push(node) {
+  const stick = atBottom();
+  ensureInner().append(node);
+  const w = $("welcome");
+  if (w) w.remove();
+  if (stick) scrollDown();
+  return node;
+}
+function scrollDown() {
+  const c = $("convo");
+  requestAnimationFrame(() => { c.scrollTop = c.scrollHeight; });
+}
+
+function welcome() {
+  ensureInner().replaceChildren(
+    el("div", { class: "welcome", id: "welcome" },
+      el("h1", {}, "What are we building?"),
+      el("div", {}, "Describe a change, ask a question, or pick up a session on the left."),
+    ),
+  );
+}
+
+function clearConvo() {
+  S.tools.clear();
+  S.cards.clear();
+  S.assistant = null;
+  S.reasoning = null;
+  welcome();
+}
+
+// ── the frame ─────────────────────────────────────────────────────────────
+
+function drawMode() {
+  const app = $("app");
+  app.classList.toggle("plan", S.mode === "plan");
+  $("seg-plan").classList.toggle("on", S.mode === "plan");
+  $("seg-build").classList.toggle("on", S.mode === "build");
+  $("seg-auto").classList.toggle("on", S.auto);
+  $("auto-glyph").textContent = S.auto ? "◆" : "◇";
+  $("rail-auto-glyph").textContent = S.auto ? "◆" : "◇";
+  $("rail-plan").classList.toggle("on", S.mode === "plan");
+  $("rail-build").classList.toggle("on", S.mode === "build");
+  $("rail-auto").classList.toggle("on", S.auto);
+  $("input").placeholder = S.busy
+    ? "Type to steer this turn: it's read at the next round"
+    : S.mode === "plan" ? "What should we work out?" : "What should change?";
+}
+
+function drawBusy() {
+  $("stop-btn").hidden = !S.busy;
+  $("send-btn").textContent = S.busy ? "Steer" : "Send";
+  $("hint").textContent = S.busy ? "working…" : "";
+  $("undo-btn").disabled = S.busy || !S.checkpoint;
+  drawMode();
+}
+
+function drawModel() {
+  const chip = $("model-chip");
+  chip.textContent = S.model || "no model";
+  chip.title = `${S.connection} · ${S.model} (choose another)`;
+}
+
+function drawSpend() {
+  $("spend").textContent = usd(S.spend) + (S.spendUnknown ? "+" : "");
+  $("spend").title = S.spendUnknown
+    ? "What this session has cost; some calls had no price, so it is at least this"
+    : "What this session has cost";
+}
+
+function drawSessions(rows) {
+  const list = $("session-list");
+  list.replaceChildren();
+  if (!rows || !rows.length) {
+    list.append(el("div", { class: "empty" }, "No earlier sessions here."));
+    return;
+  }
+  for (const r of rows) {
+    list.append(
+      el("button", {
+        type: "button", class: "sess", "aria-current": r.id === S.sessionId ? "true" : null,
+        title: r.title, onclick: () => resume(r.id),
+      },
+      el("span", { class: "sess-title" }, r.title || "untitled"),
+      el("span", { class: "sess-meta" }, `${ago(r.updated_ms)} · ${r.messages} messages`)),
+    );
+  }
+}
+
+function drawChanges(files) {
+  const ul = $("changes");
+  ul.replaceChildren();
+  if (files === null || files === undefined) {
+    $("changes-count").textContent = "—";
+    ul.append(el("li", { class: "empty" }, "Not a git repository."));
+    return;
+  }
+  $("changes-count").textContent = files.length;
+  if (!files.length) { ul.append(el("li", { class: "empty" }, "Nothing uncommitted.")); return; }
+  for (const f of files.slice(0, 40)) {
+    ul.append(el("li", { title: `${f.path} (${f.status})` },
+      el("span", { class: "path" }, f.path),
+      f.binary ? el("span", { class: "n" }, "binary")
+        : el("span", { class: "n" }, el("span", { class: "plus" }, "+" + f.added), " ", el("span", { class: "minus" }, "−" + f.removed))));
+  }
+  if (files.length > 40) ul.append(el("li", { class: "empty" }, `and ${files.length - 40} more`));
+}
+
+function drawTodos(items) {
+  const sec = $("todo-sec");
+  if (!items || !items.length) { sec.hidden = true; return; }
+  sec.hidden = false;
+  const done = items.filter((t) => t.status === "completed").length;
+  $("todo-count").textContent = `${done} of ${items.length}`;
+  const ul = $("todo");
+  ul.replaceChildren();
+  for (const t of items) {
+    const box = t.status === "completed" ? "✓" : t.status === "in_progress" ? "▸" : "○";
+    ul.append(el("li", { class: t.status }, el("span", { class: "box" }, box), el("span", {}, t.content)));
+  }
+}
+
+function drawContext(tokens, windowSize, pct, assumed) {
+  $("ctx-fill").style.width = Math.min(100, pct) + "%";
+  $("ctx-text").textContent = `${kTokens(tokens)} of ${kTokens(windowSize)}${assumed ? " (assumed)" : ""}`;
+  $("ctx-pct").textContent = pct + "%";
+}
+
+function drawBanner(init) {
+  const b = $("banner");
+  b.replaceChildren();
+  const lines = [];
+  if (init.trust_needed) {
+    b.append(el("span", {}, "This project has its own .ryter/ settings. Ryter isn't reading them until you trust it."),
+      el("button", { type: "button", class: "btn", onclick: () => call("trust") }, "Trust this project"));
+    b.hidden = false;
+    return;
+  }
+  for (const w of init.warnings || []) lines.push(w);
+  if (!lines.length) { b.hidden = true; return; }
+  b.append(el("span", {}, lines.join(" ")));
+  b.hidden = false;
+}
+
+// ── the conversation ──────────────────────────────────────────────────────
+
+function userMsg(text, steer) {
+  const node = el("div", { class: "msg msg-user" },
+    el("div", { class: "msg-head" }, el("span", { class: "msg-who" }, "you")),
+    el("div", { class: "msg-body" }, text),
+    steer ? el("div", { class: "steer-note" }, "sent while it works: read at the next round") : null);
+  push(node);
+}
+
+function assistantStart() {
+  const body = el("div", { class: "msg-body" });
+  const cur = el("span", { class: "cursor" });
+  const node = el("div", { class: "msg msg-assistant" },
+    el("div", { class: "msg-head" }, el("span", { class: "msg-who" }, S.model || "model")), body);
+  body.append(cur);
+  push(node);
+  S.assistant = { node, body, text: "", cur };
+}
+
+function assistantAppend(text) {
+  if (!S.assistant) assistantStart();
+  S.assistant.text += text;
+  const stick = atBottom();
+  S.assistant.body.replaceChildren(markdown(S.assistant.text), S.assistant.cur);
+  if (stick) scrollDown();
+}
+
+function assistantEnd() {
+  if (S.assistant) {
+    S.assistant.cur.remove();
+    if (!S.assistant.text.trim()) S.assistant.node.remove();
+  }
+  S.assistant = null;
+}
+
+function assistantMsg(text) {
+  push(el("div", { class: "msg msg-assistant" },
+    el("div", { class: "msg-head" }, el("span", { class: "msg-who" }, S.model || "model")),
+    el("div", { class: "msg-body" }, markdown(text))));
+}
+
+function reasoningAppend(text) {
+  if (!S.reasoning) {
+    const pre = el("pre", {});
+    const node = el("details", { class: "thinking" }, el("summary", {}, "thinking…"), pre);
+    push(node);
+    S.reasoning = { node, pre, text: "" };
+  }
+  S.reasoning.text += text;
+  S.reasoning.pre.textContent = S.reasoning.text;
+}
+function reasoningEnd() {
+  if (S.reasoning) S.reasoning.node.querySelector("summary").textContent = "thought";
+  S.reasoning = null;
+}
+
+const VERBS = { read: "read", write: "write", edit: "edit", edits: "edit", patch: "patch", search_replace: "edit", bash: "run", run_project: "run", grep: "search", glob: "find", list: "list", ls: "list", scout: "scout", web_search: "search", web_fetch: "fetch", todo_write: "todo", check_package: "check", test: "test", build: "build", check: "check", lint: "lint", format: "format", ask_user: "ask" };
+function verbOf(name) { return VERBS[name] || name; }
+
+// The core's line for a call starts with its verb (`read src/lib.rs`,
+// `run cargo test`): the verb goes in its column, the rest beside it.
+function splitSummary(name, summary) {
+  const s = (summary || "").trim();
+  if (!s) return [verbOf(name), name];
+  const sp = s.indexOf(" ");
+  return sp < 0 ? [s, ""] : [s.slice(0, sp), s.slice(sp + 1)];
+}
+
+function toolRow(id, name, summary, done) {
+  let [verb, what] = name === "bash" && summary && !summary.startsWith("bash ")
+    ? ["run", summary] : splitSummary(name, summary);
+  verb = VERBS[verb] || verb;
+  const stat = el("span", { class: "tool-stat" }, done ? "" : el("span", { class: "spinner" }));
+  const body = el("div", { class: "tool-body" });
+  const live = el("div", { class: "tool-live" });
+  live.hidden = true;
+  const node = el("details", { class: "tool" },
+    el("summary", {}, el("span", { class: "tool-verb" }, verb), el("span", { class: "tool-what", title: summary || name }, what), stat),
+    body);
+  const wrap = el("div", {}, node, live);
+  push(wrap);
+  S.tools.set(id, { node, stat, body, live, name });
+  return S.tools.get(id);
+}
+
+function diffView(d) {
+  const box = el("div", { class: "diff" },
+    el("div", { class: "diff-head" }, el("span", {}, d.path + (d.created ? " (new)" : "")),
+      el("span", {}, el("span", { class: "diff-add" }, "+" + d.added), " ", el("span", { class: "diff-del" }, "−" + d.removed))));
+  (d.hunks || []).forEach((h, i) => {
+    if (i > 0) box.append(el("div", { class: "diff-gap" }, "⋯"));
+    for (const l of h.lines || []) {
+      const kind = l.kind === "added" || l.kind === "add" ? "add" : l.kind === "removed" || l.kind === "del" || l.kind === "remove" ? "del" : "ctx";
+      const sign = kind === "add" ? "+" : kind === "del" ? "−" : " ";
+      const ln = kind === "del" ? l.old : l.new ?? l.old;
+      box.append(el("div", { class: "diff-line " + kind }, el("span", { class: "ln" }, ln ?? ""), el("span", {}, sign), el("span", {}, l.text)));
+    }
+  });
+  if (d.elided) box.append(el("div", { class: "diff-gap" }, `${d.elided} more lines not shown`));
+  return box;
+}
+
+function toolResult(ev) {
+  const t = S.tools.get(ev.id);
+  if (!t) return;
+  t.live.hidden = true;
+  t.stat.className = "tool-stat " + (ev.is_error ? "err" : "ok");
+  const parts = [];
+  if (ev.diff) parts.push(`+${ev.diff.added} −${ev.diff.removed}`);
+  if (ev.duration_ms != null && ev.duration_ms >= 100) parts.push(secs(ev.duration_ms));
+  t.stat.replaceChildren((ev.is_error ? "✗ " : "✓ ") + parts.join(" · "));
+  t.body.replaceChildren();
+  if (ev.diff) {
+    t.body.append(diffView(ev.diff));
+    // An edit is shown open, as the TUI shows its lines.
+    t.node.open = true;
+  }
+  if (ev.output && (!ev.diff || ev.is_error)) {
+    const out = ev.output.length > 20000 ? ev.output.slice(0, 20000) + "\n… cut" : ev.output;
+    t.body.append(el("pre", { class: "tool-out" }, out));
+    if (ev.is_error) t.node.open = true;
+  }
+}
+
+function sys(text, level) {
+  push(el("div", { class: "sys" + (level ? " " + level : "") }, text));
+}
+
+function receipt(ev) {
+  const parts = [`${ev.tools} tool${ev.tools === 1 ? "" : "s"}`, secs(ev.duration_ms)];
+  // A stopped turn still ends with its count, but no tick: it didn't finish.
+  const mark = S.stopped ? el("span", {}, "■") : el("span", { class: "ok" }, "✓");
+  S.stopped = false;
+  push(el("div", { class: "receipt" }, mark, parts.join(" · ")));
+}
+
+// ── cards ─────────────────────────────────────────────────────────────────
+
+function answer(id, value) {
+  call("answer", { id, answer: value });
+}
+
+function card(c) {
+  if (S.cards.has(c.id)) return;
+  let node;
+  const btn = (label, cls, value, key) =>
+    el("button", { type: "button", class: "btn " + cls, onclick: () => answer(c.id, value) }, label, key ? el("span", { class: "kbd" }, key) : null);
+  if (c.kind === "permission") {
+    const title = c.tool + (c.reads_only ? " · only reads" : "");
+    const risk = c.strict
+      ? "can't be undone: only Yes runs it"
+      : c.no_undo ? "can change things · no checkpoint here, so /undo can't put it back" : "can change things · /undo covers the project's files";
+    node = el("div", { class: "card" + (c.strict ? " strict" : "") },
+      el("div", { class: "card-title" }, el("span", { class: "card-tag" }, "allow?"), el("span", {}, title)),
+      c.asks ? el("div", { class: "card-note" }, "This command asks: " + c.asks) : null,
+      el("div", { class: "card-cmd" }, c.summary),
+      c.preview ? diffView(c.preview) : null,
+      el("div", { class: "card-note" }, c.reads_only ? "It changes nothing." : risk),
+      el("div", { class: "card-actions" },
+        btn("Yes", "btn-yes", "allow", "Enter"),
+        c.scope && !c.strict ? btn("Yes, " + c.scope + " this session", "", "always", "⇧Enter") : null,
+        btn("No", "btn-no", "deny", "N")));
+  } else if (c.kind === "plan" || c.kind === "run") {
+    const adjust = el("textarea", { rows: 2, placeholder: "What should change in it?" });
+    adjust.hidden = true;
+    const body = c.kind === "plan"
+      ? el("div", { class: "plan-body" }, markdown(c.plan))
+      : el("div", { class: "run-rows" }, (c.rows || []).flatMap(([k, v]) => [el("span", { class: "k" }, k), el("span", {}, v)]));
+    const change = el("button", { type: "button", class: "btn", onclick: () => {
+      if (adjust.hidden) { adjust.hidden = false; adjust.focus(); return; }
+      answer(c.id, { adjust: adjust.value });
+    } }, "Change it");
+    node = el("div", { class: "card" },
+      el("div", { class: "card-title" }, el("span", { class: "card-tag" }, c.kind === "plan" ? "plan" : "how it runs"), el("span", {}, c.title || "Run this project like this?")),
+      c.note ? el("div", { class: "card-note" }, c.note) : null,
+      body, adjust,
+      el("div", { class: "card-actions" }, btn(c.kind === "plan" ? "Approve" : "Allow", "btn-yes", "approve", "Enter"), c.kind === "plan" ? change : null, btn("Reject", "btn-no", "reject", "N")));
+  } else if (c.kind === "question") {
+    const input = el("input", { type: "text", placeholder: "Your answer" });
+    const opts = (c.options || []).map((o) => btn(o, "", o));
+    node = el("div", { class: "card" },
+      el("div", { class: "card-title" }, el("span", { class: "card-tag" }, c.title || "question"), el("span", {}, "")),
+      el("div", { class: "md" }, markdown(c.question)),
+      opts.length ? el("div", { class: "card-actions" }, opts) : null,
+      el("div", { class: "card-actions" }, input, el("button", { type: "button", class: "btn btn-yes", onclick: () => answer(c.id, input.value) }, "Answer")));
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); answer(c.id, input.value); } });
+  } else if (c.kind === "password") {
+    const pw = el("input", { type: "password", placeholder: "Password", autocomplete: "off" });
+    const keep = el("input", { type: "checkbox" });
+    const send = () => { const v = pw.value; pw.value = ""; answer(c.id, { secret: v, remember: keep.checked }); };
+    node = el("div", { class: "card strict" },
+      el("div", { class: "card-title" }, el("span", { class: "card-tag" }, "sudo asks · your password"), el("span", {}, "as root · /undo can't reach it")),
+      el("div", { class: "card-note" }, (c.again ? "That wasn't accepted. " : "") + (c.prompt || "")),
+      pw,
+      el("label", { class: "check" }, keep, "Keep it for 5 minutes"),
+      el("div", { class: "card-note" }, "It goes to sudo only. The model never sees it, and it isn't saved."),
+      el("div", { class: "card-actions" }, el("button", { type: "button", class: "btn btn-yes", onclick: send }, "Send"), btn("Cancel", "btn-no", null)));
+    pw.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); send(); } });
+    setTimeout(() => pw.focus(), 50);
+  }
+  if (!node) return;
+  S.cards.set(c.id, { card: c, node });
+  push(node);
+  scrollDown();
+}
+
+function cardDone(id) {
+  const c = S.cards.get(id);
+  if (c) { c.node.remove(); S.cards.delete(id); }
+}
+
+// Enter, Shift+Enter and N answer the newest permission card, when the
+// message box is empty: the TUI's keys.
+document.addEventListener("keydown", (e) => {
+  if (e.target && (e.target.tagName === "INPUT" || (e.target.tagName === "TEXTAREA" && e.target.value))) return;
+  const open = [...S.cards.values()].filter((c) => c.card.kind === "permission");
+  const top = open[open.length - 1];
+  if (!top) return;
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); answer(top.card.id, "allow"); }
+  else if (e.key === "Enter" && e.shiftKey && top.card.scope && !top.card.strict) { e.preventDefault(); answer(top.card.id, "always"); }
+  else if (e.key === "n" || e.key === "N") { e.preventDefault(); answer(top.card.id, "deny"); }
+}, true);
+
+// ── events from the session ───────────────────────────────────────────────
+
+function onAgent(ev) {
+  switch (ev.kind) {
+    case "token": reasoningEnd(); assistantAppend(ev.text); break;
+    case "reasoning": reasoningAppend(ev.text); break;
+    case "tool_call": {
+      reasoningEnd(); assistantEnd();
+      S.turnTools++;
+      toolRow(ev.id, ev.name, ev.summary || ev.name, false);
+      break;
+    }
+    case "tool_live": {
+      const t = S.tools.get(ev.id);
+      if (t) { t.live.hidden = false; t.live.textContent = (ev.tail || []).join("\n"); }
+      break;
+    }
+    case "tool_result": toolResult(ev); break;
+    case "turn_started":
+      S.busy = true; S.turnTools = 0; S.turnStart = Date.now();
+      drawBusy();
+      break;
+    case "turn_finished":
+      reasoningEnd(); assistantEnd();
+      receipt(ev);
+      S.busy = false; drawBusy();
+      break;
+    case "cancelled":
+      reasoningEnd(); assistantEnd();
+      S.stopped = true;
+      sys("stopped");
+      S.busy = false; drawBusy();
+      break;
+    case "error":
+      reasoningEnd(); assistantEnd();
+      sys(ev.message, "err");
+      S.busy = false; drawBusy();
+      break;
+    case "notice": sys(ev.message); break;
+    case "spend":
+      if (ev.total_usd == null) S.spendUnknown = true; else S.spend += ev.total_usd;
+      if (ev.incomplete) S.spendUnknown = true;
+      drawSpend();
+      break;
+    case "context": drawContext(ev.tokens, ev.window, ev.pct, ev.window_assumed); break;
+    case "compacted": sys(`compacted: ${kTokens(ev.before)} → ${kTokens(ev.after)} tokens`); break;
+    case "todos": drawTodos(ev.items); break;
+    case "hat_set": case "mode_changed":
+      S.mode = ev.role === "plan" ? "plan" : "build";
+      drawMode();
+      if (ev.kind === "mode_changed") sys(`now in ${S.mode} mode`);
+      break;
+    case "steered": break;
+    case "checkpoint": S.checkpoint = !!ev.sha; drawBusy(); break;
+    case "session":
+      if (S.sessionId && ev.id !== S.sessionId && !S.resuming) clearConvo();
+      S.resuming = false;
+      S.sessionId = ev.id;
+      $("session-title").textContent = ev.title || "";
+      break;
+    case "models_listed": {
+      const covered = new Set(ev.covered || []);
+      S.models = S.models.filter((m) => !covered.has(m.connection)).concat(ev.models || []);
+      break;
+    }
+    case "planned": sys(ev.approved ? "plan approved" : "plan rejected"); break;
+    case "reverted": sys(ev.error ? `couldn't put back ${ev.path}: ${ev.error}` : `put back ${ev.path}`, ev.error ? "err" : null); break;
+    case "product":
+      if (ev.running) sys(`running${ev.address ? " at " + ev.address : ""}`);
+      break;
+    default: break;
+  }
+}
+
+function onInit(init) {
+  if (init.error) {
+    $("convo").replaceChildren(el("div", { class: "fatal" }, el("h2", {}, "Ryter couldn't start here"), el("div", {}, init.error)));
+    return;
+  }
+  S.init = init;
+  S.mode = init.mode === "plan" ? "plan" : "build";
+  S.auto = !!init.auto;
+  S.busy = !!init.busy;
+  S.model = init.model;
+  S.connection = init.connection;
+  S.sessionId = init.session.id;
+  S.spend = 0; S.spendUnknown = false;
+  $("project").textContent = init.project;
+  $("project").title = init.cwd;
+  if (init.branch) { $("branch").hidden = false; $("branch-name").textContent = init.branch; }
+  $("session-title").textContent = init.session.title || "";
+  $("tools-mode").textContent = init.tools_mode === "yolo" ? "every ask is yes" : init.tools_mode === "always" ? "approves every call" : "asks when risky";
+  drawBanner(init);
+  drawModel(); drawSpend(); drawBusy();
+  drawSessions(init.sessions);
+  drawChanges(init.changes);
+  clearConvo();
+  showHistory(init.history || []);
+}
+
+function showHistory(items) {
+  for (const it of items) {
+    if (it.kind === "user") userMsg(it.text, it.steer);
+    else if (it.kind === "assistant") assistantMsg(it.text);
+    else if (it.kind === "system") sys(it.text);
+    else if (it.kind === "tool") {
+      const t = toolRow(it.id, it.name, it.summary, true);
+      t.stat.className = "tool-stat ok";
+      t.stat.textContent = "✓";
+    }
+  }
+  if (items.length) sys("— resumed —");
+  scrollDown();
+}
+
+// ── actions ───────────────────────────────────────────────────────────────
+
+function send() {
+  const input = $("input");
+  const text = input.value.trim();
+  if (!text) return;
+  input.value = "";
+  grow();
+  userMsg(text, S.busy);
+  call("send", { text });
+}
+
+function setMode(mode, auto) {
+  S.mode = mode; S.auto = auto;
+  drawMode();
+  call("set_mode", { mode, auto });
+}
+
+function resume(id) {
+  if (S.busy) { toast("A turn is running: stop it first."); return; }
+  if (id === S.sessionId) return;
+  S.resuming = true;
+  call("resume", { id });
+}
+
+function grow() {
+  const i = $("input");
+  i.style.height = "auto";
+  i.style.height = Math.min(220, i.scrollHeight) + "px";
+}
+
+function openModels() {
+  const menu = $("model-menu");
+  if (!menu.hidden) { menu.hidden = true; return; }
+  const filter = el("input", { type: "search", placeholder: "Filter models", "aria-label": "Filter models" });
+  const list = el("div", {});
+  const draw = () => {
+    const q = filter.value.toLowerCase();
+    list.replaceChildren();
+    const rows = S.models.filter((m) => !q || (m.id || "").toLowerCase().includes(q) || (m.connection || "").includes(q));
+    if (!rows.length) {
+      list.append(el("div", { class: "empty", style: "padding:8px" }, S.models.length ? "No model matches." : "The model list hasn't come yet."));
+      return;
+    }
+    const groups = new Map();
+    for (const m of rows) { const g = m.connection || S.connection; if (!groups.has(g)) groups.set(g, []); groups.get(g).push(m); }
+    for (const [g, ms] of groups) {
+      list.append(el("div", { class: "menu-group" }, g));
+      for (const m of ms.slice(0, 200)) {
+        const price = m.input_per_million != null ? `$${(+m.input_per_million).toFixed(2)} / $${(+(m.output_per_million ?? 0)).toFixed(2)}` : "";
+        list.append(el("button", {
+          type: "button", class: "menu-item" + (m.id === S.model && g === S.connection ? " on" : ""),
+          onclick: () => {
+            menu.hidden = true;
+            if (m.id === S.model && g === S.connection) return;
+            S.model = m.id; S.connection = g; drawModel();
+            call("set_model", { connection: g, model: m.id });
+          },
+        }, el("span", {}, m.id), el("span", { class: "price" }, price)));
+      }
+    }
+  };
+  filter.addEventListener("input", draw);
+  menu.replaceChildren(filter, list);
+  draw();
+  menu.hidden = false;
+  filter.focus();
+}
+
+function wire() {
+  const win = tauri.window.getCurrentWindow();
+  $("win-min").addEventListener("click", () => win.minimize());
+  $("win-max").addEventListener("click", () => win.toggleMaximize());
+  $("win-close").addEventListener("click", () => win.close());
+  document.querySelector(".titlebar").addEventListener("dblclick", (e) => {
+    if (e.target.closest("button")) return;
+    win.toggleMaximize();
+  });
+
+  $("composer").addEventListener("submit", (e) => { e.preventDefault(); send(); });
+  const input = $("input");
+  input.addEventListener("input", grow);
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
+  });
+  $("stop-btn").addEventListener("click", () => call("stop"));
+  $("new-session").addEventListener("click", () => {
+    if (S.busy) { toast("A turn is running: stop it first."); return; }
+    call("new_session");
+  });
+  $("undo-btn").addEventListener("click", () => call("undo"));
+  $("seg-plan").addEventListener("click", () => setMode("plan", S.auto));
+  $("seg-build").addEventListener("click", () => setMode("build", S.auto));
+  $("seg-auto").addEventListener("click", () => setMode(S.auto ? S.mode : "plan", !S.auto));
+  $("model-chip").addEventListener("click", openModels);
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest(".model-wrap")) $("model-menu").hidden = true;
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      if (!$("model-menu").hidden) { $("model-menu").hidden = true; return; }
+      if (S.busy) call("stop");
+    }
+    if (e.key === "Tab" && document.activeElement === input && !input.value) {
+      // Tab goes plan, build, auto, as in the TUI.
+      e.preventDefault();
+      if (S.auto) setMode("plan", false);
+      else if (S.mode === "plan") setMode("build", false);
+      else setMode("plan", true);
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key === "n") { e.preventDefault(); $("new-session").click(); }
+  });
+}
+
+async function main() {
+  wire();
+  welcome();
+  await listen("init", (e) => onInit(e.payload));
+  await listen("agent", (e) => onAgent(e.payload));
+  await listen("ask", (e) => card(e.payload));
+  await listen("ask_done", (e) => cardDone(e.payload.id));
+  await listen("changes", (e) => drawChanges(e.payload));
+  await listen("sessions", (e) => drawSessions(e.payload));
+  await listen("history", (e) => {
+    clearConvo();
+    S.mode = e.payload.mode === "plan" ? "plan" : "build";
+    S.auto = !!e.payload.auto;
+    S.spend = 0; S.spendUnknown = false; drawSpend();
+    drawMode();
+    showHistory(e.payload.items || []);
+  });
+  await listen("notice", (e) => toast(e.payload.text));
+  call("hello");
+  $("input").focus();
+}
+
+main();
