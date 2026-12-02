@@ -4,7 +4,7 @@ members = ["crates/ryter-core", "crates/ryter-bench", "crates/ryter-tui", "crate
 default-members = ["crates/ryter-cli"]
 
 [workspace.package]
-version = "0.56.2"
+version = "0.56.3"
 edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0"
@@ -46,7 +46,7 @@ unicode-segmentation = "1"
 # Line diffs for the chat's edit rows (Myers, with a deadline).
 similar = { version = "2", default-features = false, features = ["text"] }
 # Self-update: verify the release's signature and checksum, unpack the binary.
-ed25519-dalek = "2"
+ed25519-dalek = "3"
 sha2 = "0.10"
 base64 = "0.22"
 flate2 = "1"
