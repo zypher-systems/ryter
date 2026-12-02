@@ -7,6 +7,16 @@ all-features = true
 ignore = [
     # Syntect loads compiled-in syntax assets through bincode; no untrusted dumps.
     { id = "RUSTSEC-2025-0141", reason = "No maintained syntect release replaces bincode; only bundled syntax assets are deserialized. Track replacement upstream." },
+    # The window (ryter-gui) only: the Tauri 2.11 line, the newest that builds on
+    # Rust 1.88, depends on these through gtk 0.18's macros and urlpattern 0.3.
+    # They go with a toolchain bump to Tauri's current line. The `ryter` binary
+    # contains none of them.
+    { id = "RUSTSEC-2024-0370", reason = "proc-macro-error, unmaintained: a build-time macro of gtk 0.18, ryter-gui only." },
+    { id = "RUSTSEC-2025-0081", reason = "unic-char-property, unmaintained: urlpattern 0.3 under tauri-utils, ryter-gui only." },
+    { id = "RUSTSEC-2025-0075", reason = "unic-char-range, unmaintained: urlpattern 0.3 under tauri-utils, ryter-gui only." },
+    { id = "RUSTSEC-2025-0080", reason = "unic-common, unmaintained: urlpattern 0.3 under tauri-utils, ryter-gui only." },
+    { id = "RUSTSEC-2025-0100", reason = "unic-ucd-ident, unmaintained: urlpattern 0.3 under tauri-utils, ryter-gui only." },
+    { id = "RUSTSEC-2025-0098", reason = "unic-ucd-version, unmaintained: urlpattern 0.3 under tauri-utils, ryter-gui only." },
 ]
 
 [licenses]
