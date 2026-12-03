@@ -132,8 +132,8 @@ impl fmt::Display for Role {
     }
 }
 
-/// What `[ui] start_hat` may say.
-pub const START_HATS: &[&str] = &["plan", "build", "auto", "last"];
+/// What `[ui] start_in` may say (`start_mode` and `start_hat`, its earlier names).
+pub const START_HATS: &[&str] = &["auto", "plan", "build", "last"];
 
 /// What a person may choose with `--mode` or a setting: a mode, or auto,
 /// which starts in plan and goes between the two on its own (#129).
@@ -151,7 +151,7 @@ pub fn parse_choice(s: &str) -> Result<(Role, bool), Error> {
     }
 }
 
-/// Whether a new session opens in auto mode, from `[ui] start_hat` and
+/// Whether a new session opens in auto mode, from `[ui] start_in` and
 /// whether this project's latest session was left in it.
 pub fn start_auto(setting: &str, last_auto: bool) -> bool {
     match setting.trim().to_ascii_lowercase().as_str() {
@@ -161,7 +161,7 @@ pub fn start_auto(setting: &str, last_auto: bool) -> bool {
     }
 }
 
-/// The mode a new session opens in, from `[ui] start_hat` and the mode this
+/// The mode a new session opens in, from `[ui] start_in` and the mode this
 /// project's latest session ended in. `last` with no earlier session is
 /// plan; so is a value that isn't one of [`START_HATS`], `audit` included.
 pub fn start_hat(setting: &str, last: Option<Role>) -> Role {

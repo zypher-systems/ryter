@@ -36,8 +36,9 @@ struct Cli {
     resume: bool,
 
     /// build | plan | auto. With `-p` the default is build, or the
-    /// mode a continued session was left in; the TUI opens in `[ui]
-    /// start_mode`. Auto plans and builds on its own. `--hat`, the flag's
+    /// mode a continued session was left in; the TUI and the window open
+    /// in `[ui] start_in`, auto unless it says otherwise. Auto plans and
+    /// builds on its own. `--hat`, the flag's
     /// name until 0.47, still works.
     #[arg(long = "mode", alias = "hat", value_name = "MODE")]
     hat: Option<String>,
@@ -241,7 +242,7 @@ fn headless_hat(asked: Option<Role>, left_in: Option<Role>) -> Role {
     asked.unwrap_or_else(|| left_in.map_or(Role::Build, Role::hat))
 }
 
-/// `--mode` for the TUI: the mode to open in, over `[ui] start_mode`, and
+/// `--mode` for the TUI: the mode to open in, over `[ui] start_in`, and
 /// whether that is auto.
 fn tui_hat(hat: Option<&str>) -> Result<Option<(Role, bool)>, Error> {
     match hat {

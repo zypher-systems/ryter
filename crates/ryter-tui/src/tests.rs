@@ -1464,15 +1464,15 @@ fn settings_pick_the_hat_a_session_starts_in() {
     let mut v = with_panel(PanelId::Settings);
     let text = render_to_string(&v, 120, 40);
     let flat = squash(&text);
-    assert!(flat.contains("start in ‹ plan ›"), "{text}");
-    assert!(text.contains("read and propose first"), "{text}");
+    assert!(flat.contains("start in ‹ auto ›"), "{text}");
+    assert!(text.contains("plans and builds on its own"), "{text}");
     // It leads the form: the first thing a new user is asked to decide.
     assert!(text.find("STARTUP").unwrap() < text.find("TURNS").unwrap());
     for (want, note) in [
-        ("build", "straight to work"),
-        ("auto", "plans and builds on its own"),
-        ("last", "the mode this project closed in"),
         ("plan", "read and propose first"),
+        ("build", "straight to work"),
+        ("last", "the mode this project closed in"),
+        ("auto", "plans and builds on its own"),
     ] {
         let _ = crate::run_keys_handle(&mut v, KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
         let text = render_to_string(&v, 120, 40);

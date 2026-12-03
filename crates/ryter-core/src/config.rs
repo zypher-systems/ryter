@@ -151,11 +151,17 @@ pub struct UiConfig {
     /// Open a page the model shows (`show_page`) in the browser. Off, the
     /// chat gives its link only.
     pub open_pages: bool,
-    /// The hat a new session opens in: `plan` | `build` | `review` | `last`
-    /// (the hat this project's latest session ended in). `start_mode` on
-    /// disk; `start_hat`, its name until 0.47, still loads.
-    #[serde(rename = "start_mode", alias = "start_hat")]
+    /// The mode a new session opens in: `auto` (the default) | `plan` |
+    /// `build` | `last` (the mode this project's latest session ended in).
+    /// `start_in` on disk since 0.61.2; `start_mode` and `start_hat`, its
+    /// earlier names, still load, a `plan` under them as `auto`.
+    #[serde(rename = "start_in", alias = "start_mode", alias = "start_hat")]
     pub start_hat: String,
+    /// This load read a `plan` that `settings.toml` holds under an old key
+    /// as auto (see `UiFile::reread_plan`), so the person is told once.
+    /// Never written.
+    #[serde(skip)]
+    pub start_reset: bool,
     /// Ring the terminal's bell when a question opens (a permission, a
     /// plan, an `ask_user`, the trust prompt). Off: the screen says it.
     pub bell: bool,
@@ -185,7 +191,8 @@ impl Default for UiConfig {
             line_numbers: true,
             receipts: true,
             open_pages: true,
-            start_hat: "plan".into(),
+            start_hat: "auto".into(),
+            start_reset: false,
             bell: false,
             nerd_font: crate::config::nerd_font_default(),
             caps: "auto".into(),
@@ -200,6 +207,91 @@ pub(crate) fn nerd_font_default() -> bool {
 
 fn nerd_font_flag(value: Option<&str>) -> bool {
     matches!(value, Some("1" | "true" | "yes" | "on"))
+}
+
+/// Whether the start mode `text` (a `config.toml`) chooses comes from the
+/// line Ryter wrote there from its example before 0.61.2, and from nothing
+/// typed beside it: its `[ui]` table has no `start_in`, and the key that
+/// decides (`start_mode` over `start_hat`) is on the example's own line,
+/// set to plan. A `start_in` somebody added, or a `start_mode` typed over
+/// the example's `start_hat`, is a choice and is kept (review 188).
+fn generated_start_decides(text: &str) -> bool {
+    let Ok(table) = toml::from_str::<toml::Table>(text) else {
+        return false;
+    };
+    let Some(ui) = table.get("ui").and_then(|v| v.as_table()) else {
+        return false;
+    };
+    if ui.contains_key("start_in") {
+        return false;
+    }
+    let key = if ui.contains_key("start_mode") {
+        "start_mode"
+    } else if ui.contains_key("start_hat") {
+        "start_hat"
+    } else {
+        return false;
+    };
+    ui_lines(text).any(|line| generated_start_line(line, key))
+}
+
+/// The lines of `text`'s `[ui]` table.
+fn ui_lines(text: &str) -> impl Iterator<Item = &str> {
+    let mut inside = false;
+    text.lines().filter(move |line| {
+        let t = line.trim();
+        if t.starts_with('[') {
+            inside = t.split('#').next().unwrap_or("").trim() == "[ui]";
+            return false;
+        }
+        inside
+    })
+}
+
+/// Whether `text` holds the example's start line under either key.
+#[cfg(test)]
+fn generated_start_plan(text: &str) -> bool {
+    text.lines()
+        .any(|l| generated_start_line(l, "start_mode") || generated_start_line(l, "start_hat"))
+}
+
+/// Whether `line` is the example's start line for `key`: `key = "plan"`
+/// with the example's own comment after it. A line somebody typed rarely
+/// carries that comment; one that does and says another mode isn't plan.
+fn generated_start_line(line: &str, key: &str) -> bool {
+    let Some(rest) = line.trim_start().strip_prefix(key) else {
+        return false;
+    };
+    let Some(rest) = rest.trim_start().strip_prefix('=') else {
+        return false;
+    };
+    let Some(rest) = rest.trim_start().strip_prefix("\"plan\"") else {
+        return false;
+    };
+    let rest = rest.trim_start();
+    rest.starts_with("# the mode a new session opens in")
+        || rest.starts_with("# the hat a new session opens in")
+}
+
+/// The line said once when a `plan` saved before 0.61.2 opened in auto,
+/// and the marker that says it was: `~/.ryter/notices/start-in-auto`.
+pub const START_RESET_NOTICE: &str = "Ryter now starts in auto: it plans, takes its own plan and builds. \
+Your saved \"start in plan\" was from an earlier version, which saved it whether or not you chose it. \
+Tab goes to plan or build; to start in plan every time, choose plan under start in (/settings, or Settings in the window).";
+
+/// Whether the start-in-auto line is still to be said, and if so marks it
+/// said: once, whichever program says it. The mark is best effort: when it
+/// can't be written the line is said anyway, again next time, rather than
+/// not at all (review 188).
+pub fn start_reset_notice_due(home: &Path) -> bool {
+    let dir = home.join("notices");
+    let marker = dir.join("start-in-auto");
+    if marker.exists() {
+        return false;
+    }
+    let _ = fs::create_dir_all(&dir);
+    let _ = fs::write(&marker, "said\n");
+    true
 }
 
 /// Known `[ui]` keys, for the unknown-key warning.
@@ -221,6 +313,7 @@ pub const UI_KEYS: &[&str] = &[
     // screen): a settings file that still names a layout loads.
     "layout",
     "open_pages",
+    "start_in",
     "start_mode",
     "start_hat",
     // Retired with the sidebar screen: the fedora behind the
@@ -1028,6 +1121,13 @@ pub fn load_at(home: &Path, project_root: Option<&Path>, trusted: bool) -> Resul
     if user_path.is_file() {
         merge_file(&mut cfg, &user_path)?;
         check_key_file_mode(&user_path, &cfg)?;
+        // Ryter wrote `config.example.toml` here on the first load, and
+        // until 0.61.2 its start line said plan: that line is as unchosen
+        // as the plan every save wrote to settings.toml (review 188).
+        if fs::read_to_string(&user_path).is_ok_and(|t| generated_start_decides(&t)) {
+            cfg.ui.start_hat = UiConfig::default().start_hat;
+            cfg.ui.start_reset = true;
+        }
     }
     // Your saved settings (`/settings`) are your defaults. A trusted
     // project that sets its own value wins: applied last, a saved setting
@@ -1116,6 +1216,11 @@ pub fn load_at(home: &Path, project_root: Option<&Path>, trusted: bool) -> Resul
         }
     }
     crate::tools::shell::hide_env(crate::tools::TAVILY_KEY_VAR);
+    // The line about an old plan read as auto is only for a load that
+    // ends in auto: a trusted project may have chosen another mode.
+    if cfg.ui.start_hat != UiConfig::default().start_hat {
+        cfg.ui.start_reset = false;
+    }
     Ok(cfg)
 }
 
@@ -1553,7 +1658,15 @@ fn apply_settings_file(cfg: &mut Config, path: &Path) {
     let Ok(file) = toml::from_str::<SettingsFile>(&text) else {
         return;
     };
-    if let Some(ui) = file.ui {
+    if let Some(mut ui) = file.ui {
+        // Only over the default: a start mode `config.toml` chose (by hand)
+        // is not beaten by a `plan` that a save wrote unasked (review 188).
+        // A start key here decides whether anything was reset; none leaves
+        // what `config.toml` said.
+        if ui.start_in.is_some() || ui.start_mode.is_some() || ui.start_hat.is_some() {
+            cfg.ui.start_reset =
+                cfg.ui.start_hat == UiConfig::default().start_hat && ui.reread_plan();
+        }
         ui.apply(&mut cfg.ui);
     }
     if let Some(v) = file.sandbox {
@@ -1660,10 +1773,13 @@ fn merge_file(cfg: &mut Config, path: &Path) -> Result<()> {
         cfg.ui.start_hat = "plan".into();
     } else if !crate::role::START_HATS.contains(&start.as_str()) {
         cfg.warnings.push(format!(
-            "{}: [ui] start_mode = {:?} is not plan, build or last; starting in plan",
+            "{}: [ui] start mode {:?} (start_in; start_mode before 0.61.2) is not auto, plan, build or last; starting in plan",
             path.display(),
             cfg.ui.start_hat
         ));
+        // A value that names no mode falls back to plan, the mode that
+        // changes nothing, not to the default: somebody who mistyped a
+        // setting was most likely reaching for plan (review 188).
         cfg.ui.start_hat = "plan".into();
     }
     let caps = cfg.ui.caps.trim().to_ascii_lowercase();
@@ -1764,11 +1880,18 @@ struct UiFile {
     #[serde(skip_serializing_if = "Option::is_none")]
     open_pages: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    start_in: Option<String>,
+    /// `start_mode` (0.47 to 0.61.1) and `start_hat` (before 0.47), the
+    /// key's earlier names: read, never written. Fields of their own and
+    /// not aliases, so a file with several loads and the newest counts; as
+    /// aliases the pair was a duplicate field, which refused the whole
+    /// file. Every save of `settings.toml` until 0.61.2 wrote `plan` there
+    /// whether or not anybody chose it, so in that file (and only there)
+    /// `plan` under these keys reads as `auto`, the default since, and the
+    /// person is told once ([`UiFile::reread_plan`]; DECISIONS.md,
+    /// 2026-12-03).
+    #[serde(default, skip_serializing)]
     start_mode: Option<String>,
-    /// `start_hat`, the key's name until 0.47: read, never written. Its
-    /// own field and not an alias, so a file with both keys loads and
-    /// `start_mode` is the one that counts; as an alias the pair was a
-    /// duplicate field, which refused the whole file.
     #[serde(default, skip_serializing)]
     start_hat: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1792,7 +1915,8 @@ impl From<&UiConfig> for UiFile {
             line_numbers: Some(ui.line_numbers),
             receipts: Some(ui.receipts),
             open_pages: Some(ui.open_pages),
-            start_mode: Some(ui.start_hat.clone()),
+            start_in: Some(ui.start_hat.clone()),
+            start_mode: None,
             start_hat: None,
             bell: Some(ui.bell),
             nerd_font: Some(ui.nerd_font),
@@ -1802,6 +1926,20 @@ impl From<&UiConfig> for UiFile {
 }
 
 impl UiFile {
+    /// `settings.toml` only: a `plan` under an old key, with no `start_in`
+    /// beside it, was written by every save before 0.61.2 whether or not
+    /// anybody chose it, so it is read as auto. Returns whether it was.
+    /// `config.toml` is written by hand, and a `plan` there was chosen.
+    fn reread_plan(&mut self) -> bool {
+        let old = self.start_mode.as_ref().or(self.start_hat.as_ref());
+        let plan = old.is_some_and(|v| v.trim().eq_ignore_ascii_case("plan"));
+        if self.start_in.is_none() && plan {
+            self.start_in = Some("auto".into());
+            return true;
+        }
+        false
+    }
+
     fn apply(self, ui: &mut UiConfig) {
         if let Some(v) = self.username {
             ui.username = v;
@@ -1833,7 +1971,7 @@ impl UiFile {
         if let Some(v) = self.open_pages {
             ui.open_pages = v;
         }
-        if let Some(v) = self.start_mode.or(self.start_hat) {
+        if let Some(v) = self.start_in.or(self.start_mode).or(self.start_hat) {
             ui.start_hat = v;
         }
         if let Some(v) = self.bell {
@@ -2748,54 +2886,58 @@ mod tests {
         );
     }
 
-    /// `[ui] start_hat`: plan unless it says otherwise, and a value that is
-    /// not a hat to start in is said and falls back to plan.
+    /// `[ui] start_in`: auto unless it says otherwise, and a value that is
+    /// not a mode to start in is said and falls back to plan, which
+    /// changes nothing.
     #[test]
-    fn the_start_hat_is_plan_unless_the_file_names_another() {
+    fn the_start_mode_is_auto_unless_the_file_names_another() {
         let home = TempDir::new().unwrap();
         let load = |body: &str| {
             fs::write(home.path().join("config.toml"), body).unwrap();
             load_at(home.path(), None, false).unwrap()
         };
         let cfg = load("");
-        assert_eq!(cfg.ui.start_hat, "plan");
+        assert_eq!(cfg.ui.start_hat, "auto");
         assert!(cfg.warnings.is_empty(), "{:?}", cfg.warnings);
         // `watermark` was retired with the sidebar screen: a file that
         // still sets it, either way, loads without a word.
-        // `start_mode` is the key; `start_hat`, its name until 0.47, loads
-        // the same.
-        for (key, hat, mark) in [
-            ("start_mode", "build", "true"),
-            ("start_mode", "audit", "false"),
-            ("start_hat", "build", "true"),
-            ("start_hat", "audit", "false"),
-            ("start_hat", "review", "true"),
-            ("start_mode", "scribe", "true"),
-            ("start_mode", "last", "false"),
-            ("start_mode", "plan", "true"),
+        // `start_in` is the key; `start_mode` (0.47 to 0.61.1) and
+        // `start_hat` (before 0.47) load the same. In `config.toml`, which
+        // is written by hand, a `plan` under them is kept.
+        for (key, hat, mark, want) in [
+            ("start_in", "build", "true", "build"),
+            ("start_in", "plan", "false", "plan"),
+            ("start_in", "auto", "true", "auto"),
+            ("start_in", "last", "false", "last"),
+            ("start_mode", "build", "true", "build"),
+            ("start_mode", "audit", "false", "plan"),
+            ("start_hat", "build", "true", "build"),
+            ("start_hat", "audit", "false", "plan"),
+            ("start_hat", "review", "true", "plan"),
+            ("start_mode", "scribe", "true", "plan"),
+            ("start_mode", "last", "false", "last"),
+            ("start_mode", "auto", "false", "auto"),
+            ("start_mode", "plan", "true", "plan"),
+            ("start_hat", "plan", "true", "plan"),
         ] {
             let cfg = load(&format!("[ui]\n{key} = \"{hat}\"\nwatermark = {mark}\n"));
             // A mode that is gone starts in plan, and says nothing: the
             // setting was right when it was made.
-            let want = if matches!(hat, "audit" | "review" | "scribe") {
-                "plan"
-            } else {
-                hat
-            };
-            assert_eq!(cfg.ui.start_hat, want);
+            assert_eq!(cfg.ui.start_hat, want, "{key} = {hat}");
+            assert!(!cfg.ui.start_reset, "{key} = {hat}");
             assert!(cfg.warnings.is_empty(), "{hat}: {:?}", cfg.warnings);
         }
-        // Test is no hat any more; a typo is not a hat.
+        // Test is no mode any more; a typo is not a mode.
         for bad in ["test", "bulid"] {
-            let cfg = load(&format!("[ui]\nstart_hat = \"{bad}\"\n"));
+            let cfg = load(&format!("[ui]\nstart_in = \"{bad}\"\n"));
             assert_eq!(cfg.ui.start_hat, "plan", "{bad}");
             assert_eq!(cfg.warnings.len(), 1, "{bad}: {:?}", cfg.warnings);
-            assert!(cfg.warnings[0].contains("start_mode"), "{:?}", cfg.warnings);
+            assert!(cfg.warnings[0].contains("start_in"), "{:?}", cfg.warnings);
         }
-        // The shipped example names both keys, so neither is a stranger.
+        // The shipped example names the key, so it is no stranger.
         let example = include_str!("../../../config.example.toml");
         assert!(unknown_ui_keys(example).is_empty());
-        assert!(example.contains("start_mode = \"plan\""));
+        assert!(example.contains("start_in = \"auto\""));
         assert!(!example.contains("watermark"), "the setting was retired");
     }
 
@@ -3869,9 +4011,10 @@ mod tests {
 
     /// Review 118, round 1. `start_mode` beside `start_hat` in one `[ui]`
     /// table is what a person gets by adding the new key and leaving the
-    /// old one: it loads, and the new key is the one that counts. As an
+    /// old one: it loads, and the newest key is the one that counts. As an
     /// alias of one field the pair was a duplicate, which refused the
     /// whole of `config.toml` and silently dropped all of `settings.toml`.
+    /// `start_in` (0.61.2) joins them the same way.
     #[test]
     fn the_old_start_key_beside_the_new_one_loads() {
         let home = TempDir::new().unwrap();
@@ -3886,6 +4029,15 @@ mod tests {
 
         let home = TempDir::new().unwrap();
         fs::write(
+            home.path().join("config.toml"),
+            "[ui]\nstart_mode = \"build\"\nstart_in = \"plan\"\nstart_hat = \"last\"\n",
+        )
+        .unwrap();
+        let cfg = load_at(home.path(), None, false).unwrap();
+        assert_eq!(cfg.ui.start_hat, "plan", "start_in counts, plan kept");
+
+        let home = TempDir::new().unwrap();
+        fs::write(
             home.path().join("settings.toml"),
             "rounds = 3\n[ui]\nstart_mode = \"build\"\nstart_hat = \"plan\"\n",
         )
@@ -3896,8 +4048,186 @@ mod tests {
         // Saved again, only the new key is written.
         save_settings(home.path(), &cfg).unwrap();
         let saved = fs::read_to_string(home.path().join("settings.toml")).unwrap();
-        assert!(saved.contains("start_mode = \"build\""), "{saved}");
+        assert!(saved.contains("start_in = \"build\""), "{saved}");
         assert!(!saved.contains("start_hat"), "{saved}");
+        assert!(!saved.contains("start_mode"), "{saved}");
+    }
+
+    /// 2026-12-03: every save of `settings.toml` before 0.61.2 wrote
+    /// `start_mode = "plan"`, so that `plan` opens in auto, and the load
+    /// says so for the line told once. Plan chosen again is saved under
+    /// `start_in` and stays plan from then on. A `plan` in `config.toml`,
+    /// written by hand, was chosen and is kept (review 188).
+    #[test]
+    fn a_plan_saved_before_auto_was_the_default_opens_in_auto_once() {
+        for key in ["start_mode", "start_hat"] {
+            let home = TempDir::new().unwrap();
+            fs::write(
+                home.path().join("settings.toml"),
+                format!("[ui]\ntheme = \"dark\"\n{key} = \"plan\"\n"),
+            )
+            .unwrap();
+            let mut cfg = load_at(home.path(), None, false).unwrap();
+            assert_eq!(cfg.ui.start_hat, "auto", "{key}");
+            assert!(cfg.ui.start_reset, "{key}");
+            cfg.ui.start_hat = "plan".into();
+            save_settings(home.path(), &cfg).unwrap();
+            let cfg = load_at(home.path(), None, false).unwrap();
+            assert_eq!(cfg.ui.start_hat, "plan", "a choice made now is kept");
+            assert!(!cfg.ui.start_reset);
+        }
+        // Old `build` in settings.toml is kept, and nothing is said.
+        let home = TempDir::new().unwrap();
+        fs::write(
+            home.path().join("settings.toml"),
+            "[ui]\nstart_mode = \"build\"\n",
+        )
+        .unwrap();
+        let cfg = load_at(home.path(), None, false).unwrap();
+        assert_eq!(cfg.ui.start_hat, "build");
+        assert!(!cfg.ui.start_reset);
+        // A start mode config.toml chose is not beaten by the plan a save
+        // wrote unasked: plan from either is plan, and nothing is said.
+        for chosen in ["start_in = \"plan\"", "start_mode = \"build\""] {
+            let home = TempDir::new().unwrap();
+            fs::write(home.path().join("config.toml"), format!("[ui]\n{chosen}\n")).unwrap();
+            fs::write(
+                home.path().join("settings.toml"),
+                "[ui]\nstart_mode = \"plan\"\n",
+            )
+            .unwrap();
+            let cfg = load_at(home.path(), None, false).unwrap();
+            assert_eq!(cfg.ui.start_hat, "plan", "{chosen}");
+            assert!(!cfg.ui.start_reset, "{chosen}");
+        }
+        // A hand-written plan in config.toml stays plan.
+        let home = TempDir::new().unwrap();
+        fs::write(
+            home.path().join("config.toml"),
+            "[ui]\nstart_mode = \"plan\"\n",
+        )
+        .unwrap();
+        let cfg = load_at(home.path(), None, false).unwrap();
+        assert_eq!(cfg.ui.start_hat, "plan");
+        assert!(!cfg.ui.start_reset);
+    }
+
+    /// Review 188, round 2: Ryter wrote its example to `~/.ryter/config.toml`
+    /// on the first load, and before 0.61.2 the example's start line said
+    /// plan. That line is as unchosen as the plan in settings.toml: a home
+    /// as a release left it opens in auto and says so. A plan typed by hand
+    /// (without the example's comment) is kept, and a trusted project that
+    /// chooses another mode gets no line.
+    #[test]
+    fn the_example_config_s_old_plan_opens_in_auto_too() {
+        let kept = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/persisted");
+        for release in ["0.42.0", "0.47.0", "0.61.1"] {
+            let example = fs::read_to_string(kept.join(release).join("home/config.toml")).unwrap();
+            assert!(generated_start_plan(&example), "{release}");
+            for settings in [
+                None,
+                Some("[ui]\nstart_hat = \"plan\"\n"),
+                Some("[ui]\nstart_mode = \"plan\"\n"),
+            ] {
+                let home = TempDir::new().unwrap();
+                fs::write(home.path().join("config.toml"), &example).unwrap();
+                if let Some(s) = settings {
+                    fs::write(home.path().join("settings.toml"), s).unwrap();
+                }
+                let cfg = load_at(home.path(), None, false).unwrap();
+                assert_eq!(cfg.ui.start_hat, "auto", "{release} {settings:?}");
+                assert!(cfg.ui.start_reset, "{release} {settings:?}");
+            }
+            // A choice saved since, or another old mode, is kept, unsaid.
+            for (s, want) in [
+                ("[ui]\nstart_in = \"plan\"\n", "plan"),
+                ("[ui]\nstart_mode = \"build\"\n", "build"),
+            ] {
+                let home = TempDir::new().unwrap();
+                fs::write(home.path().join("config.toml"), &example).unwrap();
+                fs::write(home.path().join("settings.toml"), s).unwrap();
+                let cfg = load_at(home.path(), None, false).unwrap();
+                assert_eq!(cfg.ui.start_hat, want, "{release} {s}");
+                assert!(!cfg.ui.start_reset, "{release} {s}");
+            }
+        }
+        // Every shape the example's line took; a typed line is no match.
+        for line in [
+            "start_hat = \"plan\"         # the hat a new session opens in: plan | build | review | last",
+            "start_mode = \"plan\" # the mode a new session opens in: plan | build | last",
+        ] {
+            assert!(generated_start_plan(line), "{line}");
+        }
+        for line in [
+            "start_mode = \"plan\"",
+            "start_mode = \"plan\" # I want plan",
+            "start_mode = \"build\" # the mode a new session opens in",
+            "# start_mode = \"plan\" # the mode a new session opens in",
+        ] {
+            assert!(!generated_start_plan(line), "{line}");
+        }
+        // A start mode typed beside the example's line is a choice: kept,
+        // with no line. So is a `start_mode` typed over the example's
+        // `start_hat`; only the line that decides counts.
+        let example = fs::read_to_string(kept.join("0.61.1/home/config.toml")).unwrap();
+        for (typed, want) in [
+            ("start_in = \"plan\"", "plan"),
+            ("start_in = \"build\"", "build"),
+            ("start_in = \"last\"", "last"),
+        ] {
+            let home = TempDir::new().unwrap();
+            let body = example.replacen("[ui]\n", &format!("[ui]\n{typed}\n"), 1);
+            assert!(body.contains(typed));
+            fs::write(home.path().join("config.toml"), body).unwrap();
+            let cfg = load_at(home.path(), None, false).unwrap();
+            assert_eq!(cfg.ui.start_hat, want, "{typed}");
+            assert!(!cfg.ui.start_reset, "{typed}");
+        }
+        let old = fs::read_to_string(kept.join("0.42.0/home/config.toml")).unwrap();
+        let home = TempDir::new().unwrap();
+        fs::write(
+            home.path().join("config.toml"),
+            old.replacen("[ui]\n", "[ui]\nstart_mode = \"plan\"\n", 1),
+        )
+        .unwrap();
+        let cfg = load_at(home.path(), None, false).unwrap();
+        assert_eq!(cfg.ui.start_hat, "plan", "start_mode typed over start_hat");
+        assert!(!cfg.ui.start_reset);
+        // The example's line outside [ui] decides nothing.
+        assert!(!generated_start_decides(
+            "[other]\nstart_mode = \"plan\"         # the mode a new session opens in: plan\n"
+        ));
+        // A trusted project that chooses build: no line about auto.
+        let home = TempDir::new().unwrap();
+        let project = TempDir::new().unwrap();
+        fs::write(
+            home.path().join("settings.toml"),
+            "[ui]\nstart_mode = \"plan\"\n",
+        )
+        .unwrap();
+        fs::create_dir_all(project.path().join(".ryter")).unwrap();
+        fs::write(
+            project.path().join(".ryter/config.toml"),
+            "[ui]\nstart_in = \"build\"\n",
+        )
+        .unwrap();
+        let cfg = load_at(home.path(), Some(project.path()), true).unwrap();
+        assert_eq!(cfg.ui.start_hat, "build");
+        assert!(!cfg.ui.start_reset);
+    }
+
+    /// The start-in-auto line is said once, whichever program asks first.
+    #[test]
+    fn the_start_reset_line_is_said_once() {
+        let home = TempDir::new().unwrap();
+        assert!(start_reset_notice_due(home.path()));
+        assert!(!start_reset_notice_due(home.path()));
+        assert!(home.path().join("notices/start-in-auto").is_file());
+        // A mark that can't be written doesn't silence the line.
+        let home = TempDir::new().unwrap();
+        fs::write(home.path().join("notices"), "not a folder").unwrap();
+        assert!(start_reset_notice_due(home.path()));
+        assert!(start_reset_notice_due(home.path()), "said again, not lost");
     }
 
     /// A hat is a mode from 0.47, and what was written or saved under the

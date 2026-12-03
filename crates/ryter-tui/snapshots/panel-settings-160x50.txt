@@ -8,8 +8,8 @@
                     ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                  ┊ ● Plan   grok-4.6
                       settings                                                                   ┃                  ┊ ┃ Build
                       STARTUP                                                                    ┃                  ┊   grok-4.6
-                     › start in                 ‹ plan ›                                 default ┃                  ┊   asks when risky
-                         read and propose first                                                  ┃                  ┊ ◇ Auto  plans and builds
+                     › start in                 ‹ auto ›                                 default ┃                  ┊   asks when risky
+                         plans and builds on its own                                             ┃                  ┊ ◇ Auto  plans and builds
                                                                                                  ┃                  ┊
                       TURNS                                                                      ┃                  ┊
                        rounds a turn (0 = off)  ‹ 150 ›                                  default ┃                  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈

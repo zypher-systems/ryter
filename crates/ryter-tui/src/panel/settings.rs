@@ -68,9 +68,9 @@ fn select(id: &'static str, label: &str, options: &[&str], cur: &str, default: &
 fn start_hat_note(value: &str) -> &'static str {
     match value {
         "build" => "straight to work",
-        "auto" => "plans and builds on its own",
         "last" => "the mode this project closed in",
-        _ => "read and propose first",
+        "plan" => "read and propose first",
+        _ => "plans and builds on its own",
     }
 }
 

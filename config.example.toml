@@ -102,7 +102,7 @@ catalog = true
 [ui]
 username = ""              # speaker name for your messages; "" → git user.name → $USER → "you"
 theme = "dark"             # dark | light | default-16 | <name> from ~/.ryter/themes/<name>.toml
-start_mode = "plan"         # the mode a new session opens in: plan | build | auto | last (the mode this project's last session ended in)
+start_in = "auto"           # the mode a new session opens in: auto | plan | build | last (the mode this project's last session ended in). `Tab` switches. Before 0.61.2 the key was start_mode, and the plan line this file had then reads as auto
 bell = false               # ring the terminal bell when a question opens (a permission, a plan, ask_user)
 nerd_font = false          # icons for modes, files, git, and status. Set true when the terminal uses a Nerd Font. RYTER_NERD_FONT=1 does the same when this key is absent
 caps = "auto"              # round ends on the mode chip: "round", "square", or "auto" (round in kitty, WezTerm, Ghostty, iTerm2 and Windows Terminal, which draw the glyphs themselves, and with nerd_font)

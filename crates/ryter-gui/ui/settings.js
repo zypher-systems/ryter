@@ -139,7 +139,7 @@ const DRAW = {
       el("div", { class: "grid2" },
         field("Rounds a message may use", text(String(v.rounds), "", { type: "number", min: "0", onchange: (e) => { v.rounds = Math.max(0, parseInt(e.target.value || "0", 10)); } }), "0 lifts the cap"),
         field("Tools mode", select([["ask", "Ask when risky"], ["always", "Always (refusals hold)"], ["yolo", "Yolo: every ask is yes"]], v.tools_mode, (x) => { v.tools_mode = x; })),
-        field("Start in", select([["plan", "Plan"], ["build", "Build"], ["auto", "Auto"], ["last", "The mode last used"]], v.start_mode, (x) => { v.start_mode = x; })),
+        field("Start in", select([["auto", "Auto"], ["plan", "Plan"], ["build", "Build"], ["last", "The mode last used"]], v.start_mode, (x) => { v.start_mode = x; })),
         field("Sandbox", select([["off", "Off"], ["workspace", "Workspace"], ["read-only", "Read-only"]], v.sandbox, (x) => { v.sandbox = x; }), "Linux's Landlock; takes effect at the next start"),
         field("Updates", select([["install", "Install at launch"], ["notify", "Say when one is out"], ["off", "Don't check"]], v.update, (x) => { v.update = x; }))),
       el("div", { class: "toggles" },

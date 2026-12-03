@@ -21,6 +21,10 @@ const RENAMED: &[(&str, &str)] = &[
     // 0.47: a hat is a mode. `[ui] start_hat` is written `start_mode`
     // and read under both names.
     (".ui.start_hat", ".ui.start_mode"),
+    // 0.61.2: auto is the default, and `start_mode` is written `start_in`
+    // (a `plan` under the old key reads as auto; DECISIONS.md 2026-12-03).
+    (".ui.start_mode", ".ui.start_in"),
+    (".ui.start_hat", ".ui.start_in"),
 ];
 
 /// Settings retired by a decision, not lost by accident: a file that has
@@ -36,6 +40,17 @@ const RETIRED: &[&str] = &[
     // 2026-11-26, the same entry: two modes, the audit and scribe removed,
     // and with the audit its spending cap.
     ".audit_usd",
+];
+
+/// Values a decision reads differently, as `(path written then, value
+/// then, value now)`: the field is kept, and only this value changes. Each
+/// names its entry in `DECISIONS.md`.
+const REREAD: &[(&str, &str, &str)] = &[
+    // 2026-12-03, "Auto by default": every save of settings.toml before
+    // 0.61.2 wrote `plan` whether or not anybody chose it, as the example
+    // Ryter wrote to config.toml did, so a kept home reads it as auto.
+    (".ui.start_hat", "plan", "auto"),
+    (".ui.start_mode", "plan", "auto"),
 ];
 
 const CWD: &str = "/work/fixture";
@@ -223,7 +238,8 @@ fn leaves(value: &Value, at: &str, out: &mut BTreeMap<String, Value>) {
 /// Saved again, nothing a release wrote has gone or changed. This is what
 /// makes a change an addition: a field dropped is a failure here, and a field
 /// renamed is one until it reads both names and is listed in [`RENAMED`].
-/// A setting retired by decision is listed in [`RETIRED`].
+/// A setting retired by decision is listed in [`RETIRED`], and a value read
+/// differently by decision in [`REREAD`].
 fn nothing_lost(release: &str, file: &str, kept: &Value, saved: &Value) {
     let (mut before, mut after) = (BTreeMap::new(), BTreeMap::new());
     leaves(kept, "", &mut before);
@@ -239,9 +255,13 @@ fn nothing_lost(release: &str, file: &str, kept: &Value, saved: &Value) {
         let renamed = RENAMED
             .iter()
             .fold(path.clone(), |p, (old, new)| p.replace(old, new));
+        let want = REREAD
+            .iter()
+            .find(|(p, then, _)| *p == path && value.as_str() == Some(then))
+            .map_or(value.clone(), |(_, _, now)| Value::from(*now));
         assert_eq!(
             after.get(&renamed),
-            Some(&value),
+            Some(&want),
             "{release}/{file}: {path} was lost or changed"
         );
     }

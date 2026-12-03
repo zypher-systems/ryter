@@ -2,6 +2,32 @@
 
 Why, not what. Non-obvious choices are recorded here, newest first.
 
+### 2026-12-03 — Auto by default
+
+**What the user said.** The next version focuses on plan, build and auto. A session opens in auto, and a person who wants plan or build moves there with `Tab`.
+
+**Decision.**
+
+- **`[ui] start_in = "auto"` is the default**, in the TUI and the window alike (both start through `ryter-app`). `Tab` already went plan, build, auto, so from auto it goes plan, build and back to auto; the order is unchanged. Auto leads the *start in* choices in `/settings` and the window's Settings.
+- **A saved `plan` opens in auto, and says so once.** Every save of `/settings` (and of the window's Settings) wrote `start_mode = "plan"` to `settings.toml` whether or not anybody chose it, so a plain change of default would have reached nobody who had ever saved a setting. Asked, the user chose to reset it: `plan` under the old keys (`start_mode`, `start_hat`) in `settings.toml` reads as auto. `build`, `last` and `auto` under them stay as saved.
+  *Amended in the release review (PR #188):* Security rejected the silent reset: a person who really chose plan, the mode that changes nothing, would find sessions that edit files without a word. Asked again, the user kept the reset and added a notice: the first new session that opens in auto because of an old `plan` says so in one line, in the TUI or the window, once (`~/.ryter/notices/start-in-auto`), with how to keep plan. A `plan` typed into a `config.toml` is kept; but Ryter wrote its example there on the first start, and the example's start line (the one with its comment, `# the mode a new session opens in`) said plan until now, so that line reads as auto like the plan in `settings.toml`. The line is said only for a new session that opens in auto (a trusted project's own start mode, a resumed session or `--mode` get none), and said even when its mark can't be written. A value that names no mode starts in plan, not auto.
+- **The key is `start_in` from 0.61.2**, which is what makes plan choosable again: chosen now, it is saved under the new key and kept. The old keys still load and are no longer written. An older Ryter reading a file saved by 0.61.2 warns once about an unknown key and starts in plan.
+- **Headless is unchanged.** `ryter -p` stays in build unless `--mode` says otherwise: a script expects the work done, and auto has no round cap.
+
+### 2026-12-03 — The window and the terminal change together
+
+**What the user said.** With the window installing beside the TUI since 0.61.0, the user ruled that from now on the GUI and the TUI are updated side by side.
+
+**Decision.**
+
+- **One patch, both screens.** A patch that adds or changes something a person sees or does (a command, a setting, a card, a panel, a question, wording) makes the change in `ryter-tui` and `ryter-gui` together. Work that lands in one and is owed in the other is not finished.
+- **Settings follow the same rule.** A setting is changed from inside both programs, not only the TUI (the 2026-10-27 rule that nothing is config-only now covers the window too).
+- **Shared logic goes in `ryter-app`.** What both screens need lives below them, so the change is made once and drawn twice; a fix in one screen's own code is checked against the other.
+- **Each is tried before it is called ready.** The TUI is driven as before, and the window in the virtual KWin session, for every patch that touches either.
+- **The exception is said.** Something that only makes sense in one (the terminal's mouse selection, the window's folder dialog) is named as such in the patch, not left to be found.
+
+This replaces the working assumption, never ruled on, that the TUI stays the reference and the window follows behind.
+
 ### 2026-11-26 — Auto mode: no round cap; a todo list early, or a decision
 
 **What the user said.** Asked the two open questions of the entry below (a guard against a model that loops without progress, and whether the 12-round cap holds), the user ruled: auto mode has no hard cap, but it must make its todo list within a set number of rounds, or be made to decide.
