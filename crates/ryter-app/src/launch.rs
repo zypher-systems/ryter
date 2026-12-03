@@ -153,7 +153,7 @@ pub fn prepare(opts: &StartOpts) -> ryter_core::Result<Prepared> {
     }
     // The line about an old saved plan read as auto is for a new session
     // that opens in auto by the setting, not for a resumed one or `--mode`.
-    cfg.ui.start_reset &= opts.hat.is_none() && !resumed;
+    cfg.ui.start_reset &= opts.hat.is_none() && !resumed && matches!(start, Some((_, true)));
     let key = resolve_secret(&cfg, &ConnectionId::new(&conn_name)).ok();
     let any_key = cfg.connections.keys().any(|c| config::has_secret(&cfg, c));
     Ok(Prepared {

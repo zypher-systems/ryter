@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "id": "01a23d54-0ce0-7434-940d-cf7104e02427",
+  "id": "01a23d72-9869-72de-837e-43a444fe8632",
   "cwd": "/work/fixture",
-  "created_at": "1796325248224",
-  "updated_at": "1796325248339",
+  "created_at": "1796327250025",
+  "updated_at": "1796327250129",
   "connection": "anthropic",
   "model": "claude-opus-5-5",
   "title": "The kettle number",

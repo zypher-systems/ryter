@@ -209,6 +209,32 @@ fn nerd_font_flag(value: Option<&str>) -> bool {
     matches!(value, Some("1" | "true" | "yes" | "on"))
 }
 
+/// Whether `text` (a `config.toml`) has the start line Ryter wrote there
+/// from its example before 0.61.2: `start_mode` or `start_hat` set to
+/// `plan`, with the example's own comment after it. A line somebody typed
+/// rarely carries that comment; one that does and says another mode isn't
+/// plan, so isn't matched.
+fn generated_start_plan(text: &str) -> bool {
+    text.lines().any(|line| {
+        let line = line.trim_start();
+        let Some(rest) = line
+            .strip_prefix("start_mode")
+            .or_else(|| line.strip_prefix("start_hat"))
+        else {
+            return false;
+        };
+        let Some(rest) = rest.trim_start().strip_prefix('=') else {
+            return false;
+        };
+        let Some(rest) = rest.trim_start().strip_prefix("\"plan\"") else {
+            return false;
+        };
+        let rest = rest.trim_start();
+        rest.starts_with("# the mode a new session opens in")
+            || rest.starts_with("# the hat a new session opens in")
+    })
+}
+
 /// The line said once when a `plan` saved before 0.61.2 opened in auto,
 /// and the marker that says it was: `~/.ryter/notices/start-in-auto`.
 pub const START_RESET_NOTICE: &str = "Ryter now starts in auto: it plans, takes its own plan and builds. \
@@ -1057,6 +1083,13 @@ pub fn load_at(home: &Path, project_root: Option<&Path>, trusted: bool) -> Resul
     if user_path.is_file() {
         merge_file(&mut cfg, &user_path)?;
         check_key_file_mode(&user_path, &cfg)?;
+        // Ryter wrote `config.example.toml` here on the first load, and
+        // until 0.61.2 its start line said plan: that line is as unchosen
+        // as the plan every save wrote to settings.toml (review 188).
+        if fs::read_to_string(&user_path).is_ok_and(|t| generated_start_plan(&t)) {
+            cfg.ui.start_hat = UiConfig::default().start_hat;
+            cfg.ui.start_reset = true;
+        }
     }
     // Your saved settings (`/settings`) are your defaults. A trusted
     // project that sets its own value wins: applied last, a saved setting
@@ -1145,6 +1178,11 @@ pub fn load_at(home: &Path, project_root: Option<&Path>, trusted: bool) -> Resul
         }
     }
     crate::tools::shell::hide_env(crate::tools::TAVILY_KEY_VAR);
+    // The line about an old plan read as auto is only for a load that
+    // ends in auto: a trusted project may have chosen another mode.
+    if cfg.ui.start_hat != UiConfig::default().start_hat {
+        cfg.ui.start_reset = false;
+    }
     Ok(cfg)
 }
 
@@ -1585,7 +1623,12 @@ fn apply_settings_file(cfg: &mut Config, path: &Path) {
     if let Some(mut ui) = file.ui {
         // Only over the default: a start mode `config.toml` chose (by hand)
         // is not beaten by a `plan` that a save wrote unasked (review 188).
-        cfg.ui.start_reset = cfg.ui.start_hat == UiConfig::default().start_hat && ui.reread_plan();
+        // A start key here decides whether anything was reset; none leaves
+        // what `config.toml` said.
+        if ui.start_in.is_some() || ui.start_mode.is_some() || ui.start_hat.is_some() {
+            cfg.ui.start_reset =
+                cfg.ui.start_hat == UiConfig::default().start_hat && ui.reread_plan();
+        }
         ui.apply(&mut cfg.ui);
     }
     if let Some(v) = file.sandbox {
@@ -4028,6 +4071,79 @@ mod tests {
         .unwrap();
         let cfg = load_at(home.path(), None, false).unwrap();
         assert_eq!(cfg.ui.start_hat, "plan");
+        assert!(!cfg.ui.start_reset);
+    }
+
+    /// Review 188, round 2: Ryter wrote its example to `~/.ryter/config.toml`
+    /// on the first load, and before 0.61.2 the example's start line said
+    /// plan. That line is as unchosen as the plan in settings.toml: a home
+    /// as a release left it opens in auto and says so. A plan typed by hand
+    /// (without the example's comment) is kept, and a trusted project that
+    /// chooses another mode gets no line.
+    #[test]
+    fn the_example_config_s_old_plan_opens_in_auto_too() {
+        let kept = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/persisted");
+        for release in ["0.42.0", "0.47.0", "0.61.1"] {
+            let example = fs::read_to_string(kept.join(release).join("home/config.toml")).unwrap();
+            assert!(generated_start_plan(&example), "{release}");
+            for settings in [
+                None,
+                Some("[ui]\nstart_hat = \"plan\"\n"),
+                Some("[ui]\nstart_mode = \"plan\"\n"),
+            ] {
+                let home = TempDir::new().unwrap();
+                fs::write(home.path().join("config.toml"), &example).unwrap();
+                if let Some(s) = settings {
+                    fs::write(home.path().join("settings.toml"), s).unwrap();
+                }
+                let cfg = load_at(home.path(), None, false).unwrap();
+                assert_eq!(cfg.ui.start_hat, "auto", "{release} {settings:?}");
+                assert!(cfg.ui.start_reset, "{release} {settings:?}");
+            }
+            // A choice saved since, or another old mode, is kept, unsaid.
+            for (s, want) in [
+                ("[ui]\nstart_in = \"plan\"\n", "plan"),
+                ("[ui]\nstart_mode = \"build\"\n", "build"),
+            ] {
+                let home = TempDir::new().unwrap();
+                fs::write(home.path().join("config.toml"), &example).unwrap();
+                fs::write(home.path().join("settings.toml"), s).unwrap();
+                let cfg = load_at(home.path(), None, false).unwrap();
+                assert_eq!(cfg.ui.start_hat, want, "{release} {s}");
+                assert!(!cfg.ui.start_reset, "{release} {s}");
+            }
+        }
+        // Every shape the example's line took; a typed line is no match.
+        for line in [
+            "start_hat = \"plan\"         # the hat a new session opens in: plan | build | review | last",
+            "start_mode = \"plan\" # the mode a new session opens in: plan | build | last",
+        ] {
+            assert!(generated_start_plan(line), "{line}");
+        }
+        for line in [
+            "start_mode = \"plan\"",
+            "start_mode = \"plan\" # I want plan",
+            "start_mode = \"build\" # the mode a new session opens in",
+            "# start_mode = \"plan\" # the mode a new session opens in",
+        ] {
+            assert!(!generated_start_plan(line), "{line}");
+        }
+        // A trusted project that chooses build: no line about auto.
+        let home = TempDir::new().unwrap();
+        let project = TempDir::new().unwrap();
+        fs::write(
+            home.path().join("settings.toml"),
+            "[ui]\nstart_mode = \"plan\"\n",
+        )
+        .unwrap();
+        fs::create_dir_all(project.path().join(".ryter")).unwrap();
+        fs::write(
+            project.path().join(".ryter/config.toml"),
+            "[ui]\nstart_in = \"build\"\n",
+        )
+        .unwrap();
+        let cfg = load_at(home.path(), Some(project.path()), true).unwrap();
+        assert_eq!(cfg.ui.start_hat, "build");
         assert!(!cfg.ui.start_reset);
     }
 
