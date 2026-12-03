@@ -281,6 +281,9 @@ function drawBanner(init) {
   for (const w of init.warnings || []) lines.push(w);
   if (!lines.length) { b.hidden = true; return; }
   b.append(el("span", {}, lines.join(" ")));
+  if (lines.some((l) => l.startsWith("No API key"))) {
+    b.append(el("button", { type: "button", class: "btn", onclick: () => openSettings("connections") }, "Add a key"));
+  }
   b.hidden = false;
 }
 

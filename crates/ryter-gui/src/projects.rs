@@ -86,7 +86,10 @@ pub fn open_window(dir: &Path) -> Result<(), String> {
         .current_dir(dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(Stdio::null())
+        // A debug build's test door is this window's alone: passed on, the
+        // new window would run the same script, and open another.
+        .env_remove("RYTER_GUI_DRIVE");
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -116,6 +119,10 @@ pub fn choose_folder(window: &tauri::WebviewWindow, start: Option<&Path>) -> Res
     if let Some(s) = start {
         let _ = dialog.set_current_folder(s);
     }
+    // The dialog lives until it answers: this holds the one reference,
+    // and the answer lets it go. Dropped at the end of this function, it
+    // would close before anyone saw it.
+    let held = std::rc::Rc::new(std::cell::RefCell::new(Some(dialog.clone())));
     let window = window.clone();
     dialog.connect_response(move |d, response| {
         let chosen = (response == gtk::ResponseType::Accept)
@@ -124,6 +131,7 @@ pub fn choose_folder(window: &tauri::WebviewWindow, start: Option<&Path>) -> Res
             .map(|p| p.to_string_lossy().into_owned());
         let _ = window.emit(FOLDER_EVENT, chosen);
         d.destroy();
+        held.borrow_mut().take();
     });
     dialog.show();
     Ok(())

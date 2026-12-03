@@ -237,9 +237,9 @@ fn start(p: Prepared, opts: StartOpts) -> Session {
     let mut warnings = cfg.warnings.clone();
     if key.is_none() {
         warnings.push(if any_key {
-            format!("No API key for {conn_name}: set one with /provider in the TUI, or pick a model whose connection has one.")
+            format!("No API key for {conn_name}: add one in Settings, or pick a model whose connection has one.")
         } else {
-            "No API key yet: open Ryter in a terminal and set one with /provider.".to_string()
+            "No API key yet: add one in Settings, under Connections.".to_string()
         });
     }
     let mode = start.map_or_else(
@@ -613,7 +613,9 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
                 }
                 Err(_) => notice(
                     app,
-                    &format!("{connection} has no API key: set one with /provider in the TUI."),
+                    &format!(
+                        "{connection} has no API key: add one in Settings, under Connections."
+                    ),
                 ),
             }
         }
