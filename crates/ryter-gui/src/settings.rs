@@ -1,0 +1,964 @@
+//! The window's settings: what the TUI's `/provider`, `/models`,
+//! `/settings`, `/permissions`, `/hooks`, `/mcp`, `/skills`, `/rules`,
+//! `/doctor` and `/storage` show and change. Each change is saved through the
+//! same `ryter_core` call the TUI makes, then the worker is told with the
+//! same [`Work`] (crates/ryter-tui/src/run/actions.rs has the TUI's side).
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use serde_json::{Value, json};
+use tauri::{AppHandle, Emitter};
+
+use ryter_app::{LiveSettings, Work};
+use ryter_core::config::{self, ConnectionConfig, resolve_secret};
+use ryter_core::ids::ConnectionId;
+use ryter_core::llm::Provider;
+use ryter_core::{RoleModel, ToolsMode};
+
+use super::{Session, notice};
+
+/// Everything the settings sheet shows.
+pub const SETTINGS_EVENT: &str = "settings";
+/// A connection's test: how its model list answered.
+pub const TEST_EVENT: &str = "settings_test";
+/// The doctor's checks.
+pub const DOCTOR_EVENT: &str = "doctor";
+/// What sessions and checkpoints take up, and each cleanup's plan.
+pub const STORAGE_EVENT: &str = "storage";
+/// A skill's or command's file, to edit in the window.
+pub const FILE_EVENT: &str = "settings_file";
+/// A benchmark run's progress, step by step, and its end.
+pub const BENCH_EVENT: &str = "bench";
+
+/// The modes that can have a model of their own.
+const MODES: [&str; 2] = ["plan", "build"];
+
+/// The sheet's picture: read from the session's config and Ryter's home.
+pub fn snapshot(s: &Session) -> Value {
+    let user: Vec<String> = config::user_connection_names(&s.home);
+    let connections: Vec<Value> = s
+        .cfg
+        .connections
+        .iter()
+        .map(|(name, c)| {
+            json!({
+                "name": name,
+                "kind": c.kind,
+                "base_url": c.base_url,
+                "model": c.default_model,
+                "env_key": c.env_key,
+                "has_key": config::has_secret(&s.cfg, name),
+                "openrouter": c.is_openrouter(),
+                "routing": c.routing,
+                "removable": user.iter().any(|u| u == name),
+                "active": *name == s.connection,
+            })
+        })
+        .collect();
+    let catalog = ryter_core::skill::load_catalog_with(
+        &s.home,
+        Some(&s.cwd),
+        s.trusted,
+        s.cfg.features.claude,
+    );
+    let own = |p: &Path| p.starts_with(&s.home);
+    let skills: Vec<Value> = catalog
+        .skills
+        .iter()
+        .map(|k| json!({ "name": k.name, "description": k.description, "path": k.source, "kind": "skill", "own": own(&k.source) }))
+        .chain(catalog.commands.iter().map(|c| {
+            json!({ "name": c.name, "description": c.description, "path": c.source, "kind": "command", "own": own(&c.source) })
+        }))
+        .collect();
+    let rules_global = ryter_core::rules::read_with(&s.home, s.cfg.features.claude);
+    let (project_rules_path, project_rules_label) = project_rules_file(&s.cwd);
+    json!({
+        "connections": connections,
+        "active": { "connection": s.connection, "model": s.model },
+        "search": {
+            "provider": s.cfg.search.provider,
+            "url": s.cfg.search.url,
+            "has_key": config::has_search_key(&s.cfg.search),
+        },
+        "modes": MODES,
+        "hats": s.cfg.hats,
+        "reasoning": s.cfg.model_reasoning,
+        "settings": {
+            "rounds": s.cfg.limits.rounds,
+            "tools_mode": s.tools_mode,
+            "web": s.cfg.features.web,
+            "claude": s.cfg.features.claude,
+            "open_pages": s.cfg.ui.open_pages,
+            "receipts": s.cfg.ui.receipts,
+            "sandbox": s.cfg.sandbox.profile,
+            "update": s.cfg.update.mode,
+            "mcp_inbound": s.cfg.mcp.inbound,
+            "start_mode": s.cfg.ui.start_hat,
+        },
+        "permissions": s.cfg.permissions,
+        "hooks": s.cfg.hooks,
+        "mcp": {
+            "servers": s.cfg.mcp_servers,
+            "inbound": s.cfg.mcp.inbound,
+            "bind": s.cfg.mcp.bind,
+            "socket": s.socket,
+            "tokens": config::list_mcp_tokens(&s.home).into_keys().collect::<Vec<_>>(),
+        },
+        "skills": skills,
+        "rules": {
+            "global": rules_global.as_ref().map(|(_, t)| t.clone()).unwrap_or_default(),
+            "global_writable": rules_global.as_ref().is_none_or(|(src, _)| src.writable()),
+            "global_where": rules_global
+                .as_ref()
+                .map(|(src, _)| ryter_core::rules::shown_source(&s.home, src))
+                .unwrap_or_else(|| ryter_core::rules::shown_target(&s.home)),
+            "project": std::fs::read_to_string(&project_rules_path).unwrap_or_default(),
+            "project_where": project_rules_label,
+        },
+    })
+}
+
+/// The project's rules file: `RYTER.md`, or `AGENTS.md` when that is the
+/// one there. Ryter reads them in that order (the TUI's `/rules` does the
+/// same).
+fn project_rules_file(root: &Path) -> (std::path::PathBuf, &'static str) {
+    if !root.join("RYTER.md").is_file() && root.join("AGENTS.md").is_file() {
+        (root.join("AGENTS.md"), "./AGENTS.md")
+    } else {
+        (root.join("RYTER.md"), "./RYTER.md")
+    }
+}
+
+fn refresh(s: &Session, app: &AppHandle) {
+    let _ = app.emit(SETTINGS_EVENT, &snapshot(s));
+}
+
+fn str_of<'a>(v: &'a Value, k: &str) -> &'a str {
+    v.get(k).and_then(Value::as_str).unwrap_or("")
+}
+
+fn opt_str(v: &Value, k: &str) -> Option<String> {
+    v.get(k)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+}
+
+/// One change from the sheet: `{"do": "...", ...}`.
+pub fn act(s: &mut Session, app: &AppHandle, v: &Value) {
+    let busy_refused = |s: &Session| {
+        if s.busy {
+            notice(app, "A turn is running: wait for it, or stop it, first.");
+            true
+        } else {
+            false
+        }
+    };
+    match str_of(v, "do") {
+        "get" => {}
+        "use_connection" => {
+            if busy_refused(s) {
+                return;
+            }
+            use_connection(s, app, str_of(v, "name"));
+        }
+        "set_key" => {
+            let name = str_of(v, "name").to_string();
+            let key = str_of(v, "key");
+            if key.trim().is_empty() {
+                return notice(app, "The key is empty.");
+            }
+            match config::store_secret_at(&s.home, &name, key.trim()) {
+                Ok(store) => {
+                    notice(app, &format!("Key saved for {name} in {store}."));
+                    if s.cfg.search.key_name() == Some(name.as_str()) {
+                        let _ = s.engine.work.send(Work::ReloadSearch);
+                    } else if !s.busy {
+                        use_connection(s, app, &name);
+                    }
+                }
+                Err(e) => notice(app, &format!("Couldn't save the key: {e}")),
+            }
+        }
+        "test_connection" => test_connection(s, app, str_of(v, "name")),
+        "list_models" => {
+            let _ = s.engine.work.send(Work::ListAllModels);
+        }
+        "add_connection" => add_connection(s, app, v),
+        "remove_connection" => {
+            let name = str_of(v, "name").to_string();
+            if !config::user_connection_names(&s.home).contains(&name) {
+                return notice(
+                    app,
+                    &format!("{name} is defined in config.toml: remove it there."),
+                );
+            }
+            if name == s.connection {
+                return notice(app, "Switch to another connection first.");
+            }
+            let mut user = config::load_user_connections(&s.home);
+            user.remove(&name);
+            if let Err(e) = config::save_user_connections(&s.home, &user) {
+                return notice(app, &e.to_string());
+            }
+            let mut routing = config::load_routing(&s.home);
+            if routing.remove(&name).is_some() {
+                let _ = config::save_routing(&s.home, &routing);
+            }
+            s.cfg.connections.remove(&name);
+            let _ = s
+                .engine
+                .work
+                .send(Work::SetConnections(s.cfg.connections.clone()));
+            notice(app, &format!("Removed {name}."));
+        }
+        "set_search" => {
+            let mut cfg = s.cfg.clone();
+            cfg.search.provider = str_of(v, "provider").to_string();
+            cfg.search.url = opt_str(v, "url");
+            if let Err(e) = config::save_settings(&s.home, &cfg) {
+                return notice(app, &e.to_string());
+            }
+            s.cfg.search = cfg.search;
+            let _ = s.engine.work.send(Work::SetSearch(s.cfg.search.clone()));
+        }
+        "set_model_all" => {
+            if busy_refused(s) {
+                return;
+            }
+            let connection = str_of(v, "connection").to_string();
+            let model = str_of(v, "model").to_string();
+            match resolve_secret(&s.cfg, &ConnectionId::new(&connection)) {
+                Ok(key) => {
+                    s.connection = connection.clone();
+                    s.model = model.clone();
+                    // The model for every mode is every mode's: the ones that
+                    // had their own follow it again, as in the TUI.
+                    if MODES.iter().any(|m| s.cfg.hats.contains_key(*m)) {
+                        for m in MODES {
+                            s.cfg.hats.remove(m);
+                        }
+                        save_hats(s, app);
+                    }
+                    let _ = config::save_route(&s.home, &route(s));
+                    let _ = s.engine.work.send(Work::Reconnect {
+                        name: connection,
+                        model,
+                        key,
+                    });
+                }
+                Err(_) => notice(app, &format!("{connection} has no key: set one first.")),
+            }
+        }
+        "set_mode_model" => {
+            let role = str_of(v, "role").to_string();
+            if !MODES.contains(&role.as_str()) {
+                return;
+            }
+            match (opt_str(v, "connection"), opt_str(v, "model")) {
+                (Some(c), Some(m)) if !(c == s.connection && m == s.model) => {
+                    s.cfg.hats.insert(
+                        role,
+                        RoleModel {
+                            connection: Some(c),
+                            model: Some(m),
+                        },
+                    );
+                }
+                // The model every mode uses, or "default": the mode follows.
+                _ => {
+                    s.cfg.hats.remove(&role);
+                }
+            }
+            save_hats(s, app);
+        }
+        "set_reasoning" => {
+            let model = str_of(v, "model").to_string();
+            match opt_str(v, "level") {
+                Some(l) => s.cfg.model_reasoning.insert(model, l),
+                None => s.cfg.model_reasoning.remove(&model),
+            };
+            if let Err(e) = config::save_model_reasoning(&s.home, &s.cfg.model_reasoning) {
+                return notice(app, &e.to_string());
+            }
+            let _ = s
+                .engine
+                .work
+                .send(Work::SetModelReasoning(s.cfg.model_reasoning.clone()));
+        }
+        "save_settings" => save_settings(s, app, v),
+        "permissions" => {
+            let Ok(p) = serde_json::from_value::<ryter_core::permissions::Permissions>(
+                v.get("permissions").cloned().unwrap_or_default(),
+            ) else {
+                return notice(app, "Those rules didn't read: each is allow, ask or deny.");
+            };
+            if let Err(e) = config::save_permissions(&s.home, &p) {
+                return notice(app, &e.to_string());
+            }
+            s.cfg.permissions = p.clone();
+            let _ = s.engine.work.send(Work::SetPermissions { permissions: p });
+        }
+        "hooks" => {
+            let Ok(h) = serde_json::from_value::<Vec<ryter_core::HookConfig>>(
+                v.get("hooks").cloned().unwrap_or_default(),
+            ) else {
+                return notice(
+                    app,
+                    "A hook didn't read: it needs an event and a command or a URL.",
+                );
+            };
+            if let Err(e) = config::save_hooks(&s.home, &h) {
+                return notice(app, &e.to_string());
+            }
+            s.cfg.hooks = h.clone();
+            let _ = s.engine.work.send(Work::SetHooks { hooks: h });
+        }
+        "mcp" => {
+            let Ok(servers) = serde_json::from_value::<BTreeMap<String, ryter_core::McpServerConfig>>(
+                v.get("servers").cloned().unwrap_or_default(),
+            ) else {
+                return notice(app, "A server didn't read: it needs a command.");
+            };
+            s.cfg.mcp_servers = servers.clone();
+            if let Some(on) = v.get("inbound").and_then(Value::as_bool) {
+                s.cfg.mcp.inbound = on;
+            }
+            if let Err(e) = config::save_mcp(&s.home, &s.cfg) {
+                return notice(app, &e.to_string());
+            }
+            let _ = s.engine.work.send(Work::SetMcp { servers });
+        }
+        "mcp_token" => {
+            // A new token for an MCP client, shown once, as /mcp does.
+            let name = opt_str(v, "name").unwrap_or_else(|| "default".into());
+            let token = ryter_core::new_inbound_token();
+            let mut tokens = config::list_mcp_tokens(&s.home);
+            tokens.insert(name.clone(), token.clone());
+            if let Err(e) = config::save_mcp_tokens(&s.home, &tokens) {
+                return notice(app, &e.to_string());
+            }
+            let _ = app.emit(
+                SETTINGS_EVENT,
+                &json!({ "token_shown": { "name": name, "token": token } }),
+            );
+        }
+        "skill_new" => {
+            match ryter_core::write_skill(&s.home, str_of(v, "name"), str_of(v, "description")) {
+                Ok(p) => open_file(app, &p),
+                Err(e) => return notice(app, &e.to_string()),
+            }
+        }
+        "command_new" => match ryter_core::write_command(&s.home, str_of(v, "name"), "") {
+            Ok(p) => open_file(app, &p),
+            Err(e) => return notice(app, &e.to_string()),
+        },
+        "catalog_open" => {
+            let Some(p) = own_catalog_file(&s.home, str_of(v, "path")) else {
+                return notice(
+                    app,
+                    "Only your own skills and commands, under ~/.ryter, open here.",
+                );
+            };
+            open_file(app, &p);
+        }
+        "catalog_save" => {
+            let Some(p) = own_catalog_file(&s.home, str_of(v, "path")) else {
+                return notice(
+                    app,
+                    "Only your own skills and commands, under ~/.ryter, are written here.",
+                );
+            };
+            if let Err(e) = std::fs::write(&p, str_of(v, "text")) {
+                return notice(app, &format!("Couldn't save it: {e}"));
+            }
+            notice(app, "Saved.");
+        }
+        "catalog_remove" => {
+            if let Err(e) = ryter_core::remove_catalog_entry(&s.home, Path::new(str_of(v, "path")))
+            {
+                return notice(app, &e.to_string());
+            }
+        }
+        "rules_save" => {
+            let text = str_of(v, "text");
+            let saved = match str_of(v, "scope") {
+                "project" => {
+                    let (path, _) = project_rules_file(&s.cwd);
+                    std::fs::write(&path, text).map_err(|e| e.to_string())
+                }
+                _ => ryter_core::rules::save(&s.home, text).map_err(|e| e.to_string()),
+            };
+            match saved {
+                Ok(()) => notice(app, "Rules saved: the next message reads them."),
+                Err(e) => return notice(app, &format!("Couldn't save the rules: {e}")),
+            }
+        }
+        "doctor" => {
+            let report = ryter_core::doctor::run(ryter_core::doctor::DoctorOpts {
+                home: &s.home,
+                cwd: &s.cwd,
+                trusted: s.trusted,
+                sandbox: s
+                    .cfg
+                    .sandbox
+                    .profile()
+                    .unwrap_or(ryter_core::sandbox::SandboxProfile::Off),
+            });
+            let rows: Vec<Value> = report
+                .checks
+                .iter()
+                .map(|c| json!({ "name": c.name, "status": format!("{:?}", c.status).to_lowercase(), "detail": c.detail }))
+                .collect();
+            let _ = app.emit(
+                DOCTOR_EVENT,
+                &json!({ "checks": rows, "failed": report.failed() }),
+            );
+            return;
+        }
+        "storage" => {
+            let _ = app.emit(STORAGE_EVENT, &storage_view(s));
+            return;
+        }
+        "storage_clean" => {
+            let Some(cleanup) = cleanup_of(v) else {
+                return;
+            };
+            let now = now_ms();
+            let report = match ryter_core::storage::report(&s.home, &s.cwd, now) {
+                Ok(r) => r,
+                Err(e) => return notice(app, &e.to_string()),
+            };
+            let plan = ryter_core::storage::plan(&report, cleanup, Some(&s.session_id));
+            match ryter_core::storage::apply(&s.home, &plan, now) {
+                Ok(done) => notice(app, &format!("Storage · {}", done.summary())),
+                Err(e) => notice(app, &format!("The cleanup stopped: {e}")),
+            }
+            let _ = app.emit(STORAGE_EVENT, &storage_view(s));
+            let _ = app.emit(super::SESSIONS_EVENT, &super::sessions(&s.home, &s.cwd));
+            return;
+        }
+        "set_routing" => {
+            let name = str_of(v, "name").to_string();
+            if !s.cfg.connections.contains_key(&name) {
+                return notice(app, &format!("No connection called {name}."));
+            }
+            let routing = match v.get("routing") {
+                None | Some(Value::Null) => None,
+                Some(r) => match serde_json::from_value::<ryter_core::RoutingConfig>(r.clone()) {
+                    // The rules OpenRouter applies anyway are no rules.
+                    Ok(r) if r == ryter_core::RoutingConfig::default() => None,
+                    Ok(r) => Some(Box::new(r)),
+                    Err(e) => return notice(app, &format!("Those rules didn't read: {e}")),
+                },
+            };
+            // Saved first, applied after, as the TUI does; a clear is saved
+            // as an empty table so config.toml's rules can't come back.
+            let mut file = config::load_routing(&s.home);
+            file.insert(
+                name.clone(),
+                routing.as_deref().cloned().unwrap_or_default(),
+            );
+            if let Err(e) = config::save_routing(&s.home, &file) {
+                return notice(app, &e.to_string());
+            }
+            if let Some(c) = s.cfg.connections.get_mut(&name) {
+                c.routing = routing.clone();
+            }
+            let _ = s.engine.work.send(Work::SetRouting {
+                name: name.clone(),
+                routing,
+            });
+            notice(
+                app,
+                &format!("{name}: routing saved to ~/.ryter/routing.toml."),
+            );
+        }
+        "bench_start" => {
+            start_bench(s, app, v);
+            return;
+        }
+        "bench_cancel" => {
+            if let Some(c) = s.bench.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                c.cancel();
+                notice(app, "Stopping the benchmark after the task that's running.");
+            }
+            return;
+        }
+        other => return notice(app, &format!("The window doesn't know “{other}”.")),
+    }
+    refresh(s, app);
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+fn route(s: &Session) -> config::LastRoute {
+    config::LastRoute {
+        connection: s.connection.clone(),
+        model: s.model.clone(),
+        context_length: None,
+        input_per_million: None,
+        output_per_million: None,
+    }
+}
+
+/// Switch the session to `name` on its default model, as the TUI's
+/// `/provider` does: with no key there, say so.
+fn use_connection(s: &mut Session, app: &AppHandle, name: &str) {
+    let Some(conn) = s.cfg.connections.get(name).cloned() else {
+        return notice(app, &format!("No connection called {name}."));
+    };
+    match resolve_secret(&s.cfg, &ConnectionId::new(name)) {
+        Ok(key) => {
+            let model = conn
+                .default_model
+                .clone()
+                .or_else(|| s.cfg.all_hats.model.clone())
+                .unwrap_or_else(|| "grok-4.6".into());
+            s.connection = name.to_string();
+            s.model = model.clone();
+            let _ = config::save_route(&s.home, &route(s));
+            let _ = s.engine.work.send(Work::Reconnect {
+                name: name.to_string(),
+                model: model.clone(),
+                key,
+            });
+            let _ = s.engine.work.send(Work::ListModels);
+            let _ = app.emit(
+                super::NOTICE_EVENT,
+                &json!({ "text": format!("Using {name} · {model}"), "model": { "connection": name, "model": model } }),
+            );
+        }
+        Err(_) => notice(app, &format!("{name} has no key yet: set one to use it.")),
+    }
+}
+
+fn save_hats(s: &mut Session, app: &AppHandle) {
+    if let Err(e) = config::save_hats(&s.home, &s.cfg.hats) {
+        notice(app, &e.to_string());
+    }
+    let _ = s.engine.work.send(Work::SetHats {
+        hats: s.cfg.hats.clone(),
+    });
+}
+
+/// A connection's model list, timed, on a thread of its own, as the TUI's
+/// test does. The answer comes back as [`TEST_EVENT`].
+fn test_connection(s: &Session, app: &AppHandle, name: &str) {
+    let Some(conn) = s.cfg.connections.get(name).cloned() else {
+        return;
+    };
+    let key = resolve_secret(&s.cfg, &ConnectionId::new(name)).ok();
+    let name = name.to_string();
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let started = std::time::Instant::now();
+        let out = match key {
+            None => Err("no key: set one first".to_string()),
+            Some(key) => tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| e.to_string())
+                .and_then(|rt| {
+                    rt.block_on(async {
+                        ryter_core::http_provider(&conn, key)
+                            .list_models()
+                            .await
+                            .map_err(|e| e.to_string())
+                    })
+                }),
+        };
+        let ms = started.elapsed().as_millis() as u64;
+        let _ = app.emit(
+            TEST_EVENT,
+            &match out {
+                Ok(models) => json!({ "name": name, "ok": true, "ms": ms, "models": models.len() }),
+                Err(e) => json!({ "name": name, "ok": false, "ms": ms, "error": e }),
+            },
+        );
+    });
+}
+
+fn add_connection(s: &mut Session, app: &AppHandle, v: &Value) {
+    let name = str_of(v, "name").trim().to_string();
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return notice(app, "A connection's name is letters, digits, - and _.");
+    }
+    if s.cfg.connections.contains_key(&name) {
+        return notice(app, &format!("There's already a connection called {name}."));
+    }
+    let mut conn: ConnectionConfig = match ryter_core::connection_template(str_of(v, "kind")) {
+        Ok(c) => c,
+        Err(e) => return notice(app, &e.to_string()),
+    };
+    if let Some(url) = opt_str(v, "base_url") {
+        if !(url.starts_with("https://") || url.starts_with("http://")) {
+            return notice(
+                app,
+                "The address starts with https:// (or http:// for a local server).",
+            );
+        }
+        conn.base_url = url;
+    }
+    conn.env_key = opt_str(v, "env_key").or(conn.env_key);
+    conn.default_model = opt_str(v, "model").or(conn.default_model);
+    let mut user = config::load_user_connections(&s.home);
+    user.insert(name.clone(), conn.clone());
+    if let Err(e) = config::save_user_connections(&s.home, &user) {
+        return notice(app, &e.to_string());
+    }
+    s.cfg.connections.insert(name.clone(), conn);
+    let _ = s
+        .engine
+        .work
+        .send(Work::SetConnections(s.cfg.connections.clone()));
+    notice(app, &format!("Added {name}."));
+}
+
+fn save_settings(s: &mut Session, app: &AppHandle, v: &Value) {
+    // Built on a copy and kept only once it's saved: a value that doesn't
+    // read, or a save that fails, leaves the session's config as it was,
+    // so a later save can't write what this one refused.
+    let mut cfg = s.cfg.clone();
+    let g = |k: &str| v.get(k);
+    if let Some(r) = g("rounds").and_then(Value::as_u64) {
+        cfg.limits.rounds = u32::try_from(r).unwrap_or(u32::MAX);
+    }
+    if let Some(b) = g("web").and_then(Value::as_bool) {
+        cfg.features.web = b;
+    }
+    if let Some(b) = g("claude").and_then(Value::as_bool) {
+        cfg.features.claude = b;
+    }
+    if let Some(b) = g("open_pages").and_then(Value::as_bool) {
+        cfg.ui.open_pages = b;
+    }
+    if let Some(b) = g("receipts").and_then(Value::as_bool) {
+        cfg.ui.receipts = b;
+    }
+    if let Some(b) = g("mcp_inbound").and_then(Value::as_bool) {
+        cfg.mcp.inbound = b;
+    }
+    if let Some(p) = opt_str(v, "sandbox") {
+        if p.parse::<ryter_core::sandbox::SandboxProfile>().is_err() {
+            return notice(app, &format!("No sandbox profile called {p}."));
+        }
+        cfg.sandbox.profile = p;
+    }
+    if let Some(u) = g("update") {
+        match serde_json::from_value(u.clone()) {
+            Ok(m) => cfg.update.mode = m,
+            Err(_) => return notice(app, "Updates is install, notify or off."),
+        }
+    }
+    if let Some(m) = opt_str(v, "start_mode") {
+        cfg.ui.start_hat = m;
+    }
+    let tools = match opt_str(v, "tools_mode") {
+        Some(m) => match ToolsMode::parse(&m) {
+            Some(t) => Some(t),
+            None => return notice(app, &format!("No tools mode called {m}.")),
+        },
+        None => None,
+    };
+    if let Some(t) = tools {
+        cfg.tools_mode = t.as_str().to_string();
+    }
+    if let Err(e) = config::save_settings(&s.home, &cfg) {
+        return notice(app, &e.to_string());
+    }
+    s.cfg = cfg;
+    if let Some(t) = tools {
+        s.tools_mode = t.as_str().to_string();
+        let _ = s.engine.work.send(Work::SetTools { mode: t });
+    }
+    let _ = s.engine.work.send(Work::SetSettings(LiveSettings {
+        rounds: s.cfg.limits.rounds,
+        web: s.cfg.features.web,
+        claude: s.cfg.features.claude,
+        open_pages: s.cfg.ui.open_pages,
+    }));
+    notice(
+        app,
+        "Settings saved. The sandbox and inbound MCP take effect the next time Ryter starts.",
+    );
+}
+
+fn cleanup_of(v: &Value) -> Option<ryter_core::storage::Cleanup> {
+    use ryter_core::storage::Cleanup;
+    match str_of(v, "cleanup") {
+        "unreachable" => Some(Cleanup::Unreachable),
+        "copies" => Some(Cleanup::Copies),
+        "older" => Some(Cleanup::OlderThan(
+            v.get("days")
+                .and_then(Value::as_u64)
+                .and_then(|d| u32::try_from(d).ok())
+                .unwrap_or(ryter_core::storage::DEFAULT_AGE),
+        )),
+        _ => None,
+    }
+}
+
+/// What this project's sessions and checkpoints take up, and what each
+/// cleanup would remove, shown before anything is done.
+fn storage_view(s: &Session) -> Value {
+    use ryter_core::storage::{self, Cleanup};
+    let now = now_ms();
+    let report = match storage::report(&s.home, &s.cwd, now) {
+        Ok(r) => r,
+        Err(e) => return json!({ "error": e.to_string() }),
+    };
+    let bytes: u64 = report.sessions.iter().map(|x| x.bytes).sum();
+    let plan_of = |c: Cleanup, key: &str, days: Option<u32>| {
+        let p = storage::plan(&report, c, Some(&s.session_id));
+        json!({
+            "key": key,
+            "days": days,
+            "label": p.label(),
+            "empty": p.is_empty(),
+            "sessions": p.sessions.len(),
+            "checkpoints": p.checkpoints.len(),
+            "copies": p.copies.len(),
+            "bytes": storage::format_bytes(p.file_bytes() + p.checkpoint_bytes.unwrap_or(0)),
+        })
+    };
+    let mut plans = vec![plan_of(Cleanup::Unreachable, "unreachable", None)];
+    for d in storage::AGES {
+        plans.push(plan_of(Cleanup::OlderThan(d), "older", Some(d)));
+    }
+    plans.push(plan_of(Cleanup::Copies, "copies", None));
+    json!({
+        "sessions": report.sessions.len(),
+        "session_bytes": storage::format_bytes(bytes),
+        "checkpoints": report.checkpoints.as_ref().map(Vec::len),
+        "checkpoint_bytes": report.checkpoint_bytes.map(storage::format_bytes),
+        "copies": report.copies.len(),
+        "all_sessions": report.all_sessions,
+        "all_bytes": storage::format_bytes(report.all_bytes),
+        "plans": plans,
+    })
+}
+
+/// `path` when it is one of your own skills or commands: a file under
+/// `~/.ryter/skills` or `~/.ryter/commands` once every link and `..` is
+/// resolved. Anything else under `~/.ryter` (keys, settings, permissions)
+/// is not the window's editor's to read or write.
+fn own_catalog_file(home: &Path, path: &str) -> Option<std::path::PathBuf> {
+    let p = std::fs::canonicalize(path).ok()?;
+    if !p.is_file() {
+        return None;
+    }
+    let under = |dir: &str| {
+        std::fs::canonicalize(home.join(dir))
+            .map(|d| p.starts_with(d))
+            .unwrap_or(false)
+    };
+    (under("skills") || under("commands")).then_some(p)
+}
+
+fn open_file(app: &AppHandle, p: &Path) {
+    let text = std::fs::read_to_string(p).unwrap_or_default();
+    let _ = app.emit(
+        FILE_EVENT,
+        &json!({ "path": p, "name": p.file_name().map(|n| n.to_string_lossy().into_owned()), "text": text }),
+    );
+}
+
+/// The `ryter` binary the bench runs each task with: the one beside this
+/// window, or the one on `PATH`. The window's own binary runs no headless
+/// turn.
+fn ryter_binary() -> Result<std::path::PathBuf, String> {
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|d| d.join("ryter")));
+    if let Some(b) = beside.filter(|b| b.is_file()) {
+        return Ok(b);
+    }
+    std::env::var_os("PATH")
+        .into_iter()
+        .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+        .map(|d| d.join("ryter"))
+        .find(|b| b.is_file())
+        .ok_or_else(|| {
+            "the bench runs the ryter binary, and none is beside this window or on PATH".to_string()
+        })
+}
+
+/// `/benchmark`: the bench's tasks on the chosen models, in a thread, as the
+/// TUI runs them; each step comes back as [`BENCH_EVENT`], and the table
+/// lands under `~/.ryter/bench/`.
+fn start_bench(s: &mut Session, app: &AppHandle, v: &Value) {
+    if s.bench.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+        return notice(app, "A benchmark run is already going.");
+    }
+    if s.busy {
+        return notice(app, "Wait for the turn to finish before a benchmark run.");
+    }
+    if let Err(why) = ryter_bench::guard_available() {
+        return notice(app, &format!("Benchmark: {why}"));
+    }
+    let seats: Vec<ryter_bench::Seat> = v
+        .get("seats")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|x| {
+            Some(ryter_bench::Seat {
+                connection: x.get("connection")?.as_str()?.to_string(),
+                model: x.get("model")?.as_str()?.to_string(),
+            })
+        })
+        .collect();
+    if seats.is_empty() {
+        return notice(app, "Pick a model to run the bench on.");
+    }
+    for seat in &seats {
+        if !config::has_secret(&s.cfg, &seat.connection) {
+            return notice(app, &format!("{} has no API key.", seat.connection));
+        }
+    }
+    let level = match str_of(v, "level") {
+        "standard" => Some(ryter_bench::Level::Standard),
+        "hard" => Some(ryter_bench::Level::Hard),
+        _ => None,
+    };
+    let tasks = ryter_bench::select(&[], level);
+    if tasks.is_empty() {
+        return notice(app, "No task at that level.");
+    }
+    let binary = match ryter_binary() {
+        Ok(b) => b,
+        Err(e) => return notice(app, &format!("Benchmark: {e}")),
+    };
+    let sandbox =
+        opt_str(v, "sandbox").unwrap_or_else(|| ryter_bench::default_sandbox().to_string());
+    let stamp = ryter_core::clock::stamp().replace([' ', ':'], "-");
+    let dir =
+        match ryter_bench::fresh_dir(&s.home.join("bench"), &ryter_bench::folder(&stamp, &seats)) {
+            Ok(d) => d,
+            Err(e) => {
+                return notice(
+                    app,
+                    &format!("Benchmark: couldn't make the run's folder: {e}"),
+                );
+            }
+        };
+    let cancel = ryter_bench::Cancel::default();
+    let opts = ryter_bench::Options {
+        binary,
+        connection: seats[0].connection.clone(),
+        model: seats[0].model.clone(),
+        timeout: std::time::Duration::from_secs(600),
+        sandbox,
+        dir: dir.clone(),
+        cancel: cancel.clone(),
+        // The window's own commands run under this process too.
+        adopts_orphans: false,
+    };
+    let _ = app.emit(
+        BENCH_EVENT,
+        &json!({
+            "step": "start", "tasks": tasks.len(), "dir": dir, "sandbox": opts.sandbox,
+            "note": ryter_bench::guard_note(&opts.sandbox),
+        }),
+    );
+    *s.bench.lock().unwrap_or_else(|e| e.into_inner()) = Some(cancel);
+    let slot = s.bench.clone();
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let progress = app.clone();
+        let comparison = ryter_bench::run_models(&tasks, &seats, &opts, |p| {
+            let _ = progress.emit(BENCH_EVENT, &bench_step(&p));
+        });
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let _ = app.emit(
+            BENCH_EVENT,
+            &json!({
+                "step": "done",
+                "headline": comparison.headline(),
+                "dir": dir,
+                "stopped": comparison.stopped,
+                "save_error": comparison.save_error,
+            }),
+        );
+    });
+}
+
+fn bench_step(p: &ryter_bench::Progress) -> Value {
+    use ryter_bench::Progress;
+    match p {
+        Progress::Model {
+            connection,
+            model,
+            index,
+            total,
+        } => {
+            json!({ "step": "model", "connection": connection, "model": model, "index": index, "total": total })
+        }
+        Progress::Started { name, index, total } => {
+            json!({ "step": "task", "name": name, "index": index, "total": total })
+        }
+        Progress::Activity { name, what } => {
+            json!({ "step": "activity", "name": name, "what": what })
+        }
+        Progress::Spent { name, usd } => json!({ "step": "spent", "name": name, "usd": usd }),
+        Progress::Scoring { name } => json!({ "step": "scoring", "name": name }),
+        Progress::Finished(r) => json!({
+            "step": "finished", "name": r.name, "solved": r.solved, "usd": r.usd,
+            "seconds": r.seconds, "timed_out": r.timed_out, "error": r.error,
+        }),
+        Progress::Stopped { why } => json!({ "step": "stopped", "why": why }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The window's editor opens and writes your own skills and commands,
+    /// and nothing else under `~/.ryter`: not through `..`, not a key, not
+    /// a settings file, not a link out of the folder.
+    #[test]
+    fn only_your_own_skills_and_commands_are_editable() {
+        let home = tempfile::TempDir::new().unwrap();
+        let h = home.path();
+        std::fs::create_dir_all(h.join("skills/review")).unwrap();
+        std::fs::create_dir_all(h.join("commands")).unwrap();
+        std::fs::create_dir_all(h.join("keys")).unwrap();
+        std::fs::write(h.join("skills/review/SKILL.md"), "# review").unwrap();
+        std::fs::write(h.join("commands/notes.md"), "# notes").unwrap();
+        std::fs::write(h.join("keys/openrouter"), "sk-secret").unwrap();
+        std::fs::write(h.join("settings.toml"), "rounds = 1").unwrap();
+        let s = |p: &std::path::Path| p.to_string_lossy().into_owned();
+        assert!(own_catalog_file(h, &s(&h.join("skills/review/SKILL.md"))).is_some());
+        assert!(own_catalog_file(h, &s(&h.join("commands/notes.md"))).is_some());
+        assert!(own_catalog_file(h, &s(&h.join("keys/openrouter"))).is_none());
+        assert!(own_catalog_file(h, &s(&h.join("settings.toml"))).is_none());
+        assert!(own_catalog_file(h, &s(&h.join("commands/../keys/openrouter"))).is_none());
+        assert!(
+            own_catalog_file(h, &s(&h.join("commands"))).is_none(),
+            "a folder"
+        );
+        assert!(own_catalog_file(h, &s(&h.join("commands/missing.md"))).is_none());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(h.join("keys/openrouter"), h.join("commands/key.md"))
+                .unwrap();
+            assert!(
+                own_catalog_file(h, &s(&h.join("commands/key.md"))).is_none(),
+                "a link out"
+            );
+        }
+    }
+}

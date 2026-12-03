@@ -7,15 +7,35 @@ import shutil
 import subprocess
 
 
-def bundle(output):
+def reachable(metadata, root):
+    """The packages `root` (a workspace member's name) depends on, on any
+    target, itself included: what ships in its binary. The window
+    (`ryter-gui`) shares the lock file, and its packages are not in `ryter`."""
+    ids = {p['id']: p for p in metadata['packages']}
+    nodes = {n['id']: n for n in metadata['resolve']['nodes']}
+    start = [i for i, p in ids.items() if p['name'] == root and p['source'] is None]
+    if not start:
+        raise SystemExit(f'no workspace package named {root}')
+    seen, stack = set(), start
+    while stack:
+        i = stack.pop()
+        if i in seen:
+            continue
+        seen.add(i)
+        stack.extend(d['pkg'] for d in nodes[i]['deps'])
+    return seen
+
+
+def bundle(output, root='ryter-cli'):
     metadata = json.loads(subprocess.check_output(
         ['cargo', 'metadata', '--locked', '--format-version', '1'], text=True))
+    keep = reachable(metadata, root)
     output.mkdir(parents=True, exist_ok=False)
     index = ['# Dependency notices', '',
              'These are the locked third-party packages resolved for this release, including target-specific dependencies.',
              'The source links provide the corresponding unmodified crate source and its licensing information.', '']
     for package in sorted(metadata['packages'], key=lambda item: (item['name'], item['version'])):
-        if package['source'] is None:
+        if package['source'] is None or package['id'] not in keep:
             continue
         name, version = package['name'], package['version']
         source = Path(package['manifest_path']).parent
@@ -50,4 +70,7 @@ def bundle(output):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output', type=Path)
-    bundle(parser.parse_args().output)
+    parser.add_argument('--package', default='ryter-cli',
+                        help='the workspace package whose dependencies are bundled (default: ryter-cli)')
+    args = parser.parse_args()
+    bundle(args.output, args.package)

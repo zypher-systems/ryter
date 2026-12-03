@@ -47,6 +47,34 @@ Ryter won't replace itself in these cases, and says what to do instead:
 
 `RYTER_UPDATE_URL` points the check at a mirror (`<url>/latest`, in codevault's shape or GitHub's, and files under `<url>/download/<tag>/`). A mirror's releases must still carry a valid signature from the release key.
 
+### The window (preview)
+
+Ryter also runs in a desktop window: the same sessions, modes, gate and config as the TUI, drawn by a web view. It isn't in the releases yet; build it from source on Linux, with WebKitGTK 4.1's development files (`webkit2gtk4.1-devel` on Fedora, `libwebkit2gtk-4.1-dev` on Debian and Ubuntu):
+
+```sh
+cargo build --release -p ryter-gui
+./target/release/ryter-gui ~/code/myproject              # a new session there
+./target/release/ryter-gui --continue ~/code/myproject   # its latest session
+```
+
+Without a folder it opens the current one.
+
+What it has:
+
+- the conversation as it streams, with each tool call in a row and an edit's changes open;
+- plan, build and auto: the switch under the message box, or `Tab` with the box empty;
+- the model chip, which lists the models of your connections;
+- a question from the gate as a card in the conversation, answered with its buttons, or `Enter` (yes), `Shift+Enter` (yes for the session) and `N` (no) with the box empty;
+- sudo's password prompt;
+- the project's sessions on the left;
+- the rail on the right: the modes, the context gauge, the todo list and the uncommitted files.
+
+Typing while a turn runs steers it, as in the TUI, and `Esc` or *Stop* stops it. The window takes inbound MCP prompts when `[mcp] inbound` is on.
+
+The title bar's *Commands* (or `Ctrl+K`, or `/` in an empty box) lists every command the TUI has. In the window, these work: new, rename and delete a session; undo and redo; *Changes*, comparing with the last build turn or the last commit, where a file or one change can be put back; *Commit*, with a drafted message and the receipt; the context breakdown and *Compact*; the tools mode (also on the rail, under *Build*); and *Stop it* when Ryter started the project.
+
+The title bar's *Settings* has what the TUI's panels have: connections (use, add, remove, set a key, test) and web search; one model for every mode or one each, and each model's reasoning level; rounds, the tools mode, the start mode, the sandbox, updates, web tools, Claude Code's files, receipts and inbound MCP; permissions; hooks; MCP servers and client tokens; your skills and commands, edited in the window; your rules and the project's; the doctor; storage and its cleanups; and the window's theme (dark, light, or the system's). An OpenRouter connection has *Routing…*: which hosts serve it, the order they're tried in, what they may keep, and the most to pay. *Benchmark* runs the bench's tasks on the models you pick, with the `ryter` binary beside the window (or on `PATH`), and shows each task as it goes; the table lands under `~/.ryter/bench/`. Each saves to the same file in `~/.ryter` as the TUI's panel. Both read and write the same `~/.ryter`, so a key set in the TUI works in the window. Run one at a time in a project.
+
 ## Keys and connections
 
 SpaceXSI, OpenRouter, Anthropic and OpenAI are compiled in as equals. Other servers speaking OpenAI's chat completions or Anthropic's Messages are user connections (`openai_compat`, `anthropic`).

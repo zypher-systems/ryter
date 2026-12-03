@@ -10,10 +10,12 @@
 
 pub mod host;
 pub mod launch;
+pub mod tests_seen;
 pub mod worker;
 
 pub use host::{InboundTurn, Listening, SessionHost, start_inbound};
 pub use launch::{
     Engine, Prepared, Spawn, StartOpts, prepare, spawn, start_tools_mode, worker_config,
 };
+pub use tests_seen::{TestsSeen, test_summary};
 pub use worker::{LiveSettings, Work, WorkerInit, book_for};

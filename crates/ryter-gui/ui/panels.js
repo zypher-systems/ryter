@@ -1,0 +1,424 @@
+// The window's panels: the command palette, Changes, Commit, Context, and the
+// small menus (a session's, the tools mode). They ask the session for things
+// and draw what it sends back; app.js holds the conversation.
+"use strict";
+
+// ── an overlay: one sheet at a time ───────────────────────────────────────
+
+const P = {
+  open: null,        // "palette" | "changes" | "commit" | "context" | "dialog"
+  changes: null,     // the last changes_view payload
+  pick: 0,           // the file shown in Changes
+  scope: "turn",
+  commit: null,      // { files, chosen:Set, receipts, receipt, drafting, committing }
+  ctx: null,         // the last context event
+  product: null,
+};
+
+function closeSheet() {
+  const o = $("overlay");
+  o.hidden = true;
+  o.replaceChildren();
+  P.open = null;
+  $("input").focus();
+}
+
+function showSheet(kind, sheet) {
+  const o = $("overlay");
+  P.open = kind;
+  o.replaceChildren(sheet);
+  o.hidden = false;
+}
+
+$("overlay").addEventListener("mousedown", (e) => { if (e.target === $("overlay")) closeSheet(); });
+
+function sheetHead(title, sub, ...right) {
+  return el("div", { class: "sheet-head" },
+    el("span", { class: "sheet-title" }, title),
+    sub ? el("span", { class: "sheet-sub" }, sub) : null,
+    el("span", { class: "sheet-fill" }),
+    ...right,
+    el("button", { type: "button", class: "ibtn", title: "Close (Esc)", "aria-label": "Close", onclick: closeSheet },
+      el("span", { "aria-hidden": "true" }, "✕")));
+}
+
+// A question with buttons: `ok` runs on the first.
+function confirmDialog(title, text, okLabel, danger, ok) {
+  const go = el("button", { type: "button", class: "btn " + (danger ? "btn-danger" : "btn-yes"), onclick: () => { closeSheet(); ok(); } }, okLabel);
+  showSheet("dialog", el("div", { class: "sheet narrow", role: "dialog", "aria-label": title },
+    sheetHead(title),
+    el("div", { class: "dialog-body" }, text),
+    el("div", { class: "sheet-foot" }, el("span", { class: "sheet-fill" }),
+      el("button", { type: "button", class: "btn", onclick: closeSheet }, "Cancel"), go)));
+  go.focus();
+}
+
+function promptDialog(title, label, value, okLabel, ok) {
+  const input = el("input", { type: "text", value: value || "", "aria-label": label });
+  const go = () => { const v = input.value.trim(); if (!v) return; closeSheet(); ok(v); };
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); go(); } });
+  showSheet("dialog", el("div", { class: "sheet narrow", role: "dialog", "aria-label": title },
+    sheetHead(title),
+    el("div", { class: "dialog-body" }, el("span", { class: "sheet-sub" }, label), input),
+    el("div", { class: "sheet-foot" }, el("span", { class: "sheet-fill" }),
+      el("button", { type: "button", class: "btn", onclick: closeSheet }, "Cancel"),
+      el("button", { type: "button", class: "btn btn-yes", onclick: go }, okLabel))));
+  setTimeout(() => { input.focus(); input.select(); }, 20);
+}
+
+// A small menu beside `anchor`.
+function popMenu(anchor, items) {
+  document.querySelectorAll(".pop").forEach((p) => p.remove());
+  const r = anchor.getBoundingClientRect();
+  const pop = el("div", { class: "pop", role: "menu" },
+    items.map((it) => it.note
+      ? el("div", { class: "note" }, it.note)
+      : el("button", { type: "button", role: "menuitem", class: it.danger ? "danger" : null, onclick: () => { pop.remove(); it.run(); } }, it.label)));
+  pop.style.left = Math.min(r.left, window.innerWidth - 220) + "px";
+  pop.style.top = (r.bottom + 4) + "px";
+  pop.style.position = "fixed";
+  document.body.append(pop);
+  setTimeout(() => document.addEventListener("mousedown", function off(e) {
+    if (!pop.contains(e.target)) { pop.remove(); document.removeEventListener("mousedown", off); }
+  }), 0);
+}
+
+// ── sessions: rename and delete ───────────────────────────────────────────
+
+function sessionMenu(row, anchor) {
+  const current = row.id === S.sessionId;
+  const items = [];
+  if (current) items.push({ label: "Rename…", run: renameSession });
+  else items.push({ label: "Open", run: () => resume(row.id) });
+  items.push({ label: "Delete…", danger: true, run: () => confirmDialog(
+    "Delete this session?",
+    `“${row.title || "untitled"}” and its ${row.messages} message${row.messages === 1 ? "" : "s"} go. This can't be undone.`,
+    "Delete", true, () => call("delete_session", { id: row.id })) });
+  popMenu(anchor, items);
+}
+
+function renameSession() {
+  promptDialog("Rename the session", "Its title, in the list and the title bar", $("session-title").textContent, "Rename",
+    (title) => { $("session-title").textContent = title; call("rename", { title }); });
+}
+
+// ── tools mode ────────────────────────────────────────────────────────────
+
+const TOOLS = {
+  ask: ["asks when risky", "Ask when risky: the gate's questions come as cards"],
+  always: ["approves every call", "Always: every call that would ask runs; refusals still hold"],
+  yolo: ["every ask is yes", "Yolo: every question is answered yes, sudo included; refusals still hold"],
+};
+
+function toolsMenu(anchor) {
+  popMenu(anchor, [
+    { note: "How build mode asks, this session (/tools)" },
+    ...Object.entries(TOOLS).map(([k, [, d]]) => ({ label: (S.toolsMode === k ? "● " : "○ ") + d, run: () => setTools(k) })),
+  ]);
+}
+
+function setTools(mode) {
+  S.toolsMode = mode;
+  $("tools-mode").textContent = TOOLS[mode][0];
+  call("set_tools", { mode });
+}
+
+// ── a running product ─────────────────────────────────────────────────────
+
+function showProduct(ev) {
+  P.product = ev.running ? ev : null;
+  $("product-sec").hidden = !ev.running;
+  if (ev.running) $("product-text").textContent = ev.address || "started " + (ev.at || "");
+}
+
+// ── Changes ───────────────────────────────────────────────────────────────
+
+function openChanges(scope) {
+  P.scope = scope || (S.checkpoint ? "turn" : "uncommitted");
+  P.pick = 0;
+  call("changes_view", { scope: P.scope });
+}
+
+const STATUS_MARK = { added: "A", modified: "M", deleted: "D", renamed: "R", untracked: "?" };
+
+function drawChangesView(v) {
+  P.changes = v;
+  if (v.scope) P.scope = v.scope;
+  const seg = el("div", { class: "seg" },
+    el("button", { type: "button", class: "seg-btn" + (P.scope === "turn" ? " on-plain" : ""), onclick: () => openChanges("turn") }, "Last build turn"),
+    el("button", { type: "button", class: "seg-btn" + (P.scope === "uncommitted" ? " on-plain" : ""), onclick: () => openChanges("uncommitted") }, "Uncommitted"));
+  const body = el("div", { class: "sheet-body" });
+  const files = v.files || [];
+  if (v.error) body.append(el("div", { class: "dialog-body muted" }, v.error));
+  else if (!files.length) body.append(el("div", { class: "dialog-body muted" }, P.scope === "turn" ? "The last build turn changed nothing that's still changed." : "Nothing uncommitted."));
+  else {
+    if (P.pick >= files.length) P.pick = files.length - 1;
+    const list = el("div", { class: "filelist" }, files.map((f, i) =>
+      el("button", { type: "button", class: "fileitem" + (i === P.pick ? " on" : ""), title: f.path, onclick: () => { P.pick = i; drawChangesView(P.changes); } },
+        el("span", { class: "st" }, STATUS_MARK[f.status] || "·"),
+        el("span", { class: "p" }, f.path),
+        f.binary ? el("span", { class: "n muted" }, "bin") : el("span", { class: "n" }, el("span", { class: "plus" }, "+" + f.added), " ", el("span", { class: "minus" }, "−" + f.removed)))));
+    if (v.more) list.append(el("div", { class: "empty", style: "padding:8px" }, `and ${v.more} more`));
+    const f = files[P.pick];
+    const pane = el("div", { class: "diffpane" });
+    pane.append(el("div", { class: "hunk-head" },
+      el("span", {}, f.path + " · " + f.status),
+      el("button", { type: "button", class: "btn btn-sm btn-no", title: "Put the whole file back as it was",
+        onclick: () => confirmDialog("Put this file back?", `${f.path} goes back to how it was ${P.scope === "turn" ? "before the last build turn" : "at the last commit"}. /undo can reverse it while a model is connected.`, "Put it back", true,
+          () => call("revert", { base: v.base, path: f.path, hunk: null })) }, "Revert file")));
+    if (f.diff) {
+      (f.diff.hunks || []).forEach((h, i) => {
+        const one = { ...f.diff, hunks: [h], elided: 0 };
+        pane.append(el("div", { class: "hunk-head" },
+          el("span", {}, `change ${i + 1} of ${f.diff.hunks.length}`),
+          f.hunks_revertable ? el("button", { type: "button", class: "btn btn-sm", onclick: () => call("revert", { base: v.base, path: f.path, hunk: i }) }, "Put back this change") : null));
+        const d = diffView(one);
+        d.querySelector(".diff-head").remove();
+        pane.append(d);
+      });
+    } else if (f.text) {
+      pane.append(el("pre", { class: "rawdiff" }, f.text));
+    } else {
+      pane.append(el("div", { class: "muted" }, f.binary ? "A binary file: no line view." : "No line changes to show."));
+    }
+    body.append(el("div", { class: "split2" }, list, pane));
+  }
+  const total = files.reduce((a, f) => [a[0] + (f.added || 0), a[1] + (f.removed || 0)], [0, 0]);
+  const sheet = el("div", { class: "sheet", role: "dialog", "aria-label": "Changes" },
+    sheetHead("Changes", files.length ? `${files.length} file${files.length === 1 ? "" : "s"} · +${total[0]} −${total[1]}` : "", seg),
+    body,
+    el("div", { class: "sheet-foot" },
+      el("span", { class: "sheet-sub" }, P.scope === "turn" ? "Compared with the checkpoint taken before the last build turn." : "Compared with the last commit."),
+      el("span", { class: "sheet-fill" }),
+      el("button", { type: "button", class: "btn btn-yes", onclick: () => { closeSheet(); openCommit(); } }, "Commit…")));
+  showSheet("changes", sheet);
+}
+
+// ── Commit ────────────────────────────────────────────────────────────────
+
+function openCommit() {
+  if (S.busy) { toast("Wait for the turn to finish before committing."); return; }
+  call("commit_open");
+}
+
+function drawCommit(v) {
+  const c = P.commit;
+  const chosen = () => c.files.filter((f) => c.chosen.has(f.path)).map((f) => f.path);
+  const msg = el("textarea", { class: "commit-msg", placeholder: c.drafting ? "Drafting a message…" : "The commit message", "aria-label": "Commit message" });
+  msg.value = c.message || "";
+  msg.addEventListener("input", () => { c.message = msg.value; });
+  const receiptBox = el("input", { type: "checkbox" });
+  receiptBox.checked = c.receipts;
+  receiptBox.addEventListener("change", () => { c.receipts = receiptBox.checked; });
+  const list = el("div", { class: "filelist" }, c.files.map((f) => {
+    const box = el("input", { type: "checkbox", "aria-label": f.path });
+    box.checked = c.chosen.has(f.path);
+    box.addEventListener("change", () => { if (box.checked) c.chosen.add(f.path); else c.chosen.delete(f.path); });
+    return el("label", { class: "fileitem", title: f.path }, box,
+      el("span", { class: "st" }, STATUS_MARK[f.status] || "·"),
+      el("span", { class: "p" }, f.path),
+      f.binary ? null : el("span", { class: "n" }, el("span", { class: "plus" }, "+" + f.added), " ", el("span", { class: "minus" }, "−" + f.removed)));
+  }));
+  const right = el("div", { class: "diffpane" },
+    msg,
+    el("label", { class: "check card-note", style: "display:flex;gap:8px;align-items:center" }, receiptBox, "Add the receipt: ", el("span", { class: "receipt-line" }, "Ryter: " + c.receipt)),
+    c.error ? el("div", { class: "sys err" }, c.error) : null);
+  const draft = el("button", { type: "button", class: "btn", disabled: c.drafting || null, onclick: () => {
+    const paths = chosen();
+    if (!paths.length) { toast("Choose at least one file."); return; }
+    c.drafting = true; c.error = null; drawCommit();
+    call("draft_commit", { paths });
+  } }, c.drafting ? "Drafting…" : "Draft a message");
+  const go = el("button", { type: "button", class: "btn btn-yes", disabled: c.committing || null, onclick: () => {
+    const paths = chosen();
+    if (!paths.length) { toast("Choose at least one file."); return; }
+    if (!c.message || !c.message.trim()) { toast("Write a message first, or draft one."); return; }
+    c.committing = true; drawCommit();
+    call("commit", { paths, message: c.message, receipt: c.receipts });
+  } }, c.committing ? "Committing…" : `Commit ${chosen().length} file${chosen().length === 1 ? "" : "s"}`);
+  showSheet("commit", el("div", { class: "sheet", role: "dialog", "aria-label": "Commit" },
+    sheetHead("Commit", `${c.files.length} file${c.files.length === 1 ? "" : "s"} changed since the last commit`),
+    el("div", { class: "sheet-body" }, el("div", { class: "split2" }, list, right)),
+    el("div", { class: "sheet-foot" }, el("span", { class: "sheet-fill" }), draft, go)));
+}
+
+// ── Context ───────────────────────────────────────────────────────────────
+
+function openContext() {
+  P.wantContext = true;
+  call("context");
+}
+
+function drawContextSheet(ev) {
+  const rows = (ev.breakdown || []).slice().sort((a, b) => b[1] - a[1]);
+  showSheet("context", el("div", { class: "sheet narrow", role: "dialog", "aria-label": "Context" },
+    sheetHead("Context", `${kTokens(ev.tokens)} of ${kTokens(ev.window)}${ev.window_assumed ? " (assumed: the model's list didn't say)" : ""} · ${ev.pct}%`),
+    el("div", { class: "sheet-body" },
+      el("div", { class: "ctx-rows" },
+        el("span", {}, "Messages"), el("span", { class: "v" }, ev.messages),
+        rows.flatMap(([k, v]) => [el("span", {}, k), el("span", { class: "v" }, "~" + kTokens(v))]))),
+    el("div", { class: "sheet-foot" },
+      el("span", { class: "sheet-sub" }, "Compacting keeps what was said and drops the bulk of old tool output."),
+      el("span", { class: "sheet-fill" }),
+      el("button", { type: "button", class: "btn", disabled: S.busy || null, onclick: () => { closeSheet(); call("compact"); } }, "Compact now"))));
+}
+
+// ── the command palette ───────────────────────────────────────────────────
+
+// The TUI's commands, by name, each doing in the window what it does there.
+// Those whose panel isn't in the window yet say so and point to the TUI.
+function commands() {
+  const tui = (why) => Object.assign(
+    () => toast(why + " is in the TUI for now: run `ryter` in this project. Both use the same ~/.ryter."),
+    { tui: true });
+  return [
+    ["Session", "new", "Start a fresh session", "Ctrl+N", () => $("new-session").click()],
+    ["Session", "sessions", "Browse and resume sessions (the list on the left)", null, () => { const f = document.querySelector(".sess"); if (f) f.focus(); }],
+    ["Session", "rename", "Set the session title", null, renameSession],
+    ["Session", "delete", "Delete this session", null, () => {
+      const row = (S.sessionRows || []).find((r) => r.id === S.sessionId);
+      if (!row) { toast("This session has no messages yet: nothing to delete."); return; }
+      sessionMenu(row, $("session-title"));
+    }],
+    ["Session", "undo", "Put back what the last build turn changed", null, () => call("undo")],
+    ["Session", "redo", "Reverse the last /undo", null, () => call("redo")],
+    ["Session", "changes", "What changed, file by file, with diffs; put back a file or one change", null, () => openChanges()],
+    ["Session", "commit", "Commit your changes with a drafted message and a receipt", null, openCommit],
+    ["Session", "cancel", "Stop the in-flight turn", "Esc", () => call("stop")],
+    ["Session", "stop", "Stop the product Ryter started", null, () => call("stop_product")],
+    ["Session", "storage", "What sessions and checkpoints take up, and a cleanup", null, () => openSettings("storage")],
+    ["Modes", "plan", "Plan mode: read and propose, change nothing", "Tab", () => setMode("plan", false)],
+    ["Modes", "build", "Build mode: make changes in your files", "Tab", () => setMode("build", false)],
+    ["Modes", "auto", "Auto mode: plan and build on its own", "Tab", () => setMode("plan", true)],
+    ["Model", "models", "One model for every mode, or one each; reasoning", null, () => openSettings("models")],
+    ["Model", "provider", "Switch or add a connection, set API keys", null, () => openSettings("connections")],
+    ["Model", "benchmark", "Tasks solved per dollar on the models you pick", null, () => openSettings("benchmark")],
+    ["Context", "context", "Window use and what fills it", null, openContext],
+    ["Context", "compact", "Summarize and shrink the transcript", null, () => call("compact")],
+    ["Config", "tools", "How build mode asks this session: ask, always, yolo", null, () => toolsMenu($("tools-mode"))],
+    ["Config", "settings", "Rounds, sandbox, inbound MCP, web, updates", null, () => openSettings("session")],
+    ["Config", "theme", "The window's theme: dark, light, or the system's", null, () => openSettings("appearance")],
+    ["Config", "permissions", "Durable allow/ask/deny rules", null, () => openSettings("permissions")],
+    ["Extensions", "mcp", "MCP servers, inbound, client tokens", null, () => openSettings("mcp")],
+    ["Extensions", "skills", "Skills and your commands", null, () => openSettings("skills")],
+    ["Extensions", "rules", "Your rules for every project and this one", null, () => openSettings("rules")],
+    ["Extensions", "hooks", "Lifecycle hooks", null, () => openSettings("hooks")],
+    ["Help", "doctor", "Environment, keys, sandbox and provider checks", null, () => { openSettings("doctor"); act({ do: "doctor" }); }],
+    ["Help", "help", "Keys and commands", null, showHelp],
+  ].map(([group, name, desc, key, run]) => ({ group, name, desc, key, run, tui: !!run.tui }));
+}
+
+function showHelp() {
+  const keys = [
+    ["Enter", "send (Shift+Enter: a new line)"], ["Tab", "plan → build → auto, with the box empty"],
+    ["Esc", "stop the turn, or close a panel"], ["Ctrl+K", "every command"], ["Ctrl+N", "a new session"],
+    ["Enter / Shift+Enter / N", "answer a permission card: yes / yes for the session / no"],
+  ];
+  showSheet("dialog", el("div", { class: "sheet narrow", role: "dialog", "aria-label": "Help" },
+    sheetHead("Keys"),
+    el("div", { class: "ctx-rows" }, keys.flatMap(([k, v]) => [el("span", { class: "mono" }, k), el("span", { class: "v", style: "text-align:left" }, v)]))));
+}
+
+function openPalette() {
+  const all = commands();
+  let pick = 0;
+  const input = el("input", { type: "text", placeholder: "Type a command", "aria-label": "Command" });
+  const list = el("div", { class: "pal-list", role: "listbox" });
+  let shown = [];
+  const draw = () => {
+    const q = input.value.trim().replace(/^\//, "").toLowerCase();
+    shown = all.filter((c) => !q || c.name.includes(q) || c.desc.toLowerCase().includes(q));
+    if (pick >= shown.length) pick = Math.max(0, shown.length - 1);
+    list.replaceChildren();
+    let group = null;
+    shown.forEach((c, i) => {
+      if (c.group !== group && !q) { group = c.group; list.append(el("div", { class: "pal-group" }, group)); }
+      list.append(el("button", { type: "button", role: "option", class: "pal-item" + (c.tui ? " tui" : "") + (i === pick ? " on" : ""), title: c.tui ? "In the TUI for now" : null, onmousemove: () => { if (pick !== i) { pick = i; draw(); } }, onclick: () => run(c) },
+        el("span", { class: "n" }, "/" + c.name), el("span", { class: "d" }, c.desc), c.key ? el("span", { class: "k" }, c.key) : null));
+    });
+    const on = list.querySelector(".pal-item.on");
+    if (on) on.scrollIntoView({ block: "nearest" });
+  };
+  const run = (c) => { closeSheet(); c.run(); };
+  input.addEventListener("input", () => { pick = 0; draw(); });
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") { e.preventDefault(); pick = Math.min(shown.length - 1, pick + 1); draw(); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); pick = Math.max(0, pick - 1); draw(); }
+    else if (e.key === "Enter") { e.preventDefault(); if (shown[pick]) run(shown[pick]); }
+  });
+  showSheet("palette", el("div", { class: "sheet palette", role: "dialog", "aria-label": "Commands" }, input, list));
+  draw();
+  setTimeout(() => input.focus(), 10);
+}
+
+// ── wiring ────────────────────────────────────────────────────────────────
+
+$("palette-btn").addEventListener("click", openPalette);
+$("changes-btn").addEventListener("click", () => openChanges());
+$("rail-review").addEventListener("click", () => openChanges());
+$("rail-commit").addEventListener("click", openCommit);
+$("rail-context").addEventListener("click", openContext);
+$("tools-mode").addEventListener("click", (e) => toolsMenu(e.currentTarget));
+$("product-stop").addEventListener("click", () => call("stop_product"));
+
+document.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); if (P.open === "palette") closeSheet(); else openPalette(); return; }
+  if (e.key === "Escape" && P.open) { e.preventDefault(); e.stopImmediatePropagation(); closeSheet(); }
+  // `/` in an empty box opens the palette, as typing a command in the TUI.
+  if (e.key === "/" && document.activeElement === $("input") && !$("input").value && !P.open) { e.preventDefault(); openPalette(); }
+}, true);
+
+// Closing with a product Ryter started still running: stop it, leave it,
+// or stay. The TUI asks the same before it quits.
+listen("confirm_close", () => {
+  const win = tauri.window.getCurrentWindow();
+  const leave = () => { closeSheet(); win.destroy(); };
+  showSheet("dialog", el("div", { class: "sheet narrow", role: "dialog", "aria-label": "Close Ryter?" },
+    sheetHead("The project is still running"),
+    el("div", { class: "dialog-body" }, "Ryter started it" + (P.product && P.product.address ? " at " + P.product.address : "") + ". Stop it with the project's own stop command before closing, or leave it running? A later session can still stop it."),
+    el("div", { class: "sheet-foot" }, el("span", { class: "sheet-fill" }),
+      el("button", { type: "button", class: "btn", onclick: closeSheet }, "Cancel"),
+      el("button", { type: "button", class: "btn", onclick: leave }, "Leave it running"),
+      el("button", { type: "button", class: "btn btn-yes", onclick: () => { call("stop_product"); setTimeout(leave, 1500); } }, "Stop it and close"))));
+});
+listen("changes_view", (e) => drawChangesView(e.payload));
+listen("commit_view", (e) => {
+  const v = e.payload;
+  if (!v.files.length) { toast("Nothing to commit: the files match the last commit."); return; }
+  P.commit = { files: v.files, chosen: new Set(v.files.map((f) => f.path)), receipts: v.receipts, receipt: v.receipt, message: "", drafting: true, committing: false, error: null };
+  drawCommit();
+  call("draft_commit", { paths: v.files.map((f) => f.path) });
+});
+listen("agent", (e) => {
+  const ev = e.payload;
+  switch (ev.kind) {
+    case "product": showProduct(ev); break;
+    case "commit_draft":
+      if (P.commit) {
+        P.commit.drafting = false;
+        if (ev.message) P.commit.message = ev.message;
+        P.commit.error = ev.error ? "Couldn't draft one: " + ev.error : null;
+        if (P.open === "commit") drawCommit();
+      }
+      break;
+    case "committed":
+      if (ev.summary) {
+        sys("committed " + ev.summary);
+        if (P.open === "commit") closeSheet();
+        P.commit = null;
+      } else if (P.commit) {
+        P.commit.committing = false;
+        P.commit.error = "The commit didn't go through: " + (ev.error || "unknown error");
+        if (P.open === "commit") drawCommit();
+      }
+      break;
+    case "reverted":
+      if (P.open === "changes") call("changes_view", { scope: P.scope });
+      break;
+    case "context":
+      P.ctx = ev;
+      if (P.wantContext) { P.wantContext = false; drawContextSheet(ev); }
+      break;
+    default: break;
+  }
+});

@@ -1,0 +1,37 @@
+[package]
+name = "ryter-gui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Ryter in a window: the same session engine as the TUI (ryter-app), drawn by a web view (Tauri)"
+
+[[bin]]
+name = "ryter-gui"
+path = "src/main.rs"
+
+[dependencies]
+ryter-core.workspace = true
+ryter-app.workspace = true
+ryter-bench.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tauri = { version = "2", features = [] }
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[features]
+# Tauri's own switch: serve the bundled `ui/` instead of a dev server.
+# Always on: there is no dev server.
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[lints]
+workspace = true

@@ -1,10 +1,10 @@
 [workspace]
 resolver = "2"
-members = ["crates/ryter-core", "crates/ryter-app", "crates/ryter-bench", "crates/ryter-tui", "crates/ryter-cli"]
+members = ["crates/ryter-core", "crates/ryter-app", "crates/ryter-bench", "crates/ryter-tui", "crates/ryter-cli", "crates/ryter-gui"]
 default-members = ["crates/ryter-cli"]
 
 [workspace.package]
-version = "0.56.4"
+version = "0.60.1"
 edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0"

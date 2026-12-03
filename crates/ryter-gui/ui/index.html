@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ryter</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app" id="app">
+    <header class="titlebar" data-tauri-drag-region>
+      <div class="brand" data-tauri-drag-region>
+        <span class="dots" aria-hidden="true"><i class="d-plan"></i><i class="d-build"></i><i class="d-warn"></i></span>
+        <span class="brand-name" data-tauri-drag-region>RYTER</span>
+      </div>
+      <div class="where" data-tauri-drag-region>
+        <span class="project" id="project">…</span>
+        <span class="branch" id="branch" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10M18 10c0 4-6 3-10 7"/></svg>
+          <span id="branch-name"></span>
+        </span>
+        <span class="session-title" id="session-title"></span>
+      </div>
+      <div class="titlebar-fill" data-tauri-drag-region></div>
+      <div class="titlebar-right">
+        <button class="tbtn" id="palette-btn" type="button" title="Every command (Ctrl+K)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h7"/></svg>
+          <span>Commands</span><span class="kbd">Ctrl K</span>
+        </button>
+        <button class="tbtn" id="changes-btn" type="button" title="What changed, file by file (/changes)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h13l-3-3M20 17H7l3 3"/></svg>
+          <span>Changes</span><span class="count" id="changes-btn-count">0</span>
+        </button>
+        <button class="tbtn" id="settings-btn" type="button" title="Connections, models, settings">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+          <span>Settings</span>
+        </button>
+        <button class="ibtn" id="undo-btn" type="button" title="Put back the last build turn's files (/undo)" aria-label="Undo the last build turn" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg>
+        </button>
+        <button class="spend" id="spend" type="button" title="What this session has cost">$0.00</button>
+        <div class="winbtns">
+          <button type="button" class="winbtn" id="win-min" title="Minimise" aria-label="Minimise"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6h8"/></svg></button>
+          <button type="button" class="winbtn" id="win-max" title="Maximise" aria-label="Maximise"><svg viewBox="0 0 12 12" aria-hidden="true"><rect x="2.5" y="2.5" width="7" height="7" rx="1"/></svg></button>
+          <button type="button" class="winbtn winbtn-close" id="win-close" title="Close" aria-label="Close"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 3l6 6M9 3l-6 6"/></svg></button>
+        </div>
+      </div>
+    </header>
+
+    <aside class="sessions" aria-label="Sessions">
+      <button type="button" class="btn btn-new" id="new-session" title="Start a new session (Ctrl+N)">
+        <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6 2v8M2 6h8"/></svg>
+        New session
+      </button>
+      <div class="label">This project</div>
+      <div class="session-list" id="session-list"></div>
+    </aside>
+
+    <main class="main">
+      <div class="banner" id="banner" hidden></div>
+      <section class="convo" id="convo" aria-live="polite"></section>
+      <form class="composer" id="composer" autocomplete="off">
+        <div class="composer-box" id="composer-box">
+          <textarea id="input" rows="1" placeholder="Describe a change, or ask a question" aria-label="Message"></textarea>
+          <div class="composer-row">
+            <div class="seg" role="group" aria-label="Mode">
+              <button type="button" class="seg-btn" id="seg-plan" title="Plan: read and propose (Tab cycles)">Plan</button>
+              <button type="button" class="seg-btn" id="seg-build" title="Build: change the project, behind the gate">Build</button>
+              <button type="button" class="seg-btn seg-auto" id="seg-auto" title="Auto: plans, takes its own plan, builds"><span id="auto-glyph">◇</span> Auto</button>
+            </div>
+            <div class="model-wrap">
+              <button type="button" class="chip" id="model-chip" title="Choose the model"></button>
+              <div class="menu" id="model-menu" hidden role="listbox" aria-label="Models"></div>
+            </div>
+            <span class="hint" id="hint"></span>
+            <div class="composer-fill"></div>
+            <button type="button" class="btn btn-stop" id="stop-btn" hidden title="Stop the turn (Esc)">Stop</button>
+            <button type="submit" class="btn btn-send" id="send-btn" title="Send (Enter; Shift+Enter for a new line)">Send</button>
+          </div>
+        </div>
+      </form>
+    </main>
+
+    <aside class="rail" aria-label="Session">
+      <section class="rail-sec">
+        <div class="label">Modes</div>
+        <div class="mode-row" id="rail-plan"><span class="bar"></span><span class="mode-name">Plan</span><span class="mode-note">reads and proposes</span></div>
+        <div class="mode-row" id="rail-build"><span class="bar"></span><span class="mode-name">Build</span><button type="button" class="mode-note linkish" id="tools-mode" title="How build mode asks (/tools)">asks when risky</button></div>
+        <div class="mode-row" id="rail-auto"><span class="bar"></span><span class="mode-name"><span id="rail-auto-glyph">◇</span> Auto</span><span class="mode-note">plans and builds</span></div>
+      </section>
+      <section class="rail-sec">
+        <div class="label row-label">Context<button type="button" class="linkish" id="rail-context">Details</button></div>
+        <div class="meter"><div class="meter-fill" id="ctx-fill"></div></div>
+        <div class="meter-text"><span id="ctx-text">0 of —</span><span id="ctx-pct">0%</span></div>
+      </section>
+      <section class="rail-sec" id="product-sec" hidden>
+        <div class="label">Running</div>
+        <div class="product"><span class="live-dot"></span><span id="product-text"></span></div>
+        <button type="button" class="btn btn-sm" id="product-stop" title="Stop it with the project's own stop command (/stop)">Stop it</button>
+      </section>
+      <section class="rail-sec" id="todo-sec" hidden>
+        <div class="label">Todo · <span id="todo-count"></span></div>
+        <ul class="todo" id="todo"></ul>
+      </section>
+      <section class="rail-sec">
+        <div class="label row-label">Changes · <span id="changes-count">0</span><button type="button" class="linkish" id="rail-review">Review</button><button type="button" class="linkish" id="rail-commit">Commit</button></div>
+        <ul class="changes" id="changes"></ul>
+      </section>
+    </aside>
+  </div>
+  <div class="overlay" id="overlay" hidden></div>
+  <div class="toast" id="toast" hidden role="status"></div>
+  <script src="app.js"></script>
+  <script src="panels.js"></script>
+  <script src="settings.js"></script>
+</body>
+</html>

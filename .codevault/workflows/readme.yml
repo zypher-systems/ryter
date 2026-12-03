@@ -3,9 +3,13 @@ name: readme
 # .github/README.md is the README GitHub shows for this repository's mirror:
 # README.md with a line saying where it lives, its links made full addresses
 # here. .github/readme.py makes it; this fails when it's out of date.
+# Only when the README or its maker changes: no other change can put the
+# mirror's copy out of date.
 on:
   push:
+    paths: [README.md, .github/README.md, .github/readme.py, .codevault/workflows/readme.yml]
   pull_request:
+    paths: [README.md, .github/README.md, .github/readme.py, .codevault/workflows/readme.yml]
 
 permissions:
   contents: read

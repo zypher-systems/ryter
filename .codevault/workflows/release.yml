@@ -24,7 +24,52 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # On a pull request, the dry run is skipped when this commit, or an ancestor
+  # with only documentation changed since, already built (see ci.yml's decide
+  # job). A tag or a run by hand always builds in full: what is published is
+  # what that run built.
+  decide:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: read
+    outputs:
+      skip: ${{ steps.check.outputs.skip }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: check
+        shell: bash
+        run: |
+          set -uo pipefail
+          if [ "$EVENT" != pull_request ]; then
+            echo "Running everything: a $EVENT run publishes or is asked for by hand"
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          script=$(mktemp -d)/decide.py
+          if git show "$PR_BASE:tools/ci/decide.py" > "$script" 2>/dev/null; then
+            CI_BASE=$PR_BASE python3 "$script"
+          else
+            echo "Running everything: no trusted copy of the decision script (base: $PR_BASE)"
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          CI_API: https://codevault.sh/api
+          CI_REPO: ${{ github.repository }}
+          CI_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          CI_WORKFLOW: ${{ github.workflow }}
+          CI_LONG_JOBS: build
+          CI_TOKEN: ${{ github.token }}
+
   build:
+    needs: decide
+    if: needs.decide.outputs.skip != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
