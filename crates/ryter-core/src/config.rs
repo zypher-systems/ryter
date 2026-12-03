@@ -1580,7 +1580,9 @@ fn apply_settings_file(cfg: &mut Config, path: &Path) {
         return;
     };
     if let Some(mut ui) = file.ui {
-        cfg.ui.start_reset = ui.reread_plan();
+        // Only over the default: a start mode `config.toml` chose (by hand)
+        // is not beaten by a `plan` that a save wrote unasked (review 188).
+        cfg.ui.start_reset = cfg.ui.start_hat == UiConfig::default().start_hat && ui.reread_plan();
         ui.apply(&mut cfg.ui);
     }
     if let Some(v) = file.sandbox {
@@ -1687,7 +1689,7 @@ fn merge_file(cfg: &mut Config, path: &Path) -> Result<()> {
         cfg.ui.start_hat = "plan".into();
     } else if !crate::role::START_HATS.contains(&start.as_str()) {
         cfg.warnings.push(format!(
-            "{}: [ui] start_in = {:?} is not auto, plan, build or last; starting in plan",
+            "{}: [ui] start mode {:?} (start_in; start_mode before 0.61.2) is not auto, plan, build or last; starting in plan",
             path.display(),
             cfg.ui.start_hat
         ));
@@ -4000,6 +4002,20 @@ mod tests {
         let cfg = load_at(home.path(), None, false).unwrap();
         assert_eq!(cfg.ui.start_hat, "build");
         assert!(!cfg.ui.start_reset);
+        // A start mode config.toml chose is not beaten by the plan a save
+        // wrote unasked: plan from either is plan, and nothing is said.
+        for chosen in ["start_in = \"plan\"", "start_mode = \"build\""] {
+            let home = TempDir::new().unwrap();
+            fs::write(home.path().join("config.toml"), format!("[ui]\n{chosen}\n")).unwrap();
+            fs::write(
+                home.path().join("settings.toml"),
+                "[ui]\nstart_mode = \"plan\"\n",
+            )
+            .unwrap();
+            let cfg = load_at(home.path(), None, false).unwrap();
+            assert_eq!(cfg.ui.start_hat, "plan", "{chosen}");
+            assert!(!cfg.ui.start_reset, "{chosen}");
+        }
         // A hand-written plan in config.toml stays plan.
         let home = TempDir::new().unwrap();
         fs::write(
