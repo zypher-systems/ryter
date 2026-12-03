@@ -140,8 +140,8 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .btn-send.btn-steer { background: var(--card); color: var(--fg); border-color: var(--border); }
 .app.asking .composer-box:focus-within { border-color: var(--rule); }
 .tool-stat .wait { display: none; color: var(--warn); }
-.app.asking .tool-stat .spinner { display: none; }
-.app.asking .tool-stat .wait { display: inline; }
+.tool.waiting .tool-stat .spinner { display: none; }
+.tool.waiting .tool-stat .wait { display: inline; }
 .kbd { font-family: var(--mono); font-size: 11px; opacity: .7; margin-left: 4px; }
 
 /* ── main column ───────────────────────────────────────── */

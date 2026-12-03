@@ -56,6 +56,22 @@ function inline(text) {
   if (last < text.length) out.push(text.slice(last));
   return out;
 }
+// One table row's cells: `\|` is a pipe in the cell, and so is any pipe
+// inside a `code` span.
+function splitRow(line) {
+  const s = line.trim().replace(/^\|/, "");
+  const out = [];
+  let cur = "", code = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === "\\" && s[i + 1] === "|") { cur += "|"; i++; continue; }
+    if (ch === "`") code = !code;
+    if (ch === "|" && !code) { out.push(cur.trim()); cur = ""; continue; }
+    cur += ch;
+  }
+  if (cur.trim() || !s.endsWith("|")) out.push(cur.trim());
+  return out;
+}
 function markdown(src) {
   const root = el("div", { class: "md" });
   const lines = src.replace(/\r/g, "").split("\n");
@@ -72,7 +88,7 @@ function markdown(src) {
       continue;
     }
     // A pipe table: a header row, then a |---|---| rule, then the rows.
-    const cells = (l) => l.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+    const cells = splitRow;
     if (/^\s*\|.*\|\s*$/.test(line) && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(lines[i + 1])) {
       flushPara(); flushList();
       const head = cells(line);
@@ -184,6 +200,7 @@ function welcomeKey() {
 
 function clearConvo() {
   S.tools.clear();
+  S.edits = [];
   S.cards.clear();
   S.assistant = null;
   S.reasoning = null;
@@ -317,7 +334,6 @@ function drawBanner(init) {
   b.append(el("span", {}, lines.join(" ")));
   if (lines.some((l) => l.startsWith("No API key"))) {
     b.append(el("button", { type: "button", class: "btn", onclick: () => openSettings("connections") }, "Add a key"));
-
   }
   b.hidden = false;
 }
@@ -400,7 +416,7 @@ function toolRow(id, name, summary, done) {
   const body = el("div", { class: "tool-body" });
   const live = el("div", { class: "tool-live" });
   live.hidden = true;
-  const node = el("details", { class: "tool" },
+  const node = el("details", { class: "tool", "data-tool": name },
     el("summary", {}, el("span", { class: "tool-verb" }, verb), whatNode, stat),
     body);
   const wrap = el("div", {}, node, live);
@@ -544,15 +560,26 @@ function card(c) {
     setTimeout(() => pw.focus(), 50);
   }
   if (!node) return;
-  S.cards.set(c.id, { card: c, node });
+  S.cards.set(c.id, { card: c, node, row: waitingRow(c) });
   push(node);
   scrollDown();
   drawBusy();
 }
 
+// The tool row a card is about: the newest unfinished call of its tool. It
+// says "waiting on you" while the card is open; other running rows spin on.
+const CARD_TOOL = { password: "bash", question: "ask_user", plan: "present_plan", run: "propose_run" };
+function waitingRow(c) {
+  const tool = c.kind === "permission" ? c.tool : CARD_TOOL[c.kind];
+  const rows = [...document.querySelectorAll(".tool")].filter((n) => n.dataset.tool === tool && n.querySelector(".spinner"));
+  const row = rows[rows.length - 1] || null;
+  if (row) row.classList.add("waiting");
+  return row;
+}
+
 function cardDone(id) {
   const c = S.cards.get(id);
-  if (c) { c.node.remove(); S.cards.delete(id); drawBusy(); }
+  if (c) { c.node.remove(); if (c.row) c.row.classList.remove("waiting"); S.cards.delete(id); drawBusy(); }
 }
 
 // Enter, Shift+Enter and N answer the newest permission card, when the
@@ -597,12 +624,14 @@ function onAgent(ev) {
       break;
     case "cancelled":
       reasoningEnd(); assistantEnd();
+      foldEdits();
       S.stopped = true;
       sys("stopped");
       S.busy = false; drawBusy();
       break;
     case "error":
       reasoningEnd(); assistantEnd();
+      foldEdits();
       sys(ev.message, "err");
       S.busy = false; drawBusy();
       break;
@@ -727,7 +756,7 @@ function openModels() {
     list.replaceChildren();
     const rows = S.models.filter((m) => !q || (m.id || "").toLowerCase().includes(q) || (m.connection || "").includes(q));
     if (!rows.length) {
-      list.append(el("div", { class: "empty", }, S.models.length ? "No model matches." : "The model list hasn't come yet."));
+      list.append(el("div", { class: "empty pad" }, S.models.length ? "No model matches." : "The model list hasn't come yet."));
       return;
     }
     const groups = new Map();
@@ -764,7 +793,11 @@ function wire() {
   const rail = (open) => { $("app").classList.toggle("rail-open", open); $("rail-btn").setAttribute("aria-expanded", String(open)); };
   $("rail-btn").addEventListener("click", (e) => { e.stopPropagation(); rail(!$("app").classList.contains("rail-open")); });
   $("rail-close").addEventListener("click", () => rail(false));
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape") rail(false); });
+  // Only an open rail takes Esc, and then nothing else does: the handler
+  // below would otherwise also stop a running turn.
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && $("app").classList.contains("rail-open")) { rail(false); e.stopImmediatePropagation(); }
+  });
   $("win-close").addEventListener("click", () => win.close());
   document.querySelector(".titlebar").addEventListener("dblclick", (e) => {
     if (e.target.closest("button")) return;
