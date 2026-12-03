@@ -21,6 +21,11 @@ serde_json.workspace = true
 tokio.workspace = true
 tauri = { version = "2", features = [] }
 
+# The project chooser's folder dialog: GTK's own (a portal where there is
+# one), through the gtk crate Tauri already links on Linux.
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

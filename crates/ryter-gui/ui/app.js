@@ -583,6 +583,7 @@ function onAgent(ev) {
 }
 
 function onInit(init) {
+  if (init.chooser) { showChooser(); return; }
   if (init.error) {
     $("convo").replaceChildren(el("div", { class: "fatal" }, el("h2", {}, "Ryter couldn't start here"), el("div", {}, init.error)));
     return;

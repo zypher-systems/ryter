@@ -163,8 +163,29 @@ pub static PRODUCT_RUNNING: std::sync::atomic::AtomicBool =
 
 /// Start the session for `dir` (the working directory when `None`) and run
 /// its thread until the window closes.
-pub fn spawn(dir: Option<PathBuf>, resume: bool, app: AppHandle, cmds: Receiver<Cmd>) {
+pub fn spawn(
+    dir: Option<PathBuf>,
+    resume: bool,
+    choose: bool,
+    app: AppHandle,
+    cmds: Receiver<Cmd>,
+) {
     thread::spawn(move || {
+        if choose {
+            // No session: the page shows the chooser, and a chosen project
+            // opens in a window of its own.
+            let chooser = json!({ "chooser": true, "version": env!("CARGO_PKG_VERSION") });
+            let _ = app.emit(INIT_EVENT, &chooser);
+            while let Ok(c) = cmds.recv() {
+                match c {
+                    Cmd::Quit => break,
+                    _ => {
+                        let _ = app.emit(INIT_EVENT, &chooser);
+                    }
+                }
+            }
+            return;
+        }
         let started = (|| {
             if let Some(d) = &dir {
                 std::env::set_current_dir(d).map_err(|e| format!("{}: {e}", d.display()))?;

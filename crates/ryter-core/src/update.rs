@@ -268,22 +268,78 @@ fn is_dev_build(exe: &Path) -> bool {
     })
 }
 
-/// Download `avail`, check it, and put it in place of `exe`.
-pub fn install(src: &Source, avail: &Available, exe: &Path) -> Result<()> {
+/// Which of Ryter's two programs a binary is: the TUI (`ryter`) or the
+/// window (`ryter-gui`). Each comes in its own release archive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Program {
+    /// `ryter`, the terminal program.
+    Tui,
+    /// `ryter-gui`, the window.
+    Gui,
+}
+
+impl Program {
+    /// The program `exe` is, by its file name.
+    pub fn of(exe: &Path) -> Self {
+        match exe.file_name().and_then(|n| n.to_str()) {
+            Some("ryter-gui") => Self::Gui,
+            _ => Self::Tui,
+        }
+    }
+
+    /// Its file name.
+    pub fn file(self) -> &'static str {
+        match self {
+            Self::Tui => "ryter",
+            Self::Gui => "ryter-gui",
+        }
+    }
+
+    /// The other one.
+    fn other(self) -> Self {
+        match self {
+            Self::Tui => Self::Gui,
+            Self::Gui => Self::Tui,
+        }
+    }
+
+    /// Its release archive for this machine, and the binary's path in it.
+    fn asset(self) -> Option<(String, String)> {
+        let (name, target) = match self {
+            Self::Tui => ("ryter", target()?),
+            Self::Gui => ("ryter-gui", gui_target()?),
+        };
+        Some((
+            format!("{name}-{target}.tar.gz"),
+            format!("{name}-{target}/{name}"),
+        ))
+    }
+}
+
+/// Download `avail`, check it, and put it in place of `exe`. The other
+/// program, where it is installed beside `exe` (as install.sh puts them),
+/// is updated with it. Returns what to add about that one, if anything.
+pub fn install(src: &Source, avail: &Available, exe: &Path) -> Result<Option<String>> {
     install_within(src, avail, exe, PROBE_LIMIT)
 }
 
-/// [`install`], giving the new binary `limit` to report its version.
-fn install_within(src: &Source, avail: &Available, exe: &Path, limit: Duration) -> Result<()> {
-    let target = target().ok_or_else(|| {
+/// [`install`], giving each new binary `limit` to report its version.
+fn install_within(
+    src: &Source,
+    avail: &Available,
+    exe: &Path,
+    limit: Duration,
+) -> Result<Option<String>> {
+    let program = Program::of(exe);
+    let (asset, path) = program.asset().ok_or_else(|| {
         Error::Config(format!(
-            "there's no prebuilt Ryter for {} {}",
+            "there's no prebuilt {} for {} {}",
+            program.file(),
             std::env::consts::OS,
             std::env::consts::ARCH
         ))
     })?;
     let key = public_key(&src.key)?;
-    let asset = format!("ryter-{target}.tar.gz");
     let client = client(Duration::from_secs(300))?;
     let base = format!("{}/{}", src.downloads, avail.tag);
     let sums = get(&client, &format!("{base}/SHA256SUMS"), 64 << 10)?;
@@ -295,23 +351,56 @@ fn install_within(src: &Source, avail: &Available, exe: &Path, limit: Duration) 
         ))
     })?;
     verify(&key, &sums, &sig)?;
-    let want = sum_for(&sums, &asset).map_err(|_| {
-        Error::Config(format!(
-            "{} has no prebuilt Ryter for {} {} (releases are built for Linux on x86_64); \
-             build it from source: cargo install --git {SOURCE} ryter-cli",
+    if sum_for(&sums, &asset).is_err() {
+        return Err(Error::Config(match program {
+            Program::Tui => format!(
+                "{} has no prebuilt Ryter for {} {} (releases are built for Linux on x86_64); \
+                 build it from source: cargo install --git {SOURCE} ryter-cli",
+                avail.tag,
+                std::env::consts::OS,
+                std::env::consts::ARCH
+            ),
+            Program::Gui => format!(
+                "{} has no prebuilt window ({asset}); nothing was installed",
+                avail.tag
+            ),
+        }));
+    }
+    let fetch = |asset: &str, path: &str, exe: &Path| -> Result<()> {
+        let want = sum_for(&sums, asset)?;
+        let tarball = get(&client, &format!("{base}/{asset}"), 200 << 20)?;
+        if hex(&Sha256::digest(&tarball)) != want {
+            return Err(Error::Config(format!(
+                "{asset} doesn't match its checksum; nothing was installed"
+            )));
+        }
+        let binary = unpack(&tarball, path)?;
+        replace_within(exe, &binary, avail.version, limit)
+    };
+    fetch(&asset, &path, exe)?;
+    let other = program.other();
+    let Some(beside) = exe.parent().map(|d| d.join(other.file())) else {
+        return Ok(None);
+    };
+    // Only a plain file: a link points at a copy installed some other way.
+    if !std::fs::symlink_metadata(&beside).is_ok_and(|m| m.file_type().is_file()) {
+        return Ok(None);
+    }
+    let Some((asset, path)) = other.asset() else {
+        return Ok(None);
+    };
+    if sum_for(&sums, &asset).is_err() {
+        return Ok(Some(format!(
+            "{} has no {} for this machine, so {} stays as it was",
             avail.tag,
-            std::env::consts::OS,
-            std::env::consts::ARCH
-        ))
-    })?;
-    let tarball = get(&client, &format!("{base}/{asset}"), 200 << 20)?;
-    if hex(&Sha256::digest(&tarball)) != want {
-        return Err(Error::Config(format!(
-            "{asset} doesn't match its checksum; nothing was installed"
+            other.file(),
+            beside.display()
         )));
     }
-    let binary = unpack(&tarball, &format!("ryter-{target}/ryter"))?;
-    replace_within(exe, &binary, avail.version, limit)
+    Ok(Some(match fetch(&asset, &path, &beside) {
+        Ok(()) => format!("{} {} is installed beside it", other.file(), avail.version),
+        Err(e) => format!("{} couldn't be updated: {e}", beside.display()),
+    }))
 }
 
 /// When it last checked, and whether the launch check is due.
@@ -379,9 +468,11 @@ fn launch(
         // A cargo build is told it's out, and how to update it.
         _ if !release_build => built_with_cargo(&avail, current),
         UpdateMode::Install => match exe().and_then(|exe| install(src, &avail, &exe)) {
-            Ok(()) => format!(
-                "Ryter {} is installed. Restart Ryter to use it. What's new: {}",
-                avail.version, avail.notes
+            Ok(also) => format!(
+                "Ryter {} is installed{}. Restart Ryter to use it. What's new: {}",
+                avail.version,
+                also.map(|a| format!(" ({a})")).unwrap_or_default(),
+                avail.notes
             ),
             Err(e) => format!(
                 "Ryter {} is out (you have {current}), but it couldn't be installed: {e}",
@@ -402,6 +493,15 @@ fn target() -> Option<&'static str> {
         ("aarch64", "linux") => Some("aarch64-unknown-linux-musl"),
         ("x86_64", "macos") => Some("x86_64-apple-darwin"),
         ("aarch64", "macos") => Some("aarch64-apple-darwin"),
+        _ => None,
+    }
+}
+
+/// The window's release archive target for this machine: a glibc build,
+/// since it links WebKitGTK.
+fn gui_target() -> Option<&'static str> {
+    match (std::env::consts::ARCH, std::env::consts::OS) {
+        ("x86_64", "linux") => Some("x86_64-unknown-linux-gnu"),
         _ => None,
     }
 }
@@ -513,7 +613,11 @@ fn replace_within(exe: &Path, binary: &[u8], version: Version, limit: Duration) 
         .parent()
         .ok_or_else(|| Error::Config(format!("{} has no folder", exe.display())))?;
     clear_leftovers(dir);
-    let tmp = dir.join(format!(".ryter.update-{}", std::process::id()));
+    let tmp = dir.join(format!(
+        ".ryter.update-{}-{}",
+        std::process::id(),
+        Program::of(exe).file()
+    ));
     if let Err(e) = std::fs::write(&tmp, binary) {
         let _ = std::fs::remove_file(&tmp);
         return Err(Error::Config(match e.kind() {
@@ -535,7 +639,7 @@ fn replace_within(exe: &Path, binary: &[u8], version: Version, limit: Duration) 
         let said = probe(&tmp, limit)?;
         if said.split_whitespace().nth(1) != Some(&version.to_string()) {
             return Err(Error::Config(format!(
-                "the new binary reported {:?}, not ryter {version}; nothing was installed",
+                "the new binary reported {:?}, not version {version}; nothing was installed",
                 said.trim()
             )));
         }
@@ -695,6 +799,11 @@ mod tests {
 
     /// A release's tarball holding `ryter-<target>/ryter` as `script`.
     fn tarball_of(target: &str, script: &str) -> Vec<u8> {
+        tarball_named("ryter", target, script)
+    }
+
+    /// A release's tarball holding `<name>-<target>/<name>` as `script`.
+    fn tarball_named(name: &str, target: &str, script: &str) -> Vec<u8> {
         let mut tar = tar::Builder::new(Vec::new());
         let mut header = tar::Header::new_gnu();
         header.set_size(script.len() as u64);
@@ -702,7 +811,7 @@ mod tests {
         header.set_cksum();
         tar.append_data(
             &mut header,
-            format!("ryter-{target}/ryter"),
+            format!("{name}-{target}/{name}"),
             script.as_bytes(),
         )
         .unwrap();
@@ -1019,6 +1128,137 @@ mod tests {
                 .to_string()
                 .contains("no release key")
         );
+    }
+
+    /// A signed release with both programs' archives (the window's only
+    /// where this machine has one), served locally.
+    fn release_both(version: &str, with_gui: bool) -> Source {
+        let tag = format!("v{version}");
+        let mut archives = Vec::new();
+        for (program, name) in [(Program::Tui, "ryter"), (Program::Gui, "ryter-gui")] {
+            if program == Program::Gui && !with_gui {
+                continue;
+            }
+            let Some((asset, _)) = program.asset() else {
+                continue;
+            };
+            let target = match program {
+                Program::Tui => target(),
+                Program::Gui => gui_target(),
+            }
+            .unwrap();
+            let script = format!("#!/bin/sh\necho '{name} {version}'\n");
+            archives.push((asset, tarball_named(name, target, &script)));
+        }
+        let sums: String = archives
+            .iter()
+            .map(|(a, t)| format!("{}  {a}\n", hex(&Sha256::digest(t))))
+            .collect();
+        let sig = b64(&signing_key().sign(sums.as_bytes()).to_bytes());
+        let latest = serde_json::json!({"tag_name": tag, "html_url": "n", "draft": false, "prerelease": false});
+        let mut files = vec![
+            ("/latest".to_string(), latest.to_string().into_bytes()),
+            (format!("/download/{tag}/SHA256SUMS"), sums.into_bytes()),
+            (format!("/download/{tag}/SHA256SUMS.sig"), sig.into_bytes()),
+        ];
+        for (a, t) in archives {
+            files.push((format!("/download/{tag}/{a}"), t));
+        }
+        let url = serve(files);
+        Source {
+            latest: format!("{url}/latest"),
+            downloads: format!("{url}/download"),
+            key: b64(signing_key().verifying_key().as_bytes()),
+        }
+    }
+
+    fn version_of(exe: &Path) -> String {
+        let out = std::process::Command::new(exe)
+            .arg("--version")
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// Both programs installed side by side: updating either updates both,
+    /// each from its own archive. The window is never given the TUI.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn both_programs_update_together() {
+        use std::os::unix::fs::PermissionsExt;
+        for start in ["ryter", "ryter-gui"] {
+            let src = release_both("9.9.9", true);
+            let avail = check(&src, Version(0, 1, 0)).unwrap().unwrap();
+            let dir = TempDir::new().unwrap();
+            for name in ["ryter", "ryter-gui"] {
+                let p = dir.path().join(name);
+                std::fs::write(&p, format!("#!/bin/sh\necho '{name} 0.1.0'\n")).unwrap();
+                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let also = install(&src, &avail, &dir.path().join(start)).unwrap();
+            assert!(
+                also.unwrap().contains("9.9.9 is installed beside it"),
+                "{start}"
+            );
+            assert_eq!(
+                version_of(&dir.path().join("ryter")),
+                "ryter 9.9.9",
+                "{start}"
+            );
+            assert_eq!(
+                version_of(&dir.path().join("ryter-gui")),
+                "ryter-gui 9.9.9",
+                "{start}"
+            );
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2, "{start}");
+        }
+    }
+
+    /// The TUI alone updates alone; a release without the window's archive
+    /// still updates the TUI and leaves the window as it was, saying so.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn a_missing_window_archive_leaves_the_window_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let src = release_both("9.9.9", true);
+        let avail = check(&src, Version(0, 1, 0)).unwrap().unwrap();
+        let (_dir, exe) = installed();
+        assert_eq!(install(&src, &avail, &exe).unwrap(), None);
+        assert_eq!(version_of(&exe), "ryter 9.9.9");
+
+        let src = release_both("9.9.9", false);
+        let avail = check(&src, Version(0, 1, 0)).unwrap().unwrap();
+        let dir = TempDir::new().unwrap();
+        for name in ["ryter", "ryter-gui"] {
+            let p = dir.path().join(name);
+            std::fs::write(&p, format!("#!/bin/sh\necho '{name} 0.1.0'\n")).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let also = install(&src, &avail, &dir.path().join("ryter")).unwrap();
+        assert!(also.unwrap().contains("stays as it was"));
+        assert_eq!(version_of(&dir.path().join("ryter")), "ryter 9.9.9");
+        assert_eq!(version_of(&dir.path().join("ryter-gui")), "ryter-gui 0.1.0");
+        // Started from the window, with no archive for it: nothing changes.
+        let err = install(&src, &avail, &dir.path().join("ryter-gui"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("no prebuilt window"), "{err}");
+        assert_eq!(version_of(&dir.path().join("ryter-gui")), "ryter-gui 0.1.0");
+    }
+
+    /// A link beside the program is someone else's install: left alone.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn a_linked_companion_is_left_alone() {
+        let src = release_both("9.9.9", true);
+        let avail = check(&src, Version(0, 1, 0)).unwrap().unwrap();
+        let (dir, exe) = installed();
+        let elsewhere = TempDir::new().unwrap();
+        let real = elsewhere.path().join("ryter-gui");
+        std::fs::write(&real, "keep").unwrap();
+        std::os::unix::fs::symlink(&real, dir.path().join("ryter-gui")).unwrap();
+        assert_eq!(install(&src, &avail, &exe).unwrap(), None);
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "keep");
     }
 
     /// Drafts and pre-releases are never offered.

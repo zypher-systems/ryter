@@ -280,6 +280,7 @@ function commands() {
       if (!row) { toast("This session has no messages yet: nothing to delete."); return; }
       sessionMenu(row, $("session-title"));
     }],
+    ["Session", "open", "Open another project, in a new window", null, openProjectSheet],
     ["Session", "undo", "Put back what the last build turn changed", null, () => call("undo")],
     ["Session", "redo", "Reverse the last /undo", null, () => call("redo")],
     ["Session", "changes", "What changed, file by file, with diffs; put back a file or one change", null, () => openChanges()],
@@ -362,6 +363,8 @@ $("tools-mode").addEventListener("click", (e) => toolsMenu(e.currentTarget));
 $("product-stop").addEventListener("click", () => call("stop_product"));
 
 document.addEventListener("keydown", (e) => {
+  // The chooser has no session: no palette.
+  if ($("app").classList.contains("choosing")) return;
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); if (P.open === "palette") closeSheet(); else openPalette(); return; }
   if (e.key === "Escape" && P.open) { e.preventDefault(); e.stopImmediatePropagation(); closeSheet(); }
   // `/` in an empty box opens the palette, as typing a command in the TUI.

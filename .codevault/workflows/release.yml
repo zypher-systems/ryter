@@ -1,6 +1,7 @@
 name: release
 
-# Pushing a tag like v0.2.0 builds the binary and opens a *draft* release on
+# Pushing a tag like v0.2.0 builds both programs (the TUI, ryter, and the
+# window, ryter-gui) and opens a *draft* release on
 # codevault with it attached; a person reviews and publishes it, which offers
 # it to every Ryter and sends it on to the GitHub mirror. Running the workflow
 # by hand, or a pull request that changes packaging, builds the same files
@@ -19,6 +20,8 @@ on:
       - scripts/license_bundle.py
       - Cargo.toml
       - Cargo.lock
+      - crates/ryter-gui/Cargo.toml
+      - crates/ryter-gui/desktop/**
 
 env:
   CARGO_TERM_COLOR: always
@@ -64,7 +67,7 @@ jobs:
           CI_REPO: ${{ github.repository }}
           CI_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           CI_WORKFLOW: ${{ github.workflow }}
-          CI_LONG_JOBS: build
+          CI_LONG_JOBS: build,gui
           CI_TOKEN: ${{ github.token }}
 
   build:
@@ -115,8 +118,65 @@ jobs:
             dist/ryter-x86_64-unknown-linux-musl.tar.gz
             dist/ryter-x86_64-unknown-linux-musl.tar.gz.sha256
 
+  # The window links WebKitGTK, so it is a glibc build, not musl, made on
+  # Ubuntu 22.04: glibc 2.35, which Debian 12, Ubuntu 22.04 and later,
+  # Fedora, Arch and openSUSE all run. install.sh installs it beside ryter,
+  # and `ryter update` updates the two together.
+  gui:
+    needs: decide
+    if: needs.decide.outputs.skip != 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    env:
+      GUI_TARGET: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: webkit2gtk and Rust
+        run: |
+          set -eu
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends libwebkit2gtk-4.1-dev libxdo-dev librsvg2-dev desktop-file-utils > /dev/null
+          curl -fsSL --proto '=https' --tlsv1.2 https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          export PATH="$HOME/.cargo/bin:$PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          cargo --version
+      - name: build
+        env:
+          RYTER_RELEASE_BUILD: "1"
+        run: cargo build --release --locked -p ryter-gui --target "$GUI_TARGET"
+      - name: smoke test
+        run: |
+          set -eu
+          bin="target/$GUI_TARGET/release/ryter-gui"
+          "$bin" --version | grep -qx "ryter-gui $(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="ryter-gui"))')"
+          # Nothing newer than Ubuntu 22.04's glibc.
+          newest=$(objdump -T "$bin" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
+          echo "needs $newest"
+          [ "$(printf '%s\nGLIBC_2.35\n' "$newest" | sort -V | tail -1)" = GLIBC_2.35 ]
+          desktop-file-validate crates/ryter-gui/desktop/systems.zypher.ryter.desktop
+      - name: package
+        run: |
+          set -euo pipefail
+          name="ryter-gui-$GUI_TARGET"
+          mkdir -p "dist/$name"
+          cp "target/$GUI_TARGET/release/ryter-gui" LICENSE "dist/$name/"
+          cp crates/ryter-gui/desktop/systems.zypher.ryter.desktop "dist/$name/"
+          cp crates/ryter-gui/icons/icon.png "dist/$name/systems.zypher.ryter.png"
+          python3 scripts/license_bundle.py --package ryter-gui "dist/$name/third-party"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          cd dist
+          sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ryter-gui-x86_64-unknown-linux-gnu
+          path: |
+            dist/ryter-gui-x86_64-unknown-linux-gnu.tar.gz
+            dist/ryter-gui-x86_64-unknown-linux-gnu.tar.gz.sha256
+
   release:
-    needs: build
+    needs: [build, gui]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 15

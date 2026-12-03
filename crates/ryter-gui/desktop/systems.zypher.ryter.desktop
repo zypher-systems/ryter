@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Ryter
+GenericName=Coding agent
+Comment=Plan and build changes in your projects with a model you choose
+Exec=ryter-gui %f
+Icon=systems.zypher.ryter
+Terminal=false
+Categories=Development;IDE;
+Keywords=agent;ai;code;llm;
+StartupNotify=true
+StartupWMClass=ryter-gui

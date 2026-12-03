@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 mod bridge;
+mod projects;
 
 use std::process::ExitCode;
 use std::sync::mpsc;
@@ -177,6 +178,38 @@ fn drive(app: tauri::AppHandle) {
     });
 }
 
+/// The projects with saved sessions, for the chooser.
+#[tauri::command]
+fn projects() -> serde_json::Value {
+    projects::recent(&ryter_core::config::home_dir(), home().as_deref())
+}
+
+/// The folder dialog; the answer comes back as `folder_chosen`.
+#[tauri::command]
+fn choose_folder(window: tauri::WebviewWindow) -> Result<(), String> {
+    projects::choose_folder(&window, home().as_deref())
+}
+
+/// Open a project in a window of its own. `close`: this window was only
+/// the chooser, so it goes.
+#[tauri::command]
+fn open_project(dir: String, close: bool, app: tauri::AppHandle) -> Result<String, String> {
+    let dir = projects::resolve(&dir, home().as_deref())?;
+    projects::open_window(&dir)?;
+    if close {
+        app.exit(0);
+    }
+    Ok(dir.display().to_string())
+}
+
+/// The user's home folder.
+fn home() -> Option<std::path::PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(std::path::PathBuf::from)
+        .and_then(|h| h.canonicalize().ok())
+}
+
 /// The settings sheet: read it (`{"do": "get"}`) or change one thing.
 #[tauri::command]
 fn settings(action: serde_json::Value, cmds: Cmds<'_>) {
@@ -253,6 +286,13 @@ fn main() -> ExitCode {
         None => None,
     };
 
+    // Started outside a project (the applications menu starts it in the
+    // home folder): open on the chooser, not a session in the home folder.
+    let cwd = std::env::current_dir()
+        .ok()
+        .and_then(|c| c.canonicalize().ok());
+    let choose = projects::wants_chooser(dir.as_deref(), cwd.as_deref(), home().as_deref());
+
     let (tx, rx) = mpsc::channel::<Cmd>();
     let quit = tx.clone();
     let result = tauri::Builder::default()
@@ -280,7 +320,10 @@ fn main() -> ExitCode {
             commit_open,
             draft_commit,
             commit,
-            settings
+            settings,
+            projects,
+            choose_folder,
+            open_project
         ])
         // With a product Ryter started still running, closing asks first,
         // as the TUI asks before it quits: the page offers to stop it.
@@ -294,7 +337,7 @@ fn main() -> ExitCode {
             }
         })
         .setup(move |app| {
-            bridge::spawn(dir.take(), latest, app.handle().clone(), rx);
+            bridge::spawn(dir.take(), latest, choose, app.handle().clone(), rx);
             on_signal(app.handle().clone());
             #[cfg(debug_assertions)]
             drive(app.handle().clone());
