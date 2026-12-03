@@ -10,7 +10,7 @@ One model works in your project, with you, and `Tab` switches between its two mo
 
 ![Ryter in build mode: the conversation holds the request, the diff of app/server.js and the new test file, and the reply; the rail at the right has the modes with their models and auto below them, the plan on record, the context gauge, the two uncommitted files and the model's todo list, every step done.](https://codevault.sh/zypher-systems/Ryter/raw/HEAD/docs/screenshots/build.png)
 
-Linux first. The current release is 0.60.1. Apache-2.0.
+Linux first. The current release is 0.61.0. Apache-2.0.
 
 Ryter also runs in a desktop window, `ryter-gui`: the same sessions, modes and settings as the TUI. The installer puts both in place, with Ryter in your applications menu. The guide's [The window](https://codevault.sh/zypher-systems/Ryter/blob/docs/guide.md#the-window) has the details.
 
