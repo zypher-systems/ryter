@@ -1662,11 +1662,14 @@ fn merge_file(cfg: &mut Config, path: &Path) -> Result<()> {
         cfg.ui.start_hat = "plan".into();
     } else if !crate::role::START_HATS.contains(&start.as_str()) {
         cfg.warnings.push(format!(
-            "{}: [ui] start_in = {:?} is not auto, plan, build or last; starting in auto",
+            "{}: [ui] start_in = {:?} is not auto, plan, build or last; starting in plan",
             path.display(),
             cfg.ui.start_hat
         ));
-        cfg.ui.start_hat = "auto".into();
+        // A value that names no mode falls back to plan, the mode that
+        // changes nothing, not to the default: somebody who mistyped a
+        // setting was most likely reaching for plan (review 188).
+        cfg.ui.start_hat = "plan".into();
     }
     let caps = cfg.ui.caps.trim().to_ascii_lowercase();
     if !matches!(caps.as_str(), "auto" | "round" | "square") {
@@ -2763,7 +2766,8 @@ mod tests {
     }
 
     /// `[ui] start_in`: auto unless it says otherwise, and a value that is
-    /// not a mode to start in is said and falls back to auto.
+    /// not a mode to start in is said and falls back to plan, which
+    /// changes nothing.
     #[test]
     fn the_start_mode_is_auto_unless_the_file_names_another() {
         let home = TempDir::new().unwrap();
@@ -2804,7 +2808,7 @@ mod tests {
         // Test is no mode any more; a typo is not a mode.
         for bad in ["test", "bulid"] {
             let cfg = load(&format!("[ui]\nstart_in = \"{bad}\"\n"));
-            assert_eq!(cfg.ui.start_hat, "auto", "{bad}");
+            assert_eq!(cfg.ui.start_hat, "plan", "{bad}");
             assert_eq!(cfg.warnings.len(), 1, "{bad}: {:?}", cfg.warnings);
             assert!(cfg.warnings[0].contains("start_in"), "{:?}", cfg.warnings);
         }
