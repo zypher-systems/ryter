@@ -42,17 +42,6 @@ const RETIRED: &[&str] = &[
     ".audit_usd",
 ];
 
-/// Values a decision reads differently, as `(path written then, value
-/// then, value now)`: the field is kept, and only this value changes. Each
-/// names its entry in `DECISIONS.md`.
-const REREAD: &[(&str, &str, &str)] = &[
-    // 2026-12-03, "Auto by default": every save of settings.toml before
-    // 0.61.2 wrote `plan` whether or not anybody chose it, so there it
-    // reads as auto (config.toml, written by hand, keeps it).
-    (".ui.start_hat", "plan", "auto"),
-    (".ui.start_mode", "plan", "auto"),
-];
-
 const CWD: &str = "/work/fixture";
 
 fn kept() -> Vec<PathBuf> {
@@ -238,8 +227,7 @@ fn leaves(value: &Value, at: &str, out: &mut BTreeMap<String, Value>) {
 /// Saved again, nothing a release wrote has gone or changed. This is what
 /// makes a change an addition: a field dropped is a failure here, and a field
 /// renamed is one until it reads both names and is listed in [`RENAMED`].
-/// A setting retired by decision is listed in [`RETIRED`], and a value read
-/// differently by decision in [`REREAD`].
+/// A setting retired by decision is listed in [`RETIRED`].
 fn nothing_lost(release: &str, file: &str, kept: &Value, saved: &Value) {
     let (mut before, mut after) = (BTreeMap::new(), BTreeMap::new());
     leaves(kept, "", &mut before);
@@ -255,13 +243,9 @@ fn nothing_lost(release: &str, file: &str, kept: &Value, saved: &Value) {
         let renamed = RENAMED
             .iter()
             .fold(path.clone(), |p, (old, new)| p.replace(old, new));
-        let want = REREAD
-            .iter()
-            .find(|(p, then, _)| *p == path && value.as_str() == Some(then))
-            .map_or(value.clone(), |(_, _, now)| Value::from(*now));
         assert_eq!(
             after.get(&renamed),
-            Some(&want),
+            Some(&value),
             "{release}/{file}: {path} was lost or changed"
         );
     }
