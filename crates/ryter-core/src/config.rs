@@ -157,6 +157,11 @@ pub struct UiConfig {
     /// earlier names, still load, a `plan` under them as `auto`.
     #[serde(rename = "start_in", alias = "start_mode", alias = "start_hat")]
     pub start_hat: String,
+    /// This load read a `plan` that `settings.toml` holds under an old key
+    /// as auto (see `UiFile::reread_plan`), so the person is told once.
+    /// Never written.
+    #[serde(skip)]
+    pub start_reset: bool,
     /// Ring the terminal's bell when a question opens (a permission, a
     /// plan, an `ask_user`, the trust prompt). Off: the screen says it.
     pub bell: bool,
@@ -187,6 +192,7 @@ impl Default for UiConfig {
             receipts: true,
             open_pages: true,
             start_hat: "auto".into(),
+            start_reset: false,
             bell: false,
             nerd_font: crate::config::nerd_font_default(),
             caps: "auto".into(),
@@ -201,6 +207,24 @@ pub(crate) fn nerd_font_default() -> bool {
 
 fn nerd_font_flag(value: Option<&str>) -> bool {
     matches!(value, Some("1" | "true" | "yes" | "on"))
+}
+
+/// The line said once when a `plan` saved before 0.61.2 opened in auto,
+/// and the marker that says it was: `~/.ryter/notices/start-in-auto`.
+pub const START_RESET_NOTICE: &str = "Ryter now starts in auto: it plans, takes its own plan and builds. \
+Your saved \"start in plan\" was from an earlier version, which saved it whether or not you chose it. \
+Tab goes to plan or build; to start in plan every time, choose plan under start in (/settings, or Settings in the window).";
+
+/// Whether the start-in-auto line is still to be said, and if so marks it
+/// said: once, whichever program says it.
+pub fn start_reset_notice_due(home: &Path) -> bool {
+    let dir = home.join("notices");
+    let marker = dir.join("start-in-auto");
+    if marker.exists() {
+        return false;
+    }
+    let _ = fs::create_dir_all(&dir);
+    fs::write(&marker, "said\n").is_ok()
 }
 
 /// Known `[ui]` keys, for the unknown-key warning.
@@ -1555,7 +1579,8 @@ fn apply_settings_file(cfg: &mut Config, path: &Path) {
     let Ok(file) = toml::from_str::<SettingsFile>(&text) else {
         return;
     };
-    if let Some(ui) = file.ui {
+    if let Some(mut ui) = file.ui {
+        cfg.ui.start_reset = ui.reread_plan();
         ui.apply(&mut cfg.ui);
     }
     if let Some(v) = file.sandbox {
@@ -1774,9 +1799,11 @@ struct UiFile {
     /// key's earlier names: read, never written. Fields of their own and
     /// not aliases, so a file with several loads and the newest counts; as
     /// aliases the pair was a duplicate field, which refused the whole
-    /// file. Every save until 0.61.2 wrote `plan` there whether or not
-    /// anybody chose it, so under these keys `plan` reads as `auto`, the
-    /// default since (DECISIONS.md, 2026-12-03).
+    /// file. Every save of `settings.toml` until 0.61.2 wrote `plan` there
+    /// whether or not anybody chose it, so in that file (and only there)
+    /// `plan` under these keys reads as `auto`, the default since, and the
+    /// person is told once ([`UiFile::reread_plan`]; DECISIONS.md,
+    /// 2026-12-03).
     #[serde(default, skip_serializing)]
     start_mode: Option<String>,
     #[serde(default, skip_serializing)]
@@ -1813,6 +1840,20 @@ impl From<&UiConfig> for UiFile {
 }
 
 impl UiFile {
+    /// `settings.toml` only: a `plan` under an old key, with no `start_in`
+    /// beside it, was written by every save before 0.61.2 whether or not
+    /// anybody chose it, so it is read as auto. Returns whether it was.
+    /// `config.toml` is written by hand, and a `plan` there was chosen.
+    fn reread_plan(&mut self) -> bool {
+        let old = self.start_mode.as_ref().or(self.start_hat.as_ref());
+        let plan = old.is_some_and(|v| v.trim().eq_ignore_ascii_case("plan"));
+        if self.start_in.is_none() && plan {
+            self.start_in = Some("auto".into());
+            return true;
+        }
+        false
+    }
+
     fn apply(self, ui: &mut UiConfig) {
         if let Some(v) = self.username {
             ui.username = v;
@@ -1844,14 +1885,8 @@ impl UiFile {
         if let Some(v) = self.open_pages {
             ui.open_pages = v;
         }
-        if let Some(v) = self.start_in {
+        if let Some(v) = self.start_in.or(self.start_mode).or(self.start_hat) {
             ui.start_hat = v;
-        } else if let Some(v) = self.start_mode.or(self.start_hat) {
-            ui.start_hat = if v.trim().eq_ignore_ascii_case("plan") {
-                "auto".into()
-            } else {
-                v
-            };
         }
         if let Some(v) = self.bell {
             ui.bell = v;
@@ -2781,8 +2816,8 @@ mod tests {
         // `watermark` was retired with the sidebar screen: a file that
         // still sets it, either way, loads without a word.
         // `start_in` is the key; `start_mode` (0.47 to 0.61.1) and
-        // `start_hat` (before 0.47) load the same, except that `plan` under
-        // them was what every save wrote, so it reads as auto.
+        // `start_hat` (before 0.47) load the same. In `config.toml`, which
+        // is written by hand, a `plan` under them is kept.
         for (key, hat, mark, want) in [
             ("start_in", "build", "true", "build"),
             ("start_in", "plan", "false", "plan"),
@@ -2796,13 +2831,14 @@ mod tests {
             ("start_mode", "scribe", "true", "plan"),
             ("start_mode", "last", "false", "last"),
             ("start_mode", "auto", "false", "auto"),
-            ("start_mode", "plan", "true", "auto"),
-            ("start_hat", "plan", "true", "auto"),
+            ("start_mode", "plan", "true", "plan"),
+            ("start_hat", "plan", "true", "plan"),
         ] {
             let cfg = load(&format!("[ui]\n{key} = \"{hat}\"\nwatermark = {mark}\n"));
             // A mode that is gone starts in plan, and says nothing: the
             // setting was right when it was made.
             assert_eq!(cfg.ui.start_hat, want, "{key} = {hat}");
+            assert!(!cfg.ui.start_reset, "{key} = {hat}");
             assert!(cfg.warnings.is_empty(), "{hat}: {:?}", cfg.warnings);
         }
         // Test is no mode any more; a typo is not a mode.
@@ -3931,23 +3967,58 @@ mod tests {
         assert!(!saved.contains("start_mode"), "{saved}");
     }
 
-    /// 2026-12-03: every save before 0.61.2 wrote `start_mode = "plan"`, so
-    /// that `plan` opens in auto once. Plan chosen again is saved under
-    /// `start_in` and stays plan from then on.
+    /// 2026-12-03: every save of `settings.toml` before 0.61.2 wrote
+    /// `start_mode = "plan"`, so that `plan` opens in auto, and the load
+    /// says so for the line told once. Plan chosen again is saved under
+    /// `start_in` and stays plan from then on. A `plan` in `config.toml`,
+    /// written by hand, was chosen and is kept (review 188).
     #[test]
     fn a_plan_saved_before_auto_was_the_default_opens_in_auto_once() {
+        for key in ["start_mode", "start_hat"] {
+            let home = TempDir::new().unwrap();
+            fs::write(
+                home.path().join("settings.toml"),
+                format!("[ui]\ntheme = \"dark\"\n{key} = \"plan\"\n"),
+            )
+            .unwrap();
+            let mut cfg = load_at(home.path(), None, false).unwrap();
+            assert_eq!(cfg.ui.start_hat, "auto", "{key}");
+            assert!(cfg.ui.start_reset, "{key}");
+            cfg.ui.start_hat = "plan".into();
+            save_settings(home.path(), &cfg).unwrap();
+            let cfg = load_at(home.path(), None, false).unwrap();
+            assert_eq!(cfg.ui.start_hat, "plan", "a choice made now is kept");
+            assert!(!cfg.ui.start_reset);
+        }
+        // Old `build` in settings.toml is kept, and nothing is said.
         let home = TempDir::new().unwrap();
         fs::write(
             home.path().join("settings.toml"),
-            "[ui]\ntheme = \"dark\"\nstart_mode = \"plan\"\n",
+            "[ui]\nstart_mode = \"build\"\n",
         )
         .unwrap();
-        let mut cfg = load_at(home.path(), None, false).unwrap();
-        assert_eq!(cfg.ui.start_hat, "auto");
-        cfg.ui.start_hat = "plan".into();
-        save_settings(home.path(), &cfg).unwrap();
         let cfg = load_at(home.path(), None, false).unwrap();
-        assert_eq!(cfg.ui.start_hat, "plan", "a choice made now is kept");
+        assert_eq!(cfg.ui.start_hat, "build");
+        assert!(!cfg.ui.start_reset);
+        // A hand-written plan in config.toml stays plan.
+        let home = TempDir::new().unwrap();
+        fs::write(
+            home.path().join("config.toml"),
+            "[ui]\nstart_mode = \"plan\"\n",
+        )
+        .unwrap();
+        let cfg = load_at(home.path(), None, false).unwrap();
+        assert_eq!(cfg.ui.start_hat, "plan");
+        assert!(!cfg.ui.start_reset);
+    }
+
+    /// The start-in-auto line is said once, whichever program asks first.
+    #[test]
+    fn the_start_reset_line_is_said_once() {
+        let home = TempDir::new().unwrap();
+        assert!(start_reset_notice_due(home.path()));
+        assert!(!start_reset_notice_due(home.path()));
+        assert!(home.path().join("notices/start-in-auto").is_file());
     }
 
     /// A hat is a mode from 0.47, and what was written or saved under the

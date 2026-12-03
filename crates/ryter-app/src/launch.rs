@@ -82,7 +82,7 @@ fn io_err(e: impl std::fmt::Display) -> ryter_core::Error {
 pub fn prepare(opts: &StartOpts) -> ryter_core::Result<Prepared> {
     let cwd = std::env::current_dir().map_err(io_err)?;
     let trusted = config::is_trusted(&cwd);
-    let cfg = config::load(Some(&cwd), trusted)?;
+    let mut cfg = config::load(Some(&cwd), trusted)?;
     let home = config::home_dir();
     let last = config::load_last_route(&home);
     let (mut conn_name, mut model) = config::resolve_route(
@@ -151,6 +151,9 @@ pub fn prepare(opts: &StartOpts) -> ryter_core::Result<Prepared> {
         session.set_mode(hat)?;
         session.set_auto(auto)?;
     }
+    // The line about an old saved plan read as auto is for a new session
+    // that opens in auto by the setting, not for a resumed one or `--mode`.
+    cfg.ui.start_reset &= opts.hat.is_none() && !resumed;
     let key = resolve_secret(&cfg, &ConnectionId::new(&conn_name)).ok();
     let any_key = cfg.connections.keys().any(|c| config::has_secret(&cfg, c));
     Ok(Prepared {
@@ -263,6 +266,13 @@ pub fn spawn(s: Spawn<'_>) -> Engine {
             if let Some(message) = ryter_core::update::on_launch(&home, mode) {
                 let _ = tx.send(AgentEvent::Notice { message });
             }
+        });
+    }
+
+    // A `plan` saved before 0.61.2 opened this session in auto: said once.
+    if s.cfg.ui.start_reset && ryter_core::config::start_reset_notice_due(&s.home) {
+        let _ = ev_tx.send(AgentEvent::Notice {
+            message: ryter_core::config::START_RESET_NOTICE.into(),
         });
     }
 

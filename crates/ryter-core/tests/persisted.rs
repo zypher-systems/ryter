@@ -46,8 +46,9 @@ const RETIRED: &[&str] = &[
 /// then, value now)`: the field is kept, and only this value changes. Each
 /// names its entry in `DECISIONS.md`.
 const REREAD: &[(&str, &str, &str)] = &[
-    // 2026-12-03, "Auto by default": every save before 0.61.2 wrote
-    // `plan` whether or not anybody chose it, so it opens in auto once.
+    // 2026-12-03, "Auto by default": every save of settings.toml before
+    // 0.61.2 wrote `plan` whether or not anybody chose it, so there it
+    // reads as auto (config.toml, written by hand, keeps it).
     (".ui.start_hat", "plan", "auto"),
     (".ui.start_mode", "plan", "auto"),
 ];
