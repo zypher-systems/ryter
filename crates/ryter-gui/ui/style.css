@@ -196,6 +196,10 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
   padding: 7px 12px; cursor: pointer;
 }
 .tool > summary::-webkit-details-marker { display: none; }
+.tool > summary::after { content: ""; width: 6px; height: 6px; flex: none; margin: 0 2px 0 2px; border-right: 1.5px solid var(--faint); border-bottom: 1.5px solid var(--faint); transform: rotate(-45deg); visibility: hidden; transition: transform .15s; }
+.tool.opens > summary::after { visibility: visible; }
+.tool.opens[open] > summary::after { transform: rotate(45deg) translate(-1px, -1px); }
+.tool.opens > summary:hover::after { border-color: var(--fg); }
 .tool-verb { font-family: var(--mono); font-size: 12px; color: var(--faint); min-width: 44px; }
 .tool-what { font-family: var(--mono); font-size: 12.5px; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tool-stat { font-size: 12px; color: var(--faint); white-space: nowrap; }
@@ -289,6 +293,7 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .menu-item .price { color: var(--faint); font-size: 11.5px; }
 
 /* ── rail ──────────────────────────────────────────────── */
+.rail-close { display: none; }
 .rail {
   grid-area: rail; background: var(--side); border-left: 1px solid var(--rule);
   padding: 14px 14px; overflow-y: auto; display: flex; flex-direction: column; gap: 20px;
@@ -325,12 +330,12 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
   .app { grid-template-columns: 220px 1fr 0; }
   .rail { display: none; }
   #rail-btn { display: inline-flex; }
-  .app.rail-open .rail {
-    display: flex; position: fixed; top: 44px; right: 0; bottom: 0; width: 300px; z-index: 30;
-    box-shadow: -12px 0 32px rgba(0,0,0,.35);
-  }
+  .app.rail-open { grid-template-columns: 0 1fr 300px; }
+  .app.rail-open .sessions { display: none; }
+  .app.rail-open .rail { display: flex; position: relative; }
+  .rail-close { display: inline-flex; position: absolute; top: 8px; right: 8px; width: 26px; height: 26px; }
+  .sheet .split2 { grid-template-columns: 220px 1fr; }
   .app.choosing #rail-btn { display: none; }
-  .split2 { grid-template-columns: 220px 1fr; }
 }
 @media (max-width: 1100px) {
   .tbtn .kbd { display: none; }
@@ -442,7 +447,7 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .set-body .field select { max-width: 460px; }
 .field input:focus, .field select:focus, .row input:focus { border-color: var(--mode); }
 .grid2 { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px 16px; }
-.toggles { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 8px 16px; }
+.toggles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; }
 .toggles .field { flex-direction: row-reverse; justify-content: flex-end; align-items: center; gap: 10px; }
 .toggles .field-label { color: var(--fg); font-size: 13px; }
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }

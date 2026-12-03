@@ -155,7 +155,7 @@ function push(node) {
   const stick = atBottom();
   ensureInner().append(node);
   const w = $("welcome");
-  if (w) w.remove();
+  if (w) { w.remove(); if (S.noKey && S.bannerInit) drawBanner(S.bannerInit); }
   if (stick) scrollDown();
   return node;
 }
@@ -308,7 +308,11 @@ function drawBanner(init) {
   }
   for (const w of init.warnings || []) lines.push(w);
   S.noKey = lines.some((l) => l.startsWith("No API key"));
+  S.bannerInit = init;
   welcomeKey();
+  // With the empty conversation already asking for the key, the banner
+  // would only say it twice; it comes back once there's a conversation.
+  if (S.noKey && lines.length === 1 && $("welcome")) { b.hidden = true; return; }
   if (!lines.length) { b.hidden = true; return; }
   b.append(el("span", {}, lines.join(" ")));
   if (lines.some((l) => l.startsWith("No API key"))) {
@@ -449,6 +453,7 @@ function toolResult(ev) {
     t.body.append(el("pre", { class: "tool-out" }, out));
     if (ev.is_error) t.node.open = true;
   }
+  t.node.classList.toggle("opens", t.body.childNodes.length > 0);
 }
 
 // A finished turn: its edits fold to their rows (file and counts), so
@@ -754,11 +759,11 @@ function wire() {
   const win = tauri.window.getCurrentWindow();
   $("win-min").addEventListener("click", () => win.minimize());
   $("win-max").addEventListener("click", () => win.toggleMaximize());
-  // A narrow window has no room for the rail: this button lays it over the
-  // conversation, and a click elsewhere or Esc puts it away.
+  // A narrow window has no room for the rail and the sessions at once: this
+  // button swaps the sessions for the rail; it, the rail's × or Esc swaps back.
   const rail = (open) => { $("app").classList.toggle("rail-open", open); $("rail-btn").setAttribute("aria-expanded", String(open)); };
   $("rail-btn").addEventListener("click", (e) => { e.stopPropagation(); rail(!$("app").classList.contains("rail-open")); });
-  document.addEventListener("mousedown", (e) => { if (!e.target.closest(".rail, #rail-btn")) rail(false); });
+  $("rail-close").addEventListener("click", () => rail(false));
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") rail(false); });
   $("win-close").addEventListener("click", () => win.close());
   document.querySelector(".titlebar").addEventListener("dblclick", (e) => {
