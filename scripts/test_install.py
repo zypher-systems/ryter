@@ -78,19 +78,20 @@ class Installer(unittest.TestCase):
                 info.size = len(data)
                 archive.addfile(info, io.BytesIO(data))
 
-    def sign(self):
+    def sign(self, *extra):
         sums = self.downloads / 'SHA256SUMS'
-        sums.write_text(hashlib.sha256(self.asset.read_bytes()).hexdigest() + '  ' + self.asset.name + '\n')
+        sums.write_text(''.join(hashlib.sha256(a.read_bytes()).hexdigest() + '  ' + a.name + '\n'
+                                for a in (self.asset, *extra)))
         signature = self.root / 'sig.bin'
         self.command('pkeyutl', '-sign', '-inkey', str(self.key), '-rawin', '-in', str(sums), '-out', str(signature))
         (self.downloads / 'SHA256SUMS.sig').write_bytes(base64.b64encode(signature.read_bytes()))
 
-    def install_fixture(self):
+    def install_fixture(self, **extra):
         env = {'PATH':os.environ.get('PATH', ''), 'HOME':str(self.root),
                'RYTER_INSTALL_DIR':str(self.install),
                'RYTER_INSTALL_OPENSSL':OPENSSL,
                'RYTER_DOWNLOAD_URL':f'http://127.0.0.1:{self.server.server_port}',
-               'TMPDIR':str(self.root)}
+               'TMPDIR':str(self.root), **extra}
         return subprocess.run(['sh', str(self.script)], env=env, capture_output=True, text=True, timeout=20)
 
     def refused(self):
@@ -134,6 +135,121 @@ class Installer(unittest.TestCase):
         self.archive(linked=True)
         self.sign()
         self.refused()
+
+
+
+GUI = 'ryter-gui-x86_64-unknown-linux-gnu'
+DESKTOP = 'systems.zypher.ryter.desktop'
+
+
+@unittest.skipUnless(platform.system() == 'Linux' and platform.machine() in ('x86_64', 'amd64'),
+                     'the window is built for Linux on x86_64 only')
+class Window(Installer):
+    """The window (ryter-gui) installed beside ryter, from its own archive."""
+
+    def setUp(self):
+        super().setUp()
+        self.gui = self.downloads / f'{GUI}.tar.gz'
+        self.gui_archive()
+        self.sign(self.gui)
+        self.share = self.root / '.local/share'
+
+    def gui_archive(self, version='0.11.0'):
+        entry = (ROOT / 'crates/ryter-gui/desktop' / DESKTOP).read_bytes()
+        files = {
+            'ryter-gui': (f'#!/bin/sh\nprintf "ryter-gui {version}\\n"\n'.encode(), 0o755),
+            DESKTOP: (entry, 0o644),
+            'systems.zypher.ryter.png': (b'png', 0o644),
+        }
+        with tarfile.open(self.gui, 'w:gz') as archive:
+            for name, (data, mode) in files.items():
+                info = tarfile.TarInfo(f'{GUI}/{name}')
+                info.mode = mode
+                info.size = len(data)
+                archive.addfile(info, io.BytesIO(data))
+
+    def test_both_programs_and_the_menu_entry_are_installed(self):
+        result = self.install_fixture()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('installed ryter-gui 0.11.0', result.stdout)
+        self.assertEqual(subprocess.check_output([str(self.install / 'ryter-gui'), '--version'], text=True),
+                         'ryter-gui 0.11.0\n')
+        entry = (self.share / 'applications' / DESKTOP).read_text()
+        self.assertIn(f'Exec="{self.install}/ryter-gui" %f\n', entry)
+        self.assertIn('Icon=systems.zypher.ryter\n', entry)
+        self.assertTrue((self.share / 'icons/hicolor/256x256/apps/systems.zypher.ryter.png').is_file())
+        self.assertEqual(sorted(p.name for p in self.install.iterdir()), ['ryter', 'ryter-gui'])
+
+    def install_fixture(self, **extra):
+        # A desktop session, unless a test takes it away.
+        return super().install_fixture(**{'WAYLAND_DISPLAY': 'wayland-0', **extra})
+
+    def test_the_generated_entry_is_valid(self):
+        validate = shutil.which('desktop-file-validate')
+        if validate is None:
+            self.skipTest('desktop-file-validate is not installed')
+        self.assertEqual(self.install_fixture().returncode, 0)
+        result = subprocess.run([validate, str(self.share / 'applications' / DESKTOP)],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_no_desktop_means_the_tui_alone(self):
+        result = self.install_fixture(WAYLAND_DISPLAY='')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('no desktop session here', result.stdout)
+        self.assertFalse((self.install / 'ryter-gui').exists())
+        # Asked for, it comes anyway.
+        result = self.install_fixture(WAYLAND_DISPLAY='', RYTER_GUI='1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.install / 'ryter-gui').exists())
+        # And a window already there is updated without a desktop.
+        self.gui_archive('0.12.0')
+        self.sign(self.gui)
+        result = self.install_fixture(WAYLAND_DISPLAY='')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('installed ryter-gui 0.12.0', result.stdout)
+
+    def test_an_odd_install_folder_gets_no_menu_entry(self):
+        odd = self.root / 'a$b'
+        result = self.install_fixture(RYTER_INSTALL_DIR=str(odd))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((odd / 'ryter-gui').exists())
+        self.assertIn('no menu entry', result.stderr)
+        self.assertNotIn('applications menu', result.stdout)
+        self.assertFalse((self.share / 'applications' / DESKTOP).exists())
+
+    def test_tui_only_when_asked(self):
+        result = self.install_fixture(RYTER_GUI='0')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.install / 'ryter-gui').exists())
+        self.assertFalse((self.share / 'applications' / DESKTOP).exists())
+
+    def test_a_release_without_the_window(self):
+        self.gui.unlink()
+        self.sign()
+        result = self.install_fixture()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('installing the TUI alone', result.stdout)
+        self.assertFalse((self.install / 'ryter-gui').exists())
+        # Asked for, it's refused, and ryter stays as it was.
+        self.existing.write_text('old installation')
+        self.assertIn('has no window', self.refused_with(RYTER_GUI='1').stderr)
+
+    def test_a_modified_window_archive_installs_nothing(self):
+        with self.gui.open('ab') as stream:
+            stream.write(b'changed')
+        self.assertIn(f'checksum mismatch for {GUI}.tar.gz', self.refused_with().stderr)
+        self.assertFalse((self.install / 'ryter-gui').exists())
+
+    def test_a_bad_setting_is_refused(self):
+        self.assertIn('RYTER_GUI is auto, 1 or 0', self.refused_with(RYTER_GUI='yes').stderr)
+
+    def refused_with(self, **extra):
+        result = self.install_fixture(**extra)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.existing.read_text(), 'old installation')
+        self.assertEqual(list(self.install.glob('.ryter.*')), [])
+        return result
 
 
 if __name__ == '__main__':

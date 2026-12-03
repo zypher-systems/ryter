@@ -38,7 +38,7 @@ Before it installs anything, Ryter checks:
 2. **The checksum.** The download must match its line in `SHA256SUMS`.
 3. **The binary itself.** It must run and report the version the release says, within 10 seconds. A binary that hangs is stopped, along with anything it started, and nothing is installed.
 
-Only then does it replace the installed binary, the way `install.sh` does. Ryter writes the new one next to the old one and renames it into place.
+Only then does it replace the installed binary, the way `install.sh` does. The window, where it is installed beside `ryter`, goes through the same checks from its own archive and is replaced with it (a link there is left alone). Ryter writes the new one next to the old one and renames it into place.
 
 Ryter won't replace itself in these cases, and says what to do instead:
 
@@ -47,17 +47,20 @@ Ryter won't replace itself in these cases, and says what to do instead:
 
 `RYTER_UPDATE_URL` points the check at a mirror (`<url>/latest`, in codevault's shape or GitHub's, and files under `<url>/download/<tag>/`). A mirror's releases must still carry a valid signature from the release key.
 
-### The window (preview)
+### The window
 
-Ryter also runs in a desktop window: the same sessions, modes, gate and config as the TUI, drawn by a web view. It isn't in the releases yet; build it from source on Linux, with WebKitGTK 4.1's development files (`webkit2gtk4.1-devel` on Fedora, `libwebkit2gtk-4.1-dev` on Debian and Ubuntu):
+Ryter also runs in a desktop window, `ryter-gui`: the same sessions, modes, gate and config as the TUI, drawn by a web view. `install.sh` installs it beside `ryter` on Linux on x86_64, with Ryter in your applications menu (the entry and icon go under `~/.local/share`), and the updater keeps the two at the same version: updating either updates the other one beside it. `RYTER_GUI=0` installs the TUI alone, as the script does by itself with no desktop session (no `DISPLAY`, `WAYLAND_DISPLAY` or `XDG_CURRENT_DESKTOP`) unless a window is already installed there; `RYTER_GUI=1` installs the window anyway, and refuses a release without it. A window that can't start where it is (WebKitGTK missing) is left out of updates.
+
+It needs glibc 2.35 or newer and WebKitGTK 4.1, which most desktops already have. When it's missing, the installer says which package to add: `webkit2gtk4.1` on Fedora, `libwebkit2gtk-4.1-0` on Debian and Ubuntu, `webkit2gtk-4.1` on Arch, `libwebkit2gtk-4_1-0` on openSUSE.
 
 ```sh
-cargo build --release -p ryter-gui
-./target/release/ryter-gui ~/code/myproject              # a new session there
-./target/release/ryter-gui --continue ~/code/myproject   # its latest session
+ryter-gui ~/code/myproject              # a new session there
+ryter-gui --continue ~/code/myproject   # its latest session
 ```
 
-Without a folder it opens the current one.
+Started from the applications menu (or anywhere outside a project, such as your home folder), it opens on a project chooser: your recent projects, newest first, or a folder you type or pick with *Browse*. Each project opens in a window of its own, and *Open project* in the palette (`Ctrl+K`, then `open`) opens another one.
+
+To build it from source instead, you need WebKitGTK 4.1's development files (`webkit2gtk4.1-devel` on Fedora, `libwebkit2gtk-4.1-dev` on Debian and Ubuntu): `cargo build --release -p ryter-gui`. A build from source doesn't update itself.
 
 What it has:
 

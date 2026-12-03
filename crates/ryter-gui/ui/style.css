@@ -429,3 +429,26 @@ select {
 select:focus { outline: none; border-color: var(--mode); }
 .bench-picks { max-height: 260px; overflow-y: auto; }
 .bench-log { max-height: 280px; }
+
+/* ── the project chooser ───────────────────────────────── */
+.app.choosing { grid-template-columns: 0 1fr 0; }
+.app.choosing .sessions, .app.choosing .rail, .app.choosing .composer,
+.app.choosing .titlebar-right .tbtn, .app.choosing #undo-btn, .app.choosing #spend { display: none; }
+.chooser { margin: 9vh auto 0; width: min(640px, 100%); }
+.chooser h1 { font-size: 22px; font-weight: 600; margin: 0 0 6px; }
+.chooser-sub { color: var(--dim); margin-bottom: 22px; }
+.chooser-body { display: flex; flex-direction: column; gap: 6px; }
+.chooser-body .label { margin-top: 12px; }
+.proj-list { display: flex; flex-direction: column; gap: 2px; max-height: 46vh; overflow-y: auto; }
+.proj {
+  display: grid; grid-template-columns: 1fr auto; grid-template-areas: "name meta" "path meta";
+  gap: 1px 12px; align-items: center; text-align: left; width: 100%;
+  padding: 8px 12px; border-radius: 6px; border: 1px solid transparent; background: transparent; color: var(--fg); cursor: pointer; font: inherit;
+}
+.proj:hover, .proj:focus-visible { background: var(--sel); border-color: var(--rule); outline: none; }
+.proj-name { grid-area: name; font-weight: 500; }
+.proj-path { grid-area: path; font-family: var(--mono); font-size: 12px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.proj-meta { grid-area: meta; font-size: 12px; color: var(--faint); }
+.proj-open { display: flex; gap: 8px; }
+.proj-open input { flex: 1; background: var(--code); border: 1px solid var(--rule); border-radius: 6px; padding: 8px 10px; outline: none; color: var(--fg); font-family: var(--mono); font-size: 13px; }
+.proj-open input:focus { border-color: var(--mode); }

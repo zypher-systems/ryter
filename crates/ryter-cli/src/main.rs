@@ -1014,7 +1014,10 @@ fn update_cmd(check_only: bool) -> ryter_core::Result<()> {
         avail.version,
         exe.display()
     );
-    update::install(&src, &avail, &exe)?;
+    let also = update::install(&src, &avail, &exe)?;
+    if let Some(also) = also {
+        println!("{also}");
+    }
     println!(
         "installed ryter {}. Restart Ryter to use it.\nWhat's new: {}",
         avail.version, avail.notes

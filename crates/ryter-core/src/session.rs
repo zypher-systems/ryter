@@ -432,6 +432,50 @@ impl Session {
         latest_meta(home, cwd).is_some_and(|m| m.auto)
     }
 
+    /// Every project with a saved session, newest last use first: its
+    /// folder (as the sessions recorded it), when it was last used (unix
+    /// millis) and how many sessions it has. Folders that are gone are
+    /// left out.
+    pub fn projects(home: &Path) -> Vec<ProjectInfo> {
+        let Ok(rd) = fs::read_dir(home.join("sessions")) else {
+            return Vec::new();
+        };
+        let mut out: Vec<ProjectInfo> = Vec::new();
+        for slug in rd.flatten() {
+            let Ok(sessions) = fs::read_dir(slug.path()) else {
+                continue;
+            };
+            let mut best: Option<Meta> = None;
+            let mut count = 0;
+            for ent in sessions.flatten() {
+                let Ok(text) = fs::read_to_string(ent.path().join("meta.json")) else {
+                    continue;
+                };
+                let Ok(meta) = serde_json::from_str::<Meta>(&text) else {
+                    continue;
+                };
+                count += 1;
+                if best
+                    .as_ref()
+                    .is_none_or(|b| meta.updated_at.as_str() > b.updated_at.as_str())
+                {
+                    best = Some(meta);
+                }
+            }
+            let Some(meta) = best else { continue };
+            if !meta.cwd.is_dir() || out.iter().any(|p| p.dir == meta.cwd) {
+                continue;
+            }
+            out.push(ProjectInfo {
+                dir: meta.cwd,
+                updated_ms: meta.updated_at.trim().parse().unwrap_or(0),
+                sessions: count,
+            });
+        }
+        out.sort_by(|a, b| b.updated_ms.cmp(&a.updated_ms));
+        out
+    }
+
     /// Sessions for `cwd`, newest `updated_at` first.
     pub fn list(home: &Path, cwd: &Path) -> Result<Vec<SessionInfo>> {
         list_in(&home.join("sessions").join(cwd_slug(cwd)))
@@ -742,6 +786,17 @@ impl Session {
             f.write_all(&body).map_err(|e| Error::Io(e.to_string()))
         })
     }
+}
+
+/// One project in [`Session::projects`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectInfo {
+    /// The project's folder.
+    pub dir: PathBuf,
+    /// Its newest session's last write, unix millis.
+    pub updated_ms: u64,
+    /// How many sessions it has.
+    pub sessions: usize,
 }
 
 /// One row for `/resume` and `ryter sessions`.
@@ -1162,6 +1217,29 @@ mod tests {
             messages_blocks: None,
             reasoning_details: None,
         }
+    }
+
+    /// The window's project chooser: each project once, with its session
+    /// count, newest first; a folder that is gone is left out.
+    #[test]
+    fn projects_lists_each_folder_once_newest_first() {
+        let home = TempDir::new().unwrap();
+        let one = TempDir::new().unwrap();
+        let two = TempDir::new().unwrap();
+        let gone = TempDir::new().unwrap();
+        Session::create(home.path(), gone.path(), "c".into(), "m".into()).unwrap();
+        let gone_path = gone.path().to_path_buf();
+        drop(gone);
+        Session::create(home.path(), one.path(), "c".into(), "m".into()).unwrap();
+        Session::create(home.path(), one.path(), "c".into(), "m".into()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        Session::create(home.path(), two.path(), "c".into(), "m".into()).unwrap();
+        let got = Session::projects(home.path());
+        let dirs: Vec<_> = got.iter().map(|p| p.dir.clone()).collect();
+        assert_eq!(dirs, [two.path().to_path_buf(), one.path().to_path_buf()]);
+        assert_eq!(got[1].sessions, 2);
+        assert!(!dirs.contains(&gone_path));
+        assert!(Session::projects(&home.path().join("none")).is_empty());
     }
 
     /// Two Ryters with the same session open: a compaction in one keeps

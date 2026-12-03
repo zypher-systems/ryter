@@ -281,6 +281,9 @@ function drawBanner(init) {
   for (const w of init.warnings || []) lines.push(w);
   if (!lines.length) { b.hidden = true; return; }
   b.append(el("span", {}, lines.join(" ")));
+  if (lines.some((l) => l.startsWith("No API key"))) {
+    b.append(el("button", { type: "button", class: "btn", onclick: () => openSettings("connections") }, "Add a key"));
+  }
   b.hidden = false;
 }
 
@@ -583,6 +586,7 @@ function onAgent(ev) {
 }
 
 function onInit(init) {
+  if (init.chooser) { showChooser(); return; }
   if (init.error) {
     $("convo").replaceChildren(el("div", { class: "fatal" }, el("h2", {}, "Ryter couldn't start here"), el("div", {}, init.error)));
     return;
