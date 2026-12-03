@@ -1,0 +1,25 @@
+schema = 1
+tools = "ask"
+rounds = 40
+sandbox = "workspace"
+inbound = true
+web = false
+claude = false
+search_provider = ""
+update = "install"
+
+[ui]
+username = ""
+theme = "dark"
+reasoning = "collapsed"
+mouse = true
+panel = true
+colors = "auto"
+timestamps = true
+line_numbers = true
+receipts = true
+open_pages = true
+start_mode = "auto"
+bell = false
+nerd_font = false
+caps = "auto"

@@ -158,7 +158,7 @@ function drawChangesView(v) {
         el("span", { class: "st" }, STATUS_MARK[f.status] || "·"),
         el("span", { class: "p" }, f.path),
         f.binary ? el("span", { class: "n muted" }, "bin") : el("span", { class: "n" }, el("span", { class: "plus" }, "+" + f.added), " ", el("span", { class: "minus" }, "−" + f.removed)))));
-    if (v.more) list.append(el("div", { class: "empty", style: "padding:8px" }, `and ${v.more} more`));
+    if (v.more) list.append(el("div", { class: "empty pad" }, `and ${v.more} more`));
     const f = files[P.pick];
     const pane = el("div", { class: "diffpane" });
     pane.append(el("div", { class: "hunk-head" },
@@ -221,7 +221,8 @@ function drawCommit(v) {
   }));
   const right = el("div", { class: "diffpane" },
     msg,
-    el("label", { class: "check card-note", style: "display:flex;gap:8px;align-items:center" }, receiptBox, "Add the receipt: ", el("span", { class: "receipt-line" }, "Ryter: " + c.receipt)),
+    el("label", { class: "check-row" }, receiptBox, el("span", {}, "Add the receipt to the message")),
+    el("div", { class: "receipt-line receipt-preview" }, "Ryter: " + c.receipt),
     c.error ? el("div", { class: "sys err" }, c.error) : null);
   const draft = el("button", { type: "button", class: "btn", disabled: c.drafting || null, onclick: () => {
     const paths = chosen();
@@ -317,7 +318,7 @@ function showHelp() {
   ];
   showSheet("dialog", el("div", { class: "sheet narrow", role: "dialog", "aria-label": "Help" },
     sheetHead("Keys"),
-    el("div", { class: "ctx-rows" }, keys.flatMap(([k, v]) => [el("span", { class: "mono" }, k), el("span", { class: "v", style: "text-align:left" }, v)]))));
+    el("div", { class: "ctx-rows" }, keys.flatMap(([k, v]) => [el("span", { class: "mono" }, k), el("span", { class: "v left" }, v)]))));
 }
 
 function openPalette() {

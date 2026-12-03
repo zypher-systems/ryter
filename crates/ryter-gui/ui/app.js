@@ -40,7 +40,7 @@ function toast(text) {
 }
 
 // A small, safe Markdown subset: paragraphs, headings, lists, fenced code,
-// `code`, **bold** and *italic*. (Reeve's window has the same.)
+// pipe tables, `code`, **bold** and *italic*. (Reeve's window has the same.)
 function inline(text) {
   const out = [];
   const re = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*\s][^*]*\*)/g;
@@ -56,6 +56,22 @@ function inline(text) {
   if (last < text.length) out.push(text.slice(last));
   return out;
 }
+// One table row's cells: `\|` is a pipe in the cell, and so is any pipe
+// inside a `code` span.
+function splitRow(line) {
+  const s = line.trim().replace(/^\|/, "");
+  const out = [];
+  let cur = "", code = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === "\\" && s[i + 1] === "|") { cur += "|"; i++; continue; }
+    if (ch === "`") code = !code;
+    if (ch === "|" && !code) { out.push(cur.trim()); cur = ""; continue; }
+    cur += ch;
+  }
+  if (cur.trim() || !s.endsWith("|")) out.push(cur.trim());
+  return out;
+}
 function markdown(src) {
   const root = el("div", { class: "md" });
   const lines = src.replace(/\r/g, "").split("\n");
@@ -69,6 +85,21 @@ function markdown(src) {
       const code = [];
       for (i++; i < lines.length && !lines[i].startsWith("```"); i++) code.push(lines[i]);
       root.append(el("pre", {}, el("code", {}, code.join("\n"))));
+      continue;
+    }
+    // A pipe table: a header row, then a |---|---| rule, then the rows.
+    const cells = splitRow;
+    if (/^\s*\|.*\|\s*$/.test(line) && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(lines[i + 1])) {
+      flushPara(); flushList();
+      const head = cells(line);
+      const align = cells(lines[i + 1]).map((c) => (c.endsWith(":") ? (c.startsWith(":") ? "center" : "right") : null));
+      const cell = (tag, text, k) => el(tag, { class: align[k] ? "al-" + align[k] : null }, inline(text));
+      const body = el("tbody");
+      for (i += 2; i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i]); i++) {
+        body.append(el("tr", {}, cells(lines[i]).slice(0, head.length).map((c, k) => cell("td", c, k))));
+      }
+      i--;
+      root.append(el("div", { class: "md-table" }, el("table", {}, el("thead", {}, el("tr", {}, head.map((c, k) => cell("th", c, k)))), body)));
       continue;
     }
     const h = line.match(/^(#{1,4})\s+(.*)$/);
@@ -140,7 +171,7 @@ function push(node) {
   const stick = atBottom();
   ensureInner().append(node);
   const w = $("welcome");
-  if (w) w.remove();
+  if (w) { w.remove(); if (S.noKey && S.bannerInit) drawBanner(S.bannerInit); }
   if (stick) scrollDown();
   return node;
 }
@@ -156,10 +187,20 @@ function welcome() {
       el("div", {}, "Describe a change, ask a question, or pick up a session on the left."),
     ),
   );
+  welcomeKey();
+}
+
+// With no key yet, the empty conversation's one action is adding one.
+function welcomeKey() {
+  const w = $("welcome");
+  if (!w || !S.noKey || w.querySelector(".btn")) return;
+  w.querySelector("div").textContent = "Ryter needs a model to talk to. Add an API key for one of your connections to start.";
+  w.append(el("button", { type: "button", class: "btn btn-yes welcome-act", onclick: () => openSettings("connections") }, "Add an API key"));
 }
 
 function clearConvo() {
   S.tools.clear();
+  S.edits = [];
   S.cards.clear();
   S.assistant = null;
   S.reasoning = null;
@@ -187,7 +228,10 @@ function drawMode() {
 function drawBusy() {
   $("stop-btn").hidden = !S.busy;
   $("send-btn").textContent = S.busy ? "Steer" : "Send";
-  $("hint").textContent = S.busy ? "working…" : "";
+  $("send-btn").classList.toggle("btn-steer", S.busy);
+  const asking = S.cards.size > 0;
+  $("app").classList.toggle("asking", S.busy && asking);
+  $("hint").textContent = S.busy ? (asking ? "waiting on you" : "working…") : "";
   $("undo-btn").disabled = S.busy || !S.checkpoint;
   drawMode();
 }
@@ -263,6 +307,7 @@ function drawTodos(items) {
 }
 
 function drawContext(tokens, windowSize, pct, assumed) {
+  $("rail-btn-pct").textContent = pct + "%";
   $("ctx-fill").style.width = Math.min(100, pct) + "%";
   $("ctx-text").textContent = `${kTokens(tokens)} of ${kTokens(windowSize)}${assumed ? " (assumed)" : ""}`;
   $("ctx-pct").textContent = pct + "%";
@@ -279,6 +324,12 @@ function drawBanner(init) {
     return;
   }
   for (const w of init.warnings || []) lines.push(w);
+  S.noKey = lines.some((l) => l.startsWith("No API key"));
+  S.bannerInit = init;
+  welcomeKey();
+  // With the empty conversation already asking for the key, the banner
+  // would only say it twice; it comes back once there's a conversation.
+  if (S.noKey && lines.length === 1 && $("welcome")) { b.hidden = true; return; }
   if (!lines.length) { b.hidden = true; return; }
   b.append(el("span", {}, lines.join(" ")));
   if (lines.some((l) => l.startsWith("No API key"))) {
@@ -360,16 +411,17 @@ function toolRow(id, name, summary, done) {
   let [verb, what] = name === "bash" && summary && !summary.startsWith("bash ")
     ? ["run", summary] : splitSummary(name, summary);
   verb = VERBS[verb] || verb;
-  const stat = el("span", { class: "tool-stat" }, done ? "" : el("span", { class: "spinner" }));
+  const stat = el("span", { class: "tool-stat" }, done ? "" : [el("span", { class: "spinner" }), el("span", { class: "wait" }, "waiting on you")]);
+  const whatNode = el("span", { class: "tool-what", title: summary || name }, what);
   const body = el("div", { class: "tool-body" });
   const live = el("div", { class: "tool-live" });
   live.hidden = true;
-  const node = el("details", { class: "tool" },
-    el("summary", {}, el("span", { class: "tool-verb" }, verb), el("span", { class: "tool-what", title: summary || name }, what), stat),
+  const node = el("details", { class: "tool", "data-tool": name },
+    el("summary", {}, el("span", { class: "tool-verb" }, verb), whatNode, stat),
     body);
   const wrap = el("div", {}, node, live);
   push(wrap);
-  S.tools.set(id, { node, stat, body, live, name });
+  S.tools.set(id, { node, stat, body, live, name, what: whatNode });
   return S.tools.get(id);
 }
 
@@ -400,16 +452,32 @@ function toolResult(ev) {
   if (ev.duration_ms != null && ev.duration_ms >= 100) parts.push(secs(ev.duration_ms));
   t.stat.replaceChildren((ev.is_error ? "✗ " : "✓ ") + parts.join(" · "));
   t.body.replaceChildren();
+  if (t.name === "todo_write" && ev.output && !ev.is_error) {
+    // "todo list saved: 2 of 3 done; now: …" → "2 of 3 done; now: …"
+    t.what.textContent = ev.output.replace(/^todo list saved:\s*/, "");
+    t.what.title = t.what.textContent;
+  }
   if (ev.diff) {
     t.body.append(diffView(ev.diff));
-    // An edit is shown open, as the TUI shows its lines.
+    // An edit is shown open while the turn runs, as the TUI shows its
+    // lines; the turn's end folds it to its row (see foldEdits).
     t.node.open = true;
+    (S.edits || (S.edits = [])).push(t);
   }
   if (ev.output && (!ev.diff || ev.is_error)) {
     const out = ev.output.length > 20000 ? ev.output.slice(0, 20000) + "\n… cut" : ev.output;
     t.body.append(el("pre", { class: "tool-out" }, out));
     if (ev.is_error) t.node.open = true;
   }
+  t.node.classList.toggle("opens", t.body.childNodes.length > 0);
+}
+
+// A finished turn: its edits fold to their rows (file and counts), so
+// the reply reads first; a click opens one again.
+function foldEdits() {
+  // Kept as a list, not looked up by call id: ids may repeat across rounds.
+  for (const t of S.edits || []) if (t.stat.classList.contains("ok")) t.node.open = false;
+  S.edits = [];
 }
 
 function sys(text, level) {
@@ -448,8 +516,11 @@ function card(c) {
       el("div", { class: "card-note" }, c.reads_only ? "It changes nothing." : risk),
       el("div", { class: "card-actions" },
         btn("Yes", "btn-yes", "allow", "Enter"),
-        c.scope && !c.strict ? btn("Yes, " + c.scope + " this session", "", "always", "⇧Enter") : null,
-        btn("No", "btn-no", "deny", "N")));
+        btn("No", "btn-no", "deny", "N"),
+        c.scope && !c.strict
+          ? el("button", { type: "button", class: "linkish card-always", onclick: () => answer(c.id, "always") },
+            "Yes, " + c.scope + " this session", el("span", { class: "kbd" }, "⇧Enter"))
+          : null));
   } else if (c.kind === "plan" || c.kind === "run") {
     const adjust = el("textarea", { rows: 2, placeholder: "What should change in it?" });
     adjust.hidden = true;
@@ -489,14 +560,26 @@ function card(c) {
     setTimeout(() => pw.focus(), 50);
   }
   if (!node) return;
-  S.cards.set(c.id, { card: c, node });
+  S.cards.set(c.id, { card: c, node, row: waitingRow(c) });
   push(node);
   scrollDown();
+  drawBusy();
+}
+
+// The tool row a card is about: the newest unfinished call of its tool. It
+// says "waiting on you" while the card is open; other running rows spin on.
+const CARD_TOOL = { password: "bash", question: "ask_user", plan: "present_plan", run: "propose_run" };
+function waitingRow(c) {
+  const tool = c.kind === "permission" ? c.tool : CARD_TOOL[c.kind];
+  const rows = [...document.querySelectorAll(".tool")].filter((n) => n.dataset.tool === tool && n.querySelector(".spinner"));
+  const row = rows[rows.length - 1] || null;
+  if (row) row.classList.add("waiting");
+  return row;
 }
 
 function cardDone(id) {
   const c = S.cards.get(id);
-  if (c) { c.node.remove(); S.cards.delete(id); }
+  if (c) { c.node.remove(); if (c.row) c.row.classList.remove("waiting"); S.cards.delete(id); drawBusy(); }
 }
 
 // Enter, Shift+Enter and N answer the newest permission card, when the
@@ -535,17 +618,20 @@ function onAgent(ev) {
       break;
     case "turn_finished":
       reasoningEnd(); assistantEnd();
+      foldEdits();
       receipt(ev);
       S.busy = false; drawBusy();
       break;
     case "cancelled":
       reasoningEnd(); assistantEnd();
+      foldEdits();
       S.stopped = true;
       sys("stopped");
       S.busy = false; drawBusy();
       break;
     case "error":
       reasoningEnd(); assistantEnd();
+      foldEdits();
       sys(ev.message, "err");
       S.busy = false; drawBusy();
       break;
@@ -670,7 +756,7 @@ function openModels() {
     list.replaceChildren();
     const rows = S.models.filter((m) => !q || (m.id || "").toLowerCase().includes(q) || (m.connection || "").includes(q));
     if (!rows.length) {
-      list.append(el("div", { class: "empty", style: "padding:8px" }, S.models.length ? "No model matches." : "The model list hasn't come yet."));
+      list.append(el("div", { class: "empty pad" }, S.models.length ? "No model matches." : "The model list hasn't come yet."));
       return;
     }
     const groups = new Map();
@@ -702,6 +788,16 @@ function wire() {
   const win = tauri.window.getCurrentWindow();
   $("win-min").addEventListener("click", () => win.minimize());
   $("win-max").addEventListener("click", () => win.toggleMaximize());
+  // A narrow window has no room for the rail and the sessions at once: this
+  // button swaps the sessions for the rail; it, the rail's × or Esc swaps back.
+  const rail = (open) => { $("app").classList.toggle("rail-open", open); $("rail-btn").setAttribute("aria-expanded", String(open)); };
+  $("rail-btn").addEventListener("click", (e) => { e.stopPropagation(); rail(!$("app").classList.contains("rail-open")); });
+  $("rail-close").addEventListener("click", () => rail(false));
+  // Only an open rail takes Esc, and then nothing else does: the handler
+  // below would otherwise also stop a running turn.
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && $("app").classList.contains("rail-open")) { rail(false); e.stopImmediatePropagation(); }
+  });
   $("win-close").addEventListener("click", () => win.close());
   document.querySelector(".titlebar").addEventListener("dblclick", (e) => {
     if (e.target.closest("button")) return;

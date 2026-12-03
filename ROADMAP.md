@@ -29,6 +29,14 @@ Limits by decision, not work to do. Each is said in the guide.
 
 ## Done
 
+### 0.61.0 — Ryter in a window, installed and updated with the TUI (2026-12-03)
+
+Released 2026-12-03 (PR #182, two rounds: Security approved both; the Release gate's four findings fixed in `08cf63d`, both approved it). Carries 0.60.1, which was merged to main but never tagged. The work is in milestones 0.60.1 and 0.61.0 and the release notes, `docs/releases/v0.61.0.md`.
+
+- **The window (`ryter-gui`)** on Tauri over `ryter-app`, with every TUI command, Changes, Commit and Settings (0.60.1).
+- **It installs (#180):** a signed glibc archive in each release, install.sh installs both programs with a menu entry (the TUI alone without a desktop session), `ryter update` keeps both current, and a project chooser when started outside a project.
+- **Open:** #183 (duplicate project folders in the chooser), #181 (a flaky timer test).
+
 ### 0.56.4 — The shared app crate, and the dependency audit (2026-12-02)
 
 Released 2026-12-02 (PR #172, one round: both approved `c40ef8c`; the notes after went in without review). dev's two patches since 0.56.2, built and signed by codevault's release workflow and published the same day. The work is in milestone 0.56.4 (2 issues) and the release notes, `docs/releases/v0.56.4.md`.

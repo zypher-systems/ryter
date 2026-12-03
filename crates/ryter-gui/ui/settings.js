@@ -382,7 +382,7 @@ function drawFile(f) {
   area.value = f.text;
   showSheet("file", el("div", { class: "sheet", role: "dialog", "aria-label": f.name },
     sheetHead(f.name, f.path),
-    el("div", { class: "sheet-body", style: "padding:12px 16px" }, area),
+    el("div", { class: "sheet-body pad-body" }, area),
     el("div", { class: "sheet-foot" }, el("span", { class: "sheet-fill" }),
       el("button", { type: "button", class: "btn", onclick: () => openSettings("skills") }, "Back"),
       el("button", { type: "button", class: "btn btn-yes", onclick: () => { act({ do: "catalog_save", path: f.path, text: area.value }); openSettings("skills"); } }, "Save"))));
