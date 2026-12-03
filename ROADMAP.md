@@ -29,6 +29,10 @@ Limits by decision, not work to do. Each is said in the guide.
 
 ## Done
 
+### 0.61.2 — Auto by default (unreleased)
+
+A new session opens in auto, in the TUI and the window; `Tab` goes plan, build, auto. The setting is saved as `[ui] start_in`, and a `plan` saved under the old keys reads as auto once (`DECISIONS.md`, 2026-12-03). Task #187, milestone 0.61.2, release notes `docs/releases/v0.61.2.md`.
+
 ### 0.61.1 — The window's design polish (2026-12-03)
 
 Released 2026-12-03 (PR #185, two rounds: Security approved both; the Release gate's Esc-on-the-rail finding and three minor points fixed in `019dd25`, both approved it; its round-2 nit is #186, Later). A design council (Codex, Grok, OpenCode) passed the window in round 3 at 9/10/10, and the owner approved the design. Task #184, milestone 0.61.1, release notes `docs/releases/v0.61.1.md`.
