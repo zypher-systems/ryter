@@ -203,11 +203,10 @@ if [ "$gui_installed" = 1 ]; then
             *" suse "* | *" opensuse "*) pkg="sudo zypper install libwebkit2gtk-4_1-0" ;;
             *) pkg="install WebKitGTK 4.1 (webkit2gtk 4.1) from your distribution" ;;
         esac
-        warn "the window can't start yet; this system lacks:"
-        printf '%s\n' "$missing" | sed 's/^/  /' >&2
+        n=$(printf '%s\n' "$missing" | wc -l | tr -d ' ')
         case "$missing" in
-            *GLIBC*) warn "the window needs glibc 2.35 or newer (Debian 12, Ubuntu 22.04, or later); ryter in a terminal works anyway" ;;
-            *) warn "to fix it: $pkg" ;;
+            *GLIBC*) warn "the window can't start here: it needs glibc 2.35 or newer (Debian 12, Ubuntu 22.04, or later). ryter in a terminal works anyway." ;;
+            *) warn "the window can't start yet: it needs WebKitGTK 4.1 ($n libraries are missing). To add it: $pkg" ;;
         esac
     fi
 fi
