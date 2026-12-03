@@ -29,6 +29,10 @@ Limits by decision, not work to do. Each is said in the guide.
 
 ## Done
 
+### 0.61.1 — The window's design polish (2026-12-03)
+
+Released 2026-12-03 (PR #185, two rounds: Security approved both; the Release gate's Esc-on-the-rail finding and three minor points fixed in `019dd25`, both approved it; its round-2 nit is #186, Later). A design council (Codex, Grok, OpenCode) passed the window in round 3 at 9/10/10, and the owner approved the design. Task #184, milestone 0.61.1, release notes `docs/releases/v0.61.1.md`.
+
 ### 0.61.0 — Ryter in a window, installed and updated with the TUI (2026-12-03)
 
 Released 2026-12-03 (PR #182, two rounds: Security approved both; the Release gate's four findings fixed in `08cf63d`, both approved it). Carries 0.60.1, which was merged to main but never tagged. The work is in milestones 0.60.1 and 0.61.0 and the release notes, `docs/releases/v0.61.0.md`.
