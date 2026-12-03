@@ -29,9 +29,9 @@ Limits by decision, not work to do. Each is said in the guide.
 
 ## Done
 
-### 0.61.2 — Auto by default (unreleased)
+### 0.61.2 — Auto by default (2026-12-03)
 
-A new session opens in auto, in the TUI and the window; `Tab` goes plan, build, auto. The setting is saved as `[ui] start_in`, and a `plan` saved under the old keys reads as auto once (`DECISIONS.md`, 2026-12-03). Task #187, milestone 0.61.2, release notes `docs/releases/v0.61.2.md`.
+Released 2026-12-03 (PR #188, four rounds, all on the migration of the old saved plan: Security's silent-switch finding brought the one-time notice and the plan fallback for a bad value; the Release gate found that the example Ryter writes to `config.toml` carried the old plan line too, and that the notice could fire in a session not in auto; both approved `01401b1`). A new session opens in auto, in the TUI and the window; `Tab` goes plan, build, auto. The setting is saved as `[ui] start_in` (`DECISIONS.md`, 2026-12-03). Task #187, milestone 0.61.2, release notes `docs/releases/v0.61.2.md`. Follow-ups #190 and #191.
 
 ### 0.61.1 — The window's design polish (2026-12-03)
 
