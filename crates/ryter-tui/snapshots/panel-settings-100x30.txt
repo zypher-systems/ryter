@@ -4,8 +4,8 @@
  ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ ryter  ⎇ 0.2.0-patch
    settings                                                           ┃ ┊
    STARTUP                                                            ┃ ┊ MODES
-  › start in                 ‹ plan ›                         default ┃ ┊ ● Plan   grok-4.6
-      read and propose first                                          ┃ ┊ ┃ Build
+  › start in                 ‹ auto ›                         default ┃ ┊ ● Plan   grok-4.6
+      plans and builds on its own                                     ┃ ┊ ┃ Build
                                                                       ┃ ┊   grok-4.6
    TURNS                                                              ┆ ┊   asks when risky
     rounds a turn (0 = off)  ‹ 150 ›                          default ┆ ┊ ◇ Auto  plans and builds

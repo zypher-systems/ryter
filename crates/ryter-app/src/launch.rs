@@ -34,7 +34,7 @@ pub struct StartOpts {
     pub sandbox: Option<String>,
     /// Resume this session id (`latest` = most recent for cwd). `None` creates a new session.
     pub session: Option<String>,
-    /// The mode to open in (`--mode`), whatever `[ui] start_mode` and the
+    /// The mode to open in (`--mode`), whatever `[ui] start_in` and the
     /// session say, and whether that is auto (#129).
     pub hat: Option<(Role, bool)>,
 }

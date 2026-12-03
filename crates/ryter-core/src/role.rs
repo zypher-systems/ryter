@@ -133,7 +133,7 @@ impl fmt::Display for Role {
 }
 
 /// What `[ui] start_hat` may say.
-pub const START_HATS: &[&str] = &["plan", "build", "auto", "last"];
+pub const START_HATS: &[&str] = &["auto", "plan", "build", "last"];
 
 /// What a person may choose with `--mode` or a setting: a mode, or auto,
 /// which starts in plan and goes between the two on its own (#129).

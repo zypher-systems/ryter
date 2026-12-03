@@ -2,6 +2,17 @@
 
 Why, not what. Non-obvious choices are recorded here, newest first.
 
+### 2026-12-03 — Auto by default
+
+**What the user said.** The next version focuses on plan, build and auto. A session opens in auto, and a person who wants plan or build moves there with `Tab`.
+
+**Decision.**
+
+- **`[ui] start_in = "auto"` is the default**, in the TUI and the window alike (both start through `ryter-app`). `Tab` already went plan, build, auto, so from auto it goes plan, build and back to auto; the order is unchanged. Auto leads the *start in* choices in `/settings` and the window's Settings.
+- **A saved `plan` opens in auto once.** Every save of `/settings` (and of the window's Settings) wrote `start_mode = "plan"` whether or not anybody chose it, so a plain change of default would have reached nobody who had ever saved a setting. Asked, the user chose to reset it: `plan` under the old keys (`start_mode`, `start_hat`) reads as auto. `build`, `last` and `auto` under them stay as saved.
+- **The key is `start_in` from 0.61.2**, which is what makes plan choosable again: chosen now, it is saved under the new key and kept. The old keys still load and are no longer written. An older Ryter reading a file saved by 0.61.2 warns once about an unknown key and starts in plan.
+- **Headless is unchanged.** `ryter -p` stays in build unless `--mode` says otherwise: a script expects the work done, and auto has no round cap.
+
 ### 2026-12-03 — The window and the terminal change together
 
 **What the user said.** With the window installing beside the TUI since 0.61.0, the user ruled that from now on the GUI and the TUI are updated side by side.

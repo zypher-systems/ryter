@@ -2,8 +2,8 @@
     ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
       settings                                                             ┃
       STARTUP                                                              ┃
-     › start in                 ‹ plan ›                           default ┃
-         read and propose first                                            ┆
+     › start in                 ‹ auto ›                           default ┃
+         plans and builds on its own                                       ┆
                                                                            ┆
       TURNS                                                                ┆
        rounds a turn (0 = off)  ‹ 150 ›                            default ┆

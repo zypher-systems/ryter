@@ -30,7 +30,7 @@ From source (Rust 1.88+): `cargo install --git https://codevault.sh/zypher-syste
 export OPENROUTER_API_KEY=...   # or XAI_API_KEY, ANTHROPIC_API_KEY, OPENAI_API_KEY, or a local model: see below
 cd your-project
 ryter doctor                    # checks keys, terminal, sandbox; no network
-ryter                           # the TUI, in plan mode ([ui] start_mode picks another)
+ryter                           # the TUI, in auto mode (Tab for plan or build; [ui] start_in picks the start)
 ryter -p "say hi"               # one headless turn
 ```
 

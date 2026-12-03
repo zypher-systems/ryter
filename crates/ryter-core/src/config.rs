@@ -151,10 +151,11 @@ pub struct UiConfig {
     /// Open a page the model shows (`show_page`) in the browser. Off, the
     /// chat gives its link only.
     pub open_pages: bool,
-    /// The hat a new session opens in: `plan` | `build` | `review` | `last`
-    /// (the hat this project's latest session ended in). `start_mode` on
-    /// disk; `start_hat`, its name until 0.47, still loads.
-    #[serde(rename = "start_mode", alias = "start_hat")]
+    /// The mode a new session opens in: `auto` (the default) | `plan` |
+    /// `build` | `last` (the mode this project's latest session ended in).
+    /// `start_in` on disk since 0.61.2; `start_mode` and `start_hat`, its
+    /// earlier names, still load, a `plan` under them as `auto`.
+    #[serde(rename = "start_in", alias = "start_mode", alias = "start_hat")]
     pub start_hat: String,
     /// Ring the terminal's bell when a question opens (a permission, a
     /// plan, an `ask_user`, the trust prompt). Off: the screen says it.
@@ -185,7 +186,7 @@ impl Default for UiConfig {
             line_numbers: true,
             receipts: true,
             open_pages: true,
-            start_hat: "plan".into(),
+            start_hat: "auto".into(),
             bell: false,
             nerd_font: crate::config::nerd_font_default(),
             caps: "auto".into(),
@@ -221,6 +222,7 @@ pub const UI_KEYS: &[&str] = &[
     // screen): a settings file that still names a layout loads.
     "layout",
     "open_pages",
+    "start_in",
     "start_mode",
     "start_hat",
     // Retired with the sidebar screen: the fedora behind the
@@ -1660,11 +1662,11 @@ fn merge_file(cfg: &mut Config, path: &Path) -> Result<()> {
         cfg.ui.start_hat = "plan".into();
     } else if !crate::role::START_HATS.contains(&start.as_str()) {
         cfg.warnings.push(format!(
-            "{}: [ui] start_mode = {:?} is not plan, build or last; starting in plan",
+            "{}: [ui] start_in = {:?} is not auto, plan, build or last; starting in auto",
             path.display(),
             cfg.ui.start_hat
         ));
-        cfg.ui.start_hat = "plan".into();
+        cfg.ui.start_hat = "auto".into();
     }
     let caps = cfg.ui.caps.trim().to_ascii_lowercase();
     if !matches!(caps.as_str(), "auto" | "round" | "square") {
@@ -1764,11 +1766,16 @@ struct UiFile {
     #[serde(skip_serializing_if = "Option::is_none")]
     open_pages: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    start_in: Option<String>,
+    /// `start_mode` (0.47 to 0.61.1) and `start_hat` (before 0.47), the
+    /// key's earlier names: read, never written. Fields of their own and
+    /// not aliases, so a file with several loads and the newest counts; as
+    /// aliases the pair was a duplicate field, which refused the whole
+    /// file. Every save until 0.61.2 wrote `plan` there whether or not
+    /// anybody chose it, so under these keys `plan` reads as `auto`, the
+    /// default since (DECISIONS.md, 2026-12-03).
+    #[serde(default, skip_serializing)]
     start_mode: Option<String>,
-    /// `start_hat`, the key's name until 0.47: read, never written. Its
-    /// own field and not an alias, so a file with both keys loads and
-    /// `start_mode` is the one that counts; as an alias the pair was a
-    /// duplicate field, which refused the whole file.
     #[serde(default, skip_serializing)]
     start_hat: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1792,7 +1799,8 @@ impl From<&UiConfig> for UiFile {
             line_numbers: Some(ui.line_numbers),
             receipts: Some(ui.receipts),
             open_pages: Some(ui.open_pages),
-            start_mode: Some(ui.start_hat.clone()),
+            start_in: Some(ui.start_hat.clone()),
+            start_mode: None,
             start_hat: None,
             bell: Some(ui.bell),
             nerd_font: Some(ui.nerd_font),
@@ -1833,8 +1841,14 @@ impl UiFile {
         if let Some(v) = self.open_pages {
             ui.open_pages = v;
         }
-        if let Some(v) = self.start_mode.or(self.start_hat) {
+        if let Some(v) = self.start_in {
             ui.start_hat = v;
+        } else if let Some(v) = self.start_mode.or(self.start_hat) {
+            ui.start_hat = if v.trim().eq_ignore_ascii_case("plan") {
+                "auto".into()
+            } else {
+                v
+            };
         }
         if let Some(v) = self.bell {
             ui.bell = v;
@@ -2748,54 +2762,56 @@ mod tests {
         );
     }
 
-    /// `[ui] start_hat`: plan unless it says otherwise, and a value that is
-    /// not a hat to start in is said and falls back to plan.
+    /// `[ui] start_in`: auto unless it says otherwise, and a value that is
+    /// not a mode to start in is said and falls back to auto.
     #[test]
-    fn the_start_hat_is_plan_unless_the_file_names_another() {
+    fn the_start_mode_is_auto_unless_the_file_names_another() {
         let home = TempDir::new().unwrap();
         let load = |body: &str| {
             fs::write(home.path().join("config.toml"), body).unwrap();
             load_at(home.path(), None, false).unwrap()
         };
         let cfg = load("");
-        assert_eq!(cfg.ui.start_hat, "plan");
+        assert_eq!(cfg.ui.start_hat, "auto");
         assert!(cfg.warnings.is_empty(), "{:?}", cfg.warnings);
         // `watermark` was retired with the sidebar screen: a file that
         // still sets it, either way, loads without a word.
-        // `start_mode` is the key; `start_hat`, its name until 0.47, loads
-        // the same.
-        for (key, hat, mark) in [
-            ("start_mode", "build", "true"),
-            ("start_mode", "audit", "false"),
-            ("start_hat", "build", "true"),
-            ("start_hat", "audit", "false"),
-            ("start_hat", "review", "true"),
-            ("start_mode", "scribe", "true"),
-            ("start_mode", "last", "false"),
-            ("start_mode", "plan", "true"),
+        // `start_in` is the key; `start_mode` (0.47 to 0.61.1) and
+        // `start_hat` (before 0.47) load the same, except that `plan` under
+        // them was what every save wrote, so it reads as auto.
+        for (key, hat, mark, want) in [
+            ("start_in", "build", "true", "build"),
+            ("start_in", "plan", "false", "plan"),
+            ("start_in", "auto", "true", "auto"),
+            ("start_in", "last", "false", "last"),
+            ("start_mode", "build", "true", "build"),
+            ("start_mode", "audit", "false", "plan"),
+            ("start_hat", "build", "true", "build"),
+            ("start_hat", "audit", "false", "plan"),
+            ("start_hat", "review", "true", "plan"),
+            ("start_mode", "scribe", "true", "plan"),
+            ("start_mode", "last", "false", "last"),
+            ("start_mode", "auto", "false", "auto"),
+            ("start_mode", "plan", "true", "auto"),
+            ("start_hat", "plan", "true", "auto"),
         ] {
             let cfg = load(&format!("[ui]\n{key} = \"{hat}\"\nwatermark = {mark}\n"));
             // A mode that is gone starts in plan, and says nothing: the
             // setting was right when it was made.
-            let want = if matches!(hat, "audit" | "review" | "scribe") {
-                "plan"
-            } else {
-                hat
-            };
-            assert_eq!(cfg.ui.start_hat, want);
+            assert_eq!(cfg.ui.start_hat, want, "{key} = {hat}");
             assert!(cfg.warnings.is_empty(), "{hat}: {:?}", cfg.warnings);
         }
-        // Test is no hat any more; a typo is not a hat.
+        // Test is no mode any more; a typo is not a mode.
         for bad in ["test", "bulid"] {
-            let cfg = load(&format!("[ui]\nstart_hat = \"{bad}\"\n"));
-            assert_eq!(cfg.ui.start_hat, "plan", "{bad}");
+            let cfg = load(&format!("[ui]\nstart_in = \"{bad}\"\n"));
+            assert_eq!(cfg.ui.start_hat, "auto", "{bad}");
             assert_eq!(cfg.warnings.len(), 1, "{bad}: {:?}", cfg.warnings);
-            assert!(cfg.warnings[0].contains("start_mode"), "{:?}", cfg.warnings);
+            assert!(cfg.warnings[0].contains("start_in"), "{:?}", cfg.warnings);
         }
-        // The shipped example names both keys, so neither is a stranger.
+        // The shipped example names the key, so it is no stranger.
         let example = include_str!("../../../config.example.toml");
         assert!(unknown_ui_keys(example).is_empty());
-        assert!(example.contains("start_mode = \"plan\""));
+        assert!(example.contains("start_in = \"auto\""));
         assert!(!example.contains("watermark"), "the setting was retired");
     }
 
@@ -3869,9 +3885,10 @@ mod tests {
 
     /// Review 118, round 1. `start_mode` beside `start_hat` in one `[ui]`
     /// table is what a person gets by adding the new key and leaving the
-    /// old one: it loads, and the new key is the one that counts. As an
+    /// old one: it loads, and the newest key is the one that counts. As an
     /// alias of one field the pair was a duplicate, which refused the
     /// whole of `config.toml` and silently dropped all of `settings.toml`.
+    /// `start_in` (0.61.2) joins them the same way.
     #[test]
     fn the_old_start_key_beside_the_new_one_loads() {
         let home = TempDir::new().unwrap();
@@ -3886,6 +3903,15 @@ mod tests {
 
         let home = TempDir::new().unwrap();
         fs::write(
+            home.path().join("config.toml"),
+            "[ui]\nstart_mode = \"build\"\nstart_in = \"plan\"\nstart_hat = \"last\"\n",
+        )
+        .unwrap();
+        let cfg = load_at(home.path(), None, false).unwrap();
+        assert_eq!(cfg.ui.start_hat, "plan", "start_in counts, plan kept");
+
+        let home = TempDir::new().unwrap();
+        fs::write(
             home.path().join("settings.toml"),
             "rounds = 3\n[ui]\nstart_mode = \"build\"\nstart_hat = \"plan\"\n",
         )
@@ -3896,8 +3922,28 @@ mod tests {
         // Saved again, only the new key is written.
         save_settings(home.path(), &cfg).unwrap();
         let saved = fs::read_to_string(home.path().join("settings.toml")).unwrap();
-        assert!(saved.contains("start_mode = \"build\""), "{saved}");
+        assert!(saved.contains("start_in = \"build\""), "{saved}");
         assert!(!saved.contains("start_hat"), "{saved}");
+        assert!(!saved.contains("start_mode"), "{saved}");
+    }
+
+    /// 2026-12-03: every save before 0.61.2 wrote `start_mode = "plan"`, so
+    /// that `plan` opens in auto once. Plan chosen again is saved under
+    /// `start_in` and stays plan from then on.
+    #[test]
+    fn a_plan_saved_before_auto_was_the_default_opens_in_auto_once() {
+        let home = TempDir::new().unwrap();
+        fs::write(
+            home.path().join("settings.toml"),
+            "[ui]\ntheme = \"dark\"\nstart_mode = \"plan\"\n",
+        )
+        .unwrap();
+        let mut cfg = load_at(home.path(), None, false).unwrap();
+        assert_eq!(cfg.ui.start_hat, "auto");
+        cfg.ui.start_hat = "plan".into();
+        save_settings(home.path(), &cfg).unwrap();
+        let cfg = load_at(home.path(), None, false).unwrap();
+        assert_eq!(cfg.ui.start_hat, "plan", "a choice made now is kept");
     }
 
     /// A hat is a mode from 0.47, and what was written or saved under the
