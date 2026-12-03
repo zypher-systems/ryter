@@ -216,7 +216,9 @@ Your saved \"start in plan\" was from an earlier version, which saved it whether
 Tab goes to plan or build; to start in plan every time, choose plan under start in (/settings, or Settings in the window).";
 
 /// Whether the start-in-auto line is still to be said, and if so marks it
-/// said: once, whichever program says it.
+/// said: once, whichever program says it. The mark is best effort: when it
+/// can't be written the line is said anyway, again next time, rather than
+/// not at all (review 188).
 pub fn start_reset_notice_due(home: &Path) -> bool {
     let dir = home.join("notices");
     let marker = dir.join("start-in-auto");
@@ -224,7 +226,8 @@ pub fn start_reset_notice_due(home: &Path) -> bool {
         return false;
     }
     let _ = fs::create_dir_all(&dir);
-    fs::write(&marker, "said\n").is_ok()
+    let _ = fs::write(&marker, "said\n");
+    true
 }
 
 /// Known `[ui]` keys, for the unknown-key warning.
@@ -4035,6 +4038,11 @@ mod tests {
         assert!(start_reset_notice_due(home.path()));
         assert!(!start_reset_notice_due(home.path()));
         assert!(home.path().join("notices/start-in-auto").is_file());
+        // A mark that can't be written doesn't silence the line.
+        let home = TempDir::new().unwrap();
+        fs::write(home.path().join("notices"), "not a folder").unwrap();
+        assert!(start_reset_notice_due(home.path()));
+        assert!(start_reset_notice_due(home.path()), "said again, not lost");
     }
 
     /// A hat is a mode from 0.47, and what was written or saved under the
