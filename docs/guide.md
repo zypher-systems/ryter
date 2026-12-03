@@ -49,7 +49,7 @@ Ryter won't replace itself in these cases, and says what to do instead:
 
 ### The window
 
-Ryter also runs in a desktop window, `ryter-gui`: the same sessions, modes, gate and config as the TUI, drawn by a web view. `install.sh` installs it beside `ryter` on Linux on x86_64, with Ryter in your applications menu (the entry and icon go under `~/.local/share`), and the updater keeps the two at the same version: updating either updates the other one beside it. `RYTER_GUI=0` installs the TUI alone, and `RYTER_GUI=1` refuses a release without the window.
+Ryter also runs in a desktop window, `ryter-gui`: the same sessions, modes, gate and config as the TUI, drawn by a web view. `install.sh` installs it beside `ryter` on Linux on x86_64, with Ryter in your applications menu (the entry and icon go under `~/.local/share`), and the updater keeps the two at the same version: updating either updates the other one beside it. `RYTER_GUI=0` installs the TUI alone, as the script does by itself with no desktop session (no `DISPLAY`, `WAYLAND_DISPLAY` or `XDG_CURRENT_DESKTOP`) unless a window is already installed there; `RYTER_GUI=1` installs the window anyway, and refuses a release without it. A window that can't start where it is (WebKitGTK missing) is left out of updates.
 
 It needs glibc 2.35 or newer and WebKitGTK 4.1, which most desktops already have. When it's missing, the installer says which package to add: `webkit2gtk4.1` on Fedora, `libwebkit2gtk-4.1-0` on Debian and Ubuntu, `webkit2gtk-4.1` on Arch, `libwebkit2gtk-4_1-0` on openSUSE.
 

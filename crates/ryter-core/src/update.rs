@@ -389,6 +389,12 @@ fn install_within(
     let Some((asset, path)) = other.asset() else {
         return Ok(None);
     };
+    // A companion that can't run here (the window on a machine without
+    // WebKitGTK: a server, a container) is left alone, quietly: its update
+    // would fail the same way, every time.
+    if probe(&beside, limit).is_err() {
+        return Ok(None);
+    }
     if sum_for(&sums, &asset).is_err() {
         return Ok(Some(format!(
             "{} has no {} for this machine, so {} stays as it was",
@@ -1244,6 +1250,32 @@ mod tests {
             .to_string();
         assert!(err.contains("no prebuilt window"), "{err}");
         assert_eq!(version_of(&dir.path().join("ryter-gui")), "ryter-gui 0.1.0");
+    }
+
+    /// A window that can't start here (its libraries missing, as on a server)
+    /// isn't updated, and no update says it failed.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn a_companion_that_cannot_run_is_left_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let src = release_both("9.9.9", true);
+        let avail = check(&src, Version(0, 1, 0)).unwrap().unwrap();
+        let (dir, exe) = installed();
+        let gui = dir.path().join("ryter-gui");
+        // Like a missing shared library: the loader isn't there.
+        std::fs::write(
+            &gui,
+            "#!/nonexistent/loader
+",
+        )
+        .unwrap();
+        std::fs::set_permissions(&gui, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(install(&src, &avail, &exe).unwrap(), None);
+        assert_eq!(version_of(&exe), "ryter 9.9.9");
+        assert_eq!(
+            std::fs::read_to_string(&gui).unwrap(),
+            "#!/nonexistent/loader\n"
+        );
     }
 
     /// A link beside the program is someone else's install: left alone.

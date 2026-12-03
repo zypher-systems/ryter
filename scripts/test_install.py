@@ -180,6 +180,44 @@ class Window(Installer):
         self.assertTrue((self.share / 'icons/hicolor/256x256/apps/systems.zypher.ryter.png').is_file())
         self.assertEqual(sorted(p.name for p in self.install.iterdir()), ['ryter', 'ryter-gui'])
 
+    def install_fixture(self, **extra):
+        # A desktop session, unless a test takes it away.
+        return super().install_fixture(**{'WAYLAND_DISPLAY': 'wayland-0', **extra})
+
+    def test_the_generated_entry_is_valid(self):
+        validate = shutil.which('desktop-file-validate')
+        if validate is None:
+            self.skipTest('desktop-file-validate is not installed')
+        self.assertEqual(self.install_fixture().returncode, 0)
+        result = subprocess.run([validate, str(self.share / 'applications' / DESKTOP)],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_no_desktop_means_the_tui_alone(self):
+        result = self.install_fixture(WAYLAND_DISPLAY='')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('no desktop session here', result.stdout)
+        self.assertFalse((self.install / 'ryter-gui').exists())
+        # Asked for, it comes anyway.
+        result = self.install_fixture(WAYLAND_DISPLAY='', RYTER_GUI='1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.install / 'ryter-gui').exists())
+        # And a window already there is updated without a desktop.
+        self.gui_archive('0.12.0')
+        self.sign(self.gui)
+        result = self.install_fixture(WAYLAND_DISPLAY='')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('installed ryter-gui 0.12.0', result.stdout)
+
+    def test_an_odd_install_folder_gets_no_menu_entry(self):
+        odd = self.root / 'a$b'
+        result = self.install_fixture(RYTER_INSTALL_DIR=str(odd))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((odd / 'ryter-gui').exists())
+        self.assertIn('no menu entry', result.stderr)
+        self.assertNotIn('applications menu', result.stdout)
+        self.assertFalse((self.share / 'applications' / DESKTOP).exists())
+
     def test_tui_only_when_asked(self):
         result = self.install_fixture(RYTER_GUI='0')
         self.assertEqual(result.returncode, 0, result.stderr)

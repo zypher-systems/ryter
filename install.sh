@@ -8,7 +8,8 @@
 #   RYTER_INSTALL_DIR  where the binary goes (default: ~/.local/bin)
 #   RYTER_DOWNLOAD_URL where release files are (default: codevault; for mirrors)
 #   RYTER_GUI          the window (ryter-gui) too: auto (the default: where the
-#                      release has it, Linux on x86_64), 1 (must), 0 (TUI only)
+#                      release has it, on Linux x86_64 with a desktop session,
+#                      or to update one already installed), 1 (must), 0 (TUI only)
 #
 # The window goes beside ryter, with its entry in your applications menu
 # (under ~/.local/share). It needs WebKitGTK 4.1, which most desktops have;
@@ -69,6 +70,13 @@ gui_target="x86_64-unknown-linux-gnu"
 gui_asset="ryter-gui-$gui_target.tar.gz"
 if [ "$target" != "x86_64-unknown-linux-musl" ]; then
     [ "$GUI" != 1 ] || die "the window is built for Linux on x86_64 only"
+    GUI=0
+fi
+# auto: no desktop here (a server, a container, ssh) and no window to update
+# means the TUI alone; RYTER_GUI=1 adds the window anyway.
+if [ "$GUI" = auto ] && [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ] \
+    && [ -z "${XDG_CURRENT_DESKTOP:-}" ] && [ ! -e "$DIR/ryter-gui" ]; then
+    say "no desktop session here: installing the TUI alone (RYTER_GUI=1 adds the window)"
     GUI=0
 fi
 if [ "$target" != "x86_64-unknown-linux-musl" ] && [ -z "${RYTER_DOWNLOAD_URL:-}" ] && [ -z "${RYTER_VERSION:-}" ]; then
@@ -170,21 +178,33 @@ install_file() {
 }
 
 gui_installed=0
+menu=""
 if [ "$GUI" = 1 ]; then
     install_file "$tmp/$g/ryter-gui" "$DIR/ryter-gui" 755
     # The menu entry runs this copy, by its full path.
-    mkdir -p "$SHARE/applications" "$SHARE/icons/hicolor/256x256/apps"
-    sed "s|^Exec=ryter-gui|Exec=\"$DIR/ryter-gui\"|" "$tmp/$g/$APP_ID.desktop" > "$tmp/entry.desktop"
-    install_file "$tmp/entry.desktop" "$SHARE/applications/$APP_ID.desktop" 644
-    install_file "$tmp/$g/$APP_ID.png" "$SHARE/icons/hicolor/256x256/apps/$APP_ID.png" 644
-    command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q "$SHARE/applications" 2>/dev/null || true
-    command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -t "$SHARE/icons/hicolor" 2>/dev/null || true
+    # A path the desktop entry's quoting (or this sed) can't carry plainly
+    # gets no menu entry; the window still runs from the folder.
+    case "$DIR" in
+        *[\"\`\$\\\|\&%]* | *"
+"*)
+            warn "no menu entry: the install folder's name has a character a menu entry can't hold ($DIR); run $DIR/ryter-gui"
+            ;;
+        *)
+            mkdir -p "$SHARE/applications" "$SHARE/icons/hicolor/256x256/apps"
+            sed "s|^Exec=ryter-gui|Exec=\"$DIR/ryter-gui\"|" "$tmp/$g/$APP_ID.desktop" > "$tmp/entry.desktop"
+            install_file "$tmp/entry.desktop" "$SHARE/applications/$APP_ID.desktop" 644
+            install_file "$tmp/$g/$APP_ID.png" "$SHARE/icons/hicolor/256x256/apps/$APP_ID.png" 644
+            command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q "$SHARE/applications" 2>/dev/null || true
+            command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -t "$SHARE/icons/hicolor" 2>/dev/null || true
+            menu=", with Ryter in your applications menu"
+            ;;
+    esac
     gui_installed=1
 fi
 
 say "installed $("$DIR/ryter" --version 2>/dev/null || echo ryter) to $DIR/ryter"
 if [ "$gui_installed" = 1 ]; then
-    say "installed $("$DIR/ryter-gui" --version 2>/dev/null || echo ryter-gui) to $DIR/ryter-gui, with Ryter in your applications menu"
+    say "installed $("$DIR/ryter-gui" --version 2>/dev/null || echo ryter-gui) to $DIR/ryter-gui$menu"
     # What the window needs that this system lacks: WebKitGTK 4.1, mostly.
     missing=""
     if command -v ldd >/dev/null 2>&1; then
@@ -217,6 +237,10 @@ case ":$PATH:" in
 esac
 say "next: cd into a project and run: ryter"
 if [ "$gui_installed" = 1 ]; then
-    say "or open Ryter from your applications menu, or run: ryter-gui ~/code/your-project"
+    if [ -n "$menu" ]; then
+        say "or open Ryter from your applications menu, or run: ryter-gui ~/code/your-project"
+    else
+        say "or run: ryter-gui ~/code/your-project"
+    fi
 fi
 say "Ryter updates itself from now on (from 0.9.0): ryter update checks on demand"

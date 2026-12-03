@@ -81,7 +81,7 @@ pub fn resolve(typed: &str, home: Option<&Path>) -> Result<PathBuf, String> {
 pub fn open_window(dir: &Path) -> Result<(), String> {
     use std::process::{Command, Stdio};
     let exe = std::env::current_exe().map_err(|e| format!("can't find ryter-gui: {e}"))?;
-    let mut cmd = Command::new(exe);
+    let mut cmd = Command::new(installed_path(exe));
     cmd.arg(dir)
         .current_dir(dir)
         .stdin(Stdio::null())
@@ -98,6 +98,16 @@ pub fn open_window(dir: &Path) -> Result<(), String> {
     cmd.spawn()
         .map(|_| ())
         .map_err(|e| format!("couldn't open a window for {}: {e}", dir.display()))
+}
+
+/// The program's path on disk. Once an update has renamed a new copy over
+/// the running one, Linux names the running file `… (deleted)`; the new
+/// window starts the copy now at that path, the updated one.
+fn installed_path(exe: PathBuf) -> PathBuf {
+    match exe.to_str().and_then(|s| s.strip_suffix(" (deleted)")) {
+        Some(live) => PathBuf::from(live),
+        None => exe,
+    }
 }
 
 /// GTK's folder dialog over `window`. The answer comes back as
@@ -157,6 +167,18 @@ mod tests {
         assert!(w(None, None), "a folder that's gone");
         assert!(!w(None, Some("/home/me/code/app")), "run in a project");
         assert!(!w(Some("/home/me"), Some("/home/me")), "a folder was given");
+    }
+
+    #[test]
+    fn a_replaced_program_starts_its_new_copy() {
+        assert_eq!(
+            installed_path("/home/me/.local/bin/ryter-gui (deleted)".into()),
+            PathBuf::from("/home/me/.local/bin/ryter-gui")
+        );
+        assert_eq!(
+            installed_path("/home/me/.local/bin/ryter-gui".into()),
+            PathBuf::from("/home/me/.local/bin/ryter-gui")
+        );
     }
 
     #[test]

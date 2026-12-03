@@ -180,8 +180,14 @@ fn drive(app: tauri::AppHandle) {
 
 /// The projects with saved sessions, for the chooser.
 #[tauri::command]
-fn projects() -> serde_json::Value {
-    projects::recent(&ryter_core::config::home_dir(), home().as_deref())
+async fn projects() -> serde_json::Value {
+    // Every session's meta.json is read: off the main thread, where a plain
+    // command would run and hold the window still.
+    tauri::async_runtime::spawn_blocking(|| {
+        projects::recent(&ryter_core::config::home_dir(), home().as_deref())
+    })
+    .await
+    .unwrap_or_else(|_| serde_json::json!({ "projects": [] }))
 }
 
 /// The folder dialog; the answer comes back as `folder_chosen`.
