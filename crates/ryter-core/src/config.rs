@@ -209,30 +209,68 @@ fn nerd_font_flag(value: Option<&str>) -> bool {
     matches!(value, Some("1" | "true" | "yes" | "on"))
 }
 
-/// Whether `text` (a `config.toml`) has the start line Ryter wrote there
-/// from its example before 0.61.2: `start_mode` or `start_hat` set to
-/// `plan`, with the example's own comment after it. A line somebody typed
-/// rarely carries that comment; one that does and says another mode isn't
-/// plan, so isn't matched.
-fn generated_start_plan(text: &str) -> bool {
-    text.lines().any(|line| {
-        let line = line.trim_start();
-        let Some(rest) = line
-            .strip_prefix("start_mode")
-            .or_else(|| line.strip_prefix("start_hat"))
-        else {
+/// Whether the start mode `text` (a `config.toml`) chooses comes from the
+/// line Ryter wrote there from its example before 0.61.2, and from nothing
+/// typed beside it: its `[ui]` table has no `start_in`, and the key that
+/// decides (`start_mode` over `start_hat`) is on the example's own line,
+/// set to plan. A `start_in` somebody added, or a `start_mode` typed over
+/// the example's `start_hat`, is a choice and is kept (review 188).
+fn generated_start_decides(text: &str) -> bool {
+    let Ok(table) = toml::from_str::<toml::Table>(text) else {
+        return false;
+    };
+    let Some(ui) = table.get("ui").and_then(|v| v.as_table()) else {
+        return false;
+    };
+    if ui.contains_key("start_in") {
+        return false;
+    }
+    let key = if ui.contains_key("start_mode") {
+        "start_mode"
+    } else if ui.contains_key("start_hat") {
+        "start_hat"
+    } else {
+        return false;
+    };
+    ui_lines(text).any(|line| generated_start_line(line, key))
+}
+
+/// The lines of `text`'s `[ui]` table.
+fn ui_lines(text: &str) -> impl Iterator<Item = &str> {
+    let mut inside = false;
+    text.lines().filter(move |line| {
+        let t = line.trim();
+        if t.starts_with('[') {
+            inside = t.split('#').next().unwrap_or("").trim() == "[ui]";
             return false;
-        };
-        let Some(rest) = rest.trim_start().strip_prefix('=') else {
-            return false;
-        };
-        let Some(rest) = rest.trim_start().strip_prefix("\"plan\"") else {
-            return false;
-        };
-        let rest = rest.trim_start();
-        rest.starts_with("# the mode a new session opens in")
-            || rest.starts_with("# the hat a new session opens in")
+        }
+        inside
     })
+}
+
+/// Whether `text` holds the example's start line under either key.
+#[cfg(test)]
+fn generated_start_plan(text: &str) -> bool {
+    text.lines()
+        .any(|l| generated_start_line(l, "start_mode") || generated_start_line(l, "start_hat"))
+}
+
+/// Whether `line` is the example's start line for `key`: `key = "plan"`
+/// with the example's own comment after it. A line somebody typed rarely
+/// carries that comment; one that does and says another mode isn't plan.
+fn generated_start_line(line: &str, key: &str) -> bool {
+    let Some(rest) = line.trim_start().strip_prefix(key) else {
+        return false;
+    };
+    let Some(rest) = rest.trim_start().strip_prefix('=') else {
+        return false;
+    };
+    let Some(rest) = rest.trim_start().strip_prefix("\"plan\"") else {
+        return false;
+    };
+    let rest = rest.trim_start();
+    rest.starts_with("# the mode a new session opens in")
+        || rest.starts_with("# the hat a new session opens in")
 }
 
 /// The line said once when a `plan` saved before 0.61.2 opened in auto,
@@ -1086,7 +1124,7 @@ pub fn load_at(home: &Path, project_root: Option<&Path>, trusted: bool) -> Resul
         // Ryter wrote `config.example.toml` here on the first load, and
         // until 0.61.2 its start line said plan: that line is as unchosen
         // as the plan every save wrote to settings.toml (review 188).
-        if fs::read_to_string(&user_path).is_ok_and(|t| generated_start_plan(&t)) {
+        if fs::read_to_string(&user_path).is_ok_and(|t| generated_start_decides(&t)) {
             cfg.ui.start_hat = UiConfig::default().start_hat;
             cfg.ui.start_reset = true;
         }
@@ -4128,6 +4166,37 @@ mod tests {
         ] {
             assert!(!generated_start_plan(line), "{line}");
         }
+        // A start mode typed beside the example's line is a choice: kept,
+        // with no line. So is a `start_mode` typed over the example's
+        // `start_hat`; only the line that decides counts.
+        let example = fs::read_to_string(kept.join("0.61.1/home/config.toml")).unwrap();
+        for (typed, want) in [
+            ("start_in = \"plan\"", "plan"),
+            ("start_in = \"build\"", "build"),
+            ("start_in = \"last\"", "last"),
+        ] {
+            let home = TempDir::new().unwrap();
+            let body = example.replacen("[ui]\n", &format!("[ui]\n{typed}\n"), 1);
+            assert!(body.contains(typed));
+            fs::write(home.path().join("config.toml"), body).unwrap();
+            let cfg = load_at(home.path(), None, false).unwrap();
+            assert_eq!(cfg.ui.start_hat, want, "{typed}");
+            assert!(!cfg.ui.start_reset, "{typed}");
+        }
+        let old = fs::read_to_string(kept.join("0.42.0/home/config.toml")).unwrap();
+        let home = TempDir::new().unwrap();
+        fs::write(
+            home.path().join("config.toml"),
+            old.replacen("[ui]\n", "[ui]\nstart_mode = \"plan\"\n", 1),
+        )
+        .unwrap();
+        let cfg = load_at(home.path(), None, false).unwrap();
+        assert_eq!(cfg.ui.start_hat, "plan", "start_mode typed over start_hat");
+        assert!(!cfg.ui.start_reset);
+        // The example's line outside [ui] decides nothing.
+        assert!(!generated_start_decides(
+            "[other]\nstart_mode = \"plan\"         # the mode a new session opens in: plan\n"
+        ));
         // A trusted project that chooses build: no line about auto.
         let home = TempDir::new().unwrap();
         let project = TempDir::new().unwrap();
