@@ -19,20 +19,8 @@ use history::History;
 use scroll::ChatScroll;
 
 /// What is said after the model when hats that had their own now follow
-/// it: ` · all modes follow it (plan had a model of its own)`.
-pub fn followed(own: &[&str]) -> String {
-    let names = match own {
-        [] => return String::new(),
-        [one] => (*one).to_string(),
-        [first @ .., last] => format!("{} and {last}", first.join(", ")),
-    };
-    let had = if own.len() == 1 {
-        "had a model of its own"
-    } else {
-        "had models of their own"
-    };
-    format!(" · all modes follow it ({names} {had})")
-}
+/// it: shared with the window.
+pub use ryter_app::followed;
 
 /// How long a word on the last row stays (`copied 3 lines`).
 const FLASH_MS: u64 = 1800;

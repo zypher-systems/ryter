@@ -19,3 +19,38 @@ pub use launch::{
 };
 pub use tests_seen::{TestsSeen, test_summary};
 pub use worker::{LiveSettings, Work, WorkerInit, book_for};
+
+/// What is said after the model when modes that had their own now follow
+/// it: ` · all modes follow it (plan had a model of its own)`. Empty when
+/// none did.
+pub fn followed(own: &[&str]) -> String {
+    let names = match own {
+        [] => return String::new(),
+        [one] => (*one).to_string(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    };
+    let had = if own.len() == 1 {
+        "had a model of its own"
+    } else {
+        "had models of their own"
+    };
+    format!(" · all modes follow it ({names} {had})")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::followed;
+
+    #[test]
+    fn followed_names_the_modes_that_had_their_own() {
+        assert_eq!(followed(&[]), "");
+        assert_eq!(
+            followed(&["plan"]),
+            " · all modes follow it (plan had a model of its own)"
+        );
+        assert_eq!(
+            followed(&["plan", "build"]),
+            " · all modes follow it (plan and build had models of their own)"
+        );
+    }
+}

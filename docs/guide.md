@@ -66,7 +66,7 @@ What it has:
 
 - the conversation as it streams, with each tool call in a row and an edit's changes open;
 - plan, build and auto: the switch under the message box, or `Tab` with the box empty;
-- the model chip, which lists the models of your connections;
+- the model chip, which names the model the mode you are in runs on and lists the models of your connections; one chosen there is every mode's, as `/model` in the TUI, and a mode that had its own follows it;
 - a question from the gate as a card in the conversation, answered with its buttons, or `Enter` (yes), `Shift+Enter` (yes for the session) and `N` (no) with the box empty;
 - sudo's password prompt;
 - the project's sessions on the left;

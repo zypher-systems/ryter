@@ -2,6 +2,15 @@
 
 Why, not what. Non-obvious choices are recorded here, newest first.
 
+### 2026-12-05 — Codevault keeps the GitHub mirror's README
+
+**What changed.** Codevault's GitHub mirror now makes `.github/README.md` from `README.md` itself and offers an updated copy as a pull request when `README.md` moves on (PR #192).
+
+**Decision.**
+
+- **One owner for the copy.** `.github/readme.py` and the `readme` workflow that checked the copy against it are gone. Kept alongside codevault, the check failed on codevault's copy and the script wrote the old `blob/docs/...` links back, which codevault reads as a branch named `docs`.
+- **No check in the repo.** A stale copy is shown on the mirror's settings page in codevault, with the pull request one click away, so nothing here fails when `README.md` changes first. Don't bring the script back: edit `README.md` and take codevault's copy.
+
 ### 2026-12-03 — Auto by default
 
 **What the user said.** The next version focuses on plan, build and auto. A session opens in auto, and a person who wants plan or build moves there with `Tab`.

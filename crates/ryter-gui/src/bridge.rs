@@ -17,8 +17,7 @@ use tauri::{AppHandle, Emitter};
 mod settings;
 
 use ryter_app::{Engine, Prepared, StartOpts, Work};
-use ryter_core::config::{self, Config, resolve_secret};
-use ryter_core::ids::ConnectionId;
+use ryter_core::config::{self, Config};
 use ryter_core::user_io::{PlanAnswer, UserRequest};
 use ryter_core::{AgentEvent, Permission, Role};
 
@@ -43,6 +42,8 @@ pub const NOTICE_EVENT: &str = "notice";
 pub const CHANGES_VIEW_EVENT: &str = "changes_view";
 /// The commit panel: the files to commit and the receipt's line.
 pub const COMMIT_VIEW_EVENT: &str = "commit_view";
+/// The model each mode runs on, after any change to one of them.
+pub const MODELS_EVENT: &str = "models";
 
 /// What the window asks of the session.
 #[derive(Debug, Clone, PartialEq)]
@@ -355,6 +356,7 @@ fn send_init(s: &Session, app: &AppHandle) {
         "branch": ryter_core::git::branch(&s.cwd).ok(),
         "connection": s.connection,
         "model": s.model,
+        "models": mode_models(s),
         "mode": s.mode,
         "auto": s.auto,
         "busy": s.busy,
@@ -398,12 +400,24 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
             // open is moot.
             close_all(s, app);
             let _ = app.emit(CHANGES_EVENT, &changes(&s.cwd));
+            // The gauge as the provider last counted it, on the window of
+            // the model that counted it, as the TUI's follows each call.
+            let _ = s.engine.work.send(Work::Context);
         }
         AgentEvent::Error { .. } => {
             s.busy = false;
             close_all(s, app);
         }
-        AgentEvent::HatSet { role } | AgentEvent::ModeChanged { role } => s.mode = role.hat(),
+        AgentEvent::HatSet { role } | AgentEvent::ModeChanged { role } => {
+            s.mode = role.hat();
+            // Another mode can run on another model, with another window.
+            let _ = s.engine.work.send(Work::Context);
+        }
+        // A model list can state the window the gauge had to assume; the
+        // first one comes after the gauge's first snapshot.
+        AgentEvent::ModelsListed { .. } => {
+            let _ = s.engine.work.send(Work::Context);
+        }
         AgentEvent::Session { id, title } => {
             s.session_id = id.clone();
             s.session_title = title.clone();
@@ -601,23 +615,9 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
             if s.busy {
                 return notice(app, "A turn is running: stop it first.");
             }
-            match resolve_secret(&s.cfg, &ConnectionId::new(&connection)) {
-                Ok(key) => {
-                    s.connection = connection.clone();
-                    s.model = model.clone();
-                    let _ = s.engine.work.send(Work::Reconnect {
-                        name: connection,
-                        model,
-                        key,
-                    });
-                }
-                Err(_) => notice(
-                    app,
-                    &format!(
-                        "{connection} has no API key: add one in Settings, under Connections."
-                    ),
-                ),
-            }
+            // The model for every mode, as the TUI's /model: modes that had
+            // their own follow it again.
+            settings::set_model_all(s, app, connection, model);
         }
         Cmd::Trust => match config::trust(&s.cwd) {
             Ok(()) => {
@@ -883,6 +883,43 @@ fn notice(app: &AppHandle, text: &str) {
     let _ = app.emit(NOTICE_EVENT, &json!({ "text": text }));
 }
 
+/// The model each mode runs on, as the TUI's `View::model_of` has it: the
+/// mode's own where it has one, otherwise the session's (`all`).
+fn mode_models(s: &Session) -> Value {
+    seats(&s.cfg.hats, &s.connection, &s.model)
+}
+
+/// [`mode_models`] from its parts: the modes' own rows and the session's
+/// connection and model.
+fn seats(
+    hats: &std::collections::BTreeMap<String, ryter_core::RoleModel>,
+    connection: &str,
+    model: &str,
+) -> Value {
+    let of = |mode: &str| {
+        let own = hats.get(mode).filter(|r| r.is_override());
+        let conn = own
+            .and_then(|r| r.connection.clone())
+            .unwrap_or_else(|| connection.to_string());
+        let m = own
+            .and_then(|r| r.model.clone())
+            .unwrap_or_else(|| model.to_string());
+        json!({ "connection": conn, "model": m })
+    };
+    json!({
+        "plan": of("plan"),
+        "build": of("build"),
+        "all": { "connection": connection, "model": model },
+    })
+}
+
+/// Tell the page the model each mode runs on, and refresh the gauge, whose
+/// window is the model's. After every change to a mode's model.
+fn models_changed(s: &Session, app: &AppHandle) {
+    let _ = app.emit(MODELS_EVENT, &mode_models(s));
+    let _ = s.engine.work.send(Work::Context);
+}
+
 /// A session in the list on the left.
 #[derive(Debug, Serialize)]
 struct SessionRow {
@@ -990,6 +1027,44 @@ fn strip_note(content: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each mode runs on its own model where it has one, otherwise the
+    /// session's; an empty row is no model of its own.
+    #[test]
+    fn seats_give_each_mode_its_model() {
+        use ryter_core::RoleModel;
+        let mut hats = std::collections::BTreeMap::new();
+        let none = seats(&hats, "or", "glm");
+        assert_eq!(none["plan"], json!({ "connection": "or", "model": "glm" }));
+        assert_eq!(none["build"], json!({ "connection": "or", "model": "glm" }));
+        assert_eq!(none["all"], json!({ "connection": "or", "model": "glm" }));
+
+        hats.insert(
+            "plan".into(),
+            RoleModel {
+                connection: None,
+                model: Some("opus".into()),
+            },
+        );
+        hats.insert("build".into(), RoleModel::default());
+        let own = seats(&hats, "or", "glm");
+        assert_eq!(own["plan"], json!({ "connection": "or", "model": "opus" }));
+        assert_eq!(own["build"], json!({ "connection": "or", "model": "glm" }));
+
+        hats.insert(
+            "build".into(),
+            RoleModel {
+                connection: Some("anthropic".into()),
+                model: Some("sonnet".into()),
+            },
+        );
+        let both = seats(&hats, "or", "glm");
+        assert_eq!(
+            both["build"],
+            json!({ "connection": "anthropic", "model": "sonnet" })
+        );
+        assert_eq!(both["all"], json!({ "connection": "or", "model": "glm" }));
+    }
 
     /// A saved conversation reads as it happened: the typed message without
     /// its mode note, the reply, and the tool call in a line.

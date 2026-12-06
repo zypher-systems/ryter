@@ -16,7 +16,7 @@ use ryter_core::ids::ConnectionId;
 use ryter_core::llm::Provider;
 use ryter_core::{RoleModel, ToolsMode};
 
-use super::{Session, notice};
+use super::{Session, models_changed, notice};
 
 /// Everything the settings sheet shows.
 pub const SETTINGS_EVENT: &str = "settings";
@@ -230,27 +230,7 @@ pub fn act(s: &mut Session, app: &AppHandle, v: &Value) {
             }
             let connection = str_of(v, "connection").to_string();
             let model = str_of(v, "model").to_string();
-            match resolve_secret(&s.cfg, &ConnectionId::new(&connection)) {
-                Ok(key) => {
-                    s.connection = connection.clone();
-                    s.model = model.clone();
-                    // The model for every mode is every mode's: the ones that
-                    // had their own follow it again, as in the TUI.
-                    if MODES.iter().any(|m| s.cfg.hats.contains_key(*m)) {
-                        for m in MODES {
-                            s.cfg.hats.remove(m);
-                        }
-                        save_hats(s, app);
-                    }
-                    let _ = config::save_route(&s.home, &route(s));
-                    let _ = s.engine.work.send(Work::Reconnect {
-                        name: connection,
-                        model,
-                        key,
-                    });
-                }
-                Err(_) => notice(app, &format!("{connection} has no key: set one first.")),
-            }
+            set_model_all(s, app, connection, model);
         }
         "set_mode_model" => {
             let role = str_of(v, "role").to_string();
@@ -273,6 +253,7 @@ pub fn act(s: &mut Session, app: &AppHandle, v: &Value) {
                 }
             }
             save_hats(s, app);
+            models_changed(s, app);
         }
         "set_reasoning" => {
             let model = str_of(v, "model").to_string();
@@ -531,12 +512,50 @@ fn use_connection(s: &mut Session, app: &AppHandle, name: &str) {
                 key,
             });
             let _ = s.engine.work.send(Work::ListModels);
+            models_changed(s, app);
             let _ = app.emit(
                 super::NOTICE_EVENT,
                 &json!({ "text": format!("Using {name} · {model}"), "model": { "connection": name, "model": model } }),
             );
         }
         Err(_) => notice(app, &format!("{name} has no key yet: set one to use it.")),
+    }
+}
+
+/// The model for every mode, from Settings or the model chip, as the TUI's
+/// `/model`: the session moves to it, the modes that had their own follow
+/// it again, and a line says which did.
+pub fn set_model_all(s: &mut Session, app: &AppHandle, connection: String, model: String) {
+    let Ok(key) = resolve_secret(&s.cfg, &ConnectionId::new(&connection)) else {
+        return notice(
+            app,
+            &format!("{connection} has no API key: add one in Settings, under Connections."),
+        );
+    };
+    s.connection = connection.clone();
+    s.model = model.clone();
+    let own: Vec<&str> = MODES
+        .into_iter()
+        .filter(|m| s.cfg.hats.get(*m).is_some_and(RoleModel::is_override))
+        .collect();
+    if MODES.iter().any(|m| s.cfg.hats.contains_key(*m)) {
+        for m in MODES {
+            s.cfg.hats.remove(m);
+        }
+        save_hats(s, app);
+    }
+    let _ = config::save_route(&s.home, &route(s));
+    let _ = s.engine.work.send(Work::Reconnect {
+        name: connection,
+        model: model.clone(),
+        key,
+    });
+    models_changed(s, app);
+    if !own.is_empty() {
+        notice(
+            app,
+            &format!("model · {model}{}", ryter_app::followed(&own)),
+        );
     }
 }
 
