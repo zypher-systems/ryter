@@ -59,7 +59,7 @@ One model works in your files. `Tab` cycles its mode, and the message box shows 
 
 ![The TUI in plan mode, a plan waiting in its panel: Goal, Steps, Files, Risks and How to verify, with approve, adjust and reject below. Plan is the chip on the prompt and the marked mode on the rail, read only, on its own model.](https://codevault.sh/zypher-systems/Ryter/raw/HEAD/docs/screenshots/plan.png)
 
-![The same plan waiting in the window, in the light theme: the plan card with Approve, Change it and Reject, Plan on in the message box and the plan model on its chip.](https://codevault.sh/zypher-systems/Ryter/raw/HEAD/docs/screenshots/window-plan.png)
+![The same plan waiting in the window: the plan card with Approve, Change it and Reject, Plan on in the message box and the plan model on its chip.](https://codevault.sh/zypher-systems/Ryter/raw/HEAD/docs/screenshots/window-plan.png)
 
 - **A plan is approved in its own panel.** `y` saves it as `.ryter/plan.md` (and a dated copy under `.ryter/plans/`) and the build starts from that file; outside auto mode, that is the one mode change Ryter makes on its own. Where the work later differs from it, the difference and the reason are recorded in `.ryter/decisions.md`, which every mode reads.
 - **Each mode can have its own model** (`/models`). The modes share one conversation, and Ryter says how much a different model has to read when it takes over.
