@@ -4,15 +4,17 @@
 
 # Ryter
 
-Ryter is Zypher Systems’ terminal AI coding harness.
+Ryter is Zypher Systems’ AI coding harness, in your terminal and in a desktop window.
 
-One model works in your project, with you, and `Tab` switches between its two modes, **plan** and **build**, or hands both to Ryter in **auto**. Each mode can run on a model of its own: a strong one to plan, a cheaper one to build. Bring your own keys: **SpaceXSI**, **OpenRouter**, **Anthropic** and **OpenAI** are built in, and local model servers (Ollama, LM Studio, llama.cpp) work without one.
+One model works in your project, with you. It starts in **auto**, planning and building on its own, and `Tab` switches it to **plan** or **build** when you want to steer. Each mode can run on a model of its own: a strong one to plan, a cheaper one to build. Bring your own keys: **SpaceXSI**, **OpenRouter**, **Anthropic** and **OpenAI** are built in, and local model servers (Ollama, LM Studio, llama.cpp) work without one.
 
-![Ryter in build mode: the conversation holds the request, the diff of app/server.js and the new test file, and the reply; the rail at the right has the modes with their models and auto below them, the plan on record, the context gauge, the two uncommitted files and the model's todo list, every step done.](https://codevault.sh/zypher-systems/Ryter/raw/HEAD/docs/screenshots/build.png)
+![The TUI after a turn in auto: the request, the diff of app/server.js and the new test file, and the build model's reply. The prompt reads Auto · Build. The rail at the right has the modes with their models, the plan auto took, the context gauge, the three uncommitted files and the todo list, every step done.](https://codevault.sh/zypher-systems/Ryter/raw/HEAD/docs/screenshots/auto.png)
 
-Linux first. The current release is 0.61.2. Apache-2.0.
+**The window**, `ryter-gui`, is the same Ryter on the desktop: the same sessions, modes, gate and settings, read from the same `~/.ryter`, so you can start a session in one and carry on in the other. The installer puts both in place, with Ryter in your applications menu. The guide's [The window](https://codevault.sh/zypher-systems/Ryter/blob/HEAD/docs/guide.md#the-window) has the details.
 
-Ryter also runs in a desktop window, `ryter-gui`: the same sessions, modes and settings as the TUI. The installer puts both in place, with Ryter in your applications menu. The guide's [The window](https://codevault.sh/zypher-systems/Ryter/blob/HEAD/docs/guide.md#the-window) has the details.
+![The window after the same turn: the project's sessions on the left; in the conversation, the plan model's read and plan, the plan taken in auto, the build model's todo list, edits and reply; on the right, the modes, the context gauge, the todo list and the three changed files; the message box with Plan, Build and Auto and the model chip.](https://codevault.sh/zypher-systems/Ryter/raw/HEAD/docs/screenshots/window.png)
+
+Linux first. The current release is 0.61.3. Apache-2.0.
 
 ## Install
 
@@ -35,6 +37,7 @@ export OPENROUTER_API_KEY=...   # or XAI_API_KEY, ANTHROPIC_API_KEY, OPENAI_API_
 cd your-project
 ryter doctor                    # checks keys, terminal, sandbox; no network
 ryter                           # the TUI, in auto mode (Tab for plan or build; [ui] start_in picks the start)
+ryter-gui .                     # the window, in this project
 ryter -p "say hi"               # one headless turn
 ```
 
@@ -54,7 +57,9 @@ One model works in your files. `Tab` cycles its mode, and the message box shows 
 | **build** | changes your files; your toolchains and the project's containers run, and edits, deletions and publishing ask first |
 | **auto** | plans and builds on its own: takes its own plan, works down a todo list, and stops when the list is done, on a question, or on `Esc` |
 
-![Ryter in plan mode. Plan is the filled chip on the prompt and the marked mode on the rail, read only on its own model; the conversation still holds the diff from the build.](https://codevault.sh/zypher-systems/Ryter/raw/HEAD/docs/screenshots/plan.png)
+![The TUI in plan mode, a plan waiting in its panel: Goal, Steps, Files, Risks and How to verify, with approve, adjust and reject below. Plan is the chip on the prompt and the marked mode on the rail, read only, on its own model.](https://codevault.sh/zypher-systems/Ryter/raw/HEAD/docs/screenshots/plan.png)
+
+![The same plan waiting in the window, in the light theme: the plan card with Approve, Change it and Reject, Plan on in the message box and the plan model on its chip.](https://codevault.sh/zypher-systems/Ryter/raw/HEAD/docs/screenshots/window-plan.png)
 
 - **A plan is approved in its own panel.** `y` saves it as `.ryter/plan.md` (and a dated copy under `.ryter/plans/`) and the build starts from that file; outside auto mode, that is the one mode change Ryter makes on its own. Where the work later differs from it, the difference and the reason are recorded in `.ryter/decisions.md`, which every mode reads.
 - **Each mode can have its own model** (`/models`). The modes share one conversation, and Ryter says how much a different model has to read when it takes over.
@@ -67,7 +72,7 @@ Nothing is committed unless you commit it.
 
 ## Tasks solved per dollar
 
-The bench's ten tasks, given to Ryter, Claude Code and OpenCode on the same model, `claude-opus-5-5`, each in a fresh copy of the same project with the same brief, scored by hidden tests. All three solved all ten; the difference is the cost.
+Measured on 2026-10-22. The bench's ten tasks, given to Ryter, Claude Code and OpenCode on the same model, `claude-opus-5-5`, each in a fresh copy of the same project with the same brief, scored by hidden tests. All three solved all ten; the difference is the cost.
 
 | Tool | Solved | Cost | Per solved task |
 |---|---|---|---|
@@ -93,6 +98,7 @@ Run it yourself on Linux: `/benchmark` in the TUI, or `ryter bench --level hard`
 
 ```
 ryter                         TUI
+ryter-gui [--continue] [DIR]  the window: a new session in DIR (default: here), or its latest; at ~ the project chooser
 ryter -p TEXT [--json]        one headless turn
 ryter -c -p TEXT              continue the latest session headless
 ryter --mode build|plan -p TEXT    (default build)
@@ -113,8 +119,6 @@ ryter update [--check]        install a newer signed release, or only say if one
 ryter trust                   trust this dir’s .ryter/
 ryter --version               no config, keyring, or network
 ```
-
-Unknown model prices display as `$?.??`, never a fake `$0.00`.
 
 ## License
 
