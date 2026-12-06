@@ -37,7 +37,7 @@ DRIVE = """(function () {
   const theme = (t) => { try { localStorage.setItem("ryter-theme", t); } catch (_) {} applyTheme(t); };
   const steps = [
     () => { theme("dark"); say(%(first)r); },
-    () => { theme("light"); setMode("plan", false); say(%(second)r); },
+    () => { setMode("plan", false); say(%(second)r); },
   ];
   steps.forEach((f, i) => setTimeout(() => { try { f(); } catch (e) { toast("STEP " + (i + 1) + " FAILED: " + e); } }, 500 + i * %(gap)d));
 })();
