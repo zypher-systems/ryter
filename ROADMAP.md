@@ -29,9 +29,9 @@ Limits by decision, not work to do. Each is said in the guide.
 
 ## Done
 
-### 0.61.3 — The window names each mode's model (unreleased)
+### 0.61.3 — The window names each mode's model (2026-12-06)
 
-With a model per mode, the window labels each reply and the chip with the working mode's model, the chip makes every mode follow as the TUI's `/model`, the context gauge is read again after turns, mode changes and model lists, and dotted paths keep their dot. Found while retaking the README's screenshots, which now show the TUI and the window (`docs/screenshots/stage.py`, `stage_gui.py`). Tasks #195 and #196 (reports #193, #194), milestone 0.61.3, release notes `docs/releases/v0.61.3.md`.
+Released 2026-12-06 (PR #197, two rounds: Security approved both; the Release gate's round-1 finding, that a chip pick refused by the bridge left the page's per-mode table cleared, and its nit on tests were fixed in `02a6f91`, and both approved it). With a model per mode, the window labels each reply and the chip with the working mode's model, the chip makes every mode follow as the TUI's `/model`, the context gauge is read again after turns, mode changes and model lists, and dotted paths keep their dot. Found while retaking the README's screenshots, which now show the TUI and the window (`docs/screenshots/stage.py`, `stage_gui.py`). Tasks #195 and #196 (reports #193, #194), milestone 0.61.3, release notes `docs/releases/v0.61.3.md`.
 
 ### 0.61.2 — Auto by default (2026-12-03)
 
