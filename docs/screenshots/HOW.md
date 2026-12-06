@@ -7,7 +7,7 @@ The README's pictures, and the scripts beside them that make them:
 | `auto.png` | the TUI after an auto turn: the plan taken, the edit and the new test, the reply | `stage.py` |
 | `plan.png` | the TUI in plan mode, a plan waiting in its panel | `stage.py` |
 | `window.png` | the window after the same auto turn, dark theme | `stage_gui.py` |
-| `window-plan.png` | the window with the same plan waiting, light theme | `stage_gui.py` |
+| `window-plan.png` | the window with the same plan waiting, dark theme | `stage_gui.py` |
 
 ```sh
 cargo build -p ryter-cli -p ryter-gui
