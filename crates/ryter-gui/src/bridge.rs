@@ -886,20 +886,30 @@ fn notice(app: &AppHandle, text: &str) {
 /// The model each mode runs on, as the TUI's `View::model_of` has it: the
 /// mode's own where it has one, otherwise the session's (`all`).
 fn mode_models(s: &Session) -> Value {
+    seats(&s.cfg.hats, &s.connection, &s.model)
+}
+
+/// [`mode_models`] from its parts: the modes' own rows and the session's
+/// connection and model.
+fn seats(
+    hats: &std::collections::BTreeMap<String, ryter_core::RoleModel>,
+    connection: &str,
+    model: &str,
+) -> Value {
     let of = |mode: &str| {
-        let own = s.cfg.hats.get(mode).filter(|r| r.is_override());
-        let connection = own
+        let own = hats.get(mode).filter(|r| r.is_override());
+        let conn = own
             .and_then(|r| r.connection.clone())
-            .unwrap_or_else(|| s.connection.clone());
-        let model = own
+            .unwrap_or_else(|| connection.to_string());
+        let m = own
             .and_then(|r| r.model.clone())
-            .unwrap_or_else(|| s.model.clone());
-        json!({ "connection": connection, "model": model })
+            .unwrap_or_else(|| model.to_string());
+        json!({ "connection": conn, "model": m })
     };
     json!({
         "plan": of("plan"),
         "build": of("build"),
-        "all": { "connection": s.connection, "model": s.model },
+        "all": { "connection": connection, "model": model },
     })
 }
 
@@ -1017,6 +1027,44 @@ fn strip_note(content: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each mode runs on its own model where it has one, otherwise the
+    /// session's; an empty row is no model of its own.
+    #[test]
+    fn seats_give_each_mode_its_model() {
+        use ryter_core::RoleModel;
+        let mut hats = std::collections::BTreeMap::new();
+        let none = seats(&hats, "or", "glm");
+        assert_eq!(none["plan"], json!({ "connection": "or", "model": "glm" }));
+        assert_eq!(none["build"], json!({ "connection": "or", "model": "glm" }));
+        assert_eq!(none["all"], json!({ "connection": "or", "model": "glm" }));
+
+        hats.insert(
+            "plan".into(),
+            RoleModel {
+                connection: None,
+                model: Some("opus".into()),
+            },
+        );
+        hats.insert("build".into(), RoleModel::default());
+        let own = seats(&hats, "or", "glm");
+        assert_eq!(own["plan"], json!({ "connection": "or", "model": "opus" }));
+        assert_eq!(own["build"], json!({ "connection": "or", "model": "glm" }));
+
+        hats.insert(
+            "build".into(),
+            RoleModel {
+                connection: Some("anthropic".into()),
+                model: Some("sonnet".into()),
+            },
+        );
+        let both = seats(&hats, "or", "glm");
+        assert_eq!(
+            both["build"],
+            json!({ "connection": "anthropic", "model": "sonnet" })
+        );
+        assert_eq!(both["all"], json!({ "connection": "or", "model": "glm" }));
+    }
 
     /// A saved conversation reads as it happened: the typed message without
     /// its mode note, the reply, and the tool call in a line.

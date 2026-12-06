@@ -799,7 +799,9 @@ function openModels() {
             menu.hidden = true;
             if (m.id === seat.model && g === seat.connection) return;
             // Every mode follows the model chosen here, as the TUI's /model.
-            S.model = m.id; S.connection = g; S.modeModels = null; drawModel();
+            // The chip changes when the bridge says so (`models`): it can
+            // refuse (a turn running, no key), and a guess here would then
+            // name a model no mode runs on.
             call("set_model", { connection: g, model: m.id });
           },
         }, el("span", {}, m.id), el("span", { class: "price" }, price)));
