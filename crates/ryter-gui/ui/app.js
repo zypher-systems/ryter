@@ -10,6 +10,14 @@ const listen = tauri.event.listen;
 
 // ── small DOM helpers ─────────────────────────────────────────────────────
 
+// A path for a box that cuts it from the left (`direction: rtl` in the
+// CSS). The marks keep it left to right inside: without them a leading or
+// trailing dot takes the box's direction and moves to the other end
+// (`.ryter/plan.md` drawn as `ryter/plan.md.`).
+function cutPath(path) {
+  return "\u200E" + path + "\u200E";
+}
+
 function el(tag, attrs, ...kids) {
   const n = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
@@ -223,6 +231,7 @@ function drawMode() {
   $("input").placeholder = S.busy
     ? "Type to steer this turn: it's read at the next round"
     : S.mode === "plan" ? "What should we work out?" : "What should change?";
+  drawModel();
 }
 
 function drawBusy() {
@@ -236,10 +245,24 @@ function drawBusy() {
   drawMode();
 }
 
+// The model `mode` runs on: its own where it has one, otherwise the
+// session's (the bridge's `mode_models`, as the TUI's `model_of`).
+function seatOf(mode) {
+  const m = S.modeModels && S.modeModels[mode];
+  return m && m.model ? m : { connection: S.connection, model: S.model };
+}
+
+// Who is answering: the model of the mode the agent is in while a turn
+// runs (a mode chosen during it is for the next message), else the mode on.
+function answering() {
+  return seatOf(S.busy ? S.agentMode : S.mode).model || "model";
+}
+
 function drawModel() {
   const chip = $("model-chip");
-  chip.textContent = S.model || "no model";
-  chip.title = `${S.connection} · ${S.model} (choose another)`;
+  const seat = seatOf(S.mode);
+  chip.textContent = seat.model || "no model";
+  chip.title = `${seat.connection} · ${seat.model} (choose another: every mode follows it)`;
 }
 
 function drawSpend() {
@@ -285,7 +308,7 @@ function drawChanges(files) {
   if (!files.length) { ul.append(el("li", { class: "empty" }, "Nothing uncommitted.")); return; }
   for (const f of files.slice(0, 40)) {
     ul.append(el("li", { title: `${f.path} (${f.status})` },
-      el("span", { class: "path" }, f.path),
+      el("span", { class: "path" }, cutPath(f.path)),
       f.binary ? el("span", { class: "n" }, "binary")
         : el("span", { class: "n" }, el("span", { class: "plus" }, "+" + f.added), " ", el("span", { class: "minus" }, "−" + f.removed))));
   }
@@ -352,7 +375,7 @@ function assistantStart() {
   const body = el("div", { class: "msg-body" });
   const cur = el("span", { class: "cursor" });
   const node = el("div", { class: "msg msg-assistant" },
-    el("div", { class: "msg-head" }, el("span", { class: "msg-who" }, S.model || "model")), body);
+    el("div", { class: "msg-head" }, el("span", { class: "msg-who" }, answering())), body);
   body.append(cur);
   push(node);
   S.assistant = { node, body, text: "", cur };
@@ -614,6 +637,7 @@ function onAgent(ev) {
     case "tool_result": toolResult(ev); break;
     case "turn_started":
       S.busy = true; S.turnTools = 0; S.turnStart = Date.now();
+      S.agentMode = ev.role === "plan" ? "plan" : "build";
       drawBusy();
       break;
     case "turn_finished":
@@ -646,6 +670,7 @@ function onAgent(ev) {
     case "todos": drawTodos(ev.items); break;
     case "hat_set": case "mode_changed":
       S.mode = ev.role === "plan" ? "plan" : "build";
+      S.agentMode = S.mode;
       drawMode();
       if (ev.kind === "mode_changed") sys(`now in ${S.mode} mode`);
       break;
@@ -683,6 +708,8 @@ function onInit(init) {
   S.busy = !!init.busy;
   S.model = init.model;
   S.connection = init.connection;
+  S.modeModels = init.models || null;
+  S.agentMode = S.mode;
   S.sessionId = init.session.id;
   S.spend = 0; S.spendUnknown = false;
   $("project").textContent = init.project;
@@ -759,6 +786,7 @@ function openModels() {
       list.append(el("div", { class: "empty pad" }, S.models.length ? "No model matches." : "The model list hasn't come yet."));
       return;
     }
+    const seat = seatOf(S.mode);
     const groups = new Map();
     for (const m of rows) { const g = m.connection || S.connection; if (!groups.has(g)) groups.set(g, []); groups.get(g).push(m); }
     for (const [g, ms] of groups) {
@@ -766,11 +794,12 @@ function openModels() {
       for (const m of ms.slice(0, 200)) {
         const price = m.input_per_million != null ? `$${(+m.input_per_million).toFixed(2)} / $${(+(m.output_per_million ?? 0)).toFixed(2)}` : "";
         list.append(el("button", {
-          type: "button", class: "menu-item" + (m.id === S.model && g === S.connection ? " on" : ""),
+          type: "button", class: "menu-item" + (m.id === seat.model && g === seat.connection ? " on" : ""),
           onclick: () => {
             menu.hidden = true;
-            if (m.id === S.model && g === S.connection) return;
-            S.model = m.id; S.connection = g; drawModel();
+            if (m.id === seat.model && g === seat.connection) return;
+            // Every mode follows the model chosen here, as the TUI's /model.
+            S.model = m.id; S.connection = g; S.modeModels = null; drawModel();
             call("set_model", { connection: g, model: m.id });
           },
         }, el("span", {}, m.id), el("span", { class: "price" }, price)));
@@ -862,6 +891,11 @@ async function main() {
     showHistory(e.payload.items || []);
   });
   await listen("notice", (e) => toast(e.payload.text));
+  await listen("models", (e) => {
+    S.modeModels = e.payload;
+    if (e.payload.all) { S.model = e.payload.all.model; S.connection = e.payload.all.connection; }
+    drawModel();
+  });
   call("hello");
   $("input").focus();
 }

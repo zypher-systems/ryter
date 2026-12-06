@@ -156,7 +156,7 @@ function drawChangesView(v) {
     const list = el("div", { class: "filelist" }, files.map((f, i) =>
       el("button", { type: "button", class: "fileitem" + (i === P.pick ? " on" : ""), title: f.path, onclick: () => { P.pick = i; drawChangesView(P.changes); } },
         el("span", { class: "st" }, STATUS_MARK[f.status] || "·"),
-        el("span", { class: "p" }, f.path),
+        el("span", { class: "p" }, cutPath(f.path)),
         f.binary ? el("span", { class: "n muted" }, "bin") : el("span", { class: "n" }, el("span", { class: "plus" }, "+" + f.added), " ", el("span", { class: "minus" }, "−" + f.removed)))));
     if (v.more) list.append(el("div", { class: "empty pad" }, `and ${v.more} more`));
     const f = files[P.pick];
@@ -216,7 +216,7 @@ function drawCommit(v) {
     box.addEventListener("change", () => { if (box.checked) c.chosen.add(f.path); else c.chosen.delete(f.path); });
     return el("label", { class: "fileitem", title: f.path }, box,
       el("span", { class: "st" }, STATUS_MARK[f.status] || "·"),
-      el("span", { class: "p" }, f.path),
+      el("span", { class: "p" }, cutPath(f.path)),
       f.binary ? null : el("span", { class: "n" }, el("span", { class: "plus" }, "+" + f.added), " ", el("span", { class: "minus" }, "−" + f.removed)));
   }));
   const right = el("div", { class: "diffpane" },
