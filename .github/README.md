@@ -1,4 +1,4 @@
-<!-- Made from README.md by .github/readme.py: edit README.md, then run python3 .github/readme.py. -->
+<!-- Made from README.md by codevault for the GitHub mirror: edit README.md, and codevault offers the change. -->
 
 > **Ryter lives on [codevault.sh/zypher-systems/Ryter](https://codevault.sh/zypher-systems/Ryter).** This is a mirror; the code, releases and issues are there.
 
@@ -12,7 +12,7 @@ One model works in your project, with you, and `Tab` switches between its two mo
 
 Linux first. The current release is 0.61.2. Apache-2.0.
 
-Ryter also runs in a desktop window, `ryter-gui`: the same sessions, modes and settings as the TUI. The installer puts both in place, with Ryter in your applications menu. The guide's [The window](https://codevault.sh/zypher-systems/Ryter/blob/docs/guide.md#the-window) has the details.
+Ryter also runs in a desktop window, `ryter-gui`: the same sessions, modes and settings as the TUI. The installer puts both in place, with Ryter in your applications menu. The guide's [The window](https://codevault.sh/zypher-systems/Ryter/blob/HEAD/docs/guide.md#the-window) has the details.
 
 ## Install
 
@@ -42,7 +42,7 @@ Copy `config.example.toml` to `~/.ryter/config.toml`. If you put `api_key` in th
 
 Your standing rules for every project go in `~/.ryter/RYTER.md` (or, without one, Claude Code's `~/.claude/CLAUDE.md` is read, and the skills in `~/.claude/skills` too), and a project's own go in `RYTER.md` at its top. Ryter gives both to the model on every message. Tell it "from now on…" or type `/rules`, and it offers to save the rule: you see the change and say yes before anything is written.
 
-Full usage: [docs/guide.md](https://codevault.sh/zypher-systems/Ryter/blob/docs/guide.md).
+Full usage: [docs/guide.md](https://codevault.sh/zypher-systems/Ryter/blob/HEAD/docs/guide.md).
 
 ## How it works
 
@@ -85,7 +85,7 @@ The same ten on `mistralai/mistral-large-4-0` through OpenRouter, every cost wha
 | Kilo | 9/10 | $0.41 | $0.05 |
 | OpenCode | 9/10 | $0.52 | $0.06 |
 
-All three failed the same task the same way, which is the model's doing. The runs, how they were made and what they do not show are in [`docs/bench/`](https://codevault.sh/zypher-systems/Ryter/blob/docs/bench/README.md); `bench/compare.py` makes another with the tools you have installed.
+All three failed the same task the same way, which is the model's doing. The runs, how they were made and what they do not show are in [`docs/bench/`](https://codevault.sh/zypher-systems/Ryter/blob/HEAD/docs/bench/README.md); `bench/compare.py` makes another with the tools you have installed.
 
 Run it yourself on Linux: `/benchmark` in the TUI, or `ryter bench --level hard` from a shell, runs the same tasks on your model and key and writes the table under `~/.ryter/bench/`; `bench/compare.py` in this repository runs them through the other tools too.
 
