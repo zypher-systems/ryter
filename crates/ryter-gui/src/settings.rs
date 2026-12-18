@@ -22,6 +22,8 @@ use super::{Session, models_changed, notice};
 pub const SETTINGS_EVENT: &str = "settings";
 /// A connection's test: how its model list answered.
 pub const TEST_EVENT: &str = "settings_test";
+/// A local runtime's state: `{"name", "line", "reachable"}`.
+pub const RUNTIME_EVENT: &str = "settings_runtime";
 /// The doctor's checks.
 pub const DOCTOR_EVENT: &str = "doctor";
 /// What sessions and checkpoints take up, and each cleanup's plan.
@@ -58,6 +60,8 @@ pub fn snapshot(s: &Session) -> Value {
                 "openrouter": c.is_openrouter(),
                 "routing": c.routing,
                 "removable": user.iter().any(|u| u == name),
+                // A local runtime, whose state Connections asks.
+                "local": ryter_core::llm::runtime::may_be_local(c),
                 "active": *name == s.connection,
             })
         })
@@ -241,7 +245,12 @@ pub fn act(s: &mut Session, app: &AppHandle, v: &Value) {
                 Err(e) => notice(app, &format!("Couldn't save the key: {e}")),
             }
         }
-        "test_connection" => test_connection(s, app, str_of(v, "name")),
+        "test_connection" => {
+            let name = str_of(v, "name").to_string();
+            runtime_states(s, app, Some(&name));
+            test_connection(s, app, &name);
+        }
+        "runtime_states" => runtime_states(s, app, None),
         "list_models" => {
             let _ = s.engine.work.send(Work::ListAllModels);
         }
@@ -858,6 +867,28 @@ fn save_hats(s: &mut Session, app: &AppHandle) {
     let _ = s.engine.work.send(Work::SetHats {
         hats: s.cfg.hats.clone(),
     });
+}
+
+/// Ask each local connection's runtime (or only `only`'s) how it stands,
+/// each on a thread of its own, as the TUI's `/provider` does on opening.
+/// The answers come back as [`RUNTIME_EVENT`]. Cloud connections are never
+/// asked.
+fn runtime_states(s: &Session, app: &AppHandle, only: Option<&str>) {
+    for (name, conn) in &s.cfg.connections {
+        if only.is_some_and(|o| o != name) || !ryter_core::llm::runtime::may_be_local(conn) {
+            continue;
+        }
+        let key = resolve_secret(&s.cfg, &ConnectionId::new(name)).unwrap_or_default();
+        let (app, conn, name) = (app.clone(), conn.clone(), name.clone());
+        std::thread::spawn(move || {
+            if let Some(st) = ryter_core::llm::runtime::state_blocking(&conn, &key) {
+                let _ = app.emit(
+                    RUNTIME_EVENT,
+                    &json!({ "name": name, "line": st.line, "reachable": st.reachable }),
+                );
+            }
+        });
+    }
 }
 
 /// A connection's model list, timed, on a thread of its own, as the TUI's

@@ -91,6 +91,9 @@ pub struct HttpProvider {
     x_title: Option<String>,
     /// OpenRouter's `provider` object, from the connection's `[routing]`.
     routing: Option<Value>,
+    /// The connection, when it may be a local runtime worth asking for its
+    /// models' real windows ([`crate::llm::runtime`]).
+    local: Option<ConnectionConfig>,
     #[cfg(test)]
     tap: Option<Tap>,
 }
@@ -137,6 +140,7 @@ impl HttpProvider {
                 .as_ref()
                 .filter(|_| conn.is_openrouter())
                 .and_then(|r| r.provider_object()),
+            local: crate::llm::runtime::may_be_local(conn).then(|| conn.clone()),
             #[cfg(test)]
             tap: None,
         }
@@ -329,7 +333,15 @@ impl Provider for HttpProvider {
 
     async fn list_models(&self) -> Result<Vec<ModelInfo>> {
         if !is_openrouter(&self.base_url) {
-            return self.get_models(&format!("{}/models", self.base_url)).await;
+            let mut models = self
+                .get_models(&format!("{}/models", self.base_url))
+                .await?;
+            // A local runtime's list names its models and nothing more: its
+            // own API says the window it really runs each at.
+            if let Some(conn) = &self.local {
+                crate::llm::runtime::inspect(conn, &self.api_key, &mut models).await;
+            }
+            return Ok(models);
         }
         // The account's own list leaves out what its privacy settings (zero
         // data retention), provider rules, and guardrails refuse. From the
@@ -1082,6 +1094,7 @@ pub(crate) fn parse_models_json(text: &str) -> Result<Vec<ModelInfo>> {
                 connection: None,
                 created,
                 tools,
+                runtime: None,
             })
         })
         .collect())

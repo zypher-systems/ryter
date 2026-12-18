@@ -5,6 +5,7 @@ mod http;
 pub(crate) use http::parse_models_json;
 pub mod model_cache;
 mod parse;
+pub mod runtime;
 
 use async_trait::async_trait;
 use futures_util::Stream;
@@ -228,6 +229,11 @@ pub struct ModelInfo {
     /// that cannot call tools cannot read a file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tools: Option<bool>,
+    /// Where [`Self::context_length`] came from when a local runtime said
+    /// it (Ollama's `num_ctx`, LM Studio's loaded length, llama.cpp's
+    /// `n_ctx`), and whether the model is loaded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<runtime::RuntimeFacts>,
 }
 
 impl ModelInfo {
@@ -243,6 +249,7 @@ impl ModelInfo {
             connection: None,
             created: None,
             tools: None,
+            runtime: None,
         }
     }
 }

@@ -597,6 +597,8 @@ fn open_panel(view: &mut View, cx: &mut Ctx, id: PanelId) {
             cx.theme_before_preview = Some((view.theme_name.clone(), cx.theme));
         }
         PanelId::Doctor => run_doctor(cx),
+        // A local runtime's state: is it up, and what has it loaded.
+        PanelId::Providers => probe_runtimes(view, cx),
         _ => {}
     }
 }
@@ -1013,6 +1015,7 @@ fn apply_pricing(view: &mut View, cfg: &Config, home: &Path, model: &str) {
                 connection: None,
                 created: None,
                 tools: None,
+                runtime: None,
             }]);
         }
     }
@@ -1285,6 +1288,30 @@ fn set_auto(view: &mut View, cx: &mut Ctx) {
     cx.send(Work::SetRole(ryter_core::Role::Plan, true));
 }
 
+/// Ask each local connection's runtime how it stands, each on a thread of
+/// its own; the answers come as [`Notice::RuntimeState`]. Cloud
+/// connections are never asked.
+fn probe_runtimes(view: &mut View, cx: &mut Ctx) {
+    for (name, conn) in &cx.cfg.connections {
+        if !ryter_core::llm::runtime::may_be_local(conn) {
+            continue;
+        }
+        let key = resolve_secret(&cx.cfg, &ConnectionId::new(name)).unwrap_or_default();
+        view.runtime_states
+            .entry(name.clone())
+            .or_insert_with(|| "asking the runtime…".into());
+        let (tx, conn, name) = (cx.notice_tx.clone(), conn.clone(), name.clone());
+        std::thread::spawn(move || {
+            if let Some(st) = ryter_core::llm::runtime::state_blocking(&conn, &key) {
+                let _ = tx.send(Notice::RuntimeState {
+                    name,
+                    line: st.line,
+                });
+            }
+        });
+    }
+}
+
 fn test_connection(view: &mut View, cx: &mut Ctx, name: &str) {
     let Some(conn) = cx.cfg.connections.get(name).cloned() else {
         view.error(format!("unknown connection {name}"));
@@ -1298,6 +1325,22 @@ fn test_connection(view: &mut View, cx: &mut Ctx, name: &str) {
         return;
     };
     view.conn_tests.insert(name.to_string(), "testing…".into());
+    if ryter_core::llm::runtime::may_be_local(&conn) {
+        let (tx, conn, key, name) = (
+            cx.notice_tx.clone(),
+            conn.clone(),
+            key.clone(),
+            name.to_string(),
+        );
+        std::thread::spawn(move || {
+            if let Some(st) = ryter_core::llm::runtime::state_blocking(&conn, &key) {
+                let _ = tx.send(Notice::RuntimeState {
+                    name,
+                    line: st.line,
+                });
+            }
+        });
+    }
     let tx = cx.notice_tx.clone();
     let name = name.to_string();
     std::thread::spawn(move || {
@@ -1986,6 +2029,7 @@ mod tests {
                 connection: None,
                 created: None,
                 tools: None,
+                runtime: None,
             }],
         );
         apply_pricing(&mut v, &cfg, home.path(), "grok-4.6");

@@ -1332,6 +1332,7 @@ mod tests {
             connection: Some(conn.into()),
             created: None,
             tools: None,
+            runtime: None,
         };
         for other_first in [true, false] {
             let mut v = View::new("openrouter".into(), "shared-model".into(), "~/p".into());
@@ -1381,6 +1382,7 @@ mod tests {
             connection: Some(conn.into()),
             created: None,
             tools: None,
+            runtime: None,
         };
         let listed = |v: &mut View, models: Vec<ryter_core::ModelInfo>, covered: &[&str]| {
             apply(
@@ -1450,6 +1452,7 @@ mod tests {
                     connection: Some("openrouter".into()),
                     created: None,
                     tools: None,
+                    runtime: None,
                 }],
                 covered: vec![],
                 failed: vec![],
@@ -1478,6 +1481,7 @@ mod tests {
                     connection: Some("spacexsi".into()),
                     created: None,
                     tools: None,
+                    runtime: None,
                 }],
                 covered: vec!["spacexsi".into()],
                 failed: vec![],

@@ -945,6 +945,7 @@ mod tests {
             connection: Some("c".into()),
             created: None,
             tools: None,
+            runtime: None,
         };
         picker.on_notice(
             &super::super::Notice::Models {

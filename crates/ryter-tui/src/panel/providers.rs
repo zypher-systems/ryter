@@ -264,6 +264,11 @@ impl Panel for Providers {
                         secondary.push_str(" · ");
                         secondary.push_str(&super::routing::summary(r));
                     }
+                    // A local runtime: up or not, and what it has loaded.
+                    if let Some(st) = view.runtime_states.get(&c.name) {
+                        secondary.push_str(" · ");
+                        secondary.push_str(st);
+                    }
                     let mut status = if c.has_key {
                         "key set".to_string()
                     } else {

@@ -105,6 +105,7 @@ pub fn all() -> serde_json::Value {
         "prompt_file_title": PROMPT_FILE_TITLE,
         "prompt_file_note": PROMPT_FILE_NOTE,
         "context_parts_head": CONTEXT_PARTS_HEAD,
+        "runtime_mark": ryter_core::llm::runtime::RUNTIME_MARK,
     })
 }
 

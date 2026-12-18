@@ -354,6 +354,9 @@ pub struct View {
     pub recent_commands: Vec<String>,
     /// Connectivity test status per connection.
     pub conn_tests: BTreeMap<String, String>,
+    /// A local runtime's state per connection, as `/provider` asked it
+    /// (`Ollama · running · qwen3:8b loaded`).
+    pub runtime_states: BTreeMap<String, String>,
     /// Last export path reported by `/spend`.
     pub last_export: Option<String>,
     /// Monotonic clock in ms, advanced by the loop.
@@ -625,6 +628,7 @@ impl View {
             caps_terminal: false,
             recent_commands: Vec::new(),
             conn_tests: BTreeMap::new(),
+            runtime_states: BTreeMap::new(),
             last_export: None,
             now_ms: 0,
             last_typed_ms: None,
@@ -1253,6 +1257,7 @@ fn model_row(id: &str, window: u64, input: f64, output: f64) -> ryter_core::Mode
         connection: None,
         created: None,
         tools: None,
+        runtime: None,
     }
 }
 

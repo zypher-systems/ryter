@@ -5,7 +5,7 @@
 // the TUI makes.
 "use strict";
 
-const ST = { ruleDraft: null, updating: false, snap: null, section: "connections", tests: {}, doctor: null, storage: null, token: null, file: null, routing: null, bench: { running: false, log: [], seats: new Set(), level: "standard", sandbox: "workspace" } };
+const ST = { ruleDraft: null, updating: false, snap: null, section: "connections", tests: {}, runtimes: {}, doctor: null, storage: null, token: null, file: null, routing: null, bench: { running: false, log: [], seats: new Set(), level: "standard", sandbox: "workspace" } };
 
 function act(change) { return call("settings", { action: change }); }
 
@@ -43,6 +43,8 @@ function openSettings(section) {
   if (section) ST.section = section;
   act({ do: "get" });
   act({ do: "list_models" });
+  // A local runtime: up or not, and what it has loaded (TUI: /provider).
+  act({ do: "runtime_states" });
   drawSettings();
 }
 
@@ -143,6 +145,7 @@ const DRAW = {
           c.openrouter ? el("button", { type: "button", class: "btn btn-sm", title: "Which hosts serve this connection's models", onclick: () => { ST.routing = c.name; ST.section = "routing"; drawSettings(); } }, "Routing…") : null,
           c.removable && !c.active ? el("button", { type: "button", class: "btn btn-sm btn-no", onclick: () => confirmDialog("Remove " + c.name + "?", "It goes from ~/.ryter/connections.toml, with its routing rules. Its key stays where it is.", "Remove", true, () => { act({ do: "remove_connection", name: c.name }); setTimeout(() => openSettings("connections"), 300); }) }, "Remove") : null),
         el("div", { class: "conn-sub muted" }, (c.model || "no default model") + " · " + (c.base_url || "")),
+        c.local ? el("div", { class: "conn-sub " + (!ST.runtimes[c.name] ? "muted" : ST.runtimes[c.name].reachable ? "good" : "bad") }, ST.runtimes[c.name] ? ST.runtimes[c.name].line : "asking the runtime…") : null,
         t ? el("div", { class: "conn-sub " + (t.pending ? "muted" : t.ok ? "good" : "bad") }, t.pending ? "testing…" : t.ok ? `answered in ${t.ms} ms · ${t.models} models` : `failed: ${t.error}`) : null,
         el("div", { class: "row" }, keyIn, el("button", { type: "button", class: "btn btn-sm", onclick: saveKey }, "Save key")));
     });
@@ -214,7 +217,7 @@ const DRAW = {
     const overrideRow = (id) => {
       const l = listed(id), p = ov.pricing[id] || {};
       const f = {
-        window: text(ov.context_windows[id] ? String(ov.context_windows[id]) : "", l.context_length ? String(l.context_length) + " (listed)" : "e.g. 128k", { "aria-label": id + " context window" }),
+        window: text(ov.context_windows[id] ? String(ov.context_windows[id]) : "", l.context_length ? String(l.context_length) + (l.runtime ? " (" + l.runtime.note + ")" : " (listed)") : "e.g. 128k", { "aria-label": id + " context window" }),
         input: text(rate(p.input_per_million), l.input_per_million != null && l.input_per_million >= 0 ? "$" + l.input_per_million + " listed" : "input", { "aria-label": id + " input price" }),
         output: text(rate(p.output_per_million), l.output_per_million != null && l.output_per_million >= 0 ? "$" + l.output_per_million + " listed" : "output", { "aria-label": id + " output price" }),
         cached: text(rate(p.cached_per_million), "cached (optional)", { "aria-label": id + " cached input price" }),
@@ -223,6 +226,8 @@ const DRAW = {
       const own = ov.context_windows[id] || ov.pricing[id];
       return el("div", { class: "conn" },
         el("div", { class: "conn-top" }, el("span", { class: "conn-name mono" }, id), own ? el("span", { class: "tag tag-on" }, "yours") : null),
+        // What the local runtime runs it at, as the TUI's /models says it.
+        l.runtime && l.context_length ? el("div", { class: "conn-sub muted" }, ctxLabel(l.context_length) + " ctx (" + l.runtime.note + ")" + (ov.context_windows[id] ? " · yours wins" : "")) : null,
         el("div", { class: "grid2" },
           field("Context window (tokens)", f.window, "Empty: what the model's list says"),
           field("Input $ per M", f.input), field("Output $ per M", f.output),
@@ -684,6 +689,7 @@ listen("settings", (e) => {
 });
 listen("update_now", (e) => { ST.updating = !!e.payload.running; paintUpdate(); });
 listen("settings_test", (e) => { ST.tests[e.payload.name] = e.payload; redraw(); });
+listen("settings_runtime", (e) => { ST.runtimes[e.payload.name] = e.payload; redraw(); });
 listen("doctor", (e) => { ST.doctor = e.payload; redraw(); });
 listen("storage", (e) => { ST.storage = e.payload; redraw(); });
 listen("settings_file", (e) => drawFile(e.payload));

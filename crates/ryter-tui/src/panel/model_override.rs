@@ -292,6 +292,7 @@ mod tests {
             connection: Some("c".into()),
             created: None,
             tools: Some(true),
+            runtime: None,
         }
     }
 

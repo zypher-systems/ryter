@@ -236,6 +236,32 @@ fn the_provider_panel_opens_routing_on_openrouter_rows() {
     assert!(text.contains("cheapest host"), "{text}");
 }
 
+/// A local connection's row in `/provider` says how its runtime stands,
+/// as the runtime answered when the panel opened (#222).
+#[test]
+fn the_provider_panel_shows_a_local_runtimes_state() {
+    use crate::panel::Panel;
+    use crate::panel::providers::Providers;
+    let mut v = idle();
+    v.connections.push(crate::view::ConnRow {
+        name: "box".into(),
+        kind: "local".into(),
+        model: "qwen3:8b".into(),
+        has_key: true,
+        openrouter: false,
+        routing: None,
+    });
+    let p = Providers::new(&v);
+    v.runtime_states
+        .insert("box".into(), "Ollama · running · qwen3:8b loaded".into());
+    let body = p.render(&v, 100, 20, Theme::truecolor_dark());
+    let text: String = body.lines.iter().map(|l| l.to_string() + "\n").collect();
+    assert!(
+        text.contains("Ollama · running · qwen3:8b loaded"),
+        "{text}"
+    );
+}
+
 #[test]
 fn snapshot_routing_panel() {
     let mut v = idle();
@@ -1451,6 +1477,7 @@ fn the_opening_screen_is_priced_from_the_agents_book() {
             connection: None,
             created: None,
             tools: None,
+            runtime: None,
         }],
     );
     let mut v = View::new("c".into(), "vendor/m".into(), "~/p".into());
@@ -2088,6 +2115,7 @@ fn render_theme_preview() {
                     connection: Some("openrouter".into()),
                     created: None,
                     tools: Some(true),
+                    runtime: None,
                 };
                 let mut p = crate::panel::models::Models::new(&mut v, None);
                 p.set_models(
@@ -5640,6 +5668,7 @@ fn snapshot_model_override_panel() {
                 connection: Some("spacexsi".into()),
                 created: None,
                 tools: Some(true),
+                runtime: None,
             },
         )));
     all_sizes("panel-model-override", &v);

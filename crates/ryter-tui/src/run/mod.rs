@@ -412,6 +412,10 @@ fn loop_ui(
             paint_now = true;
         }
         while let Ok(n) = notice_rx.try_recv() {
+            // Kept whether or not /provider is still open.
+            if let Notice::RuntimeState { name, line } = &n {
+                view.runtime_states.insert(name.clone(), line.clone());
+            }
             if let Notice::Updated(said) = &n {
                 view.updating = false;
                 match said {

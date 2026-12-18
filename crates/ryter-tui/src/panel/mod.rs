@@ -152,6 +152,13 @@ pub enum Notice {
         /// Latency or error.
         result: Result<u64, String>,
     },
+    /// A local runtime answered (or didn't) as `/provider` opened.
+    RuntimeState {
+        /// Connection.
+        name: String,
+        /// The line to show: [`ryter_core::llm::runtime::RuntimeState::line`].
+        line: String,
+    },
     /// `/doctor` finished.
     Doctor(Vec<(String, String, String)>),
     /// A file export finished (`/spend e`, `/doctor c`).

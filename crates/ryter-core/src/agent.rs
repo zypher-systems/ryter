@@ -11651,6 +11651,66 @@ mod tests {
         assert_eq!(rec.total_usd, None);
     }
 
+    /// An Ollama model run at `num_ctx 8192`: its list, through the real
+    /// provider and a local fake Ollama, puts 8192 in the catalog's slot of
+    /// the window, and compaction fires on that window where the 200k
+    /// guess would have let the transcript grow. A window you set still
+    /// wins (#222).
+    #[tokio::test]
+    async fn an_ollama_num_ctx_is_the_window_compaction_fires_on() {
+        let (home, _cwd, mut agent) = setup(ReplayProvider::scripted(vec![]));
+        let (base, _) = crate::llm::runtime::fake::ollama();
+        let mut conn = crate::config::connection_template("ollama").unwrap();
+        conn.base_url = format!("{base}/v1");
+        let p = crate::llm::HttpProvider::new(&conn, String::new());
+        let models = crate::llm::Provider::list_models(&p).await.unwrap();
+        crate::llm::model_cache::save(home.path(), &agent.connection, &models);
+        agent.model = "qwen3:8b".into();
+        let (model, connection) = (agent.model.clone(), agent.connection.clone());
+        assert_eq!(agent.stated_window(&model, &connection), (8192, true));
+        for i in 0..10 {
+            agent
+                .session
+                .push_message(Message::plain("user", format!("turn {i}")))
+                .unwrap();
+            agent
+                .session
+                .push_message(Message::plain("assistant", "note ".repeat(500)))
+                .unwrap();
+        }
+        let system = agent.system_prompt().unwrap();
+        let rep = agent.report_for(&system, &model, &connection);
+        assert_eq!(rep.window, 8192);
+        assert!(crate::compact::should_compact(&rep), "{rep:?}");
+        // The same transcript against the guess: no compaction.
+        let guessed = crate::compact::request_report(
+            &system,
+            &agent.session.transcript,
+            &agent.offered_specs(),
+            crate::compact::ASSUMED_WINDOW,
+            Agent::output_allowance(crate::compact::ASSUMED_WINDOW),
+        );
+        assert!(!crate::compact::should_compact(&guessed), "{guessed:?}");
+        let before = agent.session.transcript.len();
+        let mut system = system;
+        agent
+            .maybe_compact(&mut system, &model, &connection)
+            .unwrap();
+        assert!(agent.session.transcript.len() < before);
+        assert!(
+            agent
+                .session
+                .transcript
+                .iter()
+                .any(|m| m.content.contains("[compacted"))
+        );
+        // Your own window still wins over the runtime's.
+        let mut cfg = crate::config::Config::default();
+        cfg.context_windows.insert("qwen3:8b".into(), 32_000);
+        agent.cfg = Some(cfg);
+        assert_eq!(agent.stated_window(&model, &connection), (32_000, true));
+    }
+
     #[test]
     fn context_uses_the_active_hat_catalog_and_includes_schemas_and_output() {
         let (home, _cwd, mut agent) = setup(ReplayProvider::scripted(vec![]));

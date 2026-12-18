@@ -1170,10 +1170,10 @@ function openModels() {
       nodes.push(place(el("button", {
         type: "button", tabindex: "-1",
         class: "menu-item menu-abs" + (m.id === seat.model && g === seat.connection ? " on" : "") + (i === at ? " cur" : "") + (m.tools === false ? " dim" : ""),
-        title: g + " · " + m.id + (m.tools === false ? " · can't call tools" : ""),
+        title: g + " · " + m.id + (m.tools === false ? " · can't call tools" : "") + (m.runtime ? " · " + ctxLabel(m.context_length) + " ctx (" + m.runtime.note + ")" : ""),
         onmousedown: keepFocus,
         onclick: () => choose(g, m.id),
-      }, el("span", { class: "mid" }, m.id), el("span", { class: "ctx" }, ctxLabel(m.context_length)), el("span", { class: "price" }, price))));
+      }, el("span", { class: "mid" }, m.id), el("span", { class: "ctx" }, ctxLabel(m.context_length) + (m.runtime ? " " + ((S.wording && S.wording.runtime_mark) || "live") : "")), el("span", { class: "price" }, price))));
     }
     spacer.replaceChildren(...nodes);
     typed.classList.toggle("cur", onTyped());

@@ -538,6 +538,7 @@ fn default_row(connection: &str) -> ModelInfo {
         connection: Some(connection.to_string()),
         created: None,
         tools: None,
+        runtime: None,
     }
 }
 
@@ -635,12 +636,19 @@ impl Panel for Models {
             let own = view.pricing.get(&m.id);
             vec![
                 m.id.clone(),
-                view.context_windows
-                    .get(&m.id)
-                    .copied()
-                    .or(m.context_length)
-                    .map(format_tokens)
-                    .unwrap_or_else(|| "?".into()),
+                match view.context_windows.get(&m.id) {
+                    Some(w) => format_tokens(*w),
+                    // What the local runtime runs it at, marked so.
+                    None => match (m.context_length, &m.runtime) {
+                        (Some(c), Some(_)) => format!(
+                            "{} {}",
+                            format_tokens(c),
+                            ryter_core::llm::runtime::RUNTIME_MARK
+                        ),
+                        (Some(c), None) => format_tokens(c),
+                        (None, _) => "?".into(),
+                    },
+                },
                 price(
                     own.and_then(|p| p.input_per_million)
                         .or(m.input_per_million),
@@ -787,10 +795,15 @@ impl Panel for Models {
                     // Yours where you set one (→), said so.
                     let window = match view.context_windows.get(&m.id) {
                         Some(w) => format!("{} ctx (yours)", format_tokens(*w)),
-                        None => m
-                            .context_length
-                            .map(|c| format!("{} ctx", format_tokens(c)))
-                            .unwrap_or_else(|| "ctx ?".into()),
+                        None => match (m.context_length, &m.runtime) {
+                            // The runtime said it: which, from what, and
+                            // whether the model is loaded.
+                            (Some(c), Some(f)) => {
+                                format!("{} ctx ({})", format_tokens(c), f.note)
+                            }
+                            (Some(c), None) => format!("{} ctx", format_tokens(c)),
+                            (None, _) => "ctx ?".into(),
+                        },
                     };
                     let rates = match view.pricing.get(&m.id) {
                         Some(p) => match (p.input_per_million, p.output_per_million) {
@@ -1046,6 +1059,7 @@ mod tests {
             connection: Some(conn.into()),
             created: None,
             tools: Some(true),
+            runtime: None,
         }
     }
 
@@ -1090,6 +1104,53 @@ mod tests {
             .collect();
         assert_eq!(conns, vec!["openrouter".to_string()]);
         assert!(!p.loading);
+    }
+
+    /// A window a local runtime said is marked in the table, and the
+    /// highlighted row's facts say which runtime, from what, and whether
+    /// the model is loaded (#222).
+    #[test]
+    fn a_runtime_window_is_marked_as_the_runtimes() {
+        let mut v = hats_view();
+        let mut p = Models::new(&mut v, None);
+        let mut m = row("qwen3:8b", "openrouter", None);
+        m.context_length = Some(8192);
+        m.runtime = Some(ryter_core::llm::runtime::RuntimeFacts {
+            runtime: "Ollama".into(),
+            source: "num_ctx".into(),
+            loaded: Some(true),
+            note: "from Ollama's num_ctx · loaded".into(),
+        });
+        p.set_models(&v, &[m], &["openrouter".into()], &[]);
+        let t = text(&p, &v);
+        assert!(t.contains("8.2k live"), "{t}");
+        p.focus = Focus::Models;
+        p.selected = p
+            .filtered(&v)
+            .iter()
+            .position(|m| m.id == "qwen3:8b")
+            .unwrap();
+        let t: String = p
+            .render(&v, 170, 20, Theme::truecolor_dark())
+            .lines
+            .iter()
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .map(|s| s.content.as_ref())
+                    .collect::<String>()
+                    + "\n"
+            })
+            .collect();
+        assert!(
+            t.contains("8.2k ctx (from Ollama's num_ctx · loaded)"),
+            "{t}"
+        );
+        // Your own window wins, and is said to be yours.
+        v.context_windows.insert("qwen3:8b".into(), 16_000);
+        let t = text(&p, &v);
+        assert!(!t.contains("8.2k live"), "{t}");
+        assert!(t.contains("16k ctx (yours)"), "{t}");
     }
 
     /// The `default` row names the connection the session is on now, not
@@ -1688,6 +1749,7 @@ mod tests {
             connection: Some("openrouter".into()),
             created: None,
             tools: Some(true),
+            runtime: None,
         }];
         p.loading = false;
         p.focus = Focus::Models;

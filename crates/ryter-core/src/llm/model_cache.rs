@@ -124,6 +124,7 @@ mod tests {
             connection: None,
             created: None,
             tools: None,
+            runtime: None,
         };
         save(home.path(), "c", &[m]);
         assert!(load(home.path(), "c").is_some());
