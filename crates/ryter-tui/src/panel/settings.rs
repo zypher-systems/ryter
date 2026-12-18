@@ -1030,6 +1030,7 @@ mod tests {
             connection: Some("c".into()),
             created: None,
             tools: None,
+            images: None,
             runtime: None,
         };
         picker.on_notice(

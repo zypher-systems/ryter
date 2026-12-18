@@ -183,6 +183,7 @@ pub fn perform(view: &mut View, cx: &mut Ctx, action: Action) {
         }
         Action::Submit(text) => cx.send(Work::Turn {
             text,
+            attachments: Vec::new(),
             reply: None,
             inbound: None,
         }),
@@ -1057,6 +1058,7 @@ fn apply_pricing(view: &mut View, cfg: &Config, home: &Path, model: &str) {
                 connection: None,
                 created: None,
                 tools: None,
+                images: None,
                 runtime: None,
             }]);
         }
@@ -1848,6 +1850,7 @@ mod tests {
             tool_calls: None,
             messages_blocks: None,
             reasoning_details: None,
+            parts: Vec::new(),
         };
         let call = |id: &str, name: &str, args: &str| ryter_core::AssistantToolCall {
             id: id.into(),
@@ -1862,6 +1865,7 @@ mod tests {
                 tool_calls: None,
                 messages_blocks: None,
                 reasoning_details: None,
+                parts: Vec::new(),
             },
             ryter_core::Message {
                 role: "assistant".into(),
@@ -1877,6 +1881,7 @@ mod tests {
                 ]),
                 messages_blocks: None,
                 reasoning_details: None,
+                parts: Vec::new(),
             },
             tool("a", missing),
             tool("b", ryter_core::session::CANCELLED),
@@ -1943,6 +1948,7 @@ mod tests {
             tool_calls: None,
             messages_blocks: None,
             reasoning_details: None,
+            parts: Vec::new(),
         };
         let mut v = View::new("c".into(), "m".into(), "/tmp".into());
         fill_chat(
@@ -1978,6 +1984,7 @@ mod tests {
             tool_calls: None,
             messages_blocks: None,
             reasoning_details: None,
+            parts: Vec::new(),
         };
         let call = |cmd: &str| {
             let mut m = msg("assistant", "");
@@ -2119,6 +2126,7 @@ mod tests {
                 connection: None,
                 created: None,
                 tools: None,
+                images: None,
                 runtime: None,
             }],
         );

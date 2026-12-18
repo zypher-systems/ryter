@@ -87,8 +87,23 @@ pub const AUTO_COMPACT_PCT: u8 = 85;
 /// Keep this many trailing user turns (and everything after the cut).
 pub const KEEP_USER_TURNS: usize = 4;
 
-/// Cheap token estimate: UTF-8 bytes / 4, matching common harness heuristics.
+/// Cheap token estimate: UTF-8 bytes / 4, matching common harness
+/// heuristics, and each image or PDF at its own estimate
+/// ([`crate::media::Part::estimate_tokens`]), not its bytes.
 pub fn estimate_tokens(system: &str, messages: &[Message]) -> u64 {
+    parts_tokens(messages).saturating_add(text_tokens(system, messages))
+}
+
+/// What the images and PDFs in `messages` cost, by estimate.
+fn parts_tokens(messages: &[Message]) -> u64 {
+    messages
+        .iter()
+        .flat_map(|m| &m.parts)
+        .map(crate::media::Part::estimate_tokens)
+        .sum()
+}
+
+fn text_tokens(system: &str, messages: &[Message]) -> u64 {
     let mut n = system.len() + reasoning_bytes(messages);
     for m in messages {
         n += m.role.len();
@@ -180,6 +195,11 @@ pub fn breakdown(system: &str, messages: &[Message]) -> Vec<(String, u64)> {
     .into_iter()
     .filter(|(_, n)| *n > 0)
     .map(|(k, n)| (k.to_string(), tok(n)))
+    .chain(
+        Some(parts_tokens(messages))
+            .filter(|n| *n > 0)
+            .map(|n| ("images and PDFs".to_string(), n)),
+    )
     .collect()
 }
 
@@ -261,6 +281,10 @@ pub fn should_compact(rep: &ContextReport) -> bool {
     rep.pct >= AUTO_COMPACT_PCT
 }
 
+/// What an image or PDF compaction drops is said with: `[image: shot.png,
+/// 120 KB — dropped by compaction]`.
+pub const DROPPED: &str = "dropped by compaction";
+
 /// The first line of every extract.
 const EXTRACT_HEAD: &str = "[compacted earlier context]";
 /// Where an extract's messages begin; they run to its end. Each line of a
@@ -335,6 +359,21 @@ pub fn compact(
     } else {
         0
     };
+    // Images and PDFs before the newest message of the user's go: each is
+    // a line saying what it was. The ones the user just sent stay.
+    let newest = user_idx.last().copied().unwrap_or(0);
+    let dropped: Vec<Message> = messages
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let mut m = m.clone();
+            if i < newest {
+                crate::media::drop_parts(&mut m, DROPPED);
+            }
+            m
+        })
+        .collect();
+    let messages = dropped.as_slice();
     let mut out = if cut > 0 {
         let mut next = vec![Message {
             role: "user".into(),
@@ -343,6 +382,7 @@ pub fn compact(
             tool_calls: None,
             messages_blocks: None,
             reasoning_details: None,
+            parts: Vec::new(),
         }];
         next.extend(messages[cut..].iter().cloned());
         next
@@ -867,6 +907,7 @@ mod tests {
             tool_calls: None,
             messages_blocks: None,
             reasoning_details: None,
+            parts: Vec::new(),
         }
     }
 
@@ -922,6 +963,7 @@ mod tests {
             }]),
             messages_blocks: None,
             reasoning_details: None,
+            parts: Vec::new(),
         }];
         let x = Extract::of(&messages);
         assert!(x.files.contains("src/a.rs"), "{:?}", x.files);
@@ -944,6 +986,7 @@ mod tests {
                 }]),
                 messages_blocks: None,
                 reasoning_details: None,
+                parts: Vec::new(),
             });
             messages.push(Message {
                 role: "tool".into(),
@@ -952,6 +995,7 @@ mod tests {
                 tool_calls: None,
                 messages_blocks: None,
                 reasoning_details: None,
+                parts: Vec::new(),
             });
         }
         let out = compact(&messages, "ship the flag", 2, BUDGET);
@@ -984,6 +1028,7 @@ mod tests {
                 tool_calls: None,
                 messages_blocks: None,
                 reasoning_details: None,
+                parts: Vec::new(),
             },
         ];
         let rows = breakdown("sys", &messages);
@@ -1023,6 +1068,7 @@ mod tests {
                 }]),
                 messages_blocks: None,
                 reasoning_details: None,
+                parts: Vec::new(),
             });
             messages.push(Message {
                 role: "tool".into(),
@@ -1031,6 +1077,7 @@ mod tests {
                 tool_calls: None,
                 messages_blocks: None,
                 reasoning_details: None,
+                parts: Vec::new(),
             });
         }
         let next = compact(&messages, "", 4, BUDGET);
@@ -1087,6 +1134,7 @@ mod tests {
                 }]),
                 messages_blocks: None,
                 reasoning_details: None,
+                parts: Vec::new(),
             });
             turn.push(Message {
                 role: "tool".into(),
@@ -1095,6 +1143,7 @@ mod tests {
                 tool_calls: None,
                 messages_blocks: None,
                 reasoning_details: None,
+                parts: Vec::new(),
             });
         }
         turn.push(msg("assistant", &"Done: what changed and why. ".repeat(50)));
@@ -1171,6 +1220,7 @@ mod tests {
                     ]
                 }),
                 reasoning_details: None,
+                parts: Vec::new(),
             });
             messages.push(Message {
                 role: "tool".into(),
@@ -1179,6 +1229,7 @@ mod tests {
                 tool_calls: None,
                 messages_blocks: None,
                 reasoning_details: None,
+                parts: Vec::new(),
             });
         }
         let next = compact(&messages, "", KEEP_USER_TURNS, BUDGET);
@@ -1460,6 +1511,7 @@ mod tests {
                 }]),
                 messages_blocks: None,
                 reasoning_details: None,
+                parts: Vec::new(),
             });
             transcript.push(Message {
                 tool_call_id: Some(id),
@@ -1543,5 +1595,61 @@ mod tests {
         let r2 = report("", &messages, "mystery", 200);
         assert!(r2.pct >= 50, "{}", r2.pct);
         assert!(r2.render().contains("context"));
+    }
+
+    fn with_shot(role: &str, text: &str) -> Message {
+        Message {
+            parts: vec![crate::media::from_bytes("shot.png", crate::media::SAMPLE_PNG).unwrap()],
+            ..Message::plain(role, text)
+        }
+    }
+
+    /// Images before the user's newest message go to a line each; the ones
+    /// with it stay. Kept turns and the extract both say what went.
+    #[test]
+    fn compaction_drops_old_images_to_a_line() {
+        let mut messages = Vec::new();
+        for i in 0..6 {
+            messages.push(with_shot("user", &format!("turn {i}")));
+            messages.push(Message::plain("assistant", "seen"));
+        }
+        let before = estimate_tokens("", &messages);
+        let out = compact(&messages, "", 4, 10_000);
+        assert!(estimate_tokens("", &out) < before);
+        let last_user = out.iter().rposition(|m| m.role == "user").unwrap();
+        assert_eq!(
+            out[last_user].parts.len(),
+            1,
+            "the newest message keeps its image"
+        );
+        assert_eq!(out.iter().map(|m| m.parts.len()).sum::<usize>(), 1);
+        let kept_older = out
+            .iter()
+            .find(|m| m.content.starts_with("turn 3"))
+            .unwrap();
+        assert_eq!(
+            kept_older.content,
+            "turn 3\n[image: shot.png, 1 KB — dropped by compaction]"
+        );
+        assert!(
+            out[0]
+                .content
+                .contains("[image: shot.png, 1 KB — dropped by compaction]"),
+            "{}",
+            out[0].content
+        );
+    }
+
+    #[test]
+    fn an_image_counts_its_own_estimate_not_its_bytes() {
+        let text = estimate_tokens("", &[Message::plain("user", "look")]);
+        let with = estimate_tokens("", &[with_shot("user", "look")]);
+        // A 1×1 image: Anthropic's 1 token, OpenAI's 85 + 170 for a tile.
+        assert_eq!(with - text, 255);
+        let rows = breakdown("", &[with_shot("user", "look")]);
+        assert!(
+            rows.contains(&("images and PDFs".to_string(), 255)),
+            "{rows:?}"
+        );
     }
 }

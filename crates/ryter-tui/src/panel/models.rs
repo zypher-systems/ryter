@@ -538,6 +538,7 @@ fn default_row(connection: &str) -> ModelInfo {
         connection: Some(connection.to_string()),
         created: None,
         tools: None,
+        images: None,
         runtime: None,
     }
 }
@@ -1059,6 +1060,7 @@ mod tests {
             connection: Some(conn.into()),
             created: None,
             tools: Some(true),
+            images: None,
             runtime: None,
         }
     }
@@ -1749,6 +1751,7 @@ mod tests {
             connection: Some("openrouter".into()),
             created: None,
             tools: Some(true),
+            images: None,
             runtime: None,
         }];
         p.loading = false;

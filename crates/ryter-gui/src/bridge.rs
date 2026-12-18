@@ -768,6 +768,7 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
             } else {
                 let _ = s.engine.work.send(Work::Turn {
                     text,
+                    attachments: Vec::new(),
                     reply: None,
                     inbound: None,
                 });

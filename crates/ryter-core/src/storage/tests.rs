@@ -446,6 +446,7 @@ fn saved_outputs_are_counted_and_go_with_their_session() {
         diff: None,
         wrote: None,
         full: Some("x".repeat(100_000)),
+        parts: Vec::new(),
     };
     crate::tools::save_full_output(&mut out, &s.out_dir(), "c1").unwrap();
     let after = f.report();

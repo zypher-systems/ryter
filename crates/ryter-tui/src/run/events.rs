@@ -128,6 +128,8 @@ fn apply_inner(view: &mut View, ev: &AgentEvent) {
             }
         }
         AgentEvent::ToolLive { id, tail } => on_tool_live(view, id, tail),
+        // Shown by the screens' half of 0.70.0.
+        AgentEvent::Media { .. } => {}
         AgentEvent::ToolOutputSaved { id, path, bytes } => {
             on_tool_output_saved(view, id, path, *bytes)
         }
@@ -1332,6 +1334,7 @@ mod tests {
             connection: Some(conn.into()),
             created: None,
             tools: None,
+            images: None,
             runtime: None,
         };
         for other_first in [true, false] {
@@ -1382,6 +1385,7 @@ mod tests {
             connection: Some(conn.into()),
             created: None,
             tools: None,
+            images: None,
             runtime: None,
         };
         let listed = |v: &mut View, models: Vec<ryter_core::ModelInfo>, covered: &[&str]| {
@@ -1452,6 +1456,7 @@ mod tests {
                     connection: Some("openrouter".into()),
                     created: None,
                     tools: None,
+                    images: None,
                     runtime: None,
                 }],
                 covered: vec![],
@@ -1481,6 +1486,7 @@ mod tests {
                     connection: Some("spacexsi".into()),
                     created: None,
                     tools: None,
+                    images: None,
                     runtime: None,
                 }],
                 covered: vec!["spacexsi".into()],

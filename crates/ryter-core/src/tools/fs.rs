@@ -83,6 +83,13 @@ pub fn read_file(args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
     let path = require_path(args, ctx)?;
     let file = open_for_read(&path, ctx).map_err(|e| Error::Config(e.to_string()))?;
     let mut reader = BufReader::new(file);
+    // A PNG, JPEG, GIF, WebP or PDF goes to the model as itself (0.70.0).
+    let head = reader
+        .fill_buf()
+        .map_err(|e| Error::Config(e.to_string()))?;
+    if let Some(media_type) = crate::media::sniff(head) {
+        return read_media(&path, media_type, reader, ctx);
+    }
     let offset = args
         .get("offset")
         .and_then(Value::as_u64)
@@ -161,6 +168,71 @@ pub fn read_file(args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
         ));
     }
     Ok(ToolOutput::ok(out))
+}
+
+/// `read_file` of an image or a PDF: the file as a part, with a line
+/// saying what it is, or a refusal naming its size when it is over the
+/// limit ([`crate::media::from_bytes`]). Whether the model can see it is
+/// decided when it is sent ([`crate::media::for_wire`]).
+fn read_media(
+    path: &std::path::Path,
+    media_type: &str,
+    reader: BufReader<fs::File>,
+    ctx: &ToolContext,
+) -> Result<ToolOutput> {
+    let name = shown(path, ctx);
+    let limit = if media_type == "application/pdf" {
+        crate::media::PDF_MAX_BYTES
+    } else {
+        crate::media::IMAGE_MAX_BYTES
+    };
+    let mut bytes = Vec::new();
+    reader
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| Error::Config(e.to_string()))?;
+    if bytes.len() as u64 > limit {
+        let size = fs::metadata(path).map_or(bytes.len() as u64, |m| m.len());
+        let what = if media_type == "application/pdf" {
+            "a PDF"
+        } else {
+            "an image"
+        };
+        return Ok(ToolOutput::err(format!(
+            "{name} is {}; {what} is read up to {}",
+            crate::media::size_label(size),
+            crate::media::size_label(limit)
+        )));
+    }
+    let part = match crate::media::from_bytes(&name, &bytes) {
+        Ok(part) => part,
+        Err(why) => return Ok(ToolOutput::err(why)),
+    };
+    note_seen(ctx, path);
+    let m = part.media();
+    let kind = media_type
+        .rsplit('/')
+        .next()
+        .unwrap_or(media_type)
+        .to_ascii_uppercase();
+    let size = crate::media::size_label(m.bytes);
+    let text = match (m.width, m.height, m.pages) {
+        (Some(w), Some(h), _) => {
+            format!("{name}: {kind} image, {w}×{h}, {size}. It follows as an image.")
+        }
+        (_, _, Some(pages)) if !part.is_image() => {
+            let pages = if pages == 1 {
+                "1 page".to_string()
+            } else {
+                format!("{pages} pages")
+            };
+            format!("{name}: PDF, {pages}, {size}. It follows as a document.")
+        }
+        _ => format!("{name}: {kind} image, {size}. It follows as an image."),
+    };
+    let mut out = ToolOutput::ok(text);
+    out.parts.push(part);
+    Ok(out)
 }
 
 pub fn write_file(args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
@@ -1430,6 +1502,56 @@ mod search_tests {
                 &json!({"url": "https://e.com/a", "offset": 24000})
             ),
             "web_fetch https://e.com/a (from char 24000)"
+        );
+    }
+}
+
+#[cfg(test)]
+mod media_tests {
+    use crate::Role;
+    use crate::tools::{gated_execute, tests::ctx};
+    use serde_json::json;
+
+    /// Images and PDFs come back as themselves; one over the limit is
+    /// refused with its size; several read at once keep each one's part.
+    #[test]
+    fn read_file_returns_images_and_pdfs_as_parts() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let p = dir.path();
+        std::fs::write(p.join("shot.png"), crate::media::SAMPLE_PNG).unwrap();
+        std::fs::write(p.join("spec.pdf"), b"%PDF-1.4\n/Type /Page\n/Type /Page\n").unwrap();
+        let mut big = crate::media::SAMPLE_PNG.to_vec();
+        big.resize(5 * 1024 * 1024, 0);
+        std::fs::write(p.join("big.png"), &big).unwrap();
+        let c = ctx(Role::Plan, p);
+
+        let out = gated_execute("read_file", &json!({"path": "shot.png"}), &c).unwrap();
+        assert!(!out.is_error, "{out:?}");
+        assert_eq!(
+            out.text,
+            "shot.png: PNG image, 1×1, 1 KB. It follows as an image."
+        );
+        assert!(matches!(&out.parts[..], [crate::media::Part::Image(m)] if m.name == "shot.png"));
+
+        let out = gated_execute("read_file", &json!({"path": "spec.pdf"}), &c).unwrap();
+        assert_eq!(
+            out.text,
+            "spec.pdf: PDF, 2 pages, 1 KB. It follows as a document."
+        );
+        assert!(matches!(&out.parts[..], [crate::media::Part::Document(_)]));
+
+        let out = gated_execute("read_file", &json!({"path": "big.png"}), &c).unwrap();
+        assert!(out.is_error);
+        assert!(out.parts.is_empty());
+        assert_eq!(out.text, "big.png is 5.0 MB; an image is read up to 3.8 MB");
+
+        let both = json!({"paths": [{"path": "shot.png"}, {"path": "spec.pdf"}]});
+        let out = gated_execute("read_file", &both, &c).unwrap();
+        assert_eq!(out.parts.len(), 2);
+        assert!(
+            out.text.contains("==> shot.png <==\nshot.png: PNG image"),
+            "{}",
+            out.text
         );
     }
 }

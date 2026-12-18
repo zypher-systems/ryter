@@ -22,6 +22,7 @@ pub mod instructions;
 pub mod llm;
 pub mod map;
 pub mod mcp;
+pub mod media;
 pub mod memory;
 pub mod mention;
 pub mod net;

@@ -111,6 +111,18 @@ pub enum AgentEvent {
         /// Its size in bytes.
         bytes: u64,
     },
+    /// Images or PDFs that went into the conversation (0.70.0): with the
+    /// user's message this turn (`id` none, sent just after `TurnStarted`)
+    /// or with a tool call's result (`id` the call's, just after its
+    /// `ToolResult`). What they are, not their bytes: a screen that shows
+    /// one finds it with [`crate::media::parts_of`] in the transcript.
+    Media {
+        /// The tool call whose result carried them; none for the user's own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        /// Each part, in order.
+        items: Vec<crate::media::MediaInfo>,
+    },
     /// Newest lines from a running `bash` (or `run_project` shell step).
     /// Ephemeral screen update: not written to `events.jsonl`.
     ToolLive {

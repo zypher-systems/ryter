@@ -27,6 +27,12 @@ struct Cli {
     #[arg(short = 'p', long = "prompt")]
     prompt: Option<String>,
 
+    /// An image (PNG, JPEG, GIF, WebP) or PDF sent with the prompt (with
+    /// `-p`; repeat for several). A model that can't take it refuses the
+    /// turn, and nothing is sent.
+    #[arg(long = "image", value_name = "PATH")]
+    images: Vec<std::path::PathBuf>,
+
     /// NDJSON AgentEvent stream on stdout (with `-p`).
     #[arg(long)]
     json: bool,
@@ -286,6 +292,10 @@ fn main() -> ExitCode {
             }
         },
         None if cli.prompt.is_none() => {
+            if !cli.images.is_empty() {
+                eprintln!("ryter: --image goes with -p; in the TUI, /attach <path>");
+                return ExitCode::from(1);
+            }
             if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
                 eprintln!("ryter: not a tty (use -p for headless, --version for version)");
                 return ExitCode::from(1);
@@ -518,6 +528,15 @@ async fn run_prompt(
     for n in notices {
         eprintln!("ryter: {n}");
     }
+    // Read before a session is made: a file that can't go must not leave an
+    // empty session behind.
+    let parts = cli
+        .images
+        .iter()
+        .map(|p| {
+            ryter_core::media::from_path(p).map_err(|why| Error::Config(format!("--image: {why}")))
+        })
+        .collect::<ryter_core::Result<Vec<_>>>()?;
     let last = config::load_last_route(&home);
     let (conn_name, model) = config::resolve_route(
         &cfg,
@@ -537,6 +556,16 @@ async fn run_prompt(
         .ok_or_else(|| Error::Config(format!("unknown connection {conn_name}")))?;
     let key = resolve_secret(&cfg, &ConnectionId::new(&conn_name))?;
     let provider = http_provider(conn, key);
+    // A model that can't take the images refuses before a session is made.
+    // The agent says it again for a mode on another model.
+    if let Some(why) = ryter_core::media::refusal(
+        &model,
+        &parts,
+        ryter_core::llm::Provider::takes(&provider),
+        ryter_core::media::takes_images(&home, &conn_name, &model),
+    ) {
+        return Err(Error::Config(why));
+    }
     if !cli.no_remember {
         let _ = config::save_last_route(&home, &config::LastRoute::new(&conn_name, &model));
     }
@@ -660,7 +689,7 @@ async fn run_prompt(
         nested_instructions: Vec::new(),
     };
     agent.fire_session_start()?;
-    let result = agent.turn(&prompt).await;
+    let result = agent.turn_with(&prompt, parts).await;
     drop(agent.sink.take());
     let _ = printer.join();
     match result {

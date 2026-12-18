@@ -1,8 +1,8 @@
 //! Writes what a release keeps on disk, through the release's own code, for
 //! `tests/persisted.rs` to load for ever after. It uses only the public API
 //! and compiles against a tagged release from 0.56.2 on (the todo list and
-//! auto mode came then; an older tag needs those two lines taken out) as
-//! well as today's code:
+//! auto mode came then; an older tag needs those two lines taken out, and
+//! a tag before 0.70.0 the image too) as well as today's code:
 //!
 //! ```sh
 //! RYTER_FIXTURE_OUT=crates/ryter-core/fixtures/persisted/<version> \
@@ -35,7 +35,14 @@ fn messages() -> Vec<Message> {
         ..Message::plain("tool", "   1|The kettle number is 7431.")
     };
     vec![
-        Message::plain("user", "What is the number in notes.txt?"),
+        // 0.70.0: an image sent with the message, which marks the session
+        // schema 2 (take it out for an older tag).
+        Message {
+            parts: vec![
+                ryter_core::media::from_bytes("shot.png", ryter_core::media::SAMPLE_PNG).unwrap(),
+            ],
+            ..Message::plain("user", "What is the number in notes.txt?")
+        },
         Message {
             tool_calls: Some(vec![call]),
             messages_blocks: Some(vec![

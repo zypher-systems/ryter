@@ -54,7 +54,7 @@ pub fn load_models_file(home: &Path) -> ModelsFile {
 pub fn save_models_file(home: &Path, file: &ModelsFile) -> Result<()> {
     fs::create_dir_all(home).map_err(|e| Error::Config(e.to_string()))?;
     let mut file = file.clone();
-    file.schema = Some(crate::schema::SCHEMA);
+    file.schema = Some(crate::schema::WRITES);
     let body = toml::to_string(&file).map_err(|e| Error::Config(e.to_string()))?;
     fs::write(models_path(home), body).map_err(|e| Error::Config(e.to_string()))
 }
@@ -132,7 +132,7 @@ mod tests {
         f.catalog = Some(true);
         save_models_file(home.path(), &f).unwrap();
         let back = load_models_file(home.path());
-        assert_eq!(back.schema, Some(crate::schema::SCHEMA));
+        assert_eq!(back.schema, Some(crate::schema::WRITES));
         assert_eq!(back.context_windows, f.context_windows);
         assert_eq!(back.catalog, Some(true));
         // A newer Ryter's file is refused, not read wrong.

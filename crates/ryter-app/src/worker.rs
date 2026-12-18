@@ -31,6 +31,10 @@ pub enum Work {
     Turn {
         /// Prompt.
         text: String,
+        /// Images and PDFs sent with it ([`crate::attach::Attachments::take`]).
+        /// A model that can't take them refuses the turn with a plain line,
+        /// and nothing is sent.
+        attachments: Vec<ryter_core::media::Part>,
         /// Optional reply channel.
         reply: Option<mpsc::Sender<String>>,
         /// Per-request cancellation when this turn came from MCP.
@@ -421,6 +425,7 @@ pub fn run(init: WorkerInit) {
             Err(RecvTimeoutError::Timeout) => {}
             Ok(Work::Turn {
                 text,
+                attachments,
                 reply,
                 inbound,
             }) => {
@@ -432,7 +437,7 @@ pub fn run(init: WorkerInit) {
                     } else {
                         a.ctx.cancel.reset();
                     }
-                    let out = match rt.block_on(a.turn(&text)) {
+                    let out = match rt.block_on(a.turn_with(&text, attachments)) {
                         Ok(r) => r.text,
                         // The agent reported it, before closing the turn.
                         Err(_) => String::new(),

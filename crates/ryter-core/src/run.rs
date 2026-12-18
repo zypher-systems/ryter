@@ -176,7 +176,7 @@ impl RunFile {
              # model's verbs for those. Change it here or ask the build mode to propose\n\
              # a new one; Ryter asks you to approve it again.\n",
         );
-        s.push_str(&format!("schema = {}\n", crate::schema::SCHEMA));
+        s.push_str(&format!("schema = {}\n", crate::schema::WRITES));
         if let Some(v) = &self.start {
             s.push_str(&format!("start = {}\n", quoted(v)));
         }

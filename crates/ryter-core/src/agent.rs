@@ -247,6 +247,7 @@ async fn scout_rounds(
             },
             messages_blocks: echo.finish(),
             reasoning_details: reasoned.finish(&call.model),
+            parts: Vec::new(),
         });
         run.answer = text;
         if call_list.is_empty() {
@@ -284,14 +285,18 @@ async fn scout_rounds(
                     gated_execute(&tc.name, &a, ctx)?
                 }
             };
-            run.messages.push(Message {
+            let mut result = Message {
                 role: "tool".into(),
                 content: out.text,
                 tool_call_id: Some(tc.id.clone()),
                 tool_calls: None,
                 messages_blocks: None,
                 reasoning_details: None,
-            });
+                parts: out.parts,
+            };
+            // A scout answers in words: an image it read is named, not sent.
+            crate::media::drop_parts(&mut result, "a scout reads text only");
+            run.messages.push(result);
         }
     }
 }
@@ -851,6 +856,19 @@ impl Agent {
     /// Emits [`AgentEvent::TurnStarted`] first and [`AgentEvent::TurnFinished`]
     /// last, whichever way the turn ends.
     pub async fn turn(&mut self, user: &str) -> Result<TurnResult> {
+        self.turn_with(user, Vec::new()).await
+    }
+
+    /// [`Self::turn`] with images and PDFs sent beside the text
+    /// ([`crate::media`]). A model that can't take them gets none of the
+    /// message: the turn fails with a plain line saying so
+    /// ([`crate::media::refusal`]), before anything is sent or kept, and
+    /// the model is left as the user chose it.
+    pub async fn turn_with(
+        &mut self,
+        user: &str,
+        parts: Vec<crate::media::Part>,
+    ) -> Result<TurnResult> {
         // A turn is always in a hat. A role from crew mode (a session saved
         // before it was removed) has no tools and no hat note: resumed as
         // it was, the model was sent the message bare, with nothing to
@@ -892,7 +910,7 @@ impl Agent {
         // A card shown between turns is this turn's.
         self.emit_asked(None)?;
         self.read_skills(user)?;
-        let out = self.turn_inner(user, &mut tools).await;
+        let out = self.turn_inner(user, parts, &mut tools).await;
         self.skills.narrowed = None;
         // However the turn ended (done, cancelled, failed), record what it
         // left for `/undo`.
@@ -988,7 +1006,19 @@ impl Agent {
         Ok(())
     }
 
-    async fn turn_inner(&mut self, user: &str, tools: &mut u32) -> Result<TurnResult> {
+    async fn turn_inner(
+        &mut self,
+        user: &str,
+        parts: Vec<crate::media::Part>,
+        tools: &mut u32,
+    ) -> Result<TurnResult> {
+        if !parts.is_empty() {
+            let (provider, model, connection) = self.hat_stack();
+            let vision = crate::media::takes_images(&self.home, &connection, &model);
+            if let Some(why) = crate::media::refusal(&model, &parts, provider.takes(), vision) {
+                return Err(Error::Config(why));
+            }
+        }
         // Set up git and snapshot the files only when this turn is about to
         // change something. "Are you there?" used to open with git work.
         let mut checkpointed = false;
@@ -1023,7 +1053,9 @@ impl Agent {
             tool_calls: None,
             messages_blocks: None,
             reasoning_details: None,
+            parts,
         })?;
+        self.emit_media(None)?;
         if self.session.meta.title.is_empty() {
             let t: String = user.chars().take(80).collect();
             if self.session.set_title(&t).is_ok() {
@@ -1088,7 +1120,19 @@ impl Agent {
             let req = CompletionRequest {
                 model: model.clone(),
                 system: Some(system.clone()),
-                messages: self.session.transcript.clone(),
+                // Each image and PDF as this model on this wire can take
+                // it, and a line in its place where it can't.
+                messages: crate::media::for_wire(
+                    &self.session.transcript,
+                    provider.takes(),
+                    // Read from the catalogs only when there is an image:
+                    // they are megabytes, and this is every round.
+                    if self.session.transcript.iter().any(|m| !m.parts.is_empty()) {
+                        crate::media::takes_images(&self.home, &connection, &model)
+                    } else {
+                        None
+                    },
+                ),
                 tools: self.offered_specs(),
                 // Output is billed as generated, so a high ceiling costs
                 // nothing unused. At 8192 a reasoning model in the build hat
@@ -1251,6 +1295,7 @@ impl Agent {
                 // Cut off at the limit, a detail may have no signature yet,
                 // and one sent back unsigned is refused.
                 reasoning_details: (!truncated).then(|| reasoned.finish(&model)).flatten(),
+                parts: Vec::new(),
             })?;
 
             if call_list.is_empty() {
@@ -1262,6 +1307,7 @@ impl Agent {
                         tool_calls: None,
                         messages_blocks: None,
                         reasoning_details: None,
+                        parts: Vec::new(),
                     })?;
                     continue;
                 }
@@ -1304,6 +1350,7 @@ impl Agent {
                                 tool_calls: None,
                                 messages_blocks: None,
                                 reasoning_details: None,
+                                parts: Vec::new(),
                             })?;
                             continue;
                         } else if cap > 0 {
@@ -1625,7 +1672,9 @@ impl Agent {
                     tool_calls: None,
                     messages_blocks: None,
                     reasoning_details: None,
+                    parts: out.parts,
                 })?;
+                self.emit_media(Some(&call.id))?;
                 if stuck {
                     self.answer_unrun(
                         &call_list[i + 1..],
@@ -1652,6 +1701,7 @@ impl Agent {
                     tool_calls: None,
                     messages_blocks: None,
                     reasoning_details: None,
+                    parts: Vec::new(),
                 })?;
             }
             if self.auto() {
@@ -2043,6 +2093,7 @@ impl Agent {
                 tool_calls: None,
                 messages_blocks: None,
                 reasoning_details: None,
+                parts: Vec::new(),
             })?;
         }
         Ok(())
@@ -2316,6 +2367,7 @@ impl Agent {
                 diff: None,
                 wrote: None,
                 full: None,
+                parts: Vec::new(),
             });
         }
         // Auto mode moves between plan and build on its own (#129).
@@ -2363,6 +2415,7 @@ impl Agent {
                     diff: None,
                     wrote: None,
                     full: None,
+                    parts: Vec::new(),
                 })
             }
             crate::user_io::Permission::TimedOut => Ok(ToolOutput::err(
@@ -3134,6 +3187,7 @@ impl Agent {
             tool_calls: None,
             messages_blocks: None,
             reasoning_details: None,
+            parts: Vec::new(),
         })?;
         Ok(found.map(|(ok, _, could_run)| CheckOutcome {
             cmd,
@@ -3659,6 +3713,7 @@ impl Agent {
             tool_calls: None,
             messages_blocks: None,
             reasoning_details: None,
+            parts: Vec::new(),
         })
     }
 
@@ -4441,6 +4496,7 @@ impl Agent {
                 tool_calls: None,
                 messages_blocks: None,
                 reasoning_details: None,
+                parts: Vec::new(),
             }],
             tools: Vec::new(),
             max_tokens: Some(max_tokens),
@@ -4989,6 +5045,7 @@ impl Agent {
             tool_calls: None,
             messages_blocks: None,
             reasoning_details: None,
+            parts: Vec::new(),
         });
         Ok((call, run))
     }
@@ -5225,6 +5282,22 @@ impl Agent {
             })?;
         }
         Ok(total_usd)
+    }
+
+    /// Tell the screens of the parts the newest message carries, if any:
+    /// the user's (`id` none) or tool call `id`'s result.
+    fn emit_media(&mut self, id: Option<&str>) -> Result<()> {
+        let Some(last) = self.session.transcript.last() else {
+            return Ok(());
+        };
+        if last.parts.is_empty() {
+            return Ok(());
+        }
+        let items = last.parts.iter().map(crate::media::Part::info).collect();
+        self.emit(AgentEvent::Media {
+            id: id.map(str::to_string),
+            items,
+        })
     }
 
     pub(crate) fn emit(&mut self, ev: AgentEvent) -> Result<()> {
@@ -7200,6 +7273,7 @@ mod tests {
                     tool_calls: None,
                     messages_blocks: None,
                     reasoning_details: None,
+                    parts: Vec::new(),
                 })
                 .unwrap();
         }
@@ -11792,6 +11866,7 @@ mod tests {
                     tool_calls: None,
                     messages_blocks: None,
                     reasoning_details: None,
+                    parts: Vec::new(),
                 })
                 .unwrap();
             agent
@@ -11807,6 +11882,7 @@ mod tests {
                     }]),
                     messages_blocks: None,
                     reasoning_details: None,
+                    parts: Vec::new(),
                 })
                 .unwrap();
             agent
@@ -11818,6 +11894,7 @@ mod tests {
                     tool_calls: None,
                     messages_blocks: None,
                     reasoning_details: None,
+                    parts: Vec::new(),
                 })
                 .unwrap();
         }
@@ -11839,5 +11916,185 @@ mod tests {
         );
         let reopened = Session::open(&agent.session.dir).unwrap();
         assert_eq!(reopened.transcript.len(), agent.session.transcript.len());
+    }
+
+    /// A provider that keeps every request's messages, on a wire that
+    /// takes what `takes` says.
+    struct PartsSeen {
+        inner: ReplayProvider,
+        takes: crate::media::Takes,
+        seen: Mutex<Vec<Vec<Message>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Provider for PartsSeen {
+        async fn stream(&self, req: CompletionRequest) -> Result<crate::llm::DeltaStream> {
+            self.seen.lock().unwrap().push(req.messages.clone());
+            self.inner.stream(req).await
+        }
+        async fn list_models(&self) -> Result<Vec<crate::llm::ModelInfo>> {
+            Ok(Vec::new())
+        }
+        fn takes(&self) -> crate::media::Takes {
+            self.takes
+        }
+    }
+
+    /// An agent whose model, by its connection's list, does or doesn't take
+    /// images, on a wire that takes `takes`; it reads `file` with
+    /// `read_file`, then answers.
+    fn seeing(
+        images: bool,
+        takes: crate::media::Takes,
+        file: &str,
+    ) -> (TempDir, TempDir, Agent, Arc<PartsSeen>) {
+        let read = vec![
+            StreamDelta::ToolCall {
+                stream_key: None,
+                id: "call_1".into(),
+                name: "read_file".into(),
+                arguments: format!(r#"{{"path":"{file}"}}"#),
+            },
+            StreamDelta::Done,
+        ];
+        let answer = vec![StreamDelta::Text("a grey pixel".into()), StreamDelta::Done];
+        let provider = Arc::new(PartsSeen {
+            inner: ReplayProvider::scripted(vec![read, answer]),
+            takes,
+            seen: Mutex::new(Vec::new()),
+        });
+        let (home, cwd, mut agent) = setup(ReplayProvider::new(vec![]));
+        agent.provider = provider.clone();
+        crate::llm::model_cache::save(
+            home.path(),
+            "spacexsi",
+            &[crate::llm::ModelInfo {
+                images: Some(images),
+                ..crate::llm::ModelInfo::named("grok-4.6", None)
+            }],
+        );
+        std::fs::write(cwd.path().join("shot.png"), crate::media::SAMPLE_PNG).unwrap();
+        std::fs::write(cwd.path().join("spec.pdf"), b"%PDF-1.4\n/Type /Page\n").unwrap();
+        (home, cwd, agent, provider)
+    }
+
+    fn shot() -> crate::media::Part {
+        crate::media::from_bytes("shot.png", crate::media::SAMPLE_PNG).unwrap()
+    }
+
+    /// A model without vision gets a plain refusal: nothing is sent, nothing
+    /// kept, and the model stays the one the user chose.
+    #[tokio::test]
+    async fn a_model_without_vision_refuses_the_image_and_nothing_is_sent() {
+        let (_home, _cwd, mut agent, provider) =
+            seeing(false, crate::media::Takes::CHAT, "shot.png");
+        let why = agent
+            .turn_with("what is wrong?", vec![shot()])
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            why.contains("grok-4.6 doesn't take images; choose a model that does in /models"),
+            "{why}"
+        );
+        assert!(provider.seen.lock().unwrap().is_empty());
+        assert!(agent.session.transcript.is_empty());
+        assert_eq!(agent.model, "grok-4.6");
+        assert_eq!(agent.session.meta.schema, crate::schema::WRITES);
+    }
+
+    /// The user's image goes with their message, `read_file` of a PNG comes
+    /// back as one, and the session is marked for them.
+    #[tokio::test]
+    async fn images_go_to_a_model_that_sees_and_read_file_returns_one() {
+        let (_home, _cwd, mut agent, provider) =
+            seeing(true, crate::media::Takes::CHAT, "shot.png");
+        agent
+            .turn_with("what is wrong?", vec![shot()])
+            .await
+            .unwrap();
+        let seen = provider.seen.lock().unwrap();
+        let asked = seen[0].last().unwrap();
+        assert_eq!(asked.role, "user");
+        assert_eq!(asked.parts, [shot()]);
+        let result = seen[1].last().unwrap();
+        assert_eq!(result.role, "tool");
+        assert_eq!(
+            result.content,
+            "shot.png: PNG image, 1×1, 1 KB. It follows as an image."
+        );
+        assert_eq!(result.parts, [shot()]);
+        assert_eq!(agent.session.meta.schema, crate::schema::PARTS);
+        let reopened = Session::open(&agent.session.dir).unwrap();
+        assert_eq!(reopened.meta.schema, crate::schema::PARTS);
+        assert_eq!(reopened.transcript[0].parts, [shot()]);
+        assert_eq!(
+            crate::media::parts_of(&reopened.transcript, Some("call_1")),
+            [shot()]
+        );
+        let events = std::fs::read_to_string(agent.session.dir.join("events.jsonl")).unwrap();
+        let media: Vec<AgentEvent> = events
+            .lines()
+            .filter_map(|l| serde_json::from_str::<AgentEvent>(l).ok())
+            .filter(|e| matches!(e, AgentEvent::Media { .. }))
+            .collect();
+        assert_eq!(media.len(), 2, "{events}");
+        assert!(
+            matches!(&media[1], AgentEvent::Media { id: Some(id), items }
+            if id == "call_1" && items[0].width == Some(1))
+        );
+        assert!(
+            !events.contains(&shot().media().data.clone().unwrap()),
+            "no bytes in the log"
+        );
+    }
+
+    /// A tool's image, for a model that can't see it, is a line in its place.
+    #[tokio::test]
+    async fn a_tool_image_is_a_line_for_a_model_without_vision() {
+        let (_home, _cwd, mut agent, provider) =
+            seeing(false, crate::media::Takes::CHAT, "shot.png");
+        agent.turn("look at shot.png").await.unwrap();
+        let seen = provider.seen.lock().unwrap();
+        let result = seen[1].last().unwrap();
+        assert!(result.parts.is_empty());
+        assert!(
+            result
+                .content
+                .ends_with("\n[image omitted: shot.png, 1 KB]"),
+            "{}",
+            result.content
+        );
+        // Kept whole, for a model that sees.
+        assert_eq!(agent.session.transcript[2].parts.len(), 1);
+    }
+
+    /// A PDF goes as a document where the wire takes one, and is a line
+    /// elsewhere.
+    #[tokio::test]
+    async fn a_pdf_is_a_document_on_messages_and_a_line_elsewhere() {
+        let (_home, _cwd, mut agent, provider) =
+            seeing(true, crate::media::Takes::MESSAGES, "spec.pdf");
+        agent.turn("read spec.pdf").await.unwrap();
+        let result = provider.seen.lock().unwrap()[1].last().unwrap().clone();
+        assert_eq!(
+            result.content,
+            "spec.pdf: PDF, 1 page, 1 KB. It follows as a document."
+        );
+        assert!(matches!(
+            &result.parts[..],
+            [crate::media::Part::Document(_)]
+        ));
+
+        let (_home, _cwd, mut agent, provider) =
+            seeing(true, crate::media::Takes::CHAT, "spec.pdf");
+        agent.turn("read spec.pdf").await.unwrap();
+        let result = provider.seen.lock().unwrap()[1].last().unwrap().clone();
+        assert!(result.parts.is_empty());
+        assert!(
+            result.content.contains("[document omitted: spec.pdf, 1 KB"),
+            "{}",
+            result.content
+        );
     }
 }

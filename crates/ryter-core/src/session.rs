@@ -326,7 +326,7 @@ impl Session {
         create_dir_private(&dir.join("notes"))?;
         let now = now_stamp();
         let meta = Meta {
-            schema: crate::schema::SCHEMA,
+            schema: crate::schema::WRITES,
             id: id.clone(),
             cwd: cwd.to_path_buf(),
             created_at: now.clone(),
@@ -617,6 +617,7 @@ impl Session {
     /// same session open wrote since this one last looked is taken in
     /// first, so memory is the file's before the file grows.
     pub fn push_message(&mut self, msg: Message) -> Result<()> {
+        self.mark_parts(std::slice::from_ref(&msg))?;
         let _lock = lock_logs(&self.dir)?;
         let path = self.dir.join(TRANSCRIPT_FILE);
         self.take_in(&path)?;
@@ -669,6 +670,7 @@ impl Session {
     /// left alone, memory follows it, and the rewrite asked for is refused,
     /// since it was made from a transcript that is no longer the file's.
     pub fn replace_transcript(&mut self, mut messages: Vec<Message>) -> Result<()> {
+        self.mark_parts(&messages)?;
         let _lock = lock_logs(&self.dir)?;
         let path = self.dir.join(TRANSCRIPT_FILE);
         if Seen::read(&path)? != self.seen {
@@ -853,6 +855,17 @@ impl Session {
         self.write_meta()
     }
 
+    /// Before the first image or PDF is written, mark the session
+    /// [`crate::schema::PARTS`]: an older Ryter then refuses it instead of
+    /// saving it again without them.
+    fn mark_parts(&mut self, messages: &[Message]) -> Result<()> {
+        if self.meta.schema < crate::schema::PARTS && messages.iter().any(|m| !m.parts.is_empty()) {
+            self.meta.schema = crate::schema::PARTS;
+            self.write_meta()?;
+        }
+        Ok(())
+    }
+
     fn write_meta(&self) -> Result<()> {
         let path = self.dir.join("meta.json");
         let body = serde_json::to_vec_pretty(&self.meta).map_err(|e| Error::Io(e.to_string()))?;
@@ -957,7 +970,7 @@ pub fn spend_record(
     total_usd: Option<f64>,
 ) -> SpendRecord {
     SpendRecord {
-        schema: crate::schema::SCHEMA,
+        schema: crate::schema::WRITES,
         ts: now_stamp(),
         connection,
         model,
@@ -1074,6 +1087,7 @@ fn answer_unanswered(messages: &[Message]) -> (Vec<Message>, usize) {
                 tool_calls: None,
                 messages_blocks: None,
                 reasoning_details: None,
+                parts: Vec::new(),
             });
             added += 1;
         }
@@ -1330,6 +1344,7 @@ mod tests {
             tool_calls: None,
             messages_blocks: None,
             reasoning_details: None,
+            parts: Vec::new(),
         }
     }
 
@@ -1838,6 +1853,7 @@ mod tests {
             tool_calls: calls,
             messages_blocks: None,
             reasoning_details: None,
+            parts: Vec::new(),
         };
         let t = vec![
             msg("user", "go", None, None),
@@ -1872,6 +1888,7 @@ mod tests {
             tool_calls: None,
             messages_blocks: None,
             reasoning_details: None,
+            parts: Vec::new(),
         }
     }
 
@@ -1897,6 +1914,7 @@ mod tests {
             tool_calls: None,
             messages_blocks: None,
             reasoning_details: None,
+            parts: Vec::new(),
         })
         .unwrap();
         s.record_spend(spend_record(

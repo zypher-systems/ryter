@@ -1785,7 +1785,7 @@ pub fn save_routing(home: &Path, routing: &BTreeMap<String, RoutingConfig>) -> R
     // first schema, which it is.
     table
         .entry("schema")
-        .or_insert_with(|| toml::Value::Integer(i64::from(crate::schema::SCHEMA)));
+        .or_insert_with(|| toml::Value::Integer(i64::from(crate::schema::WRITES)));
     let body = toml::to_string(&table).map_err(|e| Error::Config(e.to_string()))?;
     fs::write(routing_path(home), body).map_err(|e| Error::Config(e.to_string()))
 }
@@ -2089,7 +2089,7 @@ pub fn save_settings_with(home: &Path, cfg: &Config, changes: &SettingsChanges) 
         reasoning_effort.insert(hat_seat_name(k).to_string(), v.clone());
     }
     let file = SettingsFile {
-        schema: Some(crate::schema::SCHEMA),
+        schema: Some(crate::schema::WRITES),
         rounds: Some(cfg.limits.rounds),
         sandbox: Some(cfg.sandbox.profile.clone()),
         tools: Some(cfg.tools_mode.clone()),

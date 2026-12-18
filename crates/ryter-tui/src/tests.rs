@@ -1477,6 +1477,7 @@ fn the_opening_screen_is_priced_from_the_agents_book() {
             connection: None,
             created: None,
             tools: None,
+            images: None,
             runtime: None,
         }],
     );
@@ -1522,6 +1523,7 @@ fn a_resumed_session_has_the_rack_it_had() {
             tool_calls: None,
             messages_blocks: None,
             reasoning_details: None,
+            parts: Vec::new(),
         })
         .unwrap();
         s.push_message(ryter_core::Message {
@@ -1531,6 +1533,7 @@ fn a_resumed_session_has_the_rack_it_had() {
             tool_calls: None,
             messages_blocks: None,
             reasoning_details: None,
+            parts: Vec::new(),
         })
         .unwrap();
         let mut all = vec![AgentEvent::TurnStarted { turn, role, at: 0 }];
@@ -1649,6 +1652,7 @@ fn the_sessions_count_follows_new_and_delete() {
         tool_calls: None,
         messages_blocks: None,
         reasoning_details: None,
+        parts: Vec::new(),
     })
     .unwrap();
     v.session_id = a.meta.id.to_string();
@@ -1737,6 +1741,7 @@ fn the_startup_reads_the_sessions_count_from_the_disk() {
             tool_calls: None,
             messages_blocks: None,
             reasoning_details: None,
+            parts: Vec::new(),
         })
         .unwrap();
     drop(first);
@@ -2115,6 +2120,7 @@ fn render_theme_preview() {
                     connection: Some("openrouter".into()),
                     created: None,
                     tools: Some(true),
+                    images: None,
                     runtime: None,
                 };
                 let mut p = crate::panel::models::Models::new(&mut v, None);
@@ -5668,6 +5674,7 @@ fn snapshot_model_override_panel() {
                 connection: Some("spacexsi".into()),
                 created: None,
                 tools: Some(true),
+                images: None,
                 runtime: None,
             },
         )));

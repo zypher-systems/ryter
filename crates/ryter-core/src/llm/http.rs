@@ -288,6 +288,16 @@ impl HttpProvider {
 
 #[async_trait]
 impl Provider for HttpProvider {
+    fn takes(&self) -> crate::media::Takes {
+        match self.backend {
+            Backend::Messages => crate::media::Takes::MESSAGES,
+            Backend::ChatCompletions => crate::media::Takes::CHAT,
+            // Gated on #134's provider proof: no key has proved the wire's
+            // image parts yet.
+            Backend::Responses => crate::media::Takes::RESPONSES,
+        }
+    }
+
     async fn stream(&self, req: CompletionRequest) -> Result<DeltaStream> {
         let headers = self.headers()?;
         let body = self.body(&req);
@@ -671,8 +681,35 @@ fn chat_body(req: &CompletionRequest, reasoning: bool) -> Value {
         messages.push(json!({"role": "system", "content": sys}));
     }
     let asked = req.messages.iter().rposition(|m| m.role == "user");
+    // Images a tool returned: a `tool` message takes text alone, so they go
+    // to the model in a user message after the run of results.
+    let mut from_tools: Vec<Value> = Vec::new();
     for (i, m) in req.messages.iter().enumerate() {
-        let mut obj = json!({"role": m.role, "content": m.content});
+        if m.role != "tool" && !from_tools.is_empty() {
+            messages.push(tool_images_message(std::mem::take(&mut from_tools)));
+        }
+        let content = if m.parts.is_empty() || m.role == "tool" {
+            json!(m.content)
+        } else {
+            let mut blocks = Vec::new();
+            if !m.content.is_empty() {
+                blocks.push(json!({"type": "text", "text": m.content}));
+            }
+            blocks.extend(m.parts.iter().map(chat_part));
+            json!(blocks)
+        };
+        if m.role == "tool" && !m.parts.is_empty() {
+            let id = m.tool_call_id.as_deref().unwrap_or("");
+            from_tools.push(json!({
+                "type": "text",
+                "text": format!(
+                    "From the result of {id}: {}",
+                    m.parts.iter().map(|p| p.media().label()).collect::<Vec<_>>().join("; ")
+                ),
+            }));
+            from_tools.extend(m.parts.iter().map(chat_part));
+        }
+        let mut obj = json!({"role": m.role, "content": content});
         if let Some(echo) = m
             .reasoning_details
             .as_ref()
@@ -697,6 +734,9 @@ fn chat_body(req: &CompletionRequest, reasoning: bool) -> Value {
         }
         messages.push(obj);
     }
+    if !from_tools.is_empty() {
+        messages.push(tool_images_message(from_tools));
+    }
     if wants_cache_marks(&req.model) {
         // System prompt, then the newest user/assistant message. Tool results
         // stay plain strings: not every route accepts blocks in that role.
@@ -710,7 +750,10 @@ fn chat_body(req: &CompletionRequest, reasoning: bool) -> Value {
             .rev()
             .find(|m| m["role"] == "user" || m["role"] == "assistant")
         {
-            if last["content"].as_str().is_some_and(|c| !c.is_empty()) {
+            // Text, or a message with images already in blocks.
+            let marks = last["content"].as_str().is_some_and(|c| !c.is_empty())
+                || last["content"].as_array().is_some_and(|a| !a.is_empty());
+            if marks {
                 mark_last_for_cache(std::slice::from_mut(last));
             }
         }
@@ -730,6 +773,69 @@ fn chat_body(req: &CompletionRequest, reasoning: bool) -> Value {
     body
 }
 
+/// The user message that carries images tool results returned, on Chat
+/// Completions: there a `tool` message takes text alone.
+fn tool_images_message(blocks: Vec<Value>) -> Value {
+    json!({"role": "user", "content": blocks})
+}
+
+/// A part as a Chat Completions content block: an image as a `data:` URL.
+/// A PDF never gets here ([`crate::media::for_wire`] says it in a line), and
+/// is said in a line if it does.
+fn chat_part(part: &crate::media::Part) -> Value {
+    match part {
+        crate::media::Part::Image(m) => match m.data_url() {
+            Ok(url) => json!({"type": "image_url", "image_url": {"url": url}}),
+            Err(why) => json!({"type": "text", "text": part.placeholder(&why)}),
+        },
+        crate::media::Part::Document(_) => {
+            json!({"type": "text", "text": crate::media::not_taken(part)})
+        }
+    }
+}
+
+/// A part as an Anthropic Messages content block: `image` or `document`,
+/// base64.
+fn messages_part(part: &crate::media::Part) -> Value {
+    let m = part.media();
+    match m.base64() {
+        Ok(data) => {
+            let source = json!({"type": "base64", "media_type": m.media_type, "data": data});
+            match part {
+                crate::media::Part::Image(_) => json!({"type": "image", "source": source}),
+                crate::media::Part::Document(_) => {
+                    json!({"type": "document", "source": source, "title": m.name})
+                }
+            }
+        }
+        Err(why) => json!({"type": "text", "text": part.placeholder(&why)}),
+    }
+}
+
+/// A message's text and parts as Anthropic content blocks. An empty text
+/// block is refused there, so none is sent.
+fn messages_content(m: &super::Message) -> Value {
+    let mut blocks = Vec::new();
+    if !m.content.is_empty() {
+        blocks.push(json!({"type": "text", "text": m.content}));
+    }
+    blocks.extend(m.parts.iter().map(messages_part));
+    json!(blocks)
+}
+
+/// A message's text with its parts said in lines: the Responses wire's
+/// image parts wait on #134's provider proof.
+fn with_parts_said(m: &super::Message) -> String {
+    let mut text = m.content.clone();
+    for part in &m.parts {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&crate::media::not_taken(part));
+    }
+    text
+}
+
 /// Responses API body.
 ///
 /// Tool calls and their results are their own `input` items (`function_call` /
@@ -743,13 +849,13 @@ fn responses_body(req: &CompletionRequest) -> Value {
             input.push(json!({
                 "type": "function_call_output",
                 "call_id": m.tool_call_id.clone().unwrap_or_default(),
-                "output": m.content,
+                "output": with_parts_said(m),
             }));
             continue;
         }
         // An assistant turn that only called tools carries no text.
         if !m.content.is_empty() || m.role != "assistant" {
-            input.push(json!({"role": m.role, "content": m.content}));
+            input.push(json!({"role": m.role, "content": with_parts_said(m)}));
         }
         for c in m.tool_calls.iter().flatten() {
             input.push(json!({
@@ -797,10 +903,15 @@ fn messages_body(req: &CompletionRequest) -> Value {
                 }
             }
             "tool" => {
+                let content = if m.parts.is_empty() {
+                    json!(m.content)
+                } else {
+                    messages_content(m)
+                };
                 let block = json!({
                     "type": "tool_result",
                     "tool_use_id": m.tool_call_id.clone().unwrap_or_default(),
-                    "content": m.content,
+                    "content": content,
                 });
                 // Results for one assistant turn share a single user turn.
                 match messages.last_mut() {
@@ -841,6 +952,9 @@ fn messages_body(req: &CompletionRequest) -> Value {
                 if !blocks.is_empty() {
                     messages.push(json!({"role": "assistant", "content": blocks}));
                 }
+            }
+            _ if !m.parts.is_empty() => {
+                messages.push(json!({"role": m.role, "content": messages_content(m)}));
             }
             _ => messages.push(json!({"role": m.role, "content": m.content})),
         }
@@ -1110,6 +1224,13 @@ pub(crate) fn parse_models_json(text: &str) -> Result<Vec<ModelInfo>> {
                 .get("supported_parameters")
                 .and_then(Value::as_array)
                 .map(|p| p.iter().any(|x| x.as_str() == Some("tools")));
+            // OpenRouter says what a model reads; a catalog that doesn't
+            // leaves it unknown.
+            let images = m
+                .get("architecture")
+                .and_then(|a| a.get("input_modalities"))
+                .and_then(Value::as_array)
+                .map(|i| i.iter().any(|x| x.as_str() == Some("image")));
             Some(ModelInfo {
                 id: id.to_string(),
                 context_length,
@@ -1120,6 +1241,7 @@ pub(crate) fn parse_models_json(text: &str) -> Result<Vec<ModelInfo>> {
                 connection: None,
                 created,
                 tools,
+                images,
                 runtime: None,
             })
         })
@@ -1485,6 +1607,7 @@ mod tests {
             tool_calls: None,
             messages_blocks: None,
             reasoning_details: None,
+            parts: Vec::new(),
         }
     }
 
@@ -1920,6 +2043,161 @@ mod tests {
             req
         });
         (format!("http://{addr}/v1"), handle)
+    }
+
+    fn png() -> crate::media::Part {
+        crate::media::from_bytes("shot.png", crate::media::SAMPLE_PNG).unwrap()
+    }
+
+    fn pdf() -> crate::media::Part {
+        crate::media::from_bytes("spec.pdf", b"%PDF-1.4\n/Type /Page\n").unwrap()
+    }
+
+    /// The user sends a screenshot; the model reads another image and a
+    /// PDF with a tool, then answers.
+    fn with_images() -> CompletionRequest {
+        let mut req = tool_loop();
+        req.messages[0].parts = vec![png()];
+        req.messages[2].parts = vec![png(), pdf()];
+        req
+    }
+
+    fn data_of(part: &crate::media::Part) -> String {
+        part.media().data.clone().unwrap()
+    }
+
+    #[test]
+    fn messages_sends_images_and_pdfs_as_their_own_blocks() {
+        let body = messages_body(&with_images());
+        let ms = body["messages"].as_array().unwrap();
+        assert_eq!(
+            ms[0]["content"][0],
+            json!({"type": "text", "text": "read it"})
+        );
+        assert_eq!(
+            ms[0]["content"][1],
+            json!({"type": "image", "source": {
+                "type": "base64", "media_type": "image/png", "data": data_of(&png()),
+            }})
+        );
+        let result = &ms[2]["content"][0];
+        assert_eq!(result["type"], "tool_result");
+        let blocks = result["content"].as_array().unwrap();
+        let kinds: Vec<&str> = blocks.iter().map(|b| b["type"].as_str().unwrap()).collect();
+        assert_eq!(kinds, ["text", "image", "document"]);
+        assert_eq!(blocks[2]["source"]["media_type"], "application/pdf");
+        assert_eq!(blocks[2]["title"], "spec.pdf");
+    }
+
+    #[test]
+    fn chat_completions_sends_images_as_data_urls_and_tool_images_after_the_results() {
+        let mut req = with_images();
+        // A PDF never reaches this wire: `for_wire` says it in a line.
+        req.messages[2].parts.truncate(1);
+        let body = chat_body_plain(&req);
+        let ms = body["messages"].as_array().unwrap();
+        let roles: Vec<&str> = ms.iter().map(|m| m["role"].as_str().unwrap()).collect();
+        assert_eq!(
+            roles,
+            ["system", "user", "assistant", "tool", "user", "assistant"]
+        );
+        let url = format!("data:image/png;base64,{}", data_of(&png()));
+        assert_eq!(
+            ms[1]["content"][0],
+            json!({"type": "text", "text": "read it"})
+        );
+        assert_eq!(
+            ms[1]["content"][1],
+            json!({"type": "image_url", "image_url": {"url": url}})
+        );
+        // A tool message takes text alone.
+        assert_eq!(ms[3]["content"], "fn main() {}");
+        assert_eq!(
+            ms[4]["content"][0]["text"],
+            "From the result of call_1: shot.png, 1 KB"
+        );
+        assert_eq!(ms[4]["content"][1]["image_url"]["url"], url.as_str());
+    }
+
+    #[test]
+    fn responses_says_each_part_in_a_line_until_its_proof() {
+        let body = responses_body(&with_images());
+        let text = body.to_string();
+        assert!(
+            !text.contains(&data_of(&png())),
+            "no image goes on this wire yet"
+        );
+        assert_eq!(
+            body["input"][0]["content"],
+            "read it\n[image omitted: shot.png, 1 KB]"
+        );
+        assert!(
+            body["input"][2]["output"]
+                .as_str()
+                .unwrap()
+                .contains("[document omitted: spec.pdf, 1 KB"),
+            "{text}"
+        );
+        let conn = crate::config::connection_template("openai").unwrap();
+        assert_eq!(
+            HttpProvider::new(&conn, "k".into()).takes(),
+            crate::media::Takes::RESPONSES
+        );
+    }
+
+    /// What a provider was sent, as JSON, from a local fake server.
+    async fn sent(conn: crate::config::ConnectionConfig, req: CompletionRequest) -> Value {
+        let (base, server) = fake_server("data: [DONE]\n\n");
+        let mut conn = conn;
+        conn.base_url = base;
+        let p = HttpProvider::new(&conn, "k".into());
+        drop(p.stream(req).await.unwrap());
+        let raw = server.join().unwrap();
+        let body = &raw[raw.find("\r\n\r\n").unwrap() + 4..];
+        serde_json::from_str(body).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_local_anthropic_server_is_sent_the_image() {
+        let conn = crate::config::connection_template("anthropic").unwrap();
+        let mut req = with_images();
+        req.model = "claude-opus-5-5".into();
+        let body = sent(conn, req).await;
+        let image = &body["messages"][0]["content"][1];
+        assert_eq!(image["type"], "image");
+        assert_eq!(image["source"]["data"], data_of(&png()).as_str());
+        assert_eq!(
+            body["messages"][2]["content"][0]["content"][2]["type"],
+            "document"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_local_openrouter_server_is_sent_the_image() {
+        let conn = crate::config::connection_template("openrouter").unwrap();
+        let mut req = with_images();
+        req.messages[2].parts.truncate(1);
+        req.model = "openai/gpt-5".into();
+        let body = sent(conn, req).await;
+        let url = body["messages"][1]["content"][1]["image_url"]["url"]
+            .as_str()
+            .unwrap();
+        assert_eq!(url, format!("data:image/png;base64,{}", data_of(&png())));
+        assert_eq!(body["messages"][4]["role"], "user");
+    }
+
+    #[test]
+    fn openrouter_says_which_models_read_images() {
+        let list = parse_models_json(
+            r#"{"data":[
+                {"id":"a/sees","architecture":{"input_modalities":["text","image"],"output_modalities":["text"]}},
+                {"id":"a/blind","architecture":{"input_modalities":["text"],"output_modalities":["text"]}},
+                {"id":"a/unsaid"}
+            ]}"#,
+        )
+        .unwrap();
+        let images: Vec<Option<bool>> = list.iter().map(|m| m.images).collect();
+        assert_eq!(images, [Some(true), Some(false), None]);
     }
 
     fn chat_body_plain(req: &CompletionRequest) -> Value {

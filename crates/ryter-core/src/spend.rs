@@ -898,6 +898,7 @@ mod tests {
             connection: None,
             created: None,
             tools: None,
+            images: None,
             runtime: None,
         }]);
         let r = book.rates("claude-opus-5-5").unwrap();

@@ -109,9 +109,15 @@ pub enum MessagesBlock {
 pub struct Message {
     /// `system`, `user`, `assistant`, or `tool`.
     pub role: String,
-    /// Text body.
+    /// Text body: the message's words. Its images and PDFs, when it has
+    /// any, follow in [`Self::parts`].
     #[serde(default)]
     pub content: String,
+    /// What the message carries besides its text, in order: images and PDFs
+    /// ([`crate::media`]). A session that holds one is marked
+    /// [`crate::schema::PARTS`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<crate::media::Part>,
     /// Tool-call id when role is `tool`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
@@ -148,6 +154,7 @@ impl Message {
         Self {
             role: role.into(),
             content: content.into(),
+            parts: Vec::new(),
             tool_call_id: None,
             tool_calls: None,
             messages_blocks: None,
@@ -229,6 +236,10 @@ pub struct ModelInfo {
     /// that cannot call tools cannot read a file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tools: Option<bool>,
+    /// Whether the model takes images, when the catalog says (OpenRouter's
+    /// `architecture.input_modalities`). See [`crate::media::takes_images`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub images: Option<bool>,
     /// Where [`Self::context_length`] came from when a local runtime said
     /// it (Ollama's `num_ctx`, LM Studio's loaded length, llama.cpp's
     /// `n_ctx`), and whether the model is loaded.
@@ -249,6 +260,7 @@ impl ModelInfo {
             connection: None,
             created: None,
             tools: None,
+            images: None,
             runtime: None,
         }
     }
@@ -582,6 +594,11 @@ pub trait Provider: Send + Sync {
     async fn refused(&self, _models: &[String]) -> Vec<String> {
         Vec::new()
     }
+    /// What the wire carries besides text ([`crate::media::Takes`]): images
+    /// on Chat Completions unless a provider says otherwise.
+    fn takes(&self) -> crate::media::Takes {
+        crate::media::Takes::CHAT
+    }
 }
 
 /// Build a live HTTP provider from a connection and a resolved key.
@@ -753,6 +770,7 @@ pub async fn probe_model(provider: &dyn Provider, model: &str) -> std::result::R
             tool_calls: None,
             messages_blocks: None,
             reasoning_details: None,
+            parts: Vec::new(),
         }],
         tools: vec![ToolSpec {
             name: "noop".into(),

@@ -279,6 +279,9 @@ pub struct ToolOutput {
     /// [`save_full_output`] writes to the session's `out/` folder.
     /// Never sent to the model.
     pub full: Option<String>,
+    /// Images and PDFs the result carries besides its text: `read_file` of
+    /// a PNG, an MCP tool's `image` block ([`crate::media`]).
+    pub parts: Vec<crate::media::Part>,
 }
 
 /// Ceiling on one tool result, in bytes (~8k tokens at the bytes/4 estimate).
@@ -460,6 +463,7 @@ impl ToolOutput {
             diff: None,
             wrote: None,
             full,
+            parts: Vec::new(),
         }
     }
 
@@ -519,7 +523,8 @@ fn spec(name: &str) -> Option<ToolSpec> {
              paths, up to 16, each with its own offset and limit if it needs them; they \
              are read together and come back in one answer, each under ==> its path <==, \
              so five files are one call, not five. Long files come back truncated; pass \
-             offset (1-based line) and limit to page through one.",
+             offset (1-based line) and limit to page through one. A PNG, JPEG, GIF, \
+             WebP or PDF comes back as the image or document itself.",
             json!({"type":"object","properties":{
                 "path":{"type":"string"},
                 "offset":{"type":"integer"},
@@ -948,8 +953,12 @@ fn mcp_use(args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
         Ok(r) => r,
         Err(e) => return Ok(ToolOutput::err(e.to_string())),
     };
-    match crate::mcp::call_tool(&server, &tool, arguments, Some(&ctx.cancel)) {
-        Ok(t) => Ok(ToolOutput::ok(t)),
+    match crate::mcp::call_tool_parts(&server, &tool, arguments, Some(&ctx.cancel)) {
+        Ok((t, parts)) => {
+            let mut out = ToolOutput::ok(t);
+            out.parts = parts;
+            Ok(out)
+        }
         Err(crate::error::Error::Cancelled) => Ok(ToolOutput::err("cancelled")),
         Err(e) => Ok(ToolOutput::err(e.to_string())),
     }
@@ -1157,6 +1166,7 @@ fn read_many(reads: &[Value], ctx: &ToolContext) -> Result<ToolOutput> {
     }
     let mut text = String::new();
     let mut failed = 0;
+    let mut parts = Vec::new();
     for (read, out) in reads.iter().zip(done) {
         let out = match out {
             Ok(out) => out,
@@ -1176,6 +1186,7 @@ fn read_many(reads: &[Value], ctx: &ToolContext) -> Result<ToolOutput> {
         }
         text.push('\n');
         text.push_str(&out.text);
+        parts.extend(out.parts);
     }
     Ok(ToolOutput {
         text,
@@ -1183,6 +1194,7 @@ fn read_many(reads: &[Value], ctx: &ToolContext) -> Result<ToolOutput> {
         diff: None,
         wrote: None,
         full: None,
+        parts,
     })
 }
 

@@ -83,6 +83,7 @@ mod tests {
             tool_call_id: None,
             messages_blocks: None,
             reasoning_details: None,
+            parts: Vec::new(),
         }
     }
 
