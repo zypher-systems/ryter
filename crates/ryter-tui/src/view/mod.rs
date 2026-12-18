@@ -332,6 +332,11 @@ pub struct View {
     pub session_id: String,
     /// Session title.
     pub session_title: String,
+    /// What may earn a desktop notification (0.78.0, `[ui] notify`),
+    /// waiting for the loop: it decides with the terminal's focus.
+    pub alerts: Vec<ryter_app::notify::Alert>,
+    /// Follows the turn for its end: done, failed or stopped.
+    pub turn_watch: ryter_app::notify::TurnWatch,
     /// Inbound MCP enabled.
     pub mcp_inbound: bool,
     /// Configured TCP bind (`127.0.0.1:8765`).
@@ -689,6 +694,8 @@ impl View {
             mcp_listen: None,
             session_id: String::new(),
             session_title: String::new(),
+            alerts: Vec::new(),
+            turn_watch: ryter_app::notify::TurnWatch::default(),
             mcp_inbound: true,
             mcp_bind: None,
             mcp_tcp_listen: None,

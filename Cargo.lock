@@ -4010,6 +4010,7 @@ dependencies = [
 name = "ryter-gui"
 version = "0.78.0"
 dependencies = [
+ "dbus",
  "gtk",
  "ryter-app",
  "ryter-bench",

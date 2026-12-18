@@ -5,7 +5,8 @@
 //! (`[ui] colors`), the ignore files read (`[ignore]`, `.ryterignore`) and
 //! the network's CA file and proxy (`[network]`, #222), what names a
 //! session (`[ui] session_titles`, 0.76.0), and the prompt cache's TTL and
-//! keeping it warm (`[cache]`, 0.77.0).
+//! keeping it warm (`[cache]`, 0.77.0), and desktop notifications (`[ui]
+//! notify` and `notify_unfocused_only`, 0.78.0).
 //!
 //! They go to `~/.ryter/settings.toml` with the rest of `/settings`, never
 //! to `config.toml`. As for the settings already saved there, the saved
@@ -95,6 +96,13 @@ pub struct SidecarSettings {
     /// `[cache] keep_warm` (0.77.0): off unless the user turns it on.
     #[serde(default)]
     pub keep_warm: bool,
+    /// `[ui] notify` (0.78.0): one of [`crate::notify::LEVELS`]; off
+    /// unless the user turns it on.
+    #[serde(default = "log_off")]
+    pub notify: String,
+    /// `[ui] notify_unfocused_only` (0.78.0): on by default.
+    #[serde(default = "yes")]
+    pub notify_unfocused_only: bool,
 }
 
 fn five_minutes() -> String {
@@ -234,6 +242,14 @@ impl SidecarSettings {
             },
             cache_ttl: cfg.cache.ttl().as_str().to_string(),
             keep_warm: cfg.cache.keep_warm,
+            notify: crate::notify::LEVELS
+                .iter()
+                .find(|l| {
+                    crate::notify::Level::parse(&cfg.ui.notify) == crate::notify::Level::parse(l)
+                })
+                .map_or("off", |l| *l)
+                .to_string(),
+            notify_unfocused_only: cfg.ui.notify_unfocused_only,
         }
     }
 
@@ -362,6 +378,14 @@ impl SidecarSettings {
                 CACHE_TTLS.join(", ")
             ));
         }
+        s.notify = self.notify.trim().to_ascii_lowercase();
+        if !crate::notify::LEVELS.contains(&s.notify.as_str()) {
+            return Err(format!(
+                "No notify setting called {}: it is one of {}.",
+                s.notify,
+                crate::notify::LEVELS.join(", ")
+            ));
+        }
         s.log_level = self.log_level.trim().to_ascii_lowercase();
         if !ryter_core::diag::LEVELS.contains(&s.log_level.as_str()) {
             return Err(format!(
@@ -428,6 +452,8 @@ impl SidecarSettings {
         cfg.ui.session_titles = self.session_titles.clone();
         cfg.cache.ttl = self.cache_ttl.clone();
         cfg.cache.keep_warm = self.keep_warm;
+        cfg.ui.notify = self.notify.clone();
+        cfg.ui.notify_unfocused_only = self.notify_unfocused_only;
     }
 
     /// The ignore files these settings read.
@@ -493,6 +519,45 @@ mod tests {
 
     fn load(home: &Path) -> Config {
         config::load_at(home, None, false).unwrap()
+    }
+
+    /// `[ui] notify` (0.78.0) is off by default, saves to `settings.toml`
+    /// with "only when unfocused", loads back, and refuses a word it
+    /// doesn't know.
+    #[test]
+    fn notify_saves_to_settings_toml() {
+        let home = home_with("");
+        let mut cfg = load(home.path());
+        let mut want = SidecarSettings::from_config(&cfg);
+        assert_eq!(want.notify, "off");
+        assert!(want.notify_unfocused_only);
+        want.notify = " Question+Done ".into();
+        want.notify_unfocused_only = false;
+        save(home.path(), &mut cfg, &want).unwrap();
+        assert_eq!(cfg.ui.notify, "question+done");
+        assert!(!cfg.ui.notify_unfocused_only);
+        assert_eq!(
+            std::fs::read_to_string(home.path().join("config.toml")).unwrap(),
+            ""
+        );
+        let settings = std::fs::read_to_string(home.path().join("settings.toml")).unwrap();
+        assert!(
+            settings.contains("notify = \"question+done\""),
+            "{settings}"
+        );
+        assert!(
+            settings.contains("notify_unfocused_only = false"),
+            "{settings}"
+        );
+        let again = SidecarSettings::from_config(&load(home.path()));
+        assert_eq!(again.notify, "question+done");
+        assert!(!again.notify_unfocused_only);
+
+        let mut wrong = again.clone();
+        wrong.notify = "loud".into();
+        let err = save(home.path(), &mut cfg, &wrong).unwrap_err();
+        assert!(err.contains("question+done"), "{err}");
+        assert_eq!(cfg.ui.notify, "question+done");
     }
 
     /// `[ui] session_titles` saves to `settings.toml`, loads back over

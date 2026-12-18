@@ -152,6 +152,8 @@ username = ""              # speaker name for your messages; "" → git user.nam
 theme = "dark"             # dark | light | default-16 | <name> from ~/.ryter/themes/<name>.toml
 start_in = "auto"           # the mode a new session opens in: auto | plan | build | last (the mode this project's last session ended in). `Tab` switches. Before 0.61.2 the key was start_mode, and the plan line this file had then reads as auto
 bell = false               # ring the terminal bell when a question opens (a permission, a plan, ask_user)
+notify = "off"             # desktop notifications: off | question (a question waits for you) | question+done (and a turn ends). The terminal gets OSC 9 or OSC 777, whichever it takes, with a bell (the Linux console the bell alone); the window asks for attention and shows a native notification. Also /settings → notify, and Settings → Session in the window
+notify_unfocused_only = true # notify only while Ryter's terminal or window isn't in front; a terminal that doesn't report focus then never notifies
 nerd_font = false          # icons for modes, files, git, and status. Set true when the terminal uses a Nerd Font. RYTER_NERD_FONT=1 does the same when this key is absent
 caps = "auto"              # round ends on the mode chip: "round", "square", or "auto" (round in kitty, WezTerm, Ghostty, iTerm2 and Windows Terminal, which draw the glyphs themselves, and with nerd_font)
 reasoning = "collapsed"    # collapsed | expanded | off — startup state of the thinking strip

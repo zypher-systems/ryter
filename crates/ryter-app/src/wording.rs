@@ -202,6 +202,18 @@ pub fn all() -> serde_json::Value {
             "keep_warm_off": crate::sidecar_settings::keep_warm_note(false),
             "warm_kind": ryter_core::CallKind::CacheWarm.label(),
         },
+        // 0.78.0: desktop notifications' rows, off by default.
+        "notify": {
+            "row": crate::notify::NOTIFY_ROW,
+            "levels": crate::notify::LEVELS,
+            "level_notes": crate::notify::LEVELS
+                .map(|l| (l, crate::notify::level_note(l)))
+                .into_iter()
+                .collect::<std::collections::BTreeMap<_, _>>(),
+            "unfocused_row": crate::notify::UNFOCUSED_ROW,
+            "unfocused_on": crate::notify::unfocused_note(true),
+            "unfocused_off": crate::notify::unfocused_note(false),
+        },
     })
 }
 

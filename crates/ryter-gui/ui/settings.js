@@ -96,6 +96,21 @@ function cacheRows(s, sc) {
     el("label", { class: "field" }, el("span", { class: "field-label" }, cap(c.keep_warm_row || "keep cache warm")), warm, warmNote),
   ];
 }
+// Desktop notifications (0.78.0), as /settings has them: off until they
+// are turned on, and only while the window isn't in front unless that is
+// off. The rows' names and notes are ryter-app's (notify), the TUI's words.
+function notifyRows(s, sc) {
+  const n = s.notify || { row: "notify", levels: ["off", "question", "question+done"], level_notes: {}, unfocused_row: "only when unfocused" };
+  const cap = (w) => (w ? w[0].toUpperCase() + w.slice(1) : "");
+  const levelNote = el("span", { class: "field-note" }, (n.level_notes || {})[sc.notify] || "");
+  const level = select(n.levels.map((l) => [l, l]), sc.notify || "off", (v) => { sc.notify = v; levelNote.textContent = (n.level_notes || {})[v] || ""; });
+  const onlyNote = el("span", { class: "field-note" }, sc.notify_unfocused_only ? n.unfocused_on : n.unfocused_off);
+  const only = toggle(sc.notify_unfocused_only, (b) => { sc.notify_unfocused_only = b; onlyNote.textContent = b ? n.unfocused_on : n.unfocused_off; });
+  return [
+    el("label", { class: "field" }, el("span", { class: "field-label" }, cap(n.row)), level, levelNote),
+    el("label", { class: "field" }, el("span", { class: "field-label" }, cap(n.unfocused_row)), only, onlyNote),
+  ];
+}
 function h(title, sub) { return el("div", { class: "set-h" }, el("h3", {}, title), sub ? el("p", { class: "muted" }, sub) : null); }
 
 function drawSettings() {
@@ -359,6 +374,8 @@ const DRAW = {
         titlesRow(s, sc)),
       h("Prompt cache", "Saved to ~/.ryter/settings.toml."),
       el("div", { class: "grid2" }, ...cacheRows(s, sc)),
+      h("Notifications", "Saved to ~/.ryter/settings.toml, the same rows as /settings in the terminal."),
+      el("div", { class: "grid2" }, ...notifyRows(s, sc)),
       h("Scout", "The reader plan mode sends questions to, with the read tools alone. A cheap model does."),
       el("div", { class: "grid2" },
         field("Model", select([["", "The calling mode's model"], ...scoutOpts], scoutNow, pickScout)),

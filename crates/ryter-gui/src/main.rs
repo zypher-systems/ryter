@@ -6,6 +6,7 @@
 
 mod attach;
 mod bridge;
+mod notify;
 mod projects;
 
 use std::process::ExitCode;
@@ -672,6 +673,11 @@ fn main() -> ExitCode {
                     _ => false,
                 };
                 let _ = window.emit(bridge::DROP_HOVER_EVENT, hover);
+            }
+            // Back in front: the attention a notification asked for is
+            // moot (`[ui] notify`).
+            if let tauri::WindowEvent::Focused(true) = event {
+                let _ = window.request_user_attention(None);
             }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if bridge::PRODUCT_RUNNING.load(std::sync::atomic::Ordering::SeqCst) {

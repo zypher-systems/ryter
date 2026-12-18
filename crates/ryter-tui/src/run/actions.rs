@@ -84,6 +84,12 @@ pub struct Ctx {
     /// Bells the loop still has to ring: one per question opened while
     /// `[ui] bell` is on.
     pub bells: u32,
+    /// Whether the terminal is in front, as its focus reports say (0.78.0):
+    /// `None` until it has said, which counts as in front.
+    pub focused: Option<bool>,
+    /// The terminal, as notifications reach it: which sequence it takes
+    /// and whether it runs inside tmux.
+    pub term: crate::notify::Term,
     /// The screen as last drawn, kept while the mouse is captured: what a
     /// selection outside the conversation reads its text from.
     pub frame: Option<ratatui::buffer::Buffer>,
@@ -1751,6 +1757,8 @@ fn save_settings(view: &mut View, cx: &mut Ctx) {
     view.system("settings saved");
     view.sidecar = ryter_app::SidecarSettings::from_config(&cx.cfg);
     view.ui.colors = cx.cfg.ui.colors.clone();
+    view.ui.notify = cx.cfg.ui.notify.clone();
+    view.ui.notify_unfocused_only = cx.cfg.ui.notify_unfocused_only;
     // The tools row sets the live gate as `/tools` does, and is what the
     // next session starts with.
     if let Some(mode) = ryter_core::ToolsMode::parse(&view.perm_mode) {

@@ -238,6 +238,9 @@ pub fn snapshot(s: &Session) -> Value {
         // The prompt cache's rows (0.77.0): the TTL's choices and each
         // row's note, as /settings words them.
         "cache": ryter_app::wording::all()["cache"].clone(),
+        // Desktop notifications' rows (0.78.0): the levels and each row's
+        // note, as /settings words them.
+        "notify": ryter_app::wording::all()["notify"].clone(),
         // The log level and the bug report (Settings > Doctor), in the
         // words /settings and /doctor use.
         "diag": {
@@ -1242,6 +1245,13 @@ fn read_sidecar(cfg: &config::Config, v: &Value) -> ryter_app::SidecarSettings {
     if let Some(b) = x.get("keep_warm").and_then(Value::as_bool) {
         out.keep_warm = b;
     }
+    // Desktop notifications (0.78.0): the save checks the level's word.
+    if let Some(n) = opt_str(x, "notify") {
+        out.notify = n;
+    }
+    if let Some(b) = x.get("notify_unfocused_only").and_then(Value::as_bool) {
+        out.notify_unfocused_only = b;
+    }
     // The network rows: an empty one (or null) is none set; the save
     // checks and tidies them.
     for (key, into) in [
@@ -1655,6 +1665,8 @@ mod tests {
                 "session_titles": "plan",
                 "cache_ttl": "1h",
                 "keep_warm": true,
+                "notify": "question",
+                "notify_unfocused_only": false,
             } }),
         );
         assert_eq!(sent.effort("plan"), "auto", "not sent, kept");
@@ -1684,11 +1696,18 @@ mod tests {
             ("1h", true),
             "Settings > Session's cache rows"
         );
+        assert_eq!(
+            (back.notify.as_str(), back.notify_unfocused_only),
+            ("question", false),
+            "Settings > Session's notification rows"
+        );
         let file = std::fs::read_to_string(home.path().join("settings.toml")).unwrap();
         assert!(
             file.contains("session_titles = \"plan\"")
                 && file.contains("[cache]")
-                && file.contains("keep_warm = true"),
+                && file.contains("keep_warm = true")
+                && file.contains("notify = \"question\"")
+                && file.contains("notify_unfocused_only = false"),
             "saved to settings.toml: {file}"
         );
         assert_eq!(

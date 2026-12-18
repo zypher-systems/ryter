@@ -209,7 +209,18 @@ pub struct UiConfig {
     /// its first message; `plan` is the approved plan's goal line once
     /// there is one, with no model asked. A name the user gave is kept.
     pub session_titles: String,
+    /// What earns a desktop notification (0.78.0): `off` (the default,
+    /// the 2026-10-04 ruling), `question` (a question waits for the
+    /// person) or `question+done` (and a turn ends). The TUI writes OSC
+    /// 9 or 777, as the terminal takes, with a bell; the window asks for attention and shows a
+    /// native notification. See [`NOTIFY_LEVELS`].
+    pub notify: String,
+    /// Notify only while the screen isn't focused (0.78.0). On by default.
+    pub notify_unfocused_only: bool,
 }
+
+/// What `[ui] notify` takes, the default first.
+pub const NOTIFY_LEVELS: [&str; 3] = ["off", "question", "question+done"];
 
 /// What `[ui] session_titles` takes, the default first.
 pub const SESSION_TITLES: [&str; 2] = ["first-message", "plan"];
@@ -240,6 +251,8 @@ impl Default for UiConfig {
             nerd_font: crate::config::nerd_font_default(),
             caps: "auto".into(),
             session_titles: "first-message".into(),
+            notify: "off".into(),
+            notify_unfocused_only: true,
         }
     }
 }
@@ -367,6 +380,8 @@ pub const UI_KEYS: &[&str] = &[
     "nerd_font",
     "caps",
     "session_titles",
+    "notify",
+    "notify_unfocused_only",
 ];
 
 /// Unknown keys under `[ui]` in a TOML document (empty when none).
@@ -2541,6 +2556,10 @@ struct UiFile {
     caps: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     session_titles: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notify: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notify_unfocused_only: Option<bool>,
 }
 
 impl From<&UiConfig> for UiFile {
@@ -2563,6 +2582,8 @@ impl From<&UiConfig> for UiFile {
             nerd_font: Some(ui.nerd_font),
             caps: Some(ui.caps.clone()),
             session_titles: Some(ui.session_titles.clone()),
+            notify: Some(ui.notify.clone()),
+            notify_unfocused_only: Some(ui.notify_unfocused_only),
         }
     }
 }
@@ -2629,6 +2650,12 @@ impl UiFile {
         }
         if let Some(v) = self.session_titles {
             ui.session_titles = v;
+        }
+        if let Some(v) = self.notify {
+            ui.notify = v;
+        }
+        if let Some(v) = self.notify_unfocused_only {
+            ui.notify_unfocused_only = v;
         }
     }
 }
