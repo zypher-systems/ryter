@@ -1160,7 +1160,7 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
         }
         Cmd::Btw(question) => {
             // Between turns only, as in the TUI: a line now steers the turn.
-            if s.busy {
+            if s.turn.busy {
                 return notice(app, ryter_app::wording::BTW_BUSY);
             }
             let question = question.trim().to_string();
@@ -1182,7 +1182,7 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
         }
         Cmd::BtwStop => {
             if let Some(stop) = s.btw_stop.take() {
-                stop.stop(&s.engine.cancel, s.busy);
+                stop.stop(&s.engine.cancel, s.turn.busy);
             }
         }
         Cmd::SetTools(mode) => match ryter_core::ToolsMode::parse(&mode) {
