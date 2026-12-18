@@ -2625,7 +2625,9 @@ fn keyring_delete(connection: &str) {
 
 /// Every key and token the user has given Ryter, for the diagnostic log
 /// and a bug report to take out: each connection's key, the search
-/// provider's and the inbound MCP tokens. Never shown or written.
+/// provider's, the inbound MCP tokens, and each MCP server's env values
+/// and the values its command line gives to flags such as `--api-key`.
+/// Never shown or written.
 pub fn known_secrets(cfg: &Config, home: &Path) -> Vec<String> {
     let mut out: Vec<String> = cfg
         .connections
@@ -2645,6 +2647,12 @@ pub fn known_secrets(cfg: &Config, home: &Path) -> Vec<String> {
     out.extend(list_mcp_tokens(home).into_values());
     for s in cfg.mcp_servers.values() {
         out.extend(s.env.values().cloned());
+        // A key given on the server's command line: `--api-key sk_…`.
+        out.extend(crate::diag::scrub::secret_args(
+            s.command
+                .split_whitespace()
+                .chain(s.args.iter().map(String::as_str)),
+        ));
     }
     out
 }

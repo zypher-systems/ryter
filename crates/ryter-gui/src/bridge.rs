@@ -301,6 +301,12 @@ fn start(p: Prepared, opts: StartOpts) -> Session {
     };
     let spend = ryter_app::saved::spend(&session.meta);
     let session_id = session.meta.id.to_string();
+    settings::seen(settings::Seen {
+        home: home.clone(),
+        cwd: cwd.clone(),
+        trusted,
+        session_id: session_id.clone(),
+    });
     let session_title = session.meta.title.clone();
     let trust_needed = config::asks_for_trust(&cwd, cfg.features.claude) && !trusted;
     let engine = ryter_app::spawn(ryter_app::Spawn {
@@ -494,6 +500,12 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
         AgentEvent::McpStatus { servers } => s.mcp_status = servers.clone(),
         AgentEvent::Session { id, title } => {
             s.session_id = id.clone();
+            settings::seen(settings::Seen {
+                home: s.home.clone(),
+                cwd: s.cwd.clone(),
+                trusted: s.trusted,
+                session_id: id.clone(),
+            });
             s.session_title = title.clone();
             let _ = app.emit(SESSIONS_EVENT, &sessions(&s.home, &s.cwd));
         }
@@ -1068,6 +1080,21 @@ fn answer_card(s: &mut Session, app: &AppHandle, id: u64, answer: &Value) {
         }
     }
     let _ = app.emit(ASK_DONE_EVENT, &json!({ "id": id }));
+}
+
+/// A settings change the session's thread can't take, because it has
+/// ended (a panic; the window stays open). A bug report, the one thing
+/// worth doing then, is saved without it; anything else is refused out
+/// loud rather than left waiting.
+pub fn settings_without_session(app: AppHandle, action: Value) {
+    if action.get("do").and_then(Value::as_str) == Some("bug_report") {
+        settings::report_alone(app, action);
+    } else {
+        notice(
+            &app,
+            "The session stopped (its crash file is in ~/.ryter/logs): reopen the window. Settings > Doctor can still save a bug report.",
+        );
+    }
 }
 
 fn notice(app: &AppHandle, text: &str) {

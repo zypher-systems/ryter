@@ -255,8 +255,11 @@ fn page_error(text: String) {
 
 /// The settings sheet: read it (`{"do": "get"}`) or change one thing.
 #[tauri::command]
-fn settings(action: serde_json::Value, cmds: Cmds<'_>) {
-    let _ = cmds.send(Cmd::Settings(action));
+fn settings(action: serde_json::Value, cmds: Cmds<'_>, app: tauri::AppHandle) {
+    // The session's thread is gone (it panicked: the window stays open).
+    if let Err(mpsc::SendError(Cmd::Settings(action))) = cmds.send(Cmd::Settings(action)) {
+        bridge::settings_without_session(app, action);
+    }
 }
 
 /// Ctrl+C in the terminal, or a `kill`, closes the window the way its

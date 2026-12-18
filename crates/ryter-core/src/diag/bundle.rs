@@ -84,8 +84,13 @@ fn redact_value(v: &mut toml::Value, all: bool, scrub: &Scrubber) {
             };
         }
         toml::Value::Array(a) => {
+            // A command line's words: the one after `--api-key` or
+            // `--token` is a secret whatever it looks like.
+            let mut after_flag = false;
             for x in a {
-                redact_value(x, all, scrub);
+                let flag = matches!(x, toml::Value::String(w) if super::scrub::secret_flag(w));
+                redact_value(x, all || after_flag, scrub);
+                after_flag = flag;
             }
         }
         toml::Value::Table(t) => {
@@ -102,7 +107,9 @@ fn redact_value(v: &mut toml::Value, all: bool, scrub: &Scrubber) {
 
 /// A TOML file with every secret taken out: a value under a key that says
 /// it is one (`api_key`, `token`, an MCP server's `env`, a hook's
-/// `headers`), and anything shaped like a key in what is left. A file
+/// `headers`), the word after a flag that names one in a command line
+/// (`args = ["--api-key", "…"]`, `command = "srv --token …"`), and
+/// anything shaped like a key in what is left. A file
 /// that doesn't read as TOML is scrubbed line by line instead.
 pub fn redact_toml(text: &str, scrub: &Scrubber) -> String {
     match text.parse::<toml::Table>() {
@@ -312,7 +319,9 @@ mod tests {
             format!(
                 "[connections.mine]\nkind = \"openai\"\nbase_url = \"https://example.test/v1\"\n\
                  api_key = \"{KEY}\"\nenv_key = \"MINE_API_KEY\"\n\n\
-                 [mcp_servers.gh]\ncommand = \"gh-mcp\"\nenv = {{ GH = \"plain-value-here\" }}\n"
+                 [mcp_servers.gh]\ncommand = \"gh-mcp\"\nenv = {{ GH = \"plain-value-here\" }}\n\n\
+                 [mcp_servers.pay]\ncommand = \"pay-mcp --token cmdline-token-88\"\n\
+                 args = [\"-y\", \"--api-key\", \"opaque-cli-value-77\", \"--port\", \"8080\"]\n"
             ),
         )
         .unwrap();
@@ -407,6 +416,10 @@ mod tests {
                 !text.contains("plain-value-here"),
                 "{name}: an MCP env value"
             );
+            assert!(
+                !text.contains("opaque-cli-value-77") && !text.contains("cmdline-token-88"),
+                "{name}: a key on an MCP server's command line: {text}"
+            );
         }
         let readme = &files
             .iter()
@@ -424,6 +437,10 @@ mod tests {
             "an env var's name is no secret: {cfg}"
         );
         assert!(cfg.contains("https://example.test/v1"));
+        assert!(
+            cfg.contains("pay-mcp --token") && cfg.contains("8080"),
+            "the command line stays, less its key: {cfg}"
+        );
     }
 
     #[test]
@@ -466,6 +483,18 @@ mod tests {
         );
         assert!(
             out.contains("max_tokens = 5") && out.contains("https://h.test"),
+            "{out}"
+        );
+        // A key on a server's command line, in any shape.
+        let mcp = "[servers.stripe]\ncommand = \"npx\"\n\
+                   args = [\"-y\", \"@stripe/mcp\", \"--api-key\", \"sk_live_51Habcdefghijklmnop\", \"--x\", \"abc\"]\n\
+                   [servers.other]\ncommand = \"server --token abcdef123456\"\nargs = [\"--secret\", \"tiny\"]\n";
+        let out = redact_toml(mcp, &scrub);
+        for gone in ["sk_live_", "abcdef123456", "tiny"] {
+            assert!(!out.contains(gone), "{gone}: {out}");
+        }
+        assert!(
+            out.contains("@stripe/mcp") && out.contains("--api-key") && out.contains("\"abc\""),
             "{out}"
         );
         // Not TOML: line by line.
