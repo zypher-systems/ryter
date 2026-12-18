@@ -2189,6 +2189,7 @@ impl Agent {
                 diff: None,
                 wrote: None,
                 full: None,
+                whole: None,
             });
         }
         // Auto mode moves between plan and build on its own (#129).
@@ -2236,6 +2237,7 @@ impl Agent {
                     diff: None,
                     wrote: None,
                     full: None,
+                    whole: None,
                 })
             }
             crate::user_io::Permission::TimedOut => Ok(ToolOutput::err(

@@ -672,17 +672,22 @@ pub fn grep(args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
     // containment check as every other path argument.
     let root = match args.get("path").and_then(Value::as_str) {
         Some(p) if !p.is_empty() => crate::tools::policy::resolve(ctx, p)
-            // The session's own saved outputs (#220), and nothing else
-            // outside the project.
+            // The session's own saved outputs (#220), one or the folder
+            // of them, and nothing else outside the project.
             .or_else(|| {
-                crate::tools::policy::resolve_outside(ctx, p)
-                    .filter(|r| crate::tools::policy::own_output(r, ctx))
+                crate::tools::policy::resolve_outside(ctx, p).filter(|r| {
+                    crate::tools::policy::own_output(r, ctx)
+                        || crate::tools::policy::is_own_output_dir(r, ctx)
+                })
             })
             .ok_or_else(|| Error::Config(format!("grep: {p} is outside the workspace")))?,
         _ => ctx.workspace.clone(),
     };
     let mut builder = ignore::WalkBuilder::new(&root);
-    builder.hidden(false).git_ignore(true);
+    // What .gitignore names is out whether or not the project is a git
+    // repository, as for glob and the @ list. Links are not followed (the
+    // walker's default), so the `out/` folder's walk stays in it.
+    builder.hidden(false).git_ignore(true).require_git(false);
     if let Some(include) = args.get("include").and_then(Value::as_str) {
         let mut ov = ignore::overrides::OverrideBuilder::new(&root);
         ov.add(include)
@@ -1023,6 +1028,8 @@ pub fn glob_files(args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
         builder
             .hidden(false)
             .git_ignore(ignored)
+            // In a git repository or not, as grep and the @ list read it.
+            .require_git(false)
             .sort_by_file_name(|a, b| a.cmp(b));
         if !ignored {
             builder.ignore(false).git_exclude(false).git_global(false);
@@ -1274,6 +1281,39 @@ mod search_tests {
         assert!(
             out.as_ref().is_err() || out.as_ref().unwrap().is_error,
             "{out:?}"
+        );
+    }
+
+    /// Outside a git repository, grep, glob and the @ list read
+    /// .gitignore the same way: what it names is left out of all three.
+    #[test]
+    fn gitignore_is_one_rule_outside_git_too() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let p = dir.path();
+        assert!(!p.join(".git").exists());
+        std::fs::create_dir_all(p.join("build")).unwrap();
+        std::fs::write(p.join(".gitignore"), "build/\n*.log\n").unwrap();
+        std::fs::write(p.join("kept.rs"), "needle\n").unwrap();
+        std::fs::write(p.join("run.log"), "needle\n").unwrap();
+        std::fs::write(p.join("build/out.rs"), "needle\n").unwrap();
+        let found = run(
+            "grep",
+            json!({"pattern": "needle", "output": "files"}),
+            &dir,
+        );
+        assert_eq!(found.lines().collect::<Vec<_>>(), ["kept.rs"], "{found}");
+        assert_eq!(run("glob", json!({"pattern": "**/*.rs"}), &dir), "kept.rs");
+        assert_eq!(
+            run("glob", json!({"pattern": "*.log"}), &dir),
+            "(no file matches `*.log` but 1 that .gitignore leaves out: run.log)"
+        );
+        let listed = crate::mention::index(p);
+        assert!(listed.contains(&"kept.rs".to_string()), "{listed:?}");
+        assert!(
+            !listed
+                .iter()
+                .any(|f| f == "run.log" || f.starts_with("build")),
+            "{listed:?}"
         );
     }
 
