@@ -54,6 +54,7 @@ impl Panel for Context {
             },
             (8 + assumed
                 + usize::from(view.ctx_ignored.is_some())
+                + usize::from(view.spend_view.last_cache_miss.is_some())
                 + view.ctx_breakdown.len()
                 + parts)
                 .min(34) as u16,
@@ -97,6 +98,17 @@ impl Panel for Context {
             Some(n) => lines.push(widgets::note(&format!("{n} transcript messages"), theme)),
             None if !self.requested => lines.push(widgets::note("asking the agent…", theme)),
             None => lines.push(widgets::note("message count unavailable", theme)),
+        }
+        // Why the provider's cache last read nothing of the conversation,
+        // as `/spend` says it: one line, and only once there was a miss.
+        if let Some(miss) = &view.spend_view.last_cache_miss {
+            lines.push(widgets::note(
+                &wrap::truncate(
+                    &ryter_app::spend_view::last_miss_line(miss),
+                    w.saturating_sub(2),
+                ),
+                theme,
+            ));
         }
         lines.push(widgets::blank(theme));
         if view.ctx_breakdown.is_empty() {

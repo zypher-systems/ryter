@@ -1977,12 +1977,7 @@ fn spend_cmd(id: Option<&str>, json: bool) -> ryter_core::Result<()> {
     // The review's figures, as both screens say them.
     let view = ryter_app::spend_view::SpendView::of(&log);
     if view.total.calls > 0 {
-        println!(
-            "cache hit {} · median TTFT {} · {}",
-            ryter_app::spend_view::hit_rate_label(view.total.cache_hit_rate),
-            ryter_app::spend_view::ttft_label(view.total.median_ttft_ms),
-            ryter_app::spend_view::speed_label(view.total.tokens_per_second),
-        );
+        println!("{}", ryter_app::spend_view::figures_line(&view.total));
     }
     if let Some(miss) = &view.last_cache_miss {
         println!("{}", ryter_app::spend_view::last_miss_line(miss));

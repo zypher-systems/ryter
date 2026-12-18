@@ -538,5 +538,73 @@ pub fn last_miss_line(miss: &CacheMiss) -> String {
     }
 }
 
+/// A group's speed and cache, on one line as every screen says it:
+/// `cache hit 83% · median TTFT 850 ms · 42 tok/s`.
+pub fn figures_line(f: &Figures) -> String {
+    format!(
+        "cache hit {} · median TTFT {} · {}",
+        hit_rate_label(f.cache_hit_rate),
+        ttft_label(f.median_ttft_ms),
+        speed_label(f.tokens_per_second),
+    )
+}
+
+/// What a grouping is called on screen, by its CSV name
+/// ([`SpendView::groupings`]): `mcp_server` is `MCP server`.
+pub fn grouping_label(group: &str) -> &str {
+    match group {
+        "mcp_server" => "MCP server",
+        other => other,
+    }
+}
+
+/// What a grouping with no rows says: only calls that named an MCP server
+/// are under it, so an empty one says that.
+pub fn grouping_empty(group: &str) -> &'static str {
+    match group {
+        "mcp_server" => "no call named an MCP server",
+        _ => "nothing spent yet",
+    }
+}
+
+/// Where a screen's CSV of the spend review goes: `<home>/exports/`, beside
+/// the session exports (0.73.0), named for the session and the time.
+pub fn csv_path(home: &std::path::Path, session_id: &str) -> std::path::PathBuf {
+    let id: String = session_id.chars().take(8).collect();
+    let id = if id.is_empty() { "session".into() } else { id };
+    home.join("exports")
+        .join(format!("spend-{id}-{}.csv", ryter_core::event::now_ms()))
+}
+
+/// Write `view`'s CSV to [`csv_path`], making the folder, readable by the
+/// user alone as the session exports are. Returns where it went.
+pub fn write_csv(
+    home: &std::path::Path,
+    session_id: &str,
+    view: &SpendView,
+) -> Result<std::path::PathBuf, String> {
+    use std::io::Write;
+    let path = csv_path(home, session_id);
+    let shown = |e: std::io::Error| format!("{}: {e}", path.display());
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(shown)?;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut f = options.open(&path).map_err(shown)?;
+    f.write_all(view.csv().as_bytes()).map_err(shown)?;
+    Ok(path)
+}
+
+/// What both screens say once the CSV is written.
+pub fn exported_line(path: &std::path::Path) -> String {
+    format!("spend exported to {}", path.display())
+}
+
 #[cfg(test)]
 mod tests;

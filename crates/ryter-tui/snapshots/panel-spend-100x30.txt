@@ -7,19 +7,19 @@
    total  $0                                                            ┊ ● Plan   grok-4.6
    price catalog on · models.dev, pulled once a day · c turns it off    ┊ ┃ Build
                                                                         ┊   grok-4.6
-   by mode                                                              ┊   asks when risky
+   by  mode   1 of 9 · g next                                           ┊   asks when risky
      nothing spent yet                                                  ┊ ◇ Auto  plans and builds
                                                                         ┊
-   by connection                                                        ┊
-     nothing spent yet                                                  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                                                                        ┊
+                                                                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                                                                         ┊ Context
                                                                         ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
                                                                         ┊ 12k of 256k           5%
                                                                         ┊
                                                                         ┊
-   p project   c price catalog   e export csv   ↑↓ scroll   esc         ┊
- ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊
                                                                         ┊
+   g grouping   p project   c price catalog   e export csv   ↑↓ scroll  ┊
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊
                                                                         ┊
                                                                         ┊
                                                                         ┊

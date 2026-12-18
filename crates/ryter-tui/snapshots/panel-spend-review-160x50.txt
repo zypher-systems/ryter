@@ -1,0 +1,50 @@
+
+ ●●● RYTER
+
+
+    New session                                                                            ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
+    0.2.0-patch                                                                                                     ┊
+                                                                                                                    ┊ MODES
+           ·  welcome · /help for keys                                                                              ┊ ● Plan   grok-4.6
+                                                                                                                    ┊ ┃ Build
+                                                                                                                    ┊   grok-4.6
+    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖  ┊   asks when risky
+      spend · session                                                                                      $0.15    ┊ ◇ Auto  plans and builds
+      total  $0.15                                                                                                  ┊
+      cache hit 33% · median TTFT 800 ms · 34 tok/s                                                                 ┊
+      last cache miss: rewind (turn 2, opus)                                                                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+      price catalog on · models.dev, pulled once a day · c turns it off                                             ┊ Context
+                                                                                                                    ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+      by  mode · connection · host · model · tool · MCP server · turn · day · month                                 ┊ 12k of 256k                           5%
+                 calls  input  output  cached  written  hit    TTFT     tok/s      usd                              ┊
+      build          2   ≈15k    ≈650       0        0   0%   1.2 s  30 tok/s  $0.090+                              ┊
+        └ draft      1    ≈3k     ≈50       0        0    —       —         —    $?.??                              ┊
+      plan           2    12k     500      8k        0  67%  600 ms  42 tok/s   $0.060                              ┊
+        └ scout      1     2k     100       0        0   0%  400 ms  50 tok/s   $0.010                              ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+      g grouping   p project   c price catalog   e export csv   ↑↓ scroll   esc                                     ┊
+    ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘  ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+    ╭────────────────────────────────────────────────────────────────────────────────────────────────────────────╮  ┊
+    │ Build  › what should change?                                                                               │  ┊
+    ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  ┊
+                                                                                                                    ┊
+

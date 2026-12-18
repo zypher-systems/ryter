@@ -1810,20 +1810,16 @@ fn reload_catalog(view: &mut View, cx: &Ctx) {
 // -- spend export ---------------------------------------------------------------
 
 fn export_spend(view: &mut View, cx: &mut Ctx) {
-    let short: String = view.session_id.chars().take(8).collect();
-    let short = if short.is_empty() {
-        "session".to_string()
-    } else {
-        short
-    };
-    let path = cx.home.join(format!("spend-{short}.csv"));
-    match std::fs::write(&path, panel::spend::csv(view)) {
-        Ok(()) => {
+    // Into `~/.ryter/exports/`, as a session's export goes (0.73.0), and
+    // the chat says where.
+    match ryter_app::spend_view::write_csv(&cx.home, &view.session_id, &view.spend_view) {
+        Ok(path) => {
             let shown = path.display().to_string();
+            view.system(ryter_app::spend_view::exported_line(&path));
             view.last_export = Some(shown.clone());
             cx.notice(Notice::Exported(shown));
         }
-        Err(e) => view.error(format!("{}: {e}", path.display())),
+        Err(why) => view.error(format!("not exported: {why}")),
     }
 }
 

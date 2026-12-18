@@ -1,0 +1,30 @@
+
+ ●●● RYTER
+
+ ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ ryter  ⎇ 0.2.0-patch
+   spend · session                                              $0.15   ┊
+   total  $0.15                                                         ┊ MODES
+   cache hit 33% · median TTFT 800 ms · 34 tok/s                        ┊ ● Plan   grok-4.6
+   last cache miss: rewind (turn 2, opus)                               ┊ ┃ Build
+   price catalog on · models.dev, pulled once a day · c turns it off    ┊   grok-4.6
+                                                                        ┊   asks when risky
+   by  mode   1 of 9 · g next                                           ┊ ◇ Auto  plans and builds
+              calls  input  output  hit    TTFT     tok/s      usd      ┊
+   build          2   ≈15k    ≈650   0%   1.2 s  30 tok/s  $0.090+      ┊
+     └ draft      1    ≈3k     ≈50    —       —         —    $?.??      ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+   plan           2    12k     500  67%  600 ms  42 tok/s   $0.060      ┊ Context
+     └ scout      1     2k     100   0%  400 ms  50 tok/s   $0.010      ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                                                                        ┊ 12k of 256k           5%
+                                                                        ┊
+                                                                        ┊
+                                                                        ┊
+                                                                        ┊
+   g grouping   p project   c price catalog   e export csv   ↑↓ scroll  ┊
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊
+                                                                        ┊
+                                                                        ┊
+  ╭──────────────────────────────────────────────────────────────────╮  ┊
+  │ Build  › what should change?                                     │  ┊
+  ╰──────────────────────────────────────────────────────────────────╯  ┊
+                                                                        ┊
+
