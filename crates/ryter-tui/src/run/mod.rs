@@ -281,6 +281,9 @@ pub(crate) fn populate_view(
     view.rounds = opts.rounds.unwrap_or(cfg.limits.rounds);
     view.rounds_from_flag = opts.rounds.is_some();
     view.model_reasoning = cfg.model_reasoning.clone();
+    view.context_windows = cfg.context_windows.clone();
+    view.pricing = cfg.pricing.clone();
+    view.spend_catalog = cfg.spend.catalog;
     view.sandbox_profile = cfg.sandbox.profile.clone();
     view.update_mode = cfg.update.mode;
     view.update_window = cfg.update.window;

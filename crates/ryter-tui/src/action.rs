@@ -169,6 +169,31 @@ pub enum Action {
         /// `low` / `medium` / `high` / `default`, or `None` for auto.
         level: Option<String>,
     },
+    /// `/models` → on a row: a model's context window (`None` clears it),
+    /// saved to `~/.ryter/models.toml`.
+    SetContextWindow {
+        /// Model id.
+        model: String,
+        /// Tokens, or `None` for what the lists say.
+        window: Option<u64>,
+    },
+    /// `/models` → on a row: a model's price (`None` clears it).
+    SetPrice {
+        /// Model id.
+        model: String,
+        /// USD per million tokens.
+        price: Option<ryter_core::PriceOverride>,
+    },
+    /// `/spend` `c`: pull the public price catalog, or not.
+    SetCatalog(bool),
+    /// `/mcp` add or `e`: a server added (`was` is `None`) or changed.
+    EditMcpServer {
+        /// The name it had, when edited.
+        was: Option<String>,
+        /// What the wizard made; env values the user did not retype are
+        /// `None`, kept from the saved server.
+        edit: ryter_app::overrides::ServerEdit,
+    },
     /// Switch hats.
     SetMode(ryter_core::Role),
     /// Auto mode: plan and build on its own (#129).

@@ -10,7 +10,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter};
 
-use ryter_app::{LiveSettings, Work, host};
+use ryter_app::{LiveSettings, Work, host, overrides};
 use ryter_core::config::{self, ConnectionConfig, resolve_secret};
 use ryter_core::ids::ConnectionId;
 use ryter_core::llm::Provider;
@@ -90,6 +90,12 @@ pub fn snapshot(s: &Session) -> Value {
         "modes": MODES,
         "hats": s.cfg.hats,
         "reasoning": s.cfg.model_reasoning,
+        // A model's own window and price, and the catalog (models.toml).
+        "overrides": {
+            "context_windows": s.cfg.context_windows,
+            "pricing": s.cfg.pricing,
+            "catalog": s.cfg.spend.catalog,
+        },
         "settings": {
             "rounds": s.cfg.limits.rounds,
             "tools_mode": s.tools_mode,
@@ -107,7 +113,8 @@ pub fn snapshot(s: &Session) -> Value {
         "permissions": s.cfg.permissions,
         "hooks": s.cfg.hooks,
         "mcp": {
-            "servers": s.cfg.mcp_servers,
+            // Env values stay here: the page gets their names only.
+            "servers": overrides::masked_all(&s.cfg.mcp_servers),
             "status": s.mcp_status,
             "inbound": s.cfg.mcp.inbound,
             "bind": s.cfg.mcp.bind,
@@ -336,10 +343,16 @@ pub fn act(s: &mut Session, app: &AppHandle, v: &Value) {
             let _ = s.engine.work.send(Work::SetHooks { hooks: h });
         }
         "mcp" => {
-            let Ok(servers) = serde_json::from_value::<BTreeMap<String, ryter_core::McpServerConfig>>(
+            // The list as the page holds it, env values masked: each one
+            // not typed again is kept from what is saved.
+            let servers = match serde_json::from_value::<BTreeMap<String, overrides::ServerEdit>>(
                 v.get("servers").cloned().unwrap_or_default(),
-            ) else {
-                return notice(app, "A server didn't read: it needs a command.");
+            )
+            .map_err(|_| "it needs a command".to_string())
+            .and_then(|edits| overrides::merge_servers(&s.cfg.mcp_servers, &edits))
+            {
+                Ok(servers) => servers,
+                Err(why) => return notice(app, &format!("A server didn't read: {why}.")),
             };
             s.cfg.mcp_servers = servers.clone();
             if let Some(on) = v.get("inbound").and_then(Value::as_bool) {
@@ -374,6 +387,34 @@ pub fn act(s: &mut Session, app: &AppHandle, v: &Value) {
                 &json!({ "token_shown": { "name": name, "token": token } }),
             );
             return;
+        }
+        "mcp_edit" => mcp_edit(s, app, v),
+        "set_window" => {
+            let model = str_of(v, "model").to_string();
+            let window = match overrides::parse_window(str_of(v, "window")) {
+                Ok(w) => w,
+                Err(why) => return notice(app, &format!("That window wasn't saved: {why}.")),
+            };
+            let saved = overrides::save_window(&s.home, Some(&s.cwd), s.trusted, &model, window);
+            overrides_saved(s, app, saved);
+        }
+        "set_price" => {
+            let model = str_of(v, "model").to_string();
+            let price = match price_of(v) {
+                Ok(p) => p,
+                Err(why) => return notice(app, &format!("That price wasn't saved: {why}.")),
+            };
+            let saved = overrides::save_price(&s.home, Some(&s.cwd), s.trusted, &model, price);
+            overrides_saved(s, app, saved);
+        }
+        "set_catalog" => {
+            let on = v.get("on").and_then(Value::as_bool).unwrap_or(true);
+            let saved = overrides::save_catalog(&s.home, Some(&s.cwd), s.trusted, on);
+            let ok = saved.is_ok();
+            overrides_saved(s, app, saved);
+            if ok && on {
+                overrides::pull_catalog(s.home.clone(), s.engine.work.clone());
+            }
         }
         "mcp_reconnect" => {
             let name = str_of(v, "name").to_string();
@@ -537,6 +578,71 @@ pub fn act(s: &mut Session, app: &AppHandle, v: &Value) {
 /// the next start only with inbound MCP on, so turning TCP on turns that
 /// on too. A token is made first when there is none, and shown, since TCP
 /// needs one. Off stops listening at the next start, as in the TUI.
+/// A price from the page's four fields, as the TUI's one line reads.
+fn price_of(v: &Value) -> Result<Option<ryter_core::PriceOverride>, String> {
+    overrides::price_from(
+        str_of(v, "input"),
+        str_of(v, "output"),
+        str_of(v, "cached"),
+        str_of(v, "cache_write"),
+    )
+}
+
+/// After a window, price or catalog save: the session and the worker take
+/// what is in effect now, as the TUI's do.
+fn overrides_saved(s: &mut Session, app: &AppHandle, saved: Result<overrides::Saved, String>) {
+    match saved {
+        Ok(saved) => {
+            saved.now.apply(&mut s.cfg);
+            let _ = s.engine.work.send(Work::SetModelOverrides(saved.now));
+            if let Some(n) = saved.note {
+                notice(app, &format!("{}{}.", n[..1].to_uppercase(), &n[1..]));
+            }
+        }
+        Err(e) => notice(app, &e),
+    }
+}
+
+/// An MCP server from the page's form: `{was, server}`.
+fn server_edit_of(v: &Value) -> Result<(Option<String>, overrides::ServerEdit), String> {
+    let was = opt_str(v, "was");
+    let mut edit: overrides::ServerEdit =
+        serde_json::from_value(v.get("server").cloned().unwrap_or_default())
+            .map_err(|_| "it needs a name and a command".to_string())?;
+    // The page sends the timeout as typed.
+    if let Some(t) = v.get("timeout").and_then(Value::as_str) {
+        edit.timeout_secs = overrides::parse_timeout(t)?;
+    }
+    Ok((was, edit))
+}
+
+/// Settings > MCP's Add and Edit: saved as the TUI's /mcp saves, and every
+/// server started again, the edited one with what was saved.
+fn mcp_edit(s: &mut Session, app: &AppHandle, v: &Value) {
+    let (was, edit) = match server_edit_of(v) {
+        Ok(x) => x,
+        Err(why) => return notice(app, &format!("That server wasn't saved: {why}.")),
+    };
+    let mut servers = s.cfg.mcp_servers.clone();
+    let name = match overrides::edit_server(&mut servers, was.as_deref(), &edit) {
+        Ok(n) => n,
+        Err(why) => return notice(app, &format!("That server wasn't saved: {why}.")),
+    };
+    s.cfg.mcp_servers = servers.clone();
+    if let Err(e) = config::save_mcp(&s.home, &s.cfg) {
+        return notice(app, &e.to_string());
+    }
+    let _ = s.engine.work.send(Work::SetMcp { servers });
+    notice(
+        app,
+        &if was.is_some() {
+            format!("Saved {name}; reconnecting.")
+        } else {
+            format!("Added {name}.")
+        },
+    );
+}
+
 fn mcp_bind(s: &mut Session, app: &AppHandle, bind: Option<String>) {
     let bind = bind.map(|b| b.trim().to_string());
     if let Some(b) = &bind {
@@ -1139,6 +1245,53 @@ mod tests {
         assert_eq!(u, before);
         read_update(&mut u, &json!({})).unwrap();
         assert_eq!(u, before);
+    }
+
+    /// Settings > Models' price fields read as the TUI's line does: all
+    /// empty clears, input and output both are needed.
+    #[test]
+    fn the_price_fields_are_read() {
+        assert_eq!(price_of(&json!({})), Ok(None));
+        let p = price_of(&json!({ "input": "$3", "output": "15", "cached": "0.3" }))
+            .unwrap()
+            .unwrap();
+        assert_eq!(p.input_per_million, Some(3.0));
+        assert_eq!(p.cached_per_million, Some(0.3));
+        assert!(price_of(&json!({ "input": "3" })).is_err());
+        assert!(price_of(&json!({ "input": "x", "output": "1" })).is_err());
+    }
+
+    /// Settings > MCP's form: the timeout as typed, env values kept when
+    /// sent as null, and the page never gets a value back.
+    #[test]
+    fn an_mcp_edit_from_the_page_keeps_what_it_never_saw() {
+        let mut servers = BTreeMap::new();
+        servers.insert(
+            "gh".to_string(),
+            ryter_core::McpServerConfig {
+                command: "npx".into(),
+                args: vec![],
+                enabled: true,
+                env: [("TOKEN".to_string(), "s3cret".to_string())].into(),
+                timeout_secs: None,
+            },
+        );
+        let page = serde_json::to_value(overrides::masked_all(&servers)).unwrap();
+        assert!(!page.to_string().contains("s3cret"), "{page}");
+        let mut server = page["gh"].clone();
+        server["env"]["NEW"] = json!("v");
+        let (was, edit) =
+            server_edit_of(&json!({ "was": "gh", "server": server, "timeout": "45" })).unwrap();
+        assert_eq!(was.as_deref(), Some("gh"));
+        assert_eq!(edit.timeout_secs, Some(45));
+        overrides::edit_server(&mut servers, was.as_deref(), &edit).unwrap();
+        assert_eq!(servers["gh"].env["TOKEN"], "s3cret");
+        assert_eq!(servers["gh"].env["NEW"], "v");
+        assert!(
+            server_edit_of(&json!({ "server": {"name": "x", "command": "y"}, "timeout": "0" }))
+                .is_err()
+        );
+        assert!(server_edit_of(&json!({ "server": 5 })).is_err());
     }
 
     /// The window's editor opens and writes your own skills and commands,

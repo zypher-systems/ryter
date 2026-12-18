@@ -10,6 +10,9 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, Result};
 use crate::ids::ConnectionId;
 
+mod models_file;
+pub use models_file::{ModelsFile, load_models_file, models_path, save_models_file};
+
 const KEYRING_SERVICE: &str = "ryter";
 
 /// Top-level harness config after defaults + files are merged.
@@ -781,8 +784,9 @@ impl Default for McpSettings {
     }
 }
 
-/// One outbound MCP server (`[mcp_servers.<name>]`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// One outbound MCP server (`[mcp_servers.<name>]`). Its `Debug` names
+/// the env variables and leaves their values out: they are often keys.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct McpServerConfig {
     /// Executable.
     pub command: String,
@@ -798,6 +802,18 @@ pub struct McpServerConfig {
     /// Seconds a tool call may run before Ryter stops waiting (default 120).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_secs: Option<u64>,
+}
+
+impl std::fmt::Debug for McpServerConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpServerConfig")
+            .field("command", &self.command)
+            .field("args", &self.args)
+            .field("enabled", &self.enabled)
+            .field("env", &self.env.keys().collect::<Vec<_>>())
+            .field("timeout_secs", &self.timeout_secs)
+            .finish()
+    }
 }
 
 fn default_true() -> bool {
@@ -1150,7 +1166,11 @@ pub fn write_default_config(home: &Path) -> Result<()> {
 pub fn load_at(home: &Path, project_root: Option<&Path>, trusted: bool) -> Result<Config> {
     let mut cfg = Config::default();
     // Both are read leniently below, and a save would then replace them.
-    for path in [home.join("settings.toml"), routing_path(home)] {
+    for path in [
+        home.join("settings.toml"),
+        routing_path(home),
+        models_path(home),
+    ] {
         if let Ok(text) = fs::read_to_string(&path) {
             crate::schema::refuse_newer(crate::schema::of_toml(&text), path.display())?;
         }
@@ -1171,6 +1191,8 @@ pub fn load_at(home: &Path, project_root: Option<&Path>, trusted: bool) -> Resul
     // project that sets its own value wins: applied last, a saved setting
     // silently overrode every project's own.
     apply_settings_file(&mut cfg, &home.join("settings.toml"));
+    // Windows, prices and the catalog chosen on a screen: as settings.toml.
+    models_file::apply_models_file(&mut cfg, &models_path(home));
     let mut project_routing: Vec<(String, Option<Box<RoutingConfig>>)> = Vec::new();
     if trusted {
         if let Some(root) = project_root {

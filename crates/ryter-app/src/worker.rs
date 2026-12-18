@@ -70,6 +70,9 @@ pub enum Work {
     },
     /// The price catalog was pulled: price with it from here on.
     ReloadPrices,
+    /// Windows, prices or the catalog choice were saved on a screen
+    /// (`crate::overrides`): measure and price with them from here on.
+    SetModelOverrides(crate::overrides::ModelOverrides),
     /// Replace each hat's own model.
     SetHats {
         /// Assignments.
@@ -760,6 +763,16 @@ pub fn run(init: WorkerInit) {
             }
             Ok(Work::ReloadPrices) => {
                 if let Some(a) = &mut agent {
+                    a.book = book_for(&cfg, &home, &a.connection);
+                }
+            }
+            Ok(Work::SetModelOverrides(o)) => {
+                // The worker's copy too: an agent rebuilt later starts from it.
+                o.apply(&mut cfg);
+                if let Some(a) = &mut agent {
+                    if let Some(c) = &mut a.cfg {
+                        o.apply(c);
+                    }
                     a.book = book_for(&cfg, &home, &a.connection);
                 }
             }

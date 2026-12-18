@@ -5565,3 +5565,169 @@ fn mcp_servers_show_their_state_and_reconnect_one_at_a_time() {
     assert_eq!(v.mcp_bind.as_deref(), Some("127.0.0.1:8765"));
     assert!(v.mcp_inbound);
 }
+
+/// 0.64.0: `/models` → on a row opens that model's window and price;
+/// what is typed there is the action that saves it to models.toml.
+#[test]
+fn snapshot_model_override_panel() {
+    let mut v = idle();
+    v.context_windows.insert("grok-4.6".into(), 131_072);
+    v.panels
+        .push(Box::new(crate::panel::model_override::ModelOverride::new(
+            &ryter_core::ModelInfo {
+                id: "grok-4.6".into(),
+                context_length: Some(256_000),
+                input_per_million: Some(2.0),
+                output_per_million: Some(6.0),
+                cached_per_million: None,
+                cache_write_per_million: None,
+                connection: Some("spacexsi".into()),
+                created: None,
+                tools: Some(true),
+            },
+        )));
+    all_sizes("panel-model-override", &v);
+}
+
+#[test]
+fn models_right_opens_a_rows_window_and_price_and_keeps_the_filter() {
+    let press = |v: &mut View, code: KeyCode| {
+        crate::run_keys_handle(v, KeyEvent::new(code, KeyModifiers::NONE))
+    };
+    let mut v = idle();
+    let _ = panel::open(&mut v, PanelId::Models, &env());
+    panel::sync_composer(&mut v);
+    press(&mut v, KeyCode::Right);
+    v.composer.set_text("grok");
+    // Within the filter, → moves over it; at its end, it opens the row.
+    press(&mut v, KeyCode::Home);
+    press(&mut v, KeyCode::Right);
+    assert_eq!(v.panels.top().map(|p| p.kind()), Some("models"));
+    press(&mut v, KeyCode::End);
+    press(&mut v, KeyCode::Right);
+    assert_eq!(
+        v.panels.top().map(|p| p.kind()),
+        Some("model override"),
+        "→ on a model's row"
+    );
+    let screen = render_to_string(&v, 120, 40);
+    assert!(screen.contains("context window"), "{screen}");
+    press(&mut v, KeyCode::Enter);
+    v.composer.set_text("64k");
+    match press(&mut v, KeyCode::Enter) {
+        Action::SetContextWindow { window, .. } => assert_eq!(window, Some(64_000)),
+        other => panic!("{other:?}"),
+    }
+    press(&mut v, KeyCode::Esc);
+    assert_eq!(v.panels.top().map(|p| p.kind()), Some("models"));
+    assert_eq!(v.composer.text(), "grok", "the filter is back");
+}
+
+/// The window's size where nothing says otherwise points to /models.
+#[test]
+fn an_assumed_window_points_to_models() {
+    let mut v = idle();
+    v.ctx_window_assumed = true;
+    let _ = panel::open(&mut v, PanelId::Context, &env());
+    let screen = render_to_string(&v, 120, 40);
+    assert!(
+        screen.contains("/models, → on its row, sets it"),
+        "{screen}"
+    );
+    assert!(!screen.contains("config.toml"), "{screen}");
+}
+
+/// 0.64.0: the add-server wizard takes env variables (values typed into
+/// the panel and shown as dots, never in the composer) and a timeout;
+/// `e` edits a server, keeping each value not typed again.
+#[test]
+fn mcp_wizard_takes_env_and_a_timeout_and_e_edits() {
+    let press = |v: &mut View, code: KeyCode| {
+        crate::run_keys_handle(v, KeyEvent::new(code, KeyModifiers::NONE))
+    };
+    let typ = |v: &mut View, s: &str| {
+        for c in s.chars() {
+            crate::run_keys_handle(v, KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+    };
+    let mut v = idle();
+    let _ = panel::open(&mut v, PanelId::Mcp, &env());
+    // The add row: after inbound and no servers.
+    press(&mut v, KeyCode::Down);
+    press(&mut v, KeyCode::Enter);
+    typ(&mut v, "github");
+    press(&mut v, KeyCode::Enter);
+    typ(&mut v, "npx");
+    press(&mut v, KeyCode::Enter);
+    typ(&mut v, "-y server-github");
+    press(&mut v, KeyCode::Enter);
+    // Env: a name, then its value, hidden.
+    typ(&mut v, "GITHUB_TOKEN");
+    press(&mut v, KeyCode::Enter);
+    typ(&mut v, "ghp_s3cret");
+    assert_eq!(v.composer.text(), "", "the value is not in the composer");
+    let screen = render_to_string(&v, 120, 40);
+    assert!(!screen.contains("s3cret"), "{screen}");
+    assert!(screen.contains("value for GITHUB_TOKEN"), "{screen}");
+    assert!(screen.contains("step 4 of 6"), "{screen}");
+    check_snapshot("panel-mcp-env-value-100x30", &render_to_string(&v, 100, 30));
+    press(&mut v, KeyCode::Enter);
+    let screen = render_to_string(&v, 120, 40);
+    assert!(screen.contains("GITHUB_TOKEN = •••••••• (new)"), "{screen}");
+    assert!(!screen.contains("s3cret"), "{screen}");
+    press(&mut v, KeyCode::Enter);
+    typ(&mut v, "0");
+    press(&mut v, KeyCode::Enter);
+    assert!(render_to_string(&v, 120, 40).contains("at least 1 second"));
+    v.composer.set_text("300");
+    press(&mut v, KeyCode::Enter);
+    let screen = render_to_string(&v, 120, 40);
+    assert!(screen.contains("timeout_secs = 300"), "{screen}");
+    assert!(!screen.contains("s3cret"), "{screen}");
+    check_snapshot("panel-mcp-review-100x30", &render_to_string(&v, 100, 30));
+    let edit = match press(&mut v, KeyCode::Enter) {
+        Action::EditMcpServer { was: None, edit } => edit,
+        other => panic!("{other:?}"),
+    };
+    assert!(!format!("{edit:?}").contains("s3cret"));
+    assert_eq!(edit.env["GITHUB_TOKEN"].as_deref(), Some("ghp_s3cret"));
+    assert_eq!(edit.timeout_secs, Some(300));
+    ryter_app::overrides::edit_server(&mut v.mcp_servers, None, &edit).unwrap();
+
+    // `e` on its row: every step filled in, the value kept unless retyped.
+    press(&mut v, KeyCode::Down);
+    press(&mut v, KeyCode::Char('e'));
+    assert_eq!(v.composer.text(), "github");
+    assert!(render_to_string(&v, 120, 40).contains("mcp · edit github"));
+    press(&mut v, KeyCode::Enter);
+    assert_eq!(v.composer.text(), "npx");
+    press(&mut v, KeyCode::Enter);
+    assert_eq!(v.composer.text(), "-y server-github");
+    press(&mut v, KeyCode::Enter);
+    let screen = render_to_string(&v, 120, 40);
+    assert!(
+        screen.contains("GITHUB_TOKEN = •••••••• (saved, kept)"),
+        "{screen}"
+    );
+    typ(&mut v, "EXTRA");
+    press(&mut v, KeyCode::Enter);
+    typ(&mut v, "1");
+    press(&mut v, KeyCode::Enter);
+    press(&mut v, KeyCode::Enter);
+    assert_eq!(v.composer.text(), "300");
+    v.composer.set_text("");
+    press(&mut v, KeyCode::Enter);
+    let edit = match press(&mut v, KeyCode::Enter) {
+        Action::EditMcpServer { was, edit } => {
+            assert_eq!(was.as_deref(), Some("github"));
+            edit
+        }
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(edit.env["GITHUB_TOKEN"], None, "kept, never sent back");
+    assert_eq!(edit.timeout_secs, None);
+    ryter_app::overrides::edit_server(&mut v.mcp_servers, Some("github"), &edit).unwrap();
+    let s = &v.mcp_servers["github"];
+    assert_eq!(s.env["GITHUB_TOKEN"], "ghp_s3cret");
+    assert_eq!(s.env["EXTRA"], "1");
+}

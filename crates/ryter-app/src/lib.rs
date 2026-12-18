@@ -11,6 +11,7 @@
 pub mod host;
 pub mod launch;
 pub mod models;
+pub mod overrides;
 pub mod queue;
 pub mod rules;
 pub mod saved;

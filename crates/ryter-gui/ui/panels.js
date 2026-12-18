@@ -266,6 +266,8 @@ function drawContextSheet(ev) {
     el("div", { class: "sheet-foot" },
       el("span", { class: "sheet-sub" }, "Compacting keeps what was said and drops the bulk of old tool output."),
       el("span", { class: "sheet-fill" }),
+      // The TUI's /context points to /models for the same thing.
+      ev.window_assumed ? el("button", { type: "button", class: "btn", title: "Set this model's window in Settings > Models", onclick: () => { closeSheet(); openSettings("models"); } }, "Set the window") : null,
       el("button", { type: "button", class: "btn", disabled: S.busy || null, onclick: () => { closeSheet(); call("compact"); } }, "Compact now"))));
 }
 
