@@ -70,25 +70,45 @@ fn run_bash(args: &Value, ctx: &ToolContext, env: &[(String, String)]) -> Result
         .and_then(Value::as_str)
         .ok_or_else(|| Error::Config("bash: missing command".into()))?;
     let timeout = Duration::from_secs(timeout_secs(args));
-    Ok(
-        match run_command_with(
-            cmd,
-            &ctx.workspace,
-            timeout,
-            &ctx.cancel,
-            ctx.live.as_ref(),
-            env,
-        )? {
-            Run::Ok(text) => ToolOutput::ok(text),
-            Run::Failed(text) => ToolOutput::err(with_failures_first(text)),
-            Run::Cancelled => ToolOutput::err("cancelled"),
-            // "Pass a larger timeout" alone sent models back with the same
-            // interactive command and a ten-minute wait. A server can't be
-            // backgrounded here: bash kills what a command left running
-            // when it returns, so servers go to run_project.
-            Run::TimedOut => ToolOutput::err(timed_out(timeout.as_secs())),
-        },
-    )
+    // What the command prints past what is kept in memory goes to the
+    // session's `out/` folder as it is read, so that an output too long
+    // for the model is saved whole (#220), every byte of it.
+    let out_dir = super::policy::own_output_dir(ctx);
+    let (run, whole) = run_command_keeping(
+        cmd,
+        &ctx.workspace,
+        timeout,
+        &ctx.cancel,
+        ctx.live.as_ref(),
+        env,
+        out_dir.as_deref(),
+    )?;
+    let keep = |mut out: ToolOutput| {
+        use super::bounded::Whole;
+        match whole {
+            Whole::Kept => {}
+            Whole::Spilled(whole) => {
+                if out.full.is_some() {
+                    out.whole = Some(whole);
+                }
+            }
+            // Its middle is gone: there is no whole to save, and the model
+            // is told to narrow the command instead of pointed at a file
+            // that is not all of it.
+            Whole::Lost => out.full = None,
+        }
+        out
+    };
+    Ok(match run {
+        Run::Ok(text) => keep(ToolOutput::ok(text)),
+        Run::Failed(text) => keep(ToolOutput::err(with_failures_first(text))),
+        Run::Cancelled => ToolOutput::err("cancelled"),
+        // "Pass a larger timeout" alone sent models back with the same
+        // interactive command and a ten-minute wait. A server can't be
+        // backgrounded here: bash kills what a command left running
+        // when it returns, so servers go to run_project.
+        Run::TimedOut => ToolOutput::err(timed_out(timeout.as_secs())),
+    })
 }
 
 /// What a timed-out command tells the model: how not to wait again.
@@ -308,19 +328,83 @@ fn run_command_with(
     live: Option<&LiveOutput>,
     env: &[(String, String)],
 ) -> Result<Run> {
+    run_command_keeping(cmd, cwd, timeout, cancel, live, env, None).map(|(run, _)| run)
+}
+
+/// The output of a command as it is put together: the text, and, when
+/// what it printed was more than is kept in memory, the whole of it.
+#[derive(Default)]
+struct Combined {
+    text: String,
+    pieces: Vec<super::OutputPiece>,
+    spilled: bool,
+    lost: bool,
+}
+
+impl Combined {
+    fn push_str(&mut self, s: &str) {
+        self.text.push_str(s);
+        self.pieces
+            .push(super::OutputPiece::Bytes(s.as_bytes().to_vec()));
+    }
+
+    fn push_capture(&mut self, text: &str, whole: super::bounded::Whole) {
+        use super::bounded::Whole;
+        match whole {
+            Whole::Kept => self.push_str(text),
+            Whole::Spilled(whole) => {
+                self.text.push_str(text);
+                self.pieces.extend(whole.0);
+                self.spilled = true;
+            }
+            Whole::Lost => {
+                self.push_str(text);
+                self.lost = true;
+            }
+        }
+    }
+
+    /// The text, and what can be said of the whole.
+    fn finish(self) -> (String, super::bounded::Whole) {
+        use super::bounded::Whole;
+        let whole = if self.lost {
+            Whole::Lost
+        } else if self.spilled {
+            Whole::Spilled(super::WholeOutput(self.pieces))
+        } else {
+            Whole::Kept
+        };
+        (self.text, whole)
+    }
+}
+
+/// [`run_command_with`], and the whole of what the command printed when
+/// that was more than is kept in memory: with `spill` (the session's
+/// `out/` folder) what is dropped from memory is kept in an unnamed file
+/// there ([`super::bounded::Capture::spilling`]); without it, it is lost.
+fn run_command_keeping(
+    cmd: &str,
+    cwd: &std::path::Path,
+    timeout: Duration,
+    cancel: &crate::cancel::Cancel,
+    live: Option<&LiveOutput>,
+    env: &[(String, String)],
+    spill: Option<&std::path::Path>,
+) -> Result<(Run, super::bounded::Whole)> {
+    use super::bounded::Whole;
     let mut command = command(cmd, cwd);
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     command.envs(env.iter().map(|(k, v)| (k, v)));
     if cancel.is_cancelled() {
-        return Ok(Run::Cancelled);
+        return Ok((Run::Cancelled, Whole::Kept));
     }
     let mut child = command.spawn().map_err(|e| Error::Config(e.to_string()))?;
     let pgid = child.id();
     cancel.register_pgid(pgid);
     // Drain both pipes while the command runs: a command that prints more
     // than the pipe buffer would otherwise block until the timeout.
-    let stdout = drain(child.stdout.take());
-    let stderr = drain(child.stderr.take());
+    let stdout = drain(child.stdout.take(), spill);
+    let stderr = drain(child.stderr.take(), spill);
     let start = std::time::Instant::now();
     let mut told = (start, 0usize, 0usize);
     let status = loop {
@@ -346,7 +430,7 @@ fn run_command_with(
             kill_group(pgid);
             let _ = child.kill();
             cancel.unregister_pgid(pgid);
-            return Ok(Run::Cancelled);
+            return Ok((Run::Cancelled, Whole::Kept));
         }
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -354,7 +438,7 @@ fn run_command_with(
                 kill_group(pgid);
                 let _ = child.kill();
                 cancel.unregister_pgid(pgid);
-                return Ok(Run::TimedOut);
+                return Ok((Run::TimedOut, Whole::Kept));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(20)),
             Err(e) => {
@@ -374,42 +458,55 @@ fn run_command_with(
     // A process that left the group (`setsid`) can still hold a pipe; take
     // what has arrived rather than wait on it.
     let deadline = std::time::Instant::now() + PIPE_GRACE;
-    let (out_text, out_open) = stdout.collect(deadline);
-    let (err_text, err_open) = stderr.collect(deadline);
-    let mut text = out_text;
+    let (out_text, out_whole, out_open) = stdout.collect(deadline);
+    let (err_text, err_whole, err_open) = stderr.collect(deadline);
+    let mut all = Combined::default();
+    all.push_capture(&out_text, out_whole);
     if !err_text.is_empty() {
-        if !text.is_empty() {
-            text.push('\n');
+        if !all.text.is_empty() {
+            all.push_str("\n");
         }
-        text.push_str(&err_text);
+        all.push_capture(&err_text, err_whole);
     }
-    let mut note = |line: &str| {
-        if !text.is_empty() && !text.ends_with('\n') {
-            text.push('\n');
+    let note = |all: &mut Combined, line: &str| {
+        if !all.text.is_empty() && !all.text.ends_with('\n') {
+            all.push_str("\n");
         }
-        text.push_str(line);
-        text.push('\n');
+        all.push_str(line);
+        all.push_str("\n");
     };
     if left_running {
-        note("[stopped the background processes this command left running]");
+        note(
+            &mut all,
+            "[stopped the background processes this command left running]",
+        );
     }
     if out_open || err_open {
-        note("[a detached background process still holds the output; stopped reading]");
+        note(
+            &mut all,
+            "[a detached background process still holds the output; stopped reading]",
+        );
     }
-    Ok(if status.success() {
-        Run::Ok(text)
-    } else {
+    if !status.success() {
         // The exit code tells the model (and the chat) how it failed.
         let how = match status.code() {
             Some(c) => format!("[exit {c}]"),
             None => "[killed by a signal]".into(),
         };
-        if !text.is_empty() && !text.ends_with('\n') {
-            text.push('\n');
+        if !all.text.is_empty() && !all.text.ends_with('\n') {
+            all.push_str("\n");
         }
-        text.push_str(&how);
-        Run::Failed(text)
-    })
+        all.push_str(&how);
+    }
+    let (text, whole) = all.finish();
+    Ok((
+        if status.success() {
+            Run::Ok(text)
+        } else {
+            Run::Failed(text)
+        },
+        whole,
+    ))
 }
 
 /// Default and ceiling for a command's wall clock.
@@ -458,15 +555,20 @@ impl Drain {
         lines.split_off(from)
     }
 
-    /// What was read by `deadline`, and whether the pipe was still open.
-    fn collect(self, deadline: std::time::Instant) -> (String, bool) {
+    /// What was read by `deadline`, what can be said of the whole of it,
+    /// and whether the pipe was still open.
+    fn collect(self, deadline: std::time::Instant) -> (String, super::bounded::Whole, bool) {
         let wait = deadline.saturating_duration_since(std::time::Instant::now());
         let open = self
             .done
             .recv_timeout(wait)
             .is_err_and(|e| matches!(e, std::sync::mpsc::RecvTimeoutError::Timeout));
-        let text = self.buf.lock().map(|b| b.render()).unwrap_or_default();
-        (text, open)
+        let (text, whole) = self
+            .buf
+            .lock()
+            .map(|b| b.snapshot())
+            .unwrap_or_else(|_| (String::new(), super::bounded::Whole::Lost));
+        (text, whole, open)
     }
 }
 
@@ -476,10 +578,15 @@ impl Drain {
 /// middle included, before that cut.
 pub(crate) const CAPTURE_BYTES: usize = 1 << 20;
 
-fn drain(pipe: Option<impl std::io::Read + Send + 'static>) -> Drain {
-    let buf = std::sync::Arc::new(std::sync::Mutex::new(super::bounded::Capture::new(
-        CAPTURE_BYTES,
-    )));
+fn drain(
+    pipe: Option<impl std::io::Read + Send + 'static>,
+    spill: Option<&std::path::Path>,
+) -> Drain {
+    let capture = match spill {
+        Some(dir) => super::bounded::Capture::spilling(CAPTURE_BYTES, dir.to_path_buf()),
+        None => super::bounded::Capture::new(CAPTURE_BYTES),
+    };
+    let buf = std::sync::Arc::new(std::sync::Mutex::new(capture));
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let stopped = stop.clone();
     let (tx, done) = std::sync::mpsc::channel();

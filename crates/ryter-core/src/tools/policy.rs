@@ -155,6 +155,18 @@ pub(crate) fn own_output(path: &Path, ctx: &ToolContext) -> bool {
     path != out && is_under(path, &out) && path.extension().is_some_and(|e| e == "txt")
 }
 
+/// Whether `path` (resolved, links followed) is this session's `out/`
+/// folder itself, for `grep` to search: the walk does not follow links,
+/// and reads only what [`own_output`] allows in it. A folder named `out`
+/// that is a link to somewhere else is not it.
+pub(crate) fn is_own_output_dir(path: &Path, ctx: &ToolContext) -> bool {
+    let Some(out) = own_output_dir(ctx) else {
+        return false;
+    };
+    std::fs::symlink_metadata(&out).is_ok_and(|m| m.file_type().is_dir())
+        && normalize(path) == normalize(&real_path(&out))
+}
+
 /// This session's `out/` folder, as named: beside its notes folder.
 /// `None` when the notes folder is not a session's.
 pub(crate) fn own_output_dir(ctx: &ToolContext) -> Option<PathBuf> {
@@ -16235,7 +16247,8 @@ mod tests {
     /// `grep` read a file there without a question, in every mode. Nothing
     /// else outside the project moves: another session's `out/`, a link
     /// out of it, the folder itself, the rest of Ryter's folder and every
-    /// shell command decide as they did before the grant.
+    /// shell command decide as they did before the grant. `grep` alone may
+    /// search the folder itself, for the `.txt` files in it.
     #[cfg(unix)]
     #[test]
     fn the_sessions_own_saved_output_is_read_without_asking_and_nothing_else_moves() {
@@ -16262,6 +16275,12 @@ mod tests {
         std::fs::write(home.join(".ryter/keys/openrouter"), "sk-x").unwrap();
         let link = session.join("out/link.txt");
         std::os::unix::fs::symlink(home.join(".ryter/keys/openrouter"), &link).unwrap();
+        // Not a saved output, though it sits in the folder.
+        std::fs::write(session.join("out/stray.md"), "not saved\n").unwrap();
+        // A session whose `out` is a link to another's.
+        let linked = home.join(".ryter/sessions/proj/s3");
+        std::fs::create_dir_all(linked.join("notes")).unwrap();
+        std::os::unix::fs::symlink(other.join("out"), linked.join("out")).unwrap();
         let ctx_in = |role: Role, notes: &Path| {
             let mut c = ctx_for(role, &ws);
             c.notes_dir = notes.to_path_buf();
@@ -16322,6 +16341,10 @@ mod tests {
                             "{role:?} {tool} {path}"
                         );
                     }
+                    // grep may search the folder itself (below).
+                    if path == p(&session.join("out")) {
+                        continue;
+                    }
                     let grep = crate::tools::gated_execute(
                         "grep",
                         &json!({"pattern": ".", "path": path}),
@@ -16331,6 +16354,47 @@ mod tests {
                         grep.as_ref()
                             .map_or(true, |o| o.is_error || o.text.starts_with("no matches")),
                         "{role:?} grep {path}: {grep:?}"
+                    );
+                }
+                // grep searches the folder of saved outputs as a whole,
+                // as the elision line offers: its own `.txt` files only,
+                // never through the link in it, and nothing beside it.
+                let found = crate::tools::gated_execute(
+                    "grep",
+                    &json!({"pattern": ".", "path": p(&session.join("out"))}),
+                    &ctx,
+                )
+                .unwrap();
+                assert!(!found.is_error, "{role:?}: {}", found.text);
+                assert!(found.text.contains("needle here"), "{}", found.text);
+                for not in ["sk-x", "their output", "not saved", "{}"] {
+                    assert!(!found.text.contains(not), "{not}: {}", found.text);
+                }
+                // read_file on the folder is refused, as it was.
+                let read = crate::tools::gated_execute(
+                    "read_file",
+                    &json!({"path": p(&session.join("out"))}),
+                    &ctx,
+                )
+                .unwrap();
+                assert!(read.is_error, "{}", read.text);
+                // Another session's folder, and an `out` that is a link to
+                // one, are not this session's.
+                for (notes, out) in [
+                    (session.join("notes"), other.join("out")),
+                    (linked.join("notes"), linked.join("out")),
+                ] {
+                    let ctx = ctx_in(role, &notes);
+                    let grep = crate::tools::gated_execute(
+                        "grep",
+                        &json!({"pattern": ".", "path": p(&out)}),
+                        &ctx,
+                    );
+                    assert!(
+                        grep.as_ref()
+                            .map_or(true, |o| o.is_error && !o.text.contains("their output")),
+                        "{role:?} grep {}: {grep:?}",
+                        out.display()
                     );
                 }
                 assert_eq!(
