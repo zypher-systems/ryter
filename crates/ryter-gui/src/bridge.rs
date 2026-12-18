@@ -408,6 +408,9 @@ fn ryter_app_display(p: &Path) -> String {
 }
 
 fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
+    // The finished call's own words beside its outcome (a fetch's part of
+    // the page), as the TUI puts them on its row.
+    let mut note = None;
     match &ev {
         AgentEvent::TurnStarted { .. } => s.busy = true,
         AgentEvent::TurnFinished { .. } | AgentEvent::Cancelled => {
@@ -465,6 +468,7 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
         } => {
             if let Some(name) = s.tool_names.remove(id) {
                 s.tests.saw(&name, output, *is_error);
+                note = ryter_core::tools::result_note(&name, output).filter(|_| !*is_error);
             }
         }
         _ => {}
@@ -481,6 +485,9 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
     } = &ev
     {
         v["line"] = json!(ryter_app::wording::model_unusable(seat, model, why));
+    }
+    if let Some(note) = note {
+        v["note"] = json!(note);
     }
     // The check loop's stop says where the window changes it.
     if let AgentEvent::Notice { message } = &ev {
@@ -1087,6 +1094,7 @@ pub fn history_of(path: &Path) -> Vec<Value> {
                         "name": c.name,
                         "summary": ryter_core::tool_summary(&c.name, &args),
                         "outcome": c.outcome.as_str(),
+                        "note": ryter_core::tools::result_note(&c.name, &c.output),
                         "output": clip(&c.output, HISTORY_OUTPUT),
                     }));
                 }
@@ -1228,6 +1236,33 @@ mod tests {
         assert_eq!(items[2]["outcome"], "ok");
         assert_eq!(items[2]["output"], "fn main() {}");
         assert_eq!(items[3]["text"], "Fixed.");
+    }
+
+    /// A search's options and a fetch's part of the page read on the row
+    /// in the TUI's words: the core gives both screens the same.
+    #[test]
+    fn history_names_search_options_and_page_parts() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("transcript.jsonl");
+        let lines = [
+            json!({"role": "user", "content": "look"}),
+            json!({"role": "assistant", "content": "", "tool_calls": [
+                {"id": "c1", "name": "grep", "arguments": "{\"pattern\":\"TODO\",\"context\":2}"},
+                {"id": "c2", "name": "web_fetch", "arguments": "{\"url\":\"https://e.com/d\",\"offset\":24000}"}
+            ]}),
+            json!({"role": "tool", "content": "src/a.rs:3:// TODO", "tool_call_id": "c1"}),
+            json!({"role": "tool", "content": "text\n\n[chars 24000–48000 of 95000; more at offset 48000]", "tool_call_id": "c2"}),
+        ];
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        std::fs::write(&path, text).unwrap();
+        let items = history_of(&path);
+        assert_eq!(items[1]["summary"], "grep TODO (±2 lines)");
+        assert_eq!(items[1]["note"], Value::Null);
+        assert_eq!(
+            items[2]["summary"],
+            "web_fetch https://e.com/d (from char 24000)"
+        );
+        assert_eq!(items[2]["note"], "chars 24000–48000 of 95000");
     }
 
     /// #205: a resumed call that failed reads as failed, and one whose

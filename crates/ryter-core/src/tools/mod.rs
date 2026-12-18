@@ -25,6 +25,38 @@ use crate::role::Role;
 pub use fs::changed_lines;
 pub(crate) use policy::{Effects, effects, on_this_machine, resolve, write_makes};
 pub use web::Search;
+
+/// What a call asks beyond its target, in the words both screens put on
+/// its row: grep's `±3 lines · multiline · counts`, web_fetch's `from char
+/// 24000`. `None` for a plain call, whose row is as it always was.
+pub fn call_flags(name: &str, args: &Value) -> Option<String> {
+    let words = match name {
+        "grep" => fs::GrepOptions::of(args).ok()?.words(),
+        "web_fetch" => web::Page::of(args).words(),
+        _ => Vec::new(),
+    };
+    (!words.is_empty()).then(|| words.join(" · "))
+}
+
+/// A row's target with the call's flags after it, as both screens show
+/// it: `TODO (±3 lines · counts)`.
+pub fn with_flags(name: &str, args: &Value, target: &str) -> String {
+    match call_flags(name, args) {
+        None => target.to_string(),
+        Some(f) if target.is_empty() => f,
+        Some(f) => format!("{target} ({f})"),
+    }
+}
+
+/// What a finished call's output gives its row beside the outcome, in the
+/// same words on both screens: the part of a page `web_fetch` returned,
+/// `chars 24000–48000 of 95000`.
+pub fn result_note(name: &str, output: &str) -> Option<String> {
+    match name {
+        "web_fetch" => web::page_range(output),
+        _ => None,
+    }
+}
 pub(crate) use web::TAVILY_KEY_VAR;
 
 /// What `a` ("allow for this session") on this call's prompt would cover:
@@ -368,16 +400,25 @@ fn spec(name: &str) -> Option<ToolSpec> {
         "grep" => (
             "Search file contents with a regex. Respects .gitignore. Narrow with \
              path (a directory) and include (a glob such as \"*.rs\"). Use this to \
-             find code before reading files, not bash grep.",
+             find code before reading files, not bash grep. context (or before and \
+             after) shows lines around each match, so you need not read the file for \
+             them; multiline lets the pattern span lines; output \"files\" lists the \
+             files that match and \"count\" how many lines match in each.",
             json!({"type":"object","properties":{
                 "pattern":{"type":"string","description":"Rust regex"},
                 "path":{"type":"string","description":"directory to search, relative to the workspace"},
                 "include":{"type":"string","description":"file glob, e.g. *.rs"},
-                "case_insensitive":{"type":"boolean"}
+                "case_insensitive":{"type":"boolean"},
+                "context":{"type":"integer","description":"lines shown before and after each match (at most 20)"},
+                "before":{"type":"integer","description":"lines shown before each match; overrides context"},
+                "after":{"type":"integer","description":"lines shown after each match; overrides context"},
+                "multiline":{"type":"boolean","description":"the pattern may span lines: . matches a line end, ^ and $ match at each line"},
+                "output":{"type":"string","enum":["lines","files","count"],"description":"lines (the default): the matching lines; files: the paths that match; count: matching lines per file"}
             },"required":["pattern"]}),
         ),
         "glob" => (
-            "Find files by glob relative to the workspace (\"src/**/*.rs\").",
+            "Find files by glob relative to the workspace (\"src/**/*.rs\"). Respects \
+             .gitignore, as grep does.",
             json!({"type":"object","properties":{"pattern":{"type":"string"}},"required":["pattern"]}),
         ),
         "write" => (
@@ -633,9 +674,15 @@ fn spec(name: &str) -> Option<ToolSpec> {
             },"required":["question"]}),
         ),
         "web_fetch" => (
-            "HTTP GET a public URL and return its text. For the plan mode. No localhost \
-             or private addresses.",
-            json!({"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}),
+            "HTTP GET a public URL and return its text (an HTML page as readable text, \
+             with its links). For the plan mode. No localhost or private addresses. A \
+             long page comes a part at a time: the text ends with \"more at offset N\"; \
+             call again with that offset for the next part.",
+            json!({"type":"object","properties":{
+                "url":{"type":"string"},
+                "offset":{"type":"integer","description":"character to start at; 0 by default"},
+                "max_chars":{"type":"integer","description":"most characters to return (24000 by default, and at most)"}
+            },"required":["url"]}),
         ),
         "web_search" => (
             "Search the web through the user's configured provider ([search] in config: tavily or \

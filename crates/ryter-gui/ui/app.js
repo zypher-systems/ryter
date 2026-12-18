@@ -496,6 +496,9 @@ function toolResult(ev) {
   t.stat.className = "tool-stat " + (ev.is_error ? "err" : "ok");
   const parts = [];
   if (ev.diff) parts.push(`+${ev.diff.added} −${ev.diff.removed}`);
+  // The core's words for what came back (a fetch's part of the page,
+  // `chars 24000–48000 of 95000`), as the TUI puts them on its row.
+  if (ev.note) parts.push(ev.note);
   if (ev.duration_ms != null && ev.duration_ms >= 100) parts.push(secs(ev.duration_ms));
   t.stat.replaceChildren((ev.is_error ? "✗ " : "✓ ") + parts.join(" · "));
   t.body.replaceChildren();
@@ -995,7 +998,7 @@ function showHistory(items) {
         // Drawn as a live result is: ✓ or ✗, with what it returned. A
         // failure stays folded to its row, or a long session read back
         // would open every one; a click opens it.
-        toolResult({ id: it.id, is_error: it.outcome === "failed", output: it.output });
+        toolResult({ id: it.id, is_error: it.outcome === "failed", output: it.output, note: it.note });
         t.node.open = false;
       } else {
         // It never ran, or never came back: the turn stopped first. Not
