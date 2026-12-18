@@ -77,6 +77,8 @@ currency = "USD"
 # tables don't know is still priced, cache reads and writes included. It lands
 # in ~/.ryter/prices.json and prices only what the shipped tables don't know;
 # false means no pull, the file is left unread, and the tables price what they know.
+# `c` in /spend, or Settings > Models in the window, turns it off and on
+# (saved to ~/.ryter/models.toml, which wins over this line).
 catalog = true
 
 # How far one message may go: model rounds (a reply with its tool calls)
@@ -153,14 +155,20 @@ allow_dangerous = false
 # socket = "~/.ryter/ryter.sock"   # TUI attach + `ryter serve --socket`
 # bind = "127.0.0.1:8765"          # TCP inbound; token from /mcp or --token
 
+# Outbound servers are added and edited in /mcp (`e` edits, env values are
+# typed hidden) or Settings > MCP in the window, saved to ~/.ryter/mcp.toml.
 # [mcp_servers.github]
 # command = "npx"
 # args = ["-y", "@modelcontextprotocol/server-github"]
 # enabled = true
+# timeout_secs = 300                 # a tool call's limit (default 120)
+# env = { GITHUB_TOKEN = "..." }     # API keys are not passed on otherwise
 
 # Optional per-model USD / million tokens (wins over every catalog and the
 # shipped tables). `cached_per_million` prices a cache read and
 # `cache_write_per_million` a cache write; either left out bills as input.
+# Also set in /models (→ on a model's row) or Settings > Models in the window,
+# saved to ~/.ryter/models.toml, which wins over this table for its models.
 # [pricing."grok-4.6"]
 # input_per_million = 2.00
 # cached_per_million = 0.50
@@ -198,5 +206,7 @@ allow_dangerous = false
 
 # Set the actual context window when a catalog omits it or a local server uses
 # a smaller limit. Keys are exact model IDs; positive token counts only.
+# Also set in /models (→ on a model's row) or Settings > Models in the window,
+# saved to ~/.ryter/models.toml, which wins over this table for its models.
 # [context_windows]
 # "your-model-id" = 32768

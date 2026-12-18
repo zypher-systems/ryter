@@ -10,6 +10,9 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, Result};
 use crate::ids::ConnectionId;
 
+mod models_file;
+pub use models_file::{ModelsFile, load_models_file, models_path, save_models_file};
+
 const KEYRING_SERVICE: &str = "ryter";
 
 /// Top-level harness config after defaults + files are merged.
@@ -781,8 +784,9 @@ impl Default for McpSettings {
     }
 }
 
-/// One outbound MCP server (`[mcp_servers.<name>]`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// One outbound MCP server (`[mcp_servers.<name>]`). Its `Debug` names
+/// the env variables and leaves their values out: they are often keys.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct McpServerConfig {
     /// Executable.
     pub command: String,
@@ -798,6 +802,18 @@ pub struct McpServerConfig {
     /// Seconds a tool call may run before Ryter stops waiting (default 120).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_secs: Option<u64>,
+}
+
+impl std::fmt::Debug for McpServerConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpServerConfig")
+            .field("command", &self.command)
+            .field("args", &self.args)
+            .field("enabled", &self.enabled)
+            .field("env", &self.env.keys().collect::<Vec<_>>())
+            .field("timeout_secs", &self.timeout_secs)
+            .finish()
+    }
 }
 
 fn default_true() -> bool {
@@ -1150,7 +1166,11 @@ pub fn write_default_config(home: &Path) -> Result<()> {
 pub fn load_at(home: &Path, project_root: Option<&Path>, trusted: bool) -> Result<Config> {
     let mut cfg = Config::default();
     // Both are read leniently below, and a save would then replace them.
-    for path in [home.join("settings.toml"), routing_path(home)] {
+    for path in [
+        home.join("settings.toml"),
+        routing_path(home),
+        models_path(home),
+    ] {
         if let Ok(text) = fs::read_to_string(&path) {
             crate::schema::refuse_newer(crate::schema::of_toml(&text), path.display())?;
         }
@@ -1171,6 +1191,8 @@ pub fn load_at(home: &Path, project_root: Option<&Path>, trusted: bool) -> Resul
     // project that sets its own value wins: applied last, a saved setting
     // silently overrode every project's own.
     apply_settings_file(&mut cfg, &home.join("settings.toml"));
+    // Windows, prices and the catalog chosen on a screen: as settings.toml.
+    models_file::apply_models_file(&mut cfg, &models_path(home));
     let mut project_routing: Vec<(String, Option<Box<RoutingConfig>>)> = Vec::new();
     if trusted {
         if let Some(root) = project_root {
@@ -1432,6 +1454,9 @@ fn apply_mcp_file(cfg: &mut Config, path: &Path) {
 }
 
 /// Persist inbound flags + outbound servers (does not rewrite `config.toml`).
+/// The file holds the servers' env values, API keys among them, so it is
+/// written 0600, and an older file left readable by others is tightened
+/// before the new body goes in.
 pub fn save_mcp(home: &Path, cfg: &Config) -> Result<()> {
     fs::create_dir_all(home).map_err(|e| Error::Config(e.to_string()))?;
     let file = McpFile {
@@ -1441,7 +1466,23 @@ pub fn save_mcp(home: &Path, cfg: &Config) -> Result<()> {
         servers: Some(cfg.mcp_servers.clone()),
     };
     let body = toml::to_string(&file).map_err(|e| Error::Config(e.to_string()))?;
-    fs::write(home.join("mcp.toml"), body).map_err(|e| Error::Config(e.to_string()))
+    let path = home.join("mcp.toml");
+    let mut open = fs::OpenOptions::new();
+    open.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open.mode(0o600);
+    }
+    let mut out = open.open(&path).map_err(|e| Error::Config(e.to_string()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        out.set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(|e| Error::Config(e.to_string()))?;
+    }
+    out.write_all(body.as_bytes())
+        .map_err(|e| Error::Config(e.to_string()))
 }
 
 fn mcp_tokens_path(home: &Path) -> PathBuf {
@@ -3717,7 +3758,40 @@ mod tests {
                 timeout_secs: None,
             },
         );
+        // An older mcp.toml left readable by others is tightened on save.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::write(dir.path().join("mcp.toml"), "").unwrap();
+            fs::set_permissions(
+                dir.path().join("mcp.toml"),
+                fs::Permissions::from_mode(0o644),
+            )
+            .unwrap();
+        }
         save_mcp(dir.path(), &cfg).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(dir.path().join("mcp.toml"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "mcp.toml holds env values: owner only");
+        }
+        fs::remove_file(dir.path().join("mcp.toml")).unwrap();
+        save_mcp(dir.path(), &cfg).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(dir.path().join("mcp.toml"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "a new mcp.toml is owner only");
+        }
         let live = load_at(dir.path(), None, false).unwrap();
         assert_eq!(live.mcp.bind.as_deref(), Some("127.0.0.1:8765"));
         assert_eq!(live.mcp_servers["github"].command, "npx");

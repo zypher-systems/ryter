@@ -17,7 +17,7 @@
                                                                         ┊ 12k of 256k           5%
                                                                         ┊
                                                                         ┊
-   enter open/toggle   r reconnect   d remove   esc                     ┊
+   enter open/toggle   e edit   r reconnect   d remove   esc            ┊
  ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊
                                                                         ┊
                                                                         ┊

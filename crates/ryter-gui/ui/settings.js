@@ -206,6 +206,43 @@ const DRAW = {
         err);
     };
     const models = [...new Set([s.active.model, ...Object.values(s.hats).map((m) => m.model).filter(Boolean)])];
+    // A model's own window and price, saved to ~/.ryter/models.toml as the
+    // TUI's /models (→ on a row) saves them; config.toml is left as it is.
+    const ov = s.overrides || { context_windows: {}, pricing: {}, catalog: true };
+    const listed = (id) => S.models.find((m) => m.id === id) || {};
+    const rate = (v) => (v === null || v === undefined ? "" : String(v));
+    const overrideRow = (id) => {
+      const l = listed(id), p = ov.pricing[id] || {};
+      const f = {
+        window: text(ov.context_windows[id] ? String(ov.context_windows[id]) : "", l.context_length ? String(l.context_length) + " (listed)" : "e.g. 128k", { "aria-label": id + " context window" }),
+        input: text(rate(p.input_per_million), l.input_per_million != null && l.input_per_million >= 0 ? "$" + l.input_per_million + " listed" : "input", { "aria-label": id + " input price" }),
+        output: text(rate(p.output_per_million), l.output_per_million != null && l.output_per_million >= 0 ? "$" + l.output_per_million + " listed" : "output", { "aria-label": id + " output price" }),
+        cached: text(rate(p.cached_per_million), "cached (optional)", { "aria-label": id + " cached input price" }),
+        cache_write: text(rate(p.cache_write_per_million), "cache write (optional)", { "aria-label": id + " cache write price" }),
+      };
+      const own = ov.context_windows[id] || ov.pricing[id];
+      return el("div", { class: "conn" },
+        el("div", { class: "conn-top" }, el("span", { class: "conn-name mono" }, id), own ? el("span", { class: "tag tag-on" }, "yours") : null),
+        el("div", { class: "grid2" },
+          field("Context window (tokens)", f.window, "Empty: what the model's list says"),
+          field("Input $ per M", f.input), field("Output $ per M", f.output),
+          field("Cached input $ per M", f.cached), field("Cache write $ per M", f.cache_write)),
+        el("div", { class: "row" },
+          el("button", { type: "button", class: "btn btn-sm", onclick: () => {
+            act({ do: "set_window", model: id, window: f.window.value });
+            act({ do: "set_price", model: id, input: f.input.value, output: f.output.value, cached: f.cached.value, cache_write: f.cache_write.value });
+          } }, "Save"),
+          own ? el("button", { type: "button", class: "btn btn-sm btn-no", onclick: () => {
+            act({ do: "set_window", model: id, window: "" });
+            act({ do: "set_price", model: id });
+          } }, "Clear") : null));
+    };
+    const ownIds = [...new Set([...models, ...Object.keys(ov.context_windows), ...Object.keys(ov.pricing)])];
+    ST.overrideIds = ST.overrideIds || [];
+    const extraIds = ST.overrideIds.filter((x) => !ownIds.includes(x));
+    const another = text("", "another model id", { "aria-label": "Another model id" });
+    const addAnother = () => { const id = another.value.trim(); if (id && !/\s/.test(id)) { ST.overrideIds.push(id); redraw(); } };
+    another.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); addAnother(); } });
     return [
       h("Models", options.length > 1 ? "From your keyed connections' model lists." : "The model lists are on their way; this fills in as they come."),
       field("Every mode", select(options, all, (v) => act({ do: "set_model_all", ...split(v) })), "Choosing one here makes each mode follow it again."),
@@ -215,6 +252,10 @@ const DRAW = {
       ...s.modes.map((mode) => field(mode[0].toUpperCase() + mode.slice(1) + " mode", select(effortOptions(s), s.sidecar.reasoning_effort[mode] || "auto", (v) => act({ do: "save_settings", sidecar: { reasoning_effort: { [mode]: v } } })))),
       h("Reasoning", "How hard a model thinks, where it can be told."),
       ...models.map((m) => field(m, select(levels, s.reasoning[m] || "", (v) => act({ do: "set_reasoning", model: m, level: v || null })))),
+      h("Windows and prices", "Your own context window and price for a model, where its list is wrong or silent. Saved to ~/.ryter/models.toml."),
+      ...ownIds.concat(extraIds).map(overrideRow),
+      el("div", { class: "row" }, another, el("button", { type: "button", class: "btn btn-sm", onclick: addAnother }, "Add a model")),
+      field("Price catalog", toggle(ov.catalog, (b) => act({ do: "set_catalog", on: b })), "Pull the public price catalog (models.dev) once a day, so a model the shipped tables don't know is still priced"),
     ];
   },
 
@@ -336,7 +377,20 @@ const DRAW = {
     const m = s.mcp;
     const servers = JSON.parse(JSON.stringify(m.servers || {}));
     const save = (inbound) => act({ do: "mcp", servers, inbound });
-    const add = { name: "", command: "", args: "" };
+    // The add and edit form. Env values never come back from the session:
+    // a saved one shows as dots and is kept (sent as null) unless retyped.
+    const ed = ST.mcpEdit || { was: null, name: "", command: "", args: "", env: [], timeout: "" };
+    const startEdit = (name, c) => {
+      ST.mcpEdit = { was: name, name, command: c.command, args: (m.args_text || {})[name] ?? (c.args || []).join(" "), env: Object.keys(c.env || {}).map((k) => ({ key: k, value: "", saved: true })), timeout: c.timeout_secs ? String(c.timeout_secs) : "" };
+      redraw();
+    };
+    // A value typed but not saved yet survives a redraw as the field's
+    // property, never as an attribute in the page.
+    const secretIn = (x) => {
+      const i = el("input", { type: "password", autocomplete: "off", "aria-label": "Value of " + (x.key || "the variable"), placeholder: x.saved ? "•••••••• saved; type to replace" : "value", oninput: (e) => { x.value = e.target.value; } });
+      i.value = x.value;
+      return i;
+    };
     const states = Object.fromEntries((m.status || []).map((x) => [x.name, x]));
     const summary = mcpSummary(m);
     const tok = m.default_token || "default";
@@ -356,20 +410,41 @@ const DRAW = {
           el("span", { class: "conn-name" }, name), el("span", { class: "mono grow" }, [c.command, ...(c.args || [])].join(" ")),
           mcpChip(st),
           el("button", { type: "button", class: "btn btn-sm", disabled: c.enabled === false || null, title: "Stop it and start it again, listing its tools afresh", onclick: () => act({ do: "mcp_reconnect", name }) }, "Reconnect"),
+          el("button", { type: "button", class: "btn btn-sm", title: "Change its command, arguments, env or timeout; saving reconnects it", onclick: () => startEdit(name, c) }, "Edit"),
           el("button", { type: "button", class: "btn btn-sm btn-no", onclick: () => { delete servers[name]; save(); } }, "Remove"));
       }),
         Object.keys(servers).length ? null : el("div", { class: "muted" }, "No servers.")),
       ...Object.entries(servers).filter(([name, c]) => c.enabled !== false && states[name] && states[name].state === "down")
         .map(([name]) => el("div", { class: "conn-sub bad" }, name + ": " + states[name].reason)),
+      h(ed.was ? "Edit " + ed.was : "Add a server"),
       el("div", { class: "grid2" },
-        field("Name", text("", "github", { oninput: (e) => { add.name = e.target.value; } })),
-        field("Command", text("", "npx", { oninput: (e) => { add.command = e.target.value; } })),
-        field("Arguments", text("", "-y @modelcontextprotocol/server-github", { oninput: (e) => { add.args = e.target.value; } }))),
-      el("div", { class: "row" }, el("button", { type: "button", class: "btn btn-sm", onclick: () => {
-        if (!add.name.trim() || !add.command.trim()) return;
-        servers[add.name.trim()] = { command: add.command.trim(), args: add.args.trim() ? add.args.trim().split(/\s+/) : [], enabled: true, env: {} };
-        save();
-      } }, "Add server")),
+        field("Name", text(ed.name, "github", { oninput: (e) => { ed.name = e.target.value; } })),
+        field("Command", text(ed.command, "npx", { oninput: (e) => { ed.command = e.target.value; } })),
+        field("Arguments", text(ed.args, "-y @modelcontextprotocol/server-github", { title: "Separated by spaces; put one that has spaces in \"quotes\"", oninput: (e) => { ed.args = e.target.value; } })),
+        field("Timeout (seconds)", text(ed.timeout, "120", { type: "number", min: "1", oninput: (e) => { ed.timeout = e.target.value; } }), "How long a tool call may run")),
+      group("Environment", el("div", { class: "table" },
+        ed.env.map((x, i) => el("div", { class: "tr" },
+          text(x.key, "GITHUB_TOKEN", { class: "mono", "aria-label": "Variable name", oninput: (e) => { x.key = e.target.value; } }),
+          secretIn(x),
+          el("button", { type: "button", class: "btn btn-sm btn-no", onclick: () => { ed.env.splice(i, 1); ST.mcpEdit = ed; redraw(); } }, "Remove"))),
+        el("div", { class: "row" }, el("button", { type: "button", class: "btn btn-sm", onclick: () => { ed.env.push({ key: "", value: "", saved: false }); ST.mcpEdit = ed; redraw(); } }, "Add a variable"))),
+        "Passed to the server only; keys aren't passed on otherwise. A value isn't shown again once saved."),
+      el("div", { class: "row" },
+        el("button", { type: "button", class: "btn btn-sm btn-yes", onclick: () => {
+          if (!ed.name.trim() || !ed.command.trim()) { toast("A server needs a name and a command."); return; }
+          const env = {};
+          for (const x of ed.env) {
+            const k = x.key.trim();
+            if (!k) continue;
+            // null keeps the saved value; a new variable needs one.
+            env[k] = x.value !== "" ? x.value : (x.saved ? null : "");
+          }
+          const old = ed.was ? servers[ed.was] : null;
+          // The arguments go as typed: the session splits them, keeping "quoted" ones whole.
+          act({ do: "mcp_edit", was: ed.was, timeout: ed.timeout, args: ed.args, server: { name: ed.name.trim(), command: ed.command.trim(), enabled: old ? old.enabled !== false : true, env } });
+          ST.mcpEdit = null;
+        } }, ed.was ? "Save and reconnect" : "Add server"),
+        ed.was ? el("button", { type: "button", class: "btn btn-sm", onclick: () => { ST.mcpEdit = null; redraw(); } }, "Cancel") : null),
       h("Inbound", "Other agents prompting this session, over " + (m.socket || "a local socket") + (m.listening ? " and TCP " + m.listening : "") + "."),
       field("Inbound MCP", toggle(m.inbound, (b) => save(b)), "Takes effect at the next start"),
       group("TCP", el("div", { class: "row" },

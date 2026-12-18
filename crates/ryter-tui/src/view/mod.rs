@@ -270,6 +270,13 @@ pub struct View {
     /// The user's reasoning level per model (`low` / `medium` / `high` /
     /// `default`); a model not listed is "auto".
     pub model_reasoning: BTreeMap<String, String>,
+    /// Context windows in effect by model (`[context_windows]` and
+    /// `~/.ryter/models.toml`).
+    pub context_windows: BTreeMap<String, u64>,
+    /// Price overrides in effect by model (`[pricing]` and `models.toml`).
+    pub pricing: BTreeMap<String, ryter_core::PriceOverride>,
+    /// `[spend] catalog`: the public price catalog is pulled.
+    pub spend_catalog: bool,
     /// Each hat's own model, where it has one (set in `/models`).
     pub hats: BTreeMap<String, ryter_core::RoleModel>,
     /// Unix socket path if inbound MCP is listening.
@@ -567,6 +574,9 @@ impl View {
             last_tests: None,
             tests_stale: false,
             model_reasoning: BTreeMap::new(),
+            context_windows: BTreeMap::new(),
+            pricing: BTreeMap::new(),
+            spend_catalog: true,
             price_out: None,
             hats: BTreeMap::new(),
             mcp_listen: None,

@@ -207,13 +207,13 @@ impl Panel for Spend {
         let other = if self.project { "session" } else { "project" };
         match &self.exported {
             Some(p) => format!("wrote {p} · esc"),
-            None => format!("p {other} · e export csv · ↑↓ scroll · esc"),
+            None => format!("p {other} · c price catalog · e export csv · ↑↓ scroll · esc"),
         }
     }
 
     fn size(&self, view: &View) -> (u16, u16) {
         let n = view.spend_rows_role.len() + view.spend_rows_conn.len();
-        (super::MEDIUM, (n + 12).min(28) as u16)
+        (super::MEDIUM, (n + 13).min(28) as u16)
     }
 
     fn render(&self, view: &View, width: u16, height: u16, theme: Theme) -> Body {
@@ -241,13 +241,22 @@ impl Panel for Spend {
         if view.unpriced_calls > 0 {
             lines.push(widgets::colored(
                 &format!(
-                    "unpriced: {} calls  (no rate for the model · set [prices] in settings.toml)",
+                    "unpriced: {} calls  (no rate for the model · /models, → on its row, sets one)",
                     view.unpriced_calls
                 ),
                 theme.warn,
                 theme,
             ));
         }
+        // `[spend] catalog`, saved to ~/.ryter/models.toml with `c`.
+        lines.push(widgets::note(
+            if view.spend_catalog {
+                "price catalog on · models.dev, pulled once a day · c turns it off"
+            } else {
+                "price catalog off · shipped tables and your prices only · c turns it on"
+            },
+            theme,
+        ));
         lines.push(widgets::blank(theme));
         lines.push(widgets::note("by mode", theme));
         if view.spend_rows_role.is_empty() {
@@ -285,10 +294,11 @@ impl Panel for Spend {
         }
     }
 
-    fn key(&mut self, key: KeyEvent, _view: &mut View) -> Outcome {
+    fn key(&mut self, key: KeyEvent, view: &mut View) -> Outcome {
         match key.code {
             KeyCode::Esc => Outcome::Close,
             KeyCode::Char('e') => Outcome::Act(Action::ExportSpend),
+            KeyCode::Char('c') => Outcome::Act(Action::SetCatalog(!view.spend_catalog)),
             KeyCode::Char('p') => {
                 self.project = !self.project;
                 self.scroll = 0;
@@ -376,6 +386,45 @@ mod tests {
             t.contains("modes $1.00") && t.contains("crew mode (removed) $2.00"),
             "{t}"
         );
+    }
+}
+
+#[cfg(test)]
+mod catalog {
+    use super::*;
+    use crossterm::event::KeyModifiers;
+
+    /// `c` turns the price catalog off and on, and the panel says which.
+    #[test]
+    fn c_toggles_the_price_catalog() {
+        let mut v = View::new("c".into(), "m".into(), "/tmp".into());
+        let theme = Theme::truecolor_dark();
+        let mut panel = Spend::default();
+        let shown = |p: &Spend, v: &View| -> String {
+            p.render(v, 78, 26, theme)
+                .lines
+                .iter()
+                .map(|l| {
+                    l.spans
+                        .iter()
+                        .map(|s| s.content.as_ref())
+                        .collect::<String>()
+                        + "\n"
+                })
+                .collect()
+        };
+        assert!(shown(&panel, &v).contains("price catalog on"));
+        let c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE);
+        assert!(matches!(
+            panel.key(c, &mut v),
+            Outcome::Act(Action::SetCatalog(false))
+        ));
+        v.spend_catalog = false;
+        assert!(shown(&panel, &v).contains("price catalog off"));
+        assert!(matches!(
+            panel.key(c, &mut v),
+            Outcome::Act(Action::SetCatalog(true))
+        ));
     }
 }
 

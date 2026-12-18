@@ -21,7 +21,7 @@
                                                                                         ┊
                                                                                         ┊
                                                                                         ┊
-       enter open/toggle   r reconnect   d remove   esc                                 ┊
+       enter open/toggle   e edit   r reconnect   d remove   esc                        ┊
      ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘     ┊
                                                                                         ┊
                                                                                         ┊

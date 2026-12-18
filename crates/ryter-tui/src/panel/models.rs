@@ -99,6 +99,9 @@ pub struct Models {
     pub focus: Focus,
     /// Seats set since the panel opened (✓), by seat.
     changed: [bool; SEATS],
+    /// The filter, kept while a row's overrides are open (→): the field
+    /// is the override's then, and comes back with this.
+    kept_filter: Option<String>,
 }
 
 /// The model the rest follow, and each hat, which can have its own.
@@ -148,6 +151,7 @@ impl Models {
             sort: Sort::Relevance,
             focus,
             changed: [false; SEATS],
+            kept_filter: None,
         };
         p.select_current(view);
         p
@@ -565,11 +569,12 @@ impl Panel for Models {
             Focus::Seats => "↑↓ seat · → models · esc done".into(),
             // On the first seat the choice is every hat's.
             Focus::Models if self.assign_role.is_none() => {
-                "↑↓ move · enter set for all modes · ← seats · tab reasoning · s sort · esc done"
+                "↑↓ move · enter set for all modes · ← seats · → window/price · tab reasoning · s sort · esc done"
                     .into()
             }
             Focus::Models => {
-                "↑↓ move · enter set · ← seats · tab reasoning · s sort · esc done".into()
+                "↑↓ move · enter set · ← seats · → window/price · tab reasoning · s sort · esc done"
+                    .into()
             }
         }
     }
@@ -589,6 +594,10 @@ impl Panel for Models {
 
     fn input(&self, _view: &View) -> Option<String> {
         Some("filter".into())
+    }
+
+    fn prefill(&self, _view: &View) -> Option<String> {
+        self.kept_filter.clone()
     }
 
     fn render(&self, view: &View, width: u16, height: u16, theme: Theme) -> Body {
@@ -622,13 +631,24 @@ impl Panel for Models {
                     view.connection.clone(),
                 ];
             }
+            // Your own window and price, where you set one (→).
+            let own = view.pricing.get(&m.id);
             vec![
                 m.id.clone(),
-                m.context_length
+                view.context_windows
+                    .get(&m.id)
+                    .copied()
+                    .or(m.context_length)
                     .map(format_tokens)
                     .unwrap_or_else(|| "?".into()),
-                price(m.input_per_million),
-                price(m.output_per_million),
+                price(
+                    own.and_then(|p| p.input_per_million)
+                        .or(m.input_per_million),
+                ),
+                price(
+                    own.and_then(|p| p.output_per_million)
+                        .or(m.output_per_million),
+                ),
                 view.reasoning_label(&m.id).to_string(),
                 m.connection
                     .clone()
@@ -764,12 +784,27 @@ impl Panel for Models {
                         l => l.to_string(),
                     };
                     let conn = m.connection.as_deref().unwrap_or(&view.connection);
-                    format!(
-                        "{conn} · {} · reasoning {reasoning} · {} · {rates}",
-                        m.id,
-                        m.context_length
+                    // Yours where you set one (→), said so.
+                    let window = match view.context_windows.get(&m.id) {
+                        Some(w) => format!("{} ctx (yours)", format_tokens(*w)),
+                        None => m
+                            .context_length
                             .map(|c| format!("{} ctx", format_tokens(c)))
                             .unwrap_or_else(|| "ctx ?".into()),
+                    };
+                    let rates = match view.pricing.get(&m.id) {
+                        Some(p) => match (p.input_per_million, p.output_per_million) {
+                            (Some(i), Some(o)) => format!(
+                                "{} (yours)",
+                                format_rates(Some(ryter_core::Rates::per_million(i, o)))
+                            ),
+                            _ => rates,
+                        },
+                        None => rates,
+                    };
+                    format!(
+                        "{conn} · {} · reasoning {reasoning} · {window} · {rates}",
+                        m.id
                     )
                 }
             })
@@ -791,6 +826,7 @@ impl Panel for Models {
                 ("esc", "done"),
                 ("tab", "reasoning"),
                 ("s", "sort"),
+                ("→", "window/price"),
             ],
             right_w,
             theme,
@@ -869,6 +905,23 @@ impl Panel for Models {
             KeyCode::Char('s') if view.composer.is_empty() => {
                 self.sort = self.sort.next();
                 Outcome::Stay
+            }
+            // This model's window and price, saved as yours.
+            // At the filter's end, where → has nothing left to move over.
+            KeyCode::Right
+                if view.composer.cursor() == view.composer.text().len()
+                    && self.selected.min(total.saturating_sub(1)) < n =>
+            {
+                let Some(m) = self
+                    .filtered(view)
+                    .get(self.selected.min(n.saturating_sub(1)))
+                    .map(|m| (*m).clone())
+                    .filter(|m| !m.id.is_empty())
+                else {
+                    return Outcome::Stay;
+                };
+                self.kept_filter = Some(view.composer.text().to_string());
+                Outcome::Push(Box::new(super::model_override::ModelOverride::new(&m)))
             }
             // Back to the seats, the filter kept.
             KeyCode::Left => {
@@ -1358,10 +1411,17 @@ mod tests {
             .position(|m| m.id == "minimax/minimax-m2.7")
             .unwrap();
         p.selected = minimax;
-        for code in [KeyCode::Right, KeyCode::Home, KeyCode::End] {
+        for code in [KeyCode::Home, KeyCode::End] {
             assert!(matches!(key(&mut p, &mut v, code), Outcome::Stay));
             assert_eq!(p.selected, minimax, "{code:?}");
         }
+        // → at the filter's end opens the row's window and price, and
+        // leaves the highlight where it is.
+        assert!(matches!(
+            key(&mut p, &mut v, KeyCode::Right),
+            Outcome::Push(_)
+        ));
+        assert_eq!(p.selected, minimax);
         assert!(matches!(
             key(&mut p, &mut v, KeyCode::Enter),
             Outcome::Act(Action::SetHatModel { role, model, .. })

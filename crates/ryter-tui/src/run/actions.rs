@@ -238,6 +238,79 @@ pub fn perform(view: &mut View, cx: &mut Ctx, action: Action) {
             }
             cx.send(Work::SetModelReasoning(view.model_reasoning.clone()));
         }
+        Action::SetContextWindow { model, window } => {
+            let saved = ryter_app::overrides::save_window(
+                &cx.home,
+                Some(&cx.workspace),
+                cx.trusted,
+                &model,
+                window,
+            );
+            let said = match window {
+                Some(w) => format!("{model}: window {}", ryter_core::format_tokens(w)),
+                None => format!("{model}: window back to what the lists say"),
+            };
+            overrides_saved(view, cx, saved, &said);
+            if model == view.model {
+                if let Some(w) = view.context_windows.get(&model).copied() {
+                    view.ctx_window = Some(w);
+                    view.ctx_window_assumed = false;
+                }
+            }
+        }
+        Action::SetPrice { model, price } => {
+            let said = match &price {
+                Some(p) => format!(
+                    "{model}: ${} in · ${} out per M",
+                    ryter_app::overrides::rate_text(p.input_per_million),
+                    ryter_app::overrides::rate_text(p.output_per_million)
+                ),
+                None => format!("{model}: price back to what the lists say"),
+            };
+            let saved = ryter_app::overrides::save_price(
+                &cx.home,
+                Some(&cx.workspace),
+                cx.trusted,
+                &model,
+                price,
+            );
+            overrides_saved(view, cx, saved, &said);
+        }
+        Action::SetCatalog(on) => {
+            let saved =
+                ryter_app::overrides::save_catalog(&cx.home, Some(&cx.workspace), cx.trusted, on);
+            let said = if on {
+                "price catalog on · pulled once a day from models.dev"
+            } else {
+                "price catalog off · the shipped tables and your prices only"
+            };
+            let ok = saved.is_ok();
+            overrides_saved(view, cx, saved, said);
+            if ok && on {
+                ryter_app::overrides::pull_catalog(cx.home.clone(), cx.work_tx.clone());
+            }
+        }
+        Action::EditMcpServer { was, edit } => {
+            match ryter_app::overrides::edit_server(&mut view.mcp_servers, was.as_deref(), &edit) {
+                Ok(name) => {
+                    if let Some(w) = was.as_deref().filter(|w| *w != name) {
+                        view.mcp_status.remove(w);
+                    }
+                    persist_mcp(view, cx);
+                    // Every server is started again with what was saved:
+                    // the edited one with its new command, env and timeout.
+                    cx.send(Work::SetMcp {
+                        servers: view.mcp_servers.clone(),
+                    });
+                    view.flash(if was.is_some() {
+                        format!("saved {name} · reconnecting")
+                    } else {
+                        format!("added {name} · connecting")
+                    });
+                }
+                Err(e) => view.error(e),
+            }
+        }
         Action::Undo { .. } | Action::Redo { .. } if view.busy => {
             view.warn("wait for this turn to end: it may still be changing files");
         }
@@ -1471,6 +1544,31 @@ fn apply_theme(view: &mut View, cx: &mut Ctx, name: &str) -> bool {
 }
 
 // -- mcp ------------------------------------------------------------------------
+
+/// After a window, price or catalog save: the view, the loop's config and
+/// the worker take what is in effect now, and the header is priced again.
+fn overrides_saved(
+    view: &mut View,
+    cx: &mut Ctx,
+    saved: Result<ryter_app::overrides::Saved, String>,
+    said: &str,
+) {
+    match saved {
+        Ok(s) => {
+            view.context_windows = s.now.context_windows.clone();
+            view.pricing = s.now.pricing.clone();
+            view.spend_catalog = s.now.catalog;
+            s.now.apply(&mut cx.cfg);
+            cx.send(Work::SetModelOverrides(s.now));
+            view.reprice = true;
+            match s.note {
+                Some(n) => view.warn(format!("{said} · {n}")),
+                None => view.system(format!("{said} · saved to ~/.ryter/models.toml")),
+            }
+        }
+        Err(e) => view.error(e),
+    }
+}
 
 fn persist_mcp(view: &mut View, cx: &mut Ctx) {
     cx.cfg.mcp.inbound = view.mcp_inbound;

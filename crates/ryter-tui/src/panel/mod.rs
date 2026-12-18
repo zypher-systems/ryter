@@ -13,6 +13,7 @@ pub mod help;
 pub mod hooks;
 pub mod mcp;
 pub mod modal;
+pub mod model_override;
 pub mod models;
 pub mod permissions;
 pub mod plan;
