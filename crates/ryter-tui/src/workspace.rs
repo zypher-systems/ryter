@@ -423,6 +423,29 @@ fn draw_side_foot(frame: &mut Frame, area: Rect, mut y: u16, view: &View, theme:
         put(frame, area, y, Line::from(spans));
         y += 1;
     }
+    // The outbound MCP servers at a glance, red when one is down: `/mcp`
+    // says why and reconnects it.
+    if let Some(summary) = view.mcp_summary() {
+        if y < area.height {
+            let color = if view.mcp_any_down() {
+                theme.error
+            } else {
+                theme.faint
+            };
+            put(
+                frame,
+                area,
+                y,
+                sidebar::ends(
+                    vec![Span::styled(" MCP ", sty(theme.dim, bg))],
+                    vec![Span::styled(summary, sty(color, bg))],
+                    w,
+                    bg,
+                ),
+            );
+            y += 1;
+        }
+    }
     for (name, label) in [("plan.md", view.plan_file.as_deref())] {
         let Some(label) = label else { continue };
         if y >= area.height {

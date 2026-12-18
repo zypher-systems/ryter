@@ -10,7 +10,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter};
 
-use ryter_app::{LiveSettings, Work};
+use ryter_app::{LiveSettings, Work, host};
 use ryter_core::config::{self, ConnectionConfig, resolve_secret};
 use ryter_core::ids::ConnectionId;
 use ryter_core::llm::Provider;
@@ -108,10 +108,16 @@ pub fn snapshot(s: &Session) -> Value {
         "hooks": s.cfg.hooks,
         "mcp": {
             "servers": s.cfg.mcp_servers,
+            "status": s.mcp_status,
             "inbound": s.cfg.mcp.inbound,
             "bind": s.cfg.mcp.bind,
+            "default_bind": host::DEFAULT_BIND,
+            "listening": s.tcp,
             "socket": s.socket,
             "tokens": config::list_mcp_tokens(&s.home).into_keys().collect::<Vec<_>>(),
+            "default_token": host::DEFAULT_TOKEN,
+            "stdio": host::STDIO_COMMAND,
+            "snippet": host::CLIENT_SNIPPET,
         },
         "skills": skills,
         "rules": {
@@ -345,19 +351,39 @@ pub fn act(s: &mut Session, app: &AppHandle, v: &Value) {
             let _ = s.engine.work.send(Work::SetMcp { servers });
         }
         "mcp_token" => {
-            // A new token for an MCP client, shown once, as /mcp does.
-            let name = opt_str(v, "name").unwrap_or_else(|| "default".into());
-            let token = ryter_core::new_inbound_token();
-            let mut tokens = config::list_mcp_tokens(&s.home);
-            tokens.insert(name.clone(), token.clone());
-            if let Err(e) = config::save_mcp_tokens(&s.home, &tokens) {
-                return notice(app, &e.to_string());
-            }
+            // A new token for an MCP client, or a new value for one: shown
+            // once, as /mcp does.
+            let name = opt_str(v, "name").unwrap_or_else(|| host::DEFAULT_TOKEN.into());
+            let token = match host::rotate_token(&s.home, &name) {
+                Ok((token, _)) => token,
+                Err(e) => return notice(app, &e),
+            };
             let _ = app.emit(
                 SETTINGS_EVENT,
                 &json!({ "token_shown": { "name": name, "token": token } }),
             );
         }
+        "mcp_token_reveal" => {
+            // `v` in the TUI's /mcp: the token in the clear, on asking.
+            let name = opt_str(v, "name").unwrap_or_else(|| host::DEFAULT_TOKEN.into());
+            let Some(token) = config::list_mcp_tokens(&s.home).remove(&name) else {
+                return notice(app, &format!("There is no token called {name}."));
+            };
+            let _ = app.emit(
+                SETTINGS_EVENT,
+                &json!({ "token_shown": { "name": name, "token": token } }),
+            );
+            return;
+        }
+        "mcp_reconnect" => {
+            let name = str_of(v, "name").to_string();
+            if !s.cfg.mcp_servers.contains_key(&name) {
+                return notice(app, &format!("No MCP server called {name}."));
+            }
+            let _ = s.engine.work.send(Work::ReconnectMcp { name });
+            return;
+        }
+        "mcp_bind" => mcp_bind(s, app, opt_str(v, "bind")),
         "skill_new" => {
             match ryter_core::write_skill(&s.home, str_of(v, "name"), str_of(v, "description")) {
                 Ok(p) => open_file(app, &p),
@@ -503,6 +529,79 @@ pub fn act(s: &mut Session, app: &AppHandle, v: &Value) {
         other => return notice(app, &format!("The window doesn't know “{other}”.")),
     }
     refresh(s, app);
+}
+
+/// Inbound MCP over TCP on `bind`, or off: saved to `mcp.toml` as the
+/// TUI's `/mcp` saves it, and listening from now when it can. An address
+/// Ryter won't listen on is refused before it is saved. TCP comes back at
+/// the next start only with inbound MCP on, so turning TCP on turns that
+/// on too. A token is made first when there is none, and shown, since TCP
+/// needs one. Off stops listening at the next start, as in the TUI.
+fn mcp_bind(s: &mut Session, app: &AppHandle, bind: Option<String>) {
+    let bind = bind.map(|b| b.trim().to_string());
+    if let Some(b) = &bind {
+        if let Err(e) = host::check_bind(b) {
+            return notice(
+                app,
+                &format!("Inbound MCP over TCP: {e}. Nothing was saved."),
+            );
+        }
+    }
+    let inbound_was = s.cfg.mcp.inbound;
+    let bind_was = std::mem::replace(&mut s.cfg.mcp.bind, bind.clone());
+    if bind.is_some() {
+        s.cfg.mcp.inbound = true;
+    }
+    if let Some(p) = &s.socket {
+        s.cfg.mcp.socket = Some(p.display().to_string());
+    }
+    if let Err(e) = config::save_mcp(&s.home, &s.cfg) {
+        s.cfg.mcp.inbound = inbound_was;
+        s.cfg.mcp.bind = bind_was;
+        return notice(app, &e.to_string());
+    }
+    if bind.is_some() && !inbound_was {
+        notice(
+            app,
+            "Inbound MCP is on too: TCP listens at each start only with it on.",
+        );
+    }
+    let Some(bind) = bind else {
+        if s.tcp.is_some() {
+            notice(app, "TCP is off from the next start.");
+        }
+        return;
+    };
+    if let Some(on) = &s.tcp {
+        if *on != bind {
+            notice(
+                app,
+                &format!("Listening on {on} until the next start, then on {bind}."),
+            );
+        }
+        return;
+    }
+    let tokens = match host::ensure_token(&s.home) {
+        Ok((tokens, made)) => {
+            if made {
+                if let Some(t) = tokens.get(host::DEFAULT_TOKEN) {
+                    let _ = app.emit(
+                        SETTINGS_EVENT,
+                        &json!({ "token_shown": { "name": host::DEFAULT_TOKEN, "token": t } }),
+                    );
+                }
+            }
+            tokens.into_values().collect()
+        }
+        Err(e) => return notice(app, &e),
+    };
+    match host::listen_tcp(&bind, tokens, s.engine.host.clone()) {
+        Ok(()) => {
+            s.tcp = Some(bind.clone());
+            notice(app, &format!("Inbound MCP listening on {bind}."));
+        }
+        Err(e) => notice(app, &format!("Inbound MCP over TCP: {e}")),
+    }
 }
 
 fn now_ms() -> u64 {

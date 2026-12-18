@@ -286,8 +286,8 @@ pub struct View {
     pub mcp_tcp_listen: Option<String>,
     /// Outbound MCP servers.
     pub mcp_servers: BTreeMap<String, ryter_core::McpServerConfig>,
-    /// Outbound server status text (`connected`, last error).
-    pub mcp_status: BTreeMap<String, String>,
+    /// Each outbound server's state, as the engine last told it.
+    pub mcp_status: BTreeMap<String, ryter_core::McpServerState>,
     /// Named inbound bearer tokens (full secret; panel masks unless revealed).
     pub mcp_tokens: Vec<(String, String)>,
     /// Token name to show in the clear.
@@ -640,6 +640,45 @@ impl View {
     }
 
     /// Say `text` on the screen's last row for a moment.
+    /// Each configured outbound server's state, in name order: `None`
+    /// when the engine hasn't told it yet (no session running).
+    pub fn mcp_rows(&self) -> Vec<(String, Option<ryter_core::McpServerState>)> {
+        self.mcp_servers
+            .iter()
+            .map(|(name, cfg)| {
+                let state = if cfg.enabled {
+                    self.mcp_status.get(name).cloned()
+                } else {
+                    Some(ryter_core::McpServerState::Disabled)
+                };
+                (name.clone(), state)
+            })
+            .collect()
+    }
+
+    /// `2/3 up`, the words the window shows too; `None` when no server
+    /// is turned on.
+    pub fn mcp_summary(&self) -> Option<String> {
+        let list: Vec<ryter_core::McpServerStatus> = self
+            .mcp_rows()
+            .into_iter()
+            .map(|(name, state)| {
+                ryter_core::McpServerStatus::new(
+                    &name,
+                    state.unwrap_or(ryter_core::McpServerState::Connecting),
+                )
+            })
+            .collect();
+        ryter_core::mcp::mcp_summary(&list)
+    }
+
+    /// Whether a turned-on server is down.
+    pub fn mcp_any_down(&self) -> bool {
+        self.mcp_rows()
+            .iter()
+            .any(|(_, s)| matches!(s, Some(ryter_core::McpServerState::Down { .. })))
+    }
+
     pub fn flash(&mut self, text: impl Into<String>) {
         self.flash = Some((text.into(), self.now_ms + FLASH_MS));
     }

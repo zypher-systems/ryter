@@ -5470,3 +5470,98 @@ fn the_trust_card_names_claude_codes_skills_and_settings_turn_them_off() {
     let shown = render_to_string(&v, 140, 60);
     assert!(shown.contains("read ~/.claude files"), "{shown}");
 }
+
+/// #217: each outbound server's state shows in `/mcp` and on the rail as
+/// the engine tells it; `r` on a server's row reconnects that one alone,
+/// and the inbound rows copy and rotate.
+#[test]
+fn mcp_servers_show_their_state_and_reconnect_one_at_a_time() {
+    use ryter_core::{McpServerState as St, McpServerStatus};
+    let press = |v: &mut View, code: KeyCode| {
+        crate::run_keys_handle(v, KeyEvent::new(code, KeyModifiers::NONE))
+    };
+    let server = |command: &str| ryter_core::McpServerConfig {
+        command: command.into(),
+        args: vec![],
+        enabled: true,
+        env: Default::default(),
+        timeout_secs: None,
+    };
+    let mut v = idle();
+    v.mcp_servers.insert("docs".into(), server("docs-mcp"));
+    v.mcp_servers.insert("git".into(), server("git-mcp"));
+    let tell = |v: &mut View, docs: St, git: St| {
+        crate::run::events::apply(
+            v,
+            ryter_core::AgentEvent::McpStatus {
+                servers: vec![
+                    McpServerStatus::new("docs", docs),
+                    McpServerStatus::new("git", git),
+                ],
+            },
+        );
+    };
+    tell(&mut v, St::Up { tools: 3 }, St::Up { tools: 1 });
+    assert_eq!(v.mcp_summary().as_deref(), Some("2/2 up"));
+    let screen = render_to_string(&v, 160, 40);
+    assert!(screen.contains("MCP"), "{screen}");
+    assert!(screen.contains("2/2 up"), "{screen}");
+
+    tell(
+        &mut v,
+        St::Up { tools: 3 },
+        St::Down {
+            reason: "exited (signal: 9 (SIGKILL))".into(),
+        },
+    );
+    assert_eq!(v.mcp_summary().as_deref(), Some("1/2 up"));
+    assert!(v.mcp_any_down());
+    let _ = panel::open(&mut v, PanelId::Mcp, &env());
+    let status = v.panels.top().map(|p| p.status(&v)).unwrap_or_default();
+    assert_eq!(status, "1/2 up");
+    let screen = render_to_string(&v, 160, 40);
+    assert!(screen.contains("up · 3 tools"), "{screen}");
+    assert!(screen.contains("down: exited"), "{screen}");
+    // The second server's row: its whole reason, and `r` for it alone.
+    press(&mut v, KeyCode::Down);
+    press(&mut v, KeyCode::Down);
+    let screen = render_to_string(&v, 160, 40);
+    assert!(
+        screen.contains("git: exited (signal: 9 (SIGKILL)) · r reconnects it"),
+        "{screen}"
+    );
+    assert_eq!(
+        press(&mut v, KeyCode::Char('r')),
+        Action::ReconnectMcp("git".into())
+    );
+    // On the inbound row, r reconnects them all, as before.
+    press(&mut v, KeyCode::Up);
+    press(&mut v, KeyCode::Up);
+    assert_eq!(press(&mut v, KeyCode::Char('r')), Action::SaveMcp);
+
+    // Inbound: copy the stdio command and the snippet, rotate the token.
+    assert_eq!(press(&mut v, KeyCode::Enter), Action::None);
+    press(&mut v, KeyCode::Down);
+    assert_eq!(
+        press(&mut v, KeyCode::Enter),
+        Action::CopyText(ryter_app::host::STDIO_COMMAND.into())
+    );
+    for _ in 0..3 {
+        press(&mut v, KeyCode::Down);
+    }
+    assert_eq!(press(&mut v, KeyCode::Enter), Action::McpRotateToken);
+    press(&mut v, KeyCode::Down);
+    assert_eq!(
+        press(&mut v, KeyCode::Enter),
+        Action::CopyText(ryter_app::host::CLIENT_SNIPPET.into())
+    );
+    // TCP turned on turns inbound on too: without it, TCP wouldn't come
+    // back at the next start.
+    v.mcp_inbound = false;
+    v.mcp_bind = None;
+    press(&mut v, KeyCode::Up);
+    press(&mut v, KeyCode::Up);
+    assert_eq!(press(&mut v, KeyCode::Enter), Action::McpListenTcp);
+    assert_eq!(v.mcp_bind.as_deref(), Some("127.0.0.1:8765"));
+    assert!(v.mcp_inbound);
+}

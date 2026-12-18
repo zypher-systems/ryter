@@ -2,6 +2,7 @@
 //! live status, spend and transcript, and cancellation that belongs to the
 //! MCP caller's turn, never to the turn a person started in the front end.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -202,16 +203,91 @@ pub fn start_inbound(
     #[cfg(not(unix))]
     let _ = home;
     if let Some(bind) = cfg.mcp.bind.as_deref() {
-        if let Ok(addr) = bind.parse::<std::net::SocketAddr>() {
-            if !tokens.is_empty() && ryter_core::check_tcp(addr, &tokens[0], false).is_ok() {
+        match check_bind(bind) {
+            Ok(_) if tokens.is_empty() => out.warnings.push(format!(
+                "inbound MCP over TCP on {bind}: make an inbound token first"
+            )),
+            Ok(addr) => {
                 out.tcp = Some(bind.to_string());
                 std::thread::spawn(move || {
                     let _ = ryter_core::serve_tcp(addr, host, tokens);
                 });
             }
+            Err(e) => out.warnings.push(format!("inbound MCP over TCP: {e}")),
         }
     }
     out
+}
+
+/// The address inbound TCP would listen on, or why Ryter won't: it doesn't
+/// read as an address and port, or it is every address (`0.0.0.0`, `::`).
+/// Checked before an address is saved, so a refused one never is.
+pub fn check_bind(bind: &str) -> Result<std::net::SocketAddr, String> {
+    let addr = bind
+        .trim()
+        .parse::<std::net::SocketAddr>()
+        .map_err(|_| format!("{bind} isn't an address and port, like {DEFAULT_BIND}"))?;
+    // The token is checked apart, where there is one; any will do here.
+    ryter_core::check_tcp(addr, "-", false).map_err(|e| e.to_string())?;
+    Ok(addr)
+}
+
+/// The stdio command another agent's MCP client runs to reach a session.
+pub const STDIO_COMMAND: &str = "ryter mcp serve";
+
+/// The same, as an `mcp.json` entry for Cursor, Claude and the like.
+pub const CLIENT_SNIPPET: &str =
+    r#"{"mcpServers":{"ryter":{"command":"ryter","args":["mcp","serve"]}}}"#;
+
+/// The TCP address offered when inbound TCP is first turned on.
+pub const DEFAULT_BIND: &str = "127.0.0.1:8765";
+
+/// The inbound token both screens show, reveal and rotate.
+pub const DEFAULT_TOKEN: &str = "default";
+
+/// Give the inbound token `name` a new value, made if it isn't there, and
+/// save it. Returns the new value and every token. A client using the old
+/// value is refused from the next start.
+pub fn rotate_token(home: &Path, name: &str) -> Result<(String, BTreeMap<String, String>), String> {
+    let token = ryter_core::new_inbound_token();
+    let mut tokens = ryter_core::config::list_mcp_tokens(home);
+    tokens.insert(name.to_string(), token.clone());
+    ryter_core::config::save_mcp_tokens(home, &tokens).map_err(|e| e.to_string())?;
+    Ok((token, tokens))
+}
+
+/// Every inbound token, with [`DEFAULT_TOKEN`] made first when there is
+/// none: TCP listens only with one. Says whether one was made.
+pub fn ensure_token(home: &Path) -> Result<(BTreeMap<String, String>, bool), String> {
+    let tokens = ryter_core::config::list_mcp_tokens(home);
+    if !tokens.is_empty() {
+        return Ok((tokens, false));
+    }
+    rotate_token(home, DEFAULT_TOKEN).map(|(_, all)| (all, true))
+}
+
+/// Listen for inbound MCP over TCP on `bind` now, for clients with one of
+/// `tokens`. Refused, in words for the user, when the address doesn't read,
+/// there is no token, or the address is one Ryter won't listen on.
+pub fn listen_tcp(
+    bind: &str,
+    tokens: Vec<String>,
+    host: Arc<dyn InboundHost>,
+) -> Result<(), String> {
+    let addr = check_bind(bind)?;
+    let Some(first) = tokens.first() else {
+        return Err("make an inbound token first".into());
+    };
+    ryter_core::check_tcp(addr, first, false).map_err(|e| e.to_string())?;
+    // Bound here, so a port already taken is said now, not lost in the
+    // listening thread.
+    std::net::TcpListener::bind(addr)
+        .map_err(|e| format!("can't listen on {bind}: {e}"))
+        .map(drop)?;
+    std::thread::spawn(move || {
+        let _ = ryter_core::serve_tcp(addr, host, tokens);
+    });
+    Ok(())
 }
 
 #[cfg(test)]
@@ -265,5 +341,66 @@ mod tests {
         ));
         assert!(!host.cancel.is_cancelled());
         assert!(!ticket.start(&host.cancel));
+    }
+
+    #[test]
+    fn rotate_makes_a_new_token_and_keeps_the_others() {
+        let home = tempfile::tempdir().unwrap();
+        let (made, created) = ensure_token(home.path()).unwrap();
+        assert!(created);
+        let first = made[DEFAULT_TOKEN].clone();
+        let (again, created) = ensure_token(home.path()).unwrap();
+        assert!(!created);
+        assert_eq!(again[DEFAULT_TOKEN], first);
+        rotate_token(home.path(), "cursor").unwrap();
+        let (new, all) = rotate_token(home.path(), DEFAULT_TOKEN).unwrap();
+        assert_ne!(new, first);
+        assert_eq!(all.len(), 2);
+        assert_eq!(ryter_core::config::list_mcp_tokens(home.path()), all);
+    }
+
+    #[test]
+    fn listen_tcp_says_why_it_refuses() {
+        let host: Arc<dyn InboundHost> = Arc::new(ryter_core::EchoHost::default());
+        let e = listen_tcp("nowhere", vec!["t".into()], host.clone()).unwrap_err();
+        assert!(e.contains("isn't an address"), "{e}");
+        let e = listen_tcp("127.0.0.1:0", Vec::new(), host).unwrap_err();
+        assert!(e.contains("token"), "{e}");
+    }
+
+    /// An address Ryter won't listen on is refused before anything saves
+    /// it, and one already in `mcp.toml` is said at start, not skipped.
+    #[test]
+    fn a_refused_address_is_said_not_skipped() {
+        assert!(check_bind("127.0.0.1:8765").is_ok());
+        let e = check_bind("localhost:8765").unwrap_err();
+        assert!(e.contains("isn't an address"), "{e}");
+        let e = check_bind("0.0.0.0:8765").unwrap_err();
+        assert!(e.contains("refusing"), "{e}");
+
+        let home = tempfile::TempDir::new().unwrap();
+        let host: Arc<dyn InboundHost> = Arc::new(ryter_core::EchoHost::default());
+        for (bind, why) in [
+            ("0.0.0.0:8765", "refusing"),
+            ("localhost:8765", "isn't an address"),
+            ("127.0.0.1:0", "token"),
+        ] {
+            let mut cfg = ryter_core::Config::default();
+            cfg.mcp.inbound = true;
+            cfg.mcp.socket = Some(home.path().join("in.sock").display().to_string());
+            cfg.mcp.bind = Some(bind.into());
+            let tokens = if why == "token" {
+                Vec::new()
+            } else {
+                vec!["t".into()]
+            };
+            let out = start_inbound(&cfg, home.path(), tokens, host.clone());
+            assert_eq!(out.tcp, None, "{bind}");
+            assert!(
+                out.warnings.iter().any(|w| w.contains(why)),
+                "{bind}: {:?}",
+                out.warnings
+            );
+        }
     }
 }

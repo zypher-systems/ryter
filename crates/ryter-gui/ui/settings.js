@@ -96,6 +96,35 @@ function drawSettings() {
 
 function redraw() { if (P.open === "settings") drawSettings(); }
 
+// An MCP server's state, as the engine words it: up, connecting, down.
+function mcpChip(st) {
+  if (!st) return el("span", { class: "tag" }, "not connected");
+  const cls = { up: "good", down: "bad", connecting: "warn" }[st.state] || "";
+  return el("span", { class: "tag " + cls, title: st.text }, st.state === "down" ? "down" : st.text);
+}
+// `2/3 up`, as the TUI's rail says it; null when no server is on.
+function mcpSummary(m) {
+  const on = Object.entries(m.servers || {}).filter(([, c]) => c.enabled !== false).map(([n]) => n);
+  if (!on.length) return null;
+  const up = (m.status || []).filter((x) => x.state === "up" && on.includes(x.name)).length;
+  return `${up}/${on.length} up`;
+}
+// The clipboard, or a hidden selection where the webview refuses it.
+function copyText(t) {
+  const fallback = () => {
+    const a = el("textarea", { class: "offscreen", readonly: true, "aria-hidden": "true" });
+    a.value = t;
+    document.body.append(a);
+    a.select();
+    let ok = false;
+    try { ok = document.execCommand("copy"); } catch (_) { ok = false; }
+    a.remove();
+    toast(ok ? "Copied." : "The clipboard didn't answer: select the text and copy it.");
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(() => toast("Copied."), fallback);
+  else fallback();
+}
+
 const DRAW = {
   connections(s) {
     const rows = s.connections.map((c) => {
@@ -283,16 +312,34 @@ const DRAW = {
   },
 
   mcp(s) {
-    const servers = JSON.parse(JSON.stringify(s.mcp.servers || {}));
+    const m = s.mcp;
+    const servers = JSON.parse(JSON.stringify(m.servers || {}));
     const save = (inbound) => act({ do: "mcp", servers, inbound });
     const add = { name: "", command: "", args: "" };
+    const states = Object.fromEntries((m.status || []).map((x) => [x.name, x]));
+    const summary = mcpSummary(m);
+    const tok = m.default_token || "default";
+    const shown = ST.token && ST.token.name === tok ? ST.token.token : null;
+    const bind = { on: !!m.bind, addr: m.bind || m.default_bind || "127.0.0.1:8765" };
+    const bindIn = text(bind.addr, m.default_bind || "127.0.0.1:8765", { class: "mono", "aria-label": "TCP address", oninput: (e) => { bind.addr = e.target.value; } });
+    const setBind = () => act({ do: "mcp_bind", bind: bind.on ? bind.addr.trim() : null });
+    bindIn.addEventListener("change", () => { if (bind.on) setBind(); });
+    // A field of buttons: a <label> would press the first one when its words are clicked.
+    const group = (label, body, note) => el("div", { class: "field", role: "group", "aria-label": label }, el("span", { class: "field-label" }, label), body, note ? el("span", { class: "field-note" }, note) : null);
     return [
-      h("MCP servers", "Tools from other programs, offered to the model."),
-      el("div", { class: "table" }, Object.entries(servers).map(([name, c]) => el("div", { class: "tr" },
-        toggle(c.enabled !== false, (b) => { c.enabled = b; save(); }),
-        el("span", { class: "conn-name" }, name), el("span", { class: "mono grow" }, [c.command, ...(c.args || [])].join(" ")),
-        el("button", { type: "button", class: "btn btn-sm btn-no", onclick: () => { delete servers[name]; save(); } }, "Remove"))),
+      h("MCP servers", "Tools from other programs, offered to the model." + (summary ? " " + summary + "." : "")),
+      el("div", { class: "table" }, Object.entries(servers).map(([name, c]) => {
+        const st = c.enabled === false ? { state: "disabled", text: "disabled" } : states[name];
+        return el("div", { class: "tr" },
+          toggle(c.enabled !== false, (b) => { c.enabled = b; save(); }),
+          el("span", { class: "conn-name" }, name), el("span", { class: "mono grow" }, [c.command, ...(c.args || [])].join(" ")),
+          mcpChip(st),
+          el("button", { type: "button", class: "btn btn-sm", disabled: c.enabled === false || null, title: "Stop it and start it again, listing its tools afresh", onclick: () => act({ do: "mcp_reconnect", name }) }, "Reconnect"),
+          el("button", { type: "button", class: "btn btn-sm btn-no", onclick: () => { delete servers[name]; save(); } }, "Remove"));
+      }),
         Object.keys(servers).length ? null : el("div", { class: "muted" }, "No servers.")),
+      ...Object.entries(servers).filter(([name, c]) => c.enabled !== false && states[name] && states[name].state === "down")
+        .map(([name]) => el("div", { class: "conn-sub bad" }, name + ": " + states[name].reason)),
       el("div", { class: "grid2" },
         field("Name", text("", "github", { oninput: (e) => { add.name = e.target.value; } })),
         field("Command", text("", "npx", { oninput: (e) => { add.command = e.target.value; } })),
@@ -302,10 +349,25 @@ const DRAW = {
         servers[add.name.trim()] = { command: add.command.trim(), args: add.args.trim() ? add.args.trim().split(/\s+/) : [], enabled: true, env: {} };
         save();
       } }, "Add server")),
-      h("Inbound", "Other agents prompting this session, over " + (s.mcp.socket || "a local socket") + "."),
-      field("Inbound MCP", toggle(s.mcp.inbound, (b) => save(b)), "Takes effect at the next start"),
-      el("div", { class: "muted" }, "Client tokens: " + (s.mcp.tokens.length ? s.mcp.tokens.join(", ") : "none")),
-      ST.token ? el("div", { class: "card" }, el("div", { class: "card-note" }, `Token “${ST.token.name}”. It's shown once: copy it now.`), el("div", { class: "card-cmd" }, ST.token.token)) : null,
+      h("Inbound", "Other agents prompting this session, over " + (m.socket || "a local socket") + (m.listening ? " and TCP " + m.listening : "") + "."),
+      field("Inbound MCP", toggle(m.inbound, (b) => save(b)), "Takes effect at the next start"),
+      group("TCP", el("div", { class: "row" },
+        toggle(bind.on, (b) => { bind.on = b; setBind(); }), bindIn),
+        m.listening ? "Listening on " + m.listening + (m.bind !== m.listening ? "; the change takes effect at the next start" : "")
+          : bind.on ? (m.inbound ? "Saved; not listening yet" : "Saved, but Inbound MCP is off, so TCP won't listen at the next start") : "Off. Clients need a token to connect over TCP"),
+      group("Token", el("div", { class: "row" },
+        el("span", { class: "mono grow" }, shown || (m.tokens.includes(tok) ? "••••••••" : "none yet")),
+        m.tokens.includes(tok) && !shown ? el("button", { type: "button", class: "btn btn-sm", onclick: () => act({ do: "mcp_token_reveal", name: tok }) }, "Reveal") : null,
+        shown ? el("button", { type: "button", class: "btn btn-sm", onclick: () => { ST.token = null; redraw(); } }, "Hide") : null,
+        shown ? el("button", { type: "button", class: "btn btn-sm", onclick: () => copyText(shown) }, "Copy") : null,
+        el("button", { type: "button", class: "btn btn-sm", onclick: () => m.tokens.includes(tok)
+          ? confirmDialog("Rotate the token?", "Clients using the old one are refused from the next start.", "Rotate", false, () => act({ do: "mcp_token", name: tok }))
+          : act({ do: "mcp_token", name: tok }) }, m.tokens.includes(tok) ? "Rotate" : "Make one")),
+        "The bearer token “" + tok + "” for TCP clients"),
+      group("Stdio command", el("div", { class: "row" }, el("span", { class: "card-cmd grow" }, m.stdio), el("button", { type: "button", class: "btn btn-sm", onclick: () => copyText(m.stdio) }, "Copy"))),
+      group("mcp.json", el("div", { class: "row" }, el("span", { class: "card-cmd grow" }, m.snippet), el("button", { type: "button", class: "btn btn-sm", onclick: () => copyText(m.snippet) }, "Copy")), "For Cursor, Claude and other MCP clients"),
+      el("div", { class: "muted" }, "Client tokens: " + (m.tokens.length ? m.tokens.join(", ") : "none")),
+      ST.token && ST.token.name !== tok ? el("div", { class: "card" }, el("div", { class: "card-note" }, `Token “${ST.token.name}”. It's shown once: copy it now.`), el("div", { class: "card-cmd" }, ST.token.token)) : null,
       el("div", { class: "row" }, el("button", { type: "button", class: "btn btn-sm", onclick: () => promptDialog("A new client token", "A name for the client", "default", "Make it", (name) => act({ do: "mcp_token", name })) }, "New client token")),
     ];
   },
@@ -520,5 +582,9 @@ listen("notice", (e) => {
 });
 listen("agent", (e) => {
   if (e.payload.kind === "models_listed" && P.open === "settings" && ST.section === "models") redraw();
+  if (e.payload.kind === "mcp_status" && ST.snap) {
+    ST.snap.mcp.status = e.payload.servers || [];
+    if (P.open === "settings" && ST.section === "mcp") redraw();
+  }
 });
 $("settings-btn").addEventListener("click", () => openSettings());

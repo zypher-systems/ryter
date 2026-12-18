@@ -2,7 +2,7 @@
 
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::text::Line;
-use ryter_core::{AgentEvent, McpServerConfig};
+use ryter_core::{AgentEvent, McpServerConfig, McpServerState};
 
 use super::{Body, Outcome, Panel, widgets};
 use crate::action::Action;
@@ -75,11 +75,26 @@ impl Default for Mcp {
 }
 
 /// `ryter mcp serve` — stdio command clients spawn.
-pub const STDIO_CMD: &str = "ryter mcp serve";
+pub const STDIO_CMD: &str = ryter_app::host::STDIO_COMMAND;
 
 /// JSON snippet for a client `mcp.json`.
-pub const CLIENT_SNIPPET: &str =
-    r#"{"mcpServers":{"ryter":{"command":"ryter","args":["mcp","serve"]}}}"#;
+pub const CLIENT_SNIPPET: &str = ryter_app::host::CLIENT_SNIPPET;
+
+/// A server's state in its row's words and color.
+fn state_chip(state: Option<&McpServerState>, theme: Theme) -> (String, ratatui::style::Color) {
+    match state {
+        None => ("not connected".into(), theme.dim),
+        Some(s) => (
+            s.text(),
+            match s {
+                McpServerState::Up { .. } => theme.success,
+                McpServerState::Down { .. } => theme.error,
+                McpServerState::Connecting => theme.warn,
+                McpServerState::Disabled => theme.dim,
+            },
+        ),
+    }
+}
 
 /// Unix URI for attach, if listening.
 pub fn unix_uri(view: &View) -> Option<String> {
@@ -143,14 +158,7 @@ impl Panel for Mcp {
 
     fn status(&self, view: &View) -> String {
         match &self.pane {
-            Pane::Home => {
-                let up = view
-                    .mcp_status
-                    .values()
-                    .filter(|s| s.starts_with("connected"))
-                    .count();
-                format!("{up}/{} up", view.mcp_servers.len())
-            }
+            Pane::Home => view.mcp_summary().unwrap_or_else(|| "0/0 up".into()),
             Pane::Add(s) => format!("step {} of 4", s.number()),
             _ => String::new(),
         }
@@ -215,21 +223,11 @@ impl Panel for Mcp {
                 ));
                 lines.push(widgets::blank(theme));
                 lines.push(widgets::note("outbound servers", theme));
-                for (i, (name, cfg)) in view.mcp_servers.iter().enumerate() {
-                    let status = view.mcp_status.get(name).cloned().unwrap_or_else(|| {
-                        if cfg.enabled {
-                            "not connected".into()
-                        } else {
-                            "disabled".into()
-                        }
-                    });
-                    let color = if status.starts_with("connected") {
-                        theme.success
-                    } else if status.starts_with("error") {
-                        theme.error
-                    } else {
-                        theme.dim
-                    };
+                let rows = view.mcp_rows();
+                for (i, ((name, cfg), (_, state))) in
+                    view.mcp_servers.iter().zip(rows.iter()).enumerate()
+                {
+                    let (status, color) = state_chip(state.as_ref(), theme);
                     let cmd = format!("{} {}", cfg.command, cfg.args.join(" "))
                         .trim()
                         .to_string();
@@ -246,6 +244,20 @@ impl Panel for Mcp {
                 }
                 if view.mcp_servers.is_empty() {
                     lines.push(widgets::note("  none configured", theme));
+                }
+                // The whole reason a selected server is down: its row has
+                // room for the start of it only.
+                if let Some((name, Some(McpServerState::Down { reason }))) =
+                    self.selected.checked_sub(1).and_then(|i| rows.get(i))
+                {
+                    lines.push(widgets::colored(
+                        &wrap::truncate(
+                            &format!("  {name}: {reason} · r reconnects it"),
+                            w.saturating_sub(2),
+                        ),
+                        theme.error,
+                        theme,
+                    ));
                 }
                 lines.push(widgets::list_row(
                     "+",
@@ -277,7 +289,7 @@ impl Panel for Mcp {
                             "[ off ]".into()
                         },
                     ),
-                    ("stdio command", STDIO_CMD.into(), "copy to chat".into()),
+                    ("stdio command", STDIO_CMD.into(), "enter copies".into()),
                     (
                         "unix socket",
                         unix_uri(view).unwrap_or_else(|| "not listening".into()),
@@ -300,12 +312,12 @@ impl Panel for Mcp {
                             Some(_) => "••••••••  (v to reveal)".into(),
                             None => "none · enter creates one".into(),
                         },
-                        String::new(),
+                        "enter rotates".into(),
                     ),
                     (
                         "client snippet",
                         "mcp.json for Cursor / Claude".into(),
-                        "copy to chat".into(),
+                        "enter copies".into(),
                     ),
                 ];
                 for (i, (label, value, status)) in rows.iter().enumerate() {
@@ -402,7 +414,15 @@ impl Panel for Mcp {
                         self.enter_step(view, Step::Name);
                         Outcome::Stay
                     }
-                    KeyCode::Char('r') => Outcome::Act(Action::SaveMcp),
+                    // On a server's row, that server alone; elsewhere, all.
+                    KeyCode::Char('r') => match self
+                        .selected
+                        .checked_sub(1)
+                        .and_then(|i| Self::server_names(view).get(i).cloned())
+                    {
+                        Some(name) => Outcome::Act(Action::ReconnectMcp(name)),
+                        None => Outcome::Act(Action::SaveMcp),
+                    },
                     KeyCode::Char('d') => {
                         let names = Self::server_names(view);
                         if self.selected >= 1 {
@@ -461,7 +481,7 @@ impl Panel for Mcp {
                     }
                     1 => {
                         view.system(format!("mcp stdio: {STDIO_CMD}"));
-                        Outcome::Stay
+                        Outcome::Act(Action::CopyText(STDIO_CMD.into()))
                     }
                     2 => {
                         let uri = unix_uri(view).unwrap_or_else(|| {
@@ -476,6 +496,11 @@ impl Panel for Mcp {
                             Outcome::Act(Action::SaveMcp)
                         } else {
                             view.mcp_bind = Some("127.0.0.1:8765".into());
+                            // TCP listens at each start only with inbound on.
+                            if !view.mcp_inbound {
+                                view.mcp_inbound = true;
+                                view.system("inbound MCP is on too: TCP needs it at each start");
+                            }
                             if view.mcp_tokens.is_empty() {
                                 view.mcp_tokens
                                     .push(("default".into(), ryter_core::new_inbound_token()));
@@ -484,20 +509,10 @@ impl Panel for Mcp {
                             Outcome::Act(Action::McpListenTcp)
                         }
                     }
-                    4 => {
-                        let tok = ryter_core::new_inbound_token();
-                        if let Some(row) = view.mcp_tokens.iter_mut().find(|(n, _)| n == "default")
-                        {
-                            row.1 = tok;
-                        } else {
-                            view.mcp_tokens.push(("default".into(), tok));
-                        }
-                        view.mcp_reveal = Some("default".into());
-                        Outcome::Act(Action::SaveMcp)
-                    }
+                    4 => Outcome::Act(Action::McpRotateToken),
                     _ => {
                         view.system(CLIENT_SNIPPET);
-                        Outcome::Stay
+                        Outcome::Act(Action::CopyText(CLIENT_SNIPPET.into()))
                     }
                 },
                 _ => Outcome::Stay,
@@ -592,7 +607,10 @@ impl Panel for Mcp {
 
     fn on_event(&mut self, ev: &AgentEvent, view: &mut View) {
         if let AgentEvent::McpStatus { servers } = ev {
-            view.mcp_status = servers.iter().cloned().collect();
+            view.mcp_status = servers
+                .iter()
+                .map(|s| (s.name.clone(), s.state.clone()))
+                .collect();
         }
     }
 
