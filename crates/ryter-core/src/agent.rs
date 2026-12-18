@@ -768,6 +768,9 @@ pub fn tool_summary(name: &str, args: &Value) -> String {
         other => other,
     };
     let arg: String = arg.lines().next().unwrap_or("").chars().take(40).collect();
+    // grep's context and output, web_fetch's part of the page: the same
+    // words the TUI puts after its target.
+    let arg = crate::tools::with_flags(name, args, &arg);
     if arg.is_empty() {
         verb.to_string()
     } else {
