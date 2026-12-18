@@ -211,6 +211,8 @@ const DRAW = {
       field("Every mode", select(options, all, (v) => act({ do: "set_model_all", ...split(v) })), "Choosing one here makes each mode follow it again."),
       ...s.modes.map(modeRow),
       typedRow(),
+      h("Reasoning by mode", "How hard each mode's model thinks, whatever model it is: auto is plan high, build medium; off sends nothing. A level set for a model below wins."),
+      ...s.modes.map((mode) => field(mode[0].toUpperCase() + mode.slice(1) + " mode", select(effortOptions(s), s.sidecar.reasoning_effort[mode] || "auto", (v) => act({ do: "save_settings", sidecar: { reasoning_effort: { [mode]: v } } })))),
       h("Reasoning", "How hard a model thinks, where it can be told."),
       ...models.map((m) => field(m, select(levels, s.reasoning[m] || "", (v) => act({ do: "set_reasoning", model: m, level: v || null })))),
     ];
@@ -218,14 +220,31 @@ const DRAW = {
 
   session(s) {
     const v = { ...s.settings };
-    const save = () => act({ do: "save_settings", ...v });
+    const sc = { ...s.sidecar };
+    const save = () => act({ do: "save_settings", ...v, sidecar: sc });
+    // The scout's model, from the keyed connections' lists as Models has
+    // them; the first row is the calling mode's.
+    const keyed = new Set(s.connections.filter((c) => c.has_key).map((c) => c.name));
+    const scoutNow = sc.scout_model ? (sc.scout_connection || "") + "\u0000" + sc.scout_model : "";
+    const scoutOpts = S.models.filter((m) => keyed.has(m.connection)).map((m) => [m.connection + "\u0000" + m.id, m.connection + " · " + m.id]);
+    if (scoutNow && !scoutOpts.some(([x]) => x === scoutNow)) scoutOpts.unshift([scoutNow, (sc.scout_connection || "the calling mode's connection") + " · " + sc.scout_model]);
+    const pickScout = (x) => {
+      const [connection, model] = x ? x.split("\u0000") : ["", ""];
+      sc.scout_connection = connection || null; sc.scout_model = model || null;
+    };
     return [
       h("Session", "Saved to ~/.ryter/settings.toml."),
       el("div", { class: "grid2" },
         field("Rounds a message may use", text(String(v.rounds), "", { type: "number", min: "0", onchange: (e) => { v.rounds = Math.max(0, parseInt(e.target.value || "0", 10)); } }), "0 lifts the cap"),
         field("Tools mode", select(((S.wording && S.wording.tools) || [{ value: "ask", short: "asks when risky" }, { value: "always", short: "yes in the project" }, { value: "yolo", short: "yes to every ask" }]).map((w) => [w.value, `${w.value}: ${w.short}`]), v.tools_mode, (x) => { v.tools_mode = x; })),
         field("Start in", select([["auto", "Auto"], ["plan", "Plan"], ["build", "Build"], ["last", "The mode last used"]], v.start_mode, (x) => { v.start_mode = x; })),
-        field("Sandbox", select([["off", "Off"], ["workspace", "Workspace"], ["read-only", "Read-only"]], v.sandbox, (x) => { v.sandbox = x; }), "Linux's Landlock; takes effect at the next start")),
+        field("Sandbox", select([["off", "Off"], ["workspace", "Workspace"], ["read-only", "Read-only"]], v.sandbox, (x) => { v.sandbox = x; }), "Linux's Landlock; takes effect at the next start"),
+        field("Check rounds", text(String(sc.check_rounds), "", { type: "number", min: "0", onchange: (e) => { sc.check_rounds = Math.max(0, parseInt(e.target.value || "0", 10)); } }), "Rounds a build turn goes on while the project's check fails; 0 ends it on the model's word"),
+        field("Project map", text(String(sc.map_chars), "", { type: "number", min: "0", step: "1000", onchange: (e) => { sc.map_chars = Math.max(0, parseInt(e.target.value || "0", 10)); } }), "Characters at most, put before the model at a session's start; 0 leaves it out")),
+      h("Scout", "The reader plan mode sends questions to, with the read tools alone. A cheap model does."),
+      el("div", { class: "grid2" },
+        field("Model", select([["", "The calling mode's model"], ...scoutOpts], scoutNow, pickScout)),
+        field("Rounds a question", text(String(sc.scout_rounds), "", { type: "number", min: "1", onchange: (e) => { sc.scout_rounds = Math.max(1, parseInt(e.target.value || "1", 10)); } }), "It answers with what it has when they run out")),
       el("div", { class: "toggles" },
         field("Web tools (search and fetch)", toggle(v.web, (b) => { v.web = b; })),
         field("Claude Code's rules and skills", toggle(v.claude, (b) => { v.claude = b; })),
@@ -507,14 +526,27 @@ const DRAW = {
     ];
   },
 
-  appearance() {
+  appearance(s) {
     const cur = themePref();
     return [
       h("Appearance", "The window's look, kept in this window."),
       field("Theme", select([["system", "Follow the system"], ["dark", "Dark"], ["light", "Light"]], cur, (v) => { setThemePref(v); redraw(); })),
+      // [ui] colors is how many colors the terminal draws: the window
+      // always has them all, so it is set here for the TUI, from the same
+      // settings.toml.
+      s ? field("Terminal colors (the TUI's)", select((s.colors || []).map((c) => [c, COLOR_WORDS[c] || c]), s.sidecar.colors, (v) => act({ do: "save_settings", sidecar: { colors: v } })), "[ui] colors, as /settings sets it. NO_COLOR still wins.") : null,
     ];
   },
 };
+
+// What each of [ui] colors' values means.
+const COLOR_WORDS = { auto: "Auto: as the terminal says", truecolor: "Truecolor", "256": "256 colors", "16": "16 colors", mono: "No color" };
+
+// The reasoning efforts a mode takes, in the TUI's words.
+function effortOptions(s) {
+  const words = { auto: "auto (the mode's own)", off: "off (the model decides)" };
+  return (s.efforts || ["auto", "low", "medium", "high", "off"]).map((e) => [e, words[e] || e]);
+}
 
 // ── the window's theme ────────────────────────────────────────────────────
 

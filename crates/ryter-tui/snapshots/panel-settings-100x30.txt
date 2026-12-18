@@ -6,19 +6,19 @@
    STARTUP                                                            ┃ ┊ MODES
   › start in                 ‹ auto ›                         default ┃ ┊ ● Plan   grok-4.6
       plans and builds on its own                                     ┃ ┊ ┃ Build
-                                                                      ┃ ┊   grok-4.6
+                                                                      ┆ ┊   grok-4.6
    TURNS                                                              ┆ ┊   asks when risky
     rounds a turn (0 = off)  ‹ 150 ›                          default ┆ ┊ ◇ Auto  plans and builds
+    check rounds (0 = off)   ‹ 3 ›                            default ┆ ┊
+    map chars (0 = off)      ‹ 12000 ›                        default ┆ ┊
+                                                                      ┆ ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+   REASONING EFFORT                                                   ┆ ┊ Context
+    plan                     ‹ auto ›                         default ┆ ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+    build                    ‹ auto ›                         default ┆ ┊ 12k of 256k           5%
                                                                       ┆ ┊
-   TOOLS                                                              ┆ ┊
-    permission mode          ‹ ask ›                          default ┆ ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-    web tools                [ off ]                          default ┆ ┊ Context
-    read ~/.claude files     [ on ]                           default ┆ ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-                                                                      ┆ ┊ 12k of 256k           5%
-   SANDBOX                                                            ┆ ┊
-    profile                  ‹ off ›                          default ┆ ┊
-                                                                      ┆ ┊
-                   OFF           workspace     read-only              ┆ ┊
+   SCOUT                                                              ┆ ┊
+    model                    the calling mode's model         default ┆ ┊
+    rounds a question        ‹ 12 ›                           default ┆ ┊
    ↑↓ move   space/←→ change   enter edit   esc done                  ┆ ┊
  ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊
                                                                         ┊

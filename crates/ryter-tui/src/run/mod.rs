@@ -255,6 +255,7 @@ pub(crate) fn populate_view(
     opts: &TuiOpts,
 ) {
     view.ui = cfg.ui.clone();
+    view.sidecar = ryter_app::SidecarSettings::from_config(cfg);
     // The terminal is asked once, here, whether it has the round caps;
     // the file's `auto` stays `auto`, so a save keeps it, and the drawing
     // never asks the environment, so a frame is the same anywhere.

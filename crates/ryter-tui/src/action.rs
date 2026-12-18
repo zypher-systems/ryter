@@ -265,6 +265,16 @@ pub enum Action {
     SavePermissions,
     /// Persist settings.toml and apply live knobs.
     SaveSettings,
+    /// Ask every keyed connection for its models (the scout's picker).
+    ListAllModels,
+    /// The scout's model, picked from `/settings`: back to the form, to
+    /// be saved with it. `None` and `None` is the calling mode's model.
+    ScoutPicked {
+        /// The connection its row came from.
+        connection: Option<String>,
+        /// The model id.
+        model: Option<String>,
+    },
     /// Reply to a permission prompt.
     PermissionReply(Permission),
     /// The mouse button came up over a selection: copy what it covers.

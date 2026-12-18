@@ -218,7 +218,13 @@ fn apply_inner(view: &mut View, ev: &AgentEvent) {
             // is open: the welcome's count follows.
             view.refresh_sessions_count();
         }
-        AgentEvent::Notice { message } => view.system(message.clone()),
+        // The check loop's stop says where this screen changes it.
+        AgentEvent::Notice { message } => {
+            view.system(ryter_app::sidecar_settings::check_rounds_notice(
+                message,
+                ryter_app::sidecar_settings::TUI_CHECK_ROUNDS,
+            ))
+        }
         // The terminal's force is typed: the message names `/undo force`
         // or `/redo force`, as the window's Force button does.
         AgentEvent::UndoRefused { message, .. } => view.system(message.clone()),

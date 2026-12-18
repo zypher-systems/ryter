@@ -20,6 +20,9 @@ pub struct Settings {
     editing: bool,
     /// `Esc` with edits asks first (`R-POP-50`).
     confirm_discard: bool,
+    /// The scout's connection and model as the form has them: chosen in
+    /// the scout picker, saved with the rest.
+    scout: (Option<String>, Option<String>),
 }
 
 fn origin<T: PartialEq>(cur: &T, default: &T) -> &'static str {
@@ -74,10 +77,23 @@ fn start_hat_note(value: &str) -> &'static str {
     }
 }
 
+/// The scout's model row, in words.
+fn scout_text(connection: Option<&str>, model: Option<&str>) -> String {
+    ryter_app::SidecarSettings {
+        scout_connection: connection.map(str::to_string),
+        scout_model: model.map(str::to_string),
+        ..ryter_app::SidecarSettings::from_config(&ryter_core::config::Config::default())
+    }
+    .scout_label()
+}
+
 impl Settings {
     /// Build from the live view.
     pub fn new(view: &View) -> Self {
         let d = UiConfig::default();
+        let sd = ryter_app::SidecarSettings::from_config(&ryter_core::config::Config::default());
+        let sc = &view.sidecar;
+        let efforts: Vec<&str> = ryter_app::sidecar_settings::EFFORTS.to_vec();
         let mut theme_opts: Vec<&str> = view.theme_names.iter().map(String::as_str).collect();
         if theme_opts.is_empty() {
             theme_opts = vec!["dark"];
@@ -101,6 +117,61 @@ impl Settings {
                 10.0,
                 true,
                 150.0,
+            ),
+            num(
+                "check_rounds",
+                "check rounds (0 = off)",
+                f64::from(sc.check_rounds),
+                0.0,
+                f64::from(ryter_app::sidecar_settings::MAX_ROUNDS),
+                1.0,
+                true,
+                f64::from(sd.check_rounds),
+            ),
+            num(
+                "map_chars",
+                "map chars (0 = off)",
+                sc.map_chars as f64,
+                0.0,
+                ryter_app::sidecar_settings::MAX_MAP_CHARS as f64,
+                1000.0,
+                true,
+                sd.map_chars as f64,
+            ),
+            Field::new("g_reasoning", "reasoning effort", Kind::Header),
+            select("effort_plan", "plan", &efforts, sc.effort("plan"), "auto"),
+            select(
+                "effort_build",
+                "build",
+                &efforts,
+                sc.effort("build"),
+                "auto",
+            ),
+            Field::new("g_scout", "scout", Kind::Header),
+            Field::new(
+                "scout_model",
+                "model",
+                Kind::Text(scout_text(
+                    sc.scout_connection.as_deref(),
+                    sc.scout_model.as_deref(),
+                )),
+            )
+            .origin(
+                if sc.scout_connection.is_none() && sc.scout_model.is_none() {
+                    "default"
+                } else {
+                    "set"
+                },
+            ),
+            num(
+                "scout_rounds",
+                "rounds a question",
+                f64::from(sc.scout_rounds),
+                1.0,
+                f64::from(ryter_app::sidecar_settings::MAX_ROUNDS),
+                1.0,
+                true,
+                f64::from(sd.scout_rounds),
             ),
             Field::new("g_tools", "tools", Kind::Header),
             select(
@@ -152,6 +223,13 @@ impl Settings {
             ),
             Field::new("g_ui", "ui", Kind::Header),
             select("theme", "theme", &theme_opts, &view.theme_name, &d.theme),
+            select(
+                "colors",
+                "colors",
+                &ryter_app::sidecar_settings::COLORS,
+                &sc.colors,
+                &sd.colors,
+            ),
             Field::new("username", "username", Kind::Text(view.ui.username.clone()))
                 .origin(origin(&view.ui.username, &d.username)),
             select(
@@ -199,6 +277,7 @@ impl Settings {
             form: Form::new(fields),
             editing: false,
             confirm_discard: false,
+            scout: (sc.scout_connection.clone(), sc.scout_model.clone()),
         }
     }
 
@@ -293,6 +372,25 @@ impl Settings {
         }
         if let Some(v) = toggle("open_pages") {
             view.ui.open_pages = v;
+        }
+        let sc = &mut view.sidecar;
+        if let Some(v) = number("check_rounds") {
+            sc.check_rounds = v.max(0.0) as u32;
+        }
+        if let Some(v) = number("map_chars") {
+            sc.map_chars = v.max(0.0) as usize;
+        }
+        for (id, mode) in [("effort_plan", "plan"), ("effort_build", "build")] {
+            if let Some(v) = sel(id) {
+                sc.reasoning_effort.insert(mode.to_string(), v);
+            }
+        }
+        (sc.scout_connection, sc.scout_model) = self.scout.clone();
+        if let Some(v) = number("scout_rounds") {
+            sc.scout_rounds = v.max(1.0) as u32;
+        }
+        if let Some(v) = sel("colors") {
+            sc.colors = v;
         }
     }
 }
@@ -603,6 +701,15 @@ impl Panel for Settings {
                 self.form.adjust(1);
                 Outcome::Stay
             }
+            // The scout's model is picked from the models' list.
+            KeyCode::Enter if self.form.current().is_some_and(|f| f.id == "scout_model") => {
+                let picker = super::scout::ScoutPicker::new(
+                    view,
+                    self.scout.0.as_deref(),
+                    self.scout.1.as_deref(),
+                );
+                Outcome::PushAct(Box::new(picker), Action::ListAllModels)
+            }
             KeyCode::Enter => {
                 match self.form.current().map(|f| &f.kind) {
                     Some(Kind::Toggle(_)) => {
@@ -629,6 +736,22 @@ impl Panel for Settings {
                 Outcome::Stay
             }
             _ => Outcome::Stay,
+        }
+    }
+
+    fn on_notice(&mut self, n: &super::Notice, _view: &mut View) {
+        if let super::Notice::ScoutPicked { connection, model } = n {
+            self.scout = (connection.clone(), model.clone());
+            if let Some(f) = self.form.get_mut("scout_model") {
+                f.kind = Kind::Text(scout_text(connection.as_deref(), model.as_deref()));
+                f.origin = if connection.is_none() && model.is_none() {
+                    "default"
+                } else {
+                    "set"
+                }
+                .into();
+            }
+            self.form.dirty = true;
         }
     }
 
@@ -682,6 +805,167 @@ mod tests {
         // And it opens on what was saved.
         let s = Settings::new(&v);
         assert_eq!(s.form.fields[at].value_text(), "never");
+    }
+
+    fn ctrl_s() -> KeyEvent {
+        KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL)
+    }
+
+    fn at(s: &Settings, id: &str) -> usize {
+        s.form.fields.iter().position(|f| f.id == id).unwrap()
+    }
+
+    /// Check rounds, the map's size, each mode's reasoning effort and the
+    /// colors are rows of their own, and a save carries them to the view
+    /// (the loop saves them through ryter-app). Saved and loaded again,
+    /// the panel opens on them.
+    #[test]
+    fn the_config_only_rows_are_changed_and_saved() {
+        let mut v = view();
+        let mut s = Settings::new(&v);
+        let shown = rows(&s, &v, 72, 60).join("\n");
+        for want in [
+            "check rounds (0 = off)",
+            "map chars (0 = off)",
+            "REASONING EFFORT",
+            "SCOUT",
+            "rounds a question",
+            "the calling mode's model",
+            "colors",
+        ] {
+            assert!(shown.contains(want), "{want}: {shown}");
+        }
+        s.form.selected = at(&s, "check_rounds");
+        s.form.adjust(1);
+        s.form.selected = at(&s, "map_chars");
+        s.form.adjust(-1);
+        s.form.selected = at(&s, "effort_plan");
+        s.form.adjust(1);
+        s.form.selected = at(&s, "effort_build");
+        s.form.adjust(-1);
+        s.form.selected = at(&s, "scout_rounds");
+        s.form.adjust(1);
+        s.form.selected = at(&s, "colors");
+        s.form.adjust(2);
+        let out = s.key(ctrl_s(), &mut v);
+        assert!(matches!(out, Outcome::Act(Action::SaveSettings)));
+        let sc = &v.sidecar;
+        assert_eq!(
+            (sc.check_rounds, sc.map_chars, sc.scout_rounds),
+            (4, 11_000, 13)
+        );
+        assert_eq!((sc.effort("plan"), sc.effort("build")), ("low", "off"));
+        assert_eq!(sc.colors, "256");
+        // Through the save both screens use, and back from disk.
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join("config.toml"), "").unwrap();
+        let mut cfg = ryter_core::config::load_at(home.path(), None, false).unwrap();
+        ryter_app::sidecar_settings::save(home.path(), &mut cfg, &v.sidecar).unwrap();
+        let cfg = ryter_core::config::load_at(home.path(), None, false).unwrap();
+        let mut again = view();
+        again.sidecar = ryter_app::SidecarSettings::from_config(&cfg);
+        let s = Settings::new(&again);
+        for (id, want) in [
+            ("check_rounds", "4"),
+            ("map_chars", "11000"),
+            ("effort_plan", "low"),
+            ("effort_build", "off"),
+            ("scout_rounds", "13"),
+            ("colors", "256"),
+        ] {
+            assert_eq!(s.form.fields[at(&s, id)].value_text(), want, "{id}");
+        }
+    }
+
+    /// Enter on the scout's model opens a picker over the models' list and
+    /// asks for every keyed connection's models; the row picked comes back
+    /// to the form, and a save carries it to the view. The top row goes
+    /// back to the calling mode's model.
+    #[test]
+    fn the_scouts_model_is_picked_from_the_models_list() {
+        let mut v = view();
+        v.connections = vec![crate::view::ConnRow {
+            name: "c".into(),
+            kind: "openrouter".into(),
+            model: "m".into(),
+            has_key: true,
+            openrouter: true,
+            routing: None,
+        }];
+        let mut s = Settings::new(&v);
+        s.form.selected = at(&s, "scout_model");
+        let Outcome::PushAct(mut picker, Action::ListAllModels) =
+            s.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &mut v)
+        else {
+            panic!("the picker opens and the models are asked for");
+        };
+        assert_eq!(picker.kind(), "scout");
+        let model = |id: &str| ryter_core::ModelInfo {
+            id: id.into(),
+            context_length: Some(200_000),
+            input_per_million: None,
+            output_per_million: None,
+            cached_per_million: None,
+            cache_write_per_million: None,
+            connection: Some("c".into()),
+            created: None,
+            tools: None,
+        };
+        picker.on_notice(
+            &super::super::Notice::Models {
+                models: vec![model("cheap/reader"), model("big/thinker")],
+                covered: vec!["c".into()],
+                failed: vec![],
+            },
+            &mut v,
+        );
+        let drawn: String = picker
+            .render(&v, 72, 12, Theme::truecolor_dark())
+            .lines
+            .iter()
+            .flat_map(|l| l.spans.iter().map(|sp| sp.content.to_string()))
+            .collect();
+        assert!(drawn.contains("the calling mode's model"), "{drawn}");
+        assert!(drawn.contains("cheap/reader"), "{drawn}");
+        // Filter to the cheap one and take it.
+        for c in "cheap".chars() {
+            picker.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE), &mut v);
+        }
+        let Outcome::CloseAct(Action::ScoutPicked { connection, model }) =
+            picker.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &mut v)
+        else {
+            panic!("enter picks the row");
+        };
+        assert_eq!(
+            (connection.as_deref(), model.as_deref()),
+            (Some("c"), Some("cheap/reader"))
+        );
+        s.on_notice(
+            &super::super::Notice::ScoutPicked { connection, model },
+            &mut v,
+        );
+        assert!(s.form.dirty);
+        let shown = rows(&s, &v, 72, 60).join("\n");
+        assert!(shown.contains("c · cheap/reader"), "{shown}");
+        s.key(ctrl_s(), &mut v);
+        assert_eq!(v.sidecar.scout_connection.as_deref(), Some("c"));
+        assert_eq!(v.sidecar.scout_model.as_deref(), Some("cheap/reader"));
+        // The top row: back to the calling mode's.
+        s.on_notice(
+            &super::super::Notice::ScoutPicked {
+                connection: None,
+                model: None,
+            },
+            &mut v,
+        );
+        s.key(ctrl_s(), &mut v);
+        assert_eq!(
+            (
+                v.sidecar.scout_connection.clone(),
+                v.sidecar.scout_model.clone()
+            ),
+            (None, None)
+        );
     }
 
     /// The sandbox profiles are compared under the field that picks one,

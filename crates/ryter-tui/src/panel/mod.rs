@@ -19,6 +19,7 @@ pub mod plan;
 pub mod providers;
 pub mod routing;
 pub mod rules;
+pub mod scout;
 pub mod sessions;
 pub mod settings;
 pub mod skills;
@@ -183,6 +184,13 @@ pub enum Notice {
     BenchDone(Box<ryter_bench::Comparison>),
     /// `/update` finished: what it did, or why it didn't.
     Updated(Result<String, String>),
+    /// The scout's model was picked: for the `/settings` form under it.
+    ScoutPicked {
+        /// The connection its row came from; `None` is the calling mode's.
+        connection: Option<String>,
+        /// The model id; `None` is the calling mode's.
+        model: Option<String>,
+    },
 }
 
 /// A popout.

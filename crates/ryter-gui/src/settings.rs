@@ -104,6 +104,12 @@ pub fn snapshot(s: &Session) -> Value {
             "mcp_inbound": s.cfg.mcp.inbound,
             "start_mode": s.cfg.ui.start_hat,
         },
+        // The scout, check rounds, the map, each mode's reasoning effort
+        // and the terminal's colors, as ryter-app saves them for both
+        // screens.
+        "sidecar": ryter_app::SidecarSettings::from_config(&s.cfg),
+        "efforts": ryter_app::sidecar_settings::EFFORTS,
+        "colors": ryter_app::sidecar_settings::COLORS,
         "permissions": s.cfg.permissions,
         "hooks": s.cfg.hooks,
         "mcp": {
@@ -836,8 +842,11 @@ fn save_settings(s: &mut Session, app: &AppHandle, v: &Value) {
     if let Some(t) = tools {
         cfg.tools_mode = t.as_str().to_string();
     }
-    if let Err(e) = config::save_settings(&s.home, &cfg) {
-        return notice(app, &e.to_string());
+    // The settings once config.toml-only, checked and saved by the code
+    // the TUI saves them with, in one write with the rest.
+    let sidecar = read_sidecar(&cfg, v);
+    if let Err(why) = ryter_app::sidecar_settings::save(&s.home, &mut cfg, &sidecar) {
+        return notice(app, &why);
     }
     s.cfg = cfg;
     if let Some(t) = tools {
@@ -850,10 +859,57 @@ fn save_settings(s: &mut Session, app: &AppHandle, v: &Value) {
         claude: s.cfg.features.claude,
         open_pages: s.cfg.ui.open_pages,
     }));
+    let _ = s.engine.work.send(Work::SetSidecarSettings(
+        ryter_app::SidecarSettings::from_config(&s.cfg),
+    ));
+    // A row of Models or Appearance sends its one value alone.
+    let only_sidecar = v
+        .as_object()
+        .is_some_and(|o| o.keys().all(|k| k == "do" || k == "sidecar"));
     notice(
         app,
-        "Settings saved. The sandbox and inbound MCP take effect the next time Ryter starts.",
+        if only_sidecar {
+            "Saved to ~/.ryter/settings.toml."
+        } else {
+            "Settings saved. The sandbox and inbound MCP take effect the next time Ryter starts."
+        },
     );
+}
+
+/// The sheet's scout, check rounds, map, reasoning efforts and colors over
+/// what `cfg` has: a key the sheet didn't send keeps its value. The scout's
+/// connection and model are sent together: an empty or missing pair is
+/// the calling mode's model.
+fn read_sidecar(cfg: &config::Config, v: &Value) -> ryter_app::SidecarSettings {
+    let mut out = ryter_app::SidecarSettings::from_config(cfg);
+    let Some(x) = v.get("sidecar").filter(|x| x.is_object()) else {
+        return out;
+    };
+    let num = |k: &str| x.get(k).and_then(Value::as_u64);
+    if x.get("scout_model").is_some() || x.get("scout_connection").is_some() {
+        out.scout_connection = opt_str(x, "scout_connection");
+        out.scout_model = opt_str(x, "scout_model");
+    }
+    if let Some(n) = num("scout_rounds") {
+        out.scout_rounds = u32::try_from(n).unwrap_or(u32::MAX);
+    }
+    if let Some(n) = num("check_rounds") {
+        out.check_rounds = u32::try_from(n).unwrap_or(u32::MAX);
+    }
+    if let Some(n) = num("map_chars") {
+        out.map_chars = usize::try_from(n).unwrap_or(usize::MAX);
+    }
+    if let Some(e) = x.get("reasoning_effort").and_then(Value::as_object) {
+        for (mode, level) in e {
+            if let Some(l) = level.as_str() {
+                out.reasoning_effort.insert(mode.clone(), l.to_string());
+            }
+        }
+    }
+    if let Some(c) = opt_str(x, "colors") {
+        out.colors = c;
+    }
+    out
 }
 
 /// The sheet's two update choices, into `update`; what's wrong, if one
@@ -1139,6 +1195,63 @@ mod tests {
         assert_eq!(u, before);
         read_update(&mut u, &json!({})).unwrap();
         assert_eq!(u, before);
+    }
+
+    /// Settings → Session, Models and Appearance send the scout, check
+    /// rounds, the map, each mode's effort and the colors under
+    /// `sidecar`; what isn't sent keeps its value. Saved through
+    /// ryter-app, it loads back as the TUI's /settings reads it, and
+    /// config.toml is the same to the byte.
+    #[test]
+    fn the_sidecar_settings_are_read_and_saved() {
+        let home = tempfile::TempDir::new().unwrap();
+        let original = "[scout]\nmodel = \"hand-typed\"\n";
+        std::fs::write(home.path().join("config.toml"), original).unwrap();
+        let mut cfg = config::load_at(home.path(), None, false).unwrap();
+        // Nothing sent: everything as it was.
+        let same = read_sidecar(&cfg, &json!({ "rounds": 10 }));
+        assert_eq!(same, ryter_app::SidecarSettings::from_config(&cfg));
+        let sent = read_sidecar(
+            &cfg,
+            &json!({ "sidecar": {
+                "scout_connection": "openrouter",
+                "scout_model": "z-ai/glm-5.3",
+                "scout_rounds": 6,
+                "check_rounds": 0,
+                "map_chars": 4000,
+                "reasoning_effort": { "build": "high" },
+                "colors": "16",
+            } }),
+        );
+        assert_eq!(sent.effort("plan"), "auto", "not sent, kept");
+        ryter_app::sidecar_settings::save(home.path(), &mut cfg, &sent).unwrap();
+        let back = ryter_app::SidecarSettings::from_config(
+            &config::load_at(home.path(), None, false).unwrap(),
+        );
+        assert_eq!(back.scout_connection.as_deref(), Some("openrouter"));
+        assert_eq!(back.scout_model.as_deref(), Some("z-ai/glm-5.3"));
+        assert_eq!(
+            (back.scout_rounds, back.check_rounds, back.map_chars),
+            (6, 0, 4000)
+        );
+        assert_eq!(
+            (back.effort("plan"), back.effort("build")),
+            ("auto", "high")
+        );
+        assert_eq!(back.colors, "16");
+        assert_eq!(
+            std::fs::read_to_string(home.path().join("config.toml")).unwrap(),
+            original
+        );
+        // The calling mode's model: an empty pair clears both.
+        let cleared = read_sidecar(
+            &cfg,
+            &json!({ "sidecar": { "scout_connection": "", "scout_model": "" } }),
+        );
+        assert_eq!(
+            (cleared.scout_connection, cleared.scout_model),
+            (None, None)
+        );
     }
 
     /// The window's editor opens and writes your own skills and commands,

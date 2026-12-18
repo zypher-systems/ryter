@@ -14,6 +14,7 @@ pub mod models;
 pub mod queue;
 pub mod rules;
 pub mod saved;
+pub mod sidecar_settings;
 pub mod tests_seen;
 pub mod wording;
 pub mod worker;
@@ -25,6 +26,7 @@ pub use launch::{
 pub use models::typed_model_id;
 pub use queue::MessageQueue;
 pub use rules::rule_draft;
+pub use sidecar_settings::SidecarSettings;
 pub use tests_seen::{TestsSeen, test_summary};
 pub use worker::{LiveSettings, ModelChecks, Work, WorkerInit, book_for};
 

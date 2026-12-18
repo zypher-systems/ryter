@@ -482,6 +482,13 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
     {
         v["line"] = json!(ryter_app::wording::model_unusable(seat, model, why));
     }
+    // The check loop's stop says where the window changes it.
+    if let AgentEvent::Notice { message } = &ev {
+        v["message"] = json!(ryter_app::sidecar_settings::check_rounds_notice(
+            message,
+            ryter_app::sidecar_settings::WINDOW_CHECK_ROUNDS,
+        ));
+    }
     // Live output is for the screen only: a reloaded page has no use for
     // the newest three lines of a command long finished.
     match &ev {

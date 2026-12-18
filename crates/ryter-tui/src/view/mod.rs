@@ -323,6 +323,11 @@ pub struct View {
     pub search: SearchRow,
     /// `[ui]` settings in effect.
     pub ui: UiConfig,
+    /// The scout, check rounds, the map's size, each mode's reasoning
+    /// effort and `[ui] colors`, as `/settings` shows and saves them
+    /// (`ryter_app::sidecar_settings`). `colors` here is the one saved;
+    /// `ui.colors` follows it on a save.
+    pub sidecar: ryter_app::SidecarSettings,
     /// Whether the terminal this run is in draws the Powerline half-circles
     /// itself: decided once at startup, what `[ui] caps = "auto"` reads.
     pub caps_terminal: bool,
@@ -582,6 +587,7 @@ impl View {
             claude: true,
             search: SearchRow::default(),
             ui: UiConfig::default(),
+            sidecar: ryter_app::SidecarSettings::from_config(&ryter_core::config::Config::default()),
             caps_terminal: false,
             recent_commands: Vec::new(),
             conn_tests: BTreeMap::new(),

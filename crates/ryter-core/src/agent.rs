@@ -293,6 +293,12 @@ fn blocked_line(text: &str) -> Option<&str> {
 const CONVERSATION_MAX_OUTPUT: u32 = 32_768;
 /// How long the project's fast check may take when Ryter runs it after a
 /// round's edits.
+/// How the notice that check rounds ran out ends: where they are changed
+/// is each screen's to say (`ryter_app::sidecar_settings::check_rounds_notice`
+/// puts the TUI's or the window's place in its stead). Headless, it is
+/// `[limits] check_rounds`.
+pub const CHECK_ROUNDS_TAIL: &str = "Check rounds ([limits] check_rounds) set how far it goes on.";
+
 const CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 /// The most a scout's reply may run to: it reports, it does not draft.
 const SCOUT_MAX_OUTPUT: u32 = 4_096;
@@ -1277,8 +1283,7 @@ impl Agent {
                             self.emit(AgentEvent::Notice {
                                 message: format!(
                                     "stopped: `{}` still fails after {cap} more round{}. Fix it, or \
-                                     tell the model what is in the way ([limits] check_rounds in \
-                                     config.toml sets how far it goes on).",
+                                     tell the model what is in the way. {CHECK_ROUNDS_TAIL}",
                                     check.cmd,
                                     if cap == 1 { "" } else { "s" }
                                 ),

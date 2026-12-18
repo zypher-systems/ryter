@@ -133,6 +133,10 @@ pub enum Work {
     },
     /// Live settings knobs.
     SetSettings(LiveSettings),
+    /// The scout, check rounds, the map's size and each mode's reasoning
+    /// effort, as saved (`crate::sidecar_settings`): the next question,
+    /// check and request use them; the map, the next session's start.
+    SetSidecarSettings(crate::SidecarSettings),
     /// A search provider's key was saved: read `[search]` and its key again.
     ReloadSearch,
     /// `[search]` was chosen in the TUI: the worker's copy, and the
@@ -687,6 +691,14 @@ pub fn run(init: WorkerInit) {
                 let _ = ev_tx.send(AgentEvent::Committed { summary, error });
             }
             Ok(Work::SetSettings(live)) => apply_settings(&mut cfg, agent.as_mut(), &live),
+            Ok(Work::SetSidecarSettings(saved)) => {
+                // The worker's copy too, which an agent rebuilt later
+                // starts from.
+                saved.apply(&mut cfg);
+                if let Some(c) = agent.as_mut().and_then(|a| a.cfg.as_mut()) {
+                    saved.apply(c);
+                }
+            }
             Ok(Work::ListAllModels) => {
                 let book = PriceBook::load(&cfg, &home);
                 let mut shown = Vec::new();

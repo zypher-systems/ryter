@@ -421,6 +421,10 @@ pub fn perform(view: &mut View, cx: &mut Ctx, action: Action) {
         }
         Action::SavePermissions => save_permissions(view, cx),
         Action::SaveSettings => save_settings(view, cx),
+        Action::ListAllModels => cx.send(Work::ListAllModels),
+        Action::ScoutPicked { connection, model } => {
+            panel::on_notice(view, &panel::Notice::ScoutPicked { connection, model });
+        }
         Action::CopySelection(sel) => {
             let text = cx
                 .frame
@@ -1395,10 +1399,14 @@ fn save_settings(view: &mut View, cx: &mut Ctx) {
     cx.cfg.update.mode = view.update_mode;
     cx.cfg.update.window = view.update_window;
     cx.cfg.tools_mode = view.perm_mode.clone();
-    match config::save_settings(&cx.home, &cx.cfg) {
+    // The settings once config.toml-only are checked and saved by the
+    // code the window saves them with, in one write with the rest.
+    match ryter_app::sidecar_settings::save(&cx.home, &mut cx.cfg, &view.sidecar) {
         Ok(()) => view.system("settings saved"),
-        Err(e) => view.error(e.to_string()),
+        Err(e) => view.error(e),
     }
+    view.sidecar = ryter_app::SidecarSettings::from_config(&cx.cfg);
+    view.ui.colors = cx.cfg.ui.colors.clone();
     // The tools row sets the live gate as `/tools` does, and is what the
     // next session starts with.
     if let Some(mode) = ryter_core::ToolsMode::parse(&view.perm_mode) {
@@ -1428,6 +1436,7 @@ fn save_settings(view: &mut View, cx: &mut Ctx) {
         reload_catalog(view, cx);
     }
     send_live_settings(view, cx);
+    cx.send(Work::SetSidecarSettings(view.sidecar.clone()));
 }
 
 /// Send the worker the settings as the screen has them.

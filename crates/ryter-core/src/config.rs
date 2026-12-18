@@ -1691,6 +1691,40 @@ struct SettingsFile {
     /// `install.sh` writes it too (`RYTER_GUI=0` is `never`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     update_window: Option<WindowChoice>,
+    /// `[limits] check_rounds`, as both screens set it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    check_rounds: Option<u32>,
+    /// `[scout]`, as both screens set it. An empty connection or model is
+    /// the calling mode's: it clears one `config.toml` names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scout: Option<ScoutFile>,
+    /// `[map] chars`, as both screens set it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    map: Option<MapFile>,
+    /// `[reasoning_effort]` per mode, as both screens set it, laid over
+    /// `config.toml`'s key by key. `auto` is the mode's own default.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    reasoning_effort: BTreeMap<String, String>,
+}
+
+/// `settings.toml`'s `[scout]`: only the keys present win.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct ScoutFile {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    connection: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rounds: Option<u32>,
+}
+
+/// `settings.toml`'s `[map]`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct MapFile {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chars: Option<usize>,
 }
 
 fn apply_settings_file(cfg: &mut Config, path: &Path) {
@@ -1743,9 +1777,33 @@ fn apply_settings_file(cfg: &mut Config, path: &Path) {
     if let Some(v) = file.update_window {
         cfg.update.window = v;
     }
+    if let Some(v) = file.check_rounds {
+        cfg.limits.check_rounds = v;
+    }
+    if let Some(scout) = file.scout {
+        let named = |v: String| (!v.trim().is_empty()).then(|| v.trim().to_string());
+        if let Some(v) = scout.connection {
+            cfg.scout.connection = named(v);
+        }
+        if let Some(v) = scout.model {
+            cfg.scout.model = named(v);
+        }
+        if let Some(v) = scout.rounds {
+            cfg.scout.rounds = v;
+        }
+    }
+    if let Some(v) = file.map.and_then(|m| m.chars) {
+        cfg.map.chars = v;
+    }
+    for (k, v) in file.reasoning_effort {
+        cfg.reasoning_effort
+            .insert(hat_seat_name(&k).to_string(), v);
+    }
 }
 
-/// Persist rounds / sandbox / inbound / web (does not rewrite `config.toml`).
+/// Persist what `/settings` and the window's Settings change: rounds,
+/// check rounds, sandbox, inbound, web, the scout, the map, each mode's
+/// reasoning effort, `[ui]` and updates (does not rewrite `config.toml`).
 pub fn save_settings(home: &Path, cfg: &Config) -> Result<()> {
     fs::create_dir_all(home).map_err(|e| Error::Config(e.to_string()))?;
     let file = SettingsFile {
@@ -1761,6 +1819,16 @@ pub fn save_settings(home: &Path, cfg: &Config) -> Result<()> {
         ui: Some(UiFile::from(&cfg.ui)),
         update: Some(cfg.update.mode),
         update_window: Some(cfg.update.window),
+        check_rounds: Some(cfg.limits.check_rounds),
+        scout: Some(ScoutFile {
+            connection: Some(cfg.scout.connection.clone().unwrap_or_default()),
+            model: Some(cfg.scout.model.clone().unwrap_or_default()),
+            rounds: Some(cfg.scout.rounds),
+        }),
+        map: Some(MapFile {
+            chars: Some(cfg.map.chars),
+        }),
+        reasoning_effort: cfg.reasoning_effort.clone(),
     };
     let body = toml::to_string(&file).map_err(|e| Error::Config(e.to_string()))?;
     fs::write(home.join("settings.toml"), body).map_err(|e| Error::Config(e.to_string()))

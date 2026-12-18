@@ -1,0 +1,374 @@
+//! Settings that were `config.toml`-only until 0.64.0, saved the same way
+//! by both screens: the scout (`[scout]`), check rounds
+//! (`[limits] check_rounds`), the project map's size (`[map] chars`), each
+//! mode's reasoning effort (`[reasoning_effort]`) and the terminal's colors
+//! (`[ui] colors`).
+//!
+//! They go to `~/.ryter/settings.toml` with the rest of `/settings`, never
+//! to `config.toml`. As for the settings already saved there, the saved
+//! value wins over `~/.ryter/config.toml`'s, and a trusted project's own
+//! `.ryter/config.toml` wins over both. This is the start of #177: the TUI
+//! and the window call [`save`] here instead of each building the change.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use ryter_core::config::{self, Config, HAT_ROLES};
+
+/// Reasoning effort a mode can be set to, in the order both screens list
+/// them. `auto` is the mode's own default (plan reasons `high`, build
+/// `medium`); `off` sends nothing, so the model decides.
+pub const EFFORTS: [&str; 5] = ["auto", "low", "medium", "high", "off"];
+
+/// What `[ui] colors` takes, in the order both screens list them. `mono`
+/// draws without color, as `NO_COLOR` does.
+pub const COLORS: [&str; 5] = ["auto", "truecolor", "256", "16", "mono"];
+
+/// The most characters the map may be set to from a screen.
+pub const MAX_MAP_CHARS: usize = 1_000_000;
+
+/// The most rounds a scout question or the check loop may be set to.
+pub const MAX_ROUNDS: u32 = 1_000;
+
+/// Where the TUI changes check rounds, for the notice that says it ran out.
+pub const TUI_CHECK_ROUNDS: &str = "/settings → check rounds";
+
+/// Where the window changes check rounds, for the same notice.
+pub const WINDOW_CHECK_ROUNDS: &str = "Settings → Session → Check rounds";
+
+/// The settings this module saves, as both screens show them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SidecarSettings {
+    /// The connection the scout runs on; `None` is the calling mode's.
+    pub scout_connection: Option<String>,
+    /// The model the scout runs on; `None` is the calling mode's (or the
+    /// scout's connection's default model, when one is named).
+    pub scout_model: Option<String>,
+    /// Model rounds one scout question may use.
+    pub scout_rounds: u32,
+    /// Rounds a build turn goes on while the project's check still fails;
+    /// `0` ends the turn on the model's word.
+    pub check_rounds: u32,
+    /// The most characters the project map may run to; `0` leaves it out.
+    pub map_chars: usize,
+    /// Each mode's reasoning effort (`plan`, `build`), one of [`EFFORTS`].
+    pub reasoning_effort: BTreeMap<String, String>,
+    /// `[ui] colors`, one of [`COLORS`].
+    pub colors: String,
+}
+
+/// A mode's effort as the screens name it, from what a config file says:
+/// nothing is `auto`; `default`, `none`, `off` and an empty value send
+/// nothing (`off`); anything else unknown reads as the mode's default, as
+/// [`config::effort_for`] reads it.
+fn effort_word(v: Option<&String>) -> String {
+    let v = v.map(|v| v.trim().to_ascii_lowercase());
+    match v.as_deref() {
+        None => "auto".into(),
+        Some("default" | "none" | "off" | "") => "off".into(),
+        Some(v @ ("low" | "medium" | "high")) => v.into(),
+        Some(_) => "auto".into(),
+    }
+}
+
+impl SidecarSettings {
+    /// The values in effect in `cfg`.
+    pub fn from_config(cfg: &Config) -> Self {
+        let colors = cfg.ui.colors.trim().to_ascii_lowercase();
+        let colors = match colors.as_str() {
+            "24bit" => "truecolor".to_string(),
+            "none" => "mono".to_string(),
+            c if COLORS.contains(&c) => c.to_string(),
+            _ => "auto".to_string(),
+        };
+        Self {
+            scout_connection: cfg.scout.connection.clone(),
+            scout_model: cfg.scout.model.clone(),
+            scout_rounds: cfg.scout.rounds,
+            check_rounds: cfg.limits.check_rounds,
+            map_chars: cfg.map.chars,
+            reasoning_effort: HAT_ROLES
+                .iter()
+                .map(|m| ((*m).to_string(), effort_word(cfg.reasoning_effort.get(*m))))
+                .collect(),
+            colors,
+        }
+    }
+
+    /// The mode's effort, `auto` when it has none.
+    pub fn effort(&self, mode: &str) -> &str {
+        self.reasoning_effort
+            .get(mode)
+            .map_or("auto", String::as_str)
+    }
+
+    /// These settings, checked against `cfg` and tidied (trimmed, empty as
+    /// none, words lowercased). `Err` says what is wrong, in the words
+    /// both screens show.
+    pub fn checked(&self, cfg: &Config) -> Result<Self, String> {
+        let mut s = self.clone();
+        let named = |v: &Option<String>| {
+            v.as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+        };
+        s.scout_connection =
+            named(&self.scout_connection).map(|c| config::canonical_connection(&c).to_string());
+        if let Some(c) = &s.scout_connection {
+            if !cfg.connections.contains_key(c) {
+                return Err(format!("No connection called {c} for the scout."));
+            }
+        }
+        s.scout_model = match named(&self.scout_model) {
+            Some(m) => Some(
+                crate::typed_model_id(&m)
+                    .map_err(|why| format!("The scout's model wasn't chosen: {why}."))?,
+            ),
+            None => None,
+        };
+        if s.scout_rounds == 0 || s.scout_rounds > MAX_ROUNDS {
+            return Err(format!(
+                "The scout's rounds are 1 to {MAX_ROUNDS}: a question needs one to answer."
+            ));
+        }
+        if s.check_rounds > MAX_ROUNDS {
+            return Err(format!("Check rounds are 0 to {MAX_ROUNDS}."));
+        }
+        if s.map_chars > MAX_MAP_CHARS {
+            return Err(format!(
+                "The map is at most {MAX_MAP_CHARS} characters; 0 leaves it out."
+            ));
+        }
+        let mut efforts = BTreeMap::new();
+        for mode in HAT_ROLES {
+            let v = self.effort(mode).trim().to_ascii_lowercase();
+            if !EFFORTS.contains(&v.as_str()) {
+                return Err(format!(
+                    "No reasoning effort called {v} for {mode}: it is one of {}.",
+                    EFFORTS.join(", ")
+                ));
+            }
+            efforts.insert((*mode).to_string(), v);
+        }
+        s.reasoning_effort = efforts;
+        s.colors = self.colors.trim().to_ascii_lowercase();
+        if !COLORS.contains(&s.colors.as_str()) {
+            return Err(format!(
+                "No colors called {}: they are one of {}.",
+                s.colors,
+                COLORS.join(", ")
+            ));
+        }
+        Ok(s)
+    }
+
+    /// Put these settings into `cfg`. Each mode's effort is written even
+    /// when `auto`, so a level `config.toml` names is cleared too.
+    pub fn apply(&self, cfg: &mut Config) {
+        cfg.scout.connection = self.scout_connection.clone();
+        cfg.scout.model = self.scout_model.clone();
+        cfg.scout.rounds = self.scout_rounds;
+        cfg.limits.check_rounds = self.check_rounds;
+        cfg.map.chars = self.map_chars;
+        for mode in HAT_ROLES {
+            let word = match self.effort(mode) {
+                "off" => "default",
+                other => other,
+            };
+            cfg.reasoning_effort
+                .insert((*mode).to_string(), word.to_string());
+        }
+        cfg.ui.colors = self.colors.clone();
+    }
+
+    /// What the scout runs on, in a few words, for either screen.
+    pub fn scout_label(&self) -> String {
+        match (&self.scout_connection, &self.scout_model) {
+            (None, None) => "the calling mode's model".into(),
+            (Some(c), None) => format!("{c} · its default model"),
+            (None, Some(m)) => format!("{m} (the calling mode's connection)"),
+            (Some(c), Some(m)) => format!("{c} · {m}"),
+        }
+    }
+}
+
+/// Check `new` against `cfg`, put it into `cfg` and save `cfg`'s settings
+/// to `home`'s `settings.toml`. `config.toml` is never written. A value
+/// that doesn't read, or a save that fails, leaves `cfg` as it was.
+pub fn save(home: &Path, cfg: &mut Config, new: &SidecarSettings) -> Result<(), String> {
+    let new = new.checked(cfg)?;
+    let mut next = cfg.clone();
+    new.apply(&mut next);
+    config::save_settings(home, &next).map_err(|e| e.to_string())?;
+    *cfg = next;
+    Ok(())
+}
+
+/// The notice that check rounds ran out, pointing to where `place`
+/// (`TUI_CHECK_ROUNDS` or `WINDOW_CHECK_ROUNDS`) changes them. Any other
+/// message comes back as it is.
+pub fn check_rounds_notice(message: &str, place: &str) -> String {
+    match message.strip_suffix(ryter_core::agent::CHECK_ROUNDS_TAIL) {
+        Some(head) => format!("{head}{place} sets how far it goes on."),
+        None => message.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn home_with(config_toml: &str) -> tempfile::TempDir {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join("config.toml"), config_toml).unwrap();
+        home
+    }
+
+    fn load(home: &Path) -> Config {
+        config::load_at(home, None, false).unwrap()
+    }
+
+    /// Every setting saved here loads back from `settings.toml`, over what
+    /// `config.toml` said, and `config.toml` is the same to the byte.
+    #[test]
+    fn a_save_round_trips_and_leaves_config_toml_alone() {
+        let original = "[scout]\nmodel = \"from-config\"\nrounds = 5\n\n[limits]\ncheck_rounds = 1\n\n\
+                        [map]\nchars = 500\n\n[reasoning_effort]\nplan = \"low\"\nreview = \"high\"\n\n\
+                        [ui]\ncolors = \"16\"\n";
+        let home = home_with(original);
+        let mut cfg = load(home.path());
+        let before = SidecarSettings::from_config(&cfg);
+        assert_eq!(before.scout_model.as_deref(), Some("from-config"));
+        assert_eq!(before.effort("plan"), "low");
+        assert_eq!(before.effort("build"), "auto");
+        assert_eq!(before.colors, "16");
+        let mut want = before.clone();
+        want.scout_connection = Some("openrouter".into());
+        want.scout_model = Some("  z-ai/glm-5.3 ".into());
+        want.scout_rounds = 20;
+        want.check_rounds = 0;
+        want.map_chars = 0;
+        want.reasoning_effort.insert("plan".into(), "auto".into());
+        want.reasoning_effort.insert("build".into(), "off".into());
+        want.colors = "256".into();
+        save(home.path(), &mut cfg, &want).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(home.path().join("config.toml")).unwrap(),
+            original,
+            "config.toml is untouched"
+        );
+        let again = load(home.path());
+        let got = SidecarSettings::from_config(&again);
+        assert_eq!(got.scout_connection.as_deref(), Some("openrouter"));
+        assert_eq!(got.scout_model.as_deref(), Some("z-ai/glm-5.3"));
+        assert_eq!(
+            (got.scout_rounds, got.check_rounds, got.map_chars),
+            (20, 0, 0)
+        );
+        assert_eq!((got.effort("plan"), got.effort("build")), ("auto", "off"));
+        assert_eq!(got.colors, "256");
+        assert_eq!(got, SidecarSettings::from_config(&cfg), "as saved");
+        // What the engine reads: plan is back to its own default, build
+        // sends nothing, and config.toml's review level is kept.
+        use ryter_core::role::Role;
+        assert_eq!(
+            config::reasoning_effort(Some(&again), Role::Plan, "m").as_deref(),
+            Some("high")
+        );
+        assert_eq!(
+            config::reasoning_effort(Some(&again), Role::Build, "m"),
+            None
+        );
+        assert_eq!(
+            again.reasoning_effort.get("audit").map(String::as_str),
+            Some("high")
+        );
+        // Back to the calling mode's model: config.toml's is cleared too.
+        let mut back = got.clone();
+        back.scout_connection = None;
+        back.scout_model = Some(String::new());
+        let mut cfg = again;
+        save(home.path(), &mut cfg, &back).unwrap();
+        let cleared = load(home.path());
+        assert_eq!(
+            (cleared.scout.connection, cleared.scout.model),
+            (None, None)
+        );
+        assert_eq!(
+            std::fs::read_to_string(home.path().join("config.toml")).unwrap(),
+            original
+        );
+    }
+
+    /// A value that doesn't read is refused with a reason, and nothing is
+    /// written or changed.
+    #[test]
+    fn a_wrong_value_saves_nothing() {
+        let home = home_with("");
+        let mut cfg = load(home.path());
+        let good = SidecarSettings::from_config(&cfg);
+        type Change = fn(&mut SidecarSettings);
+        let wrong: [(&str, Change); 6] = [
+            ("No connection called nowhere", |s| {
+                s.scout_connection = Some("nowhere".into());
+            }),
+            ("no spaces", |s| s.scout_model = Some("two words".into())),
+            ("rounds are 1 to", |s| s.scout_rounds = 0),
+            ("Check rounds are 0 to", |s| s.check_rounds = MAX_ROUNDS + 1),
+            ("No reasoning effort called max", |s| {
+                s.reasoning_effort.insert("plan".into(), "max".into());
+            }),
+            ("No colors called pink", |s| s.colors = "pink".into()),
+        ];
+        for (why, change) in wrong {
+            let mut s = good.clone();
+            change(&mut s);
+            let err = save(home.path(), &mut cfg, &s).unwrap_err();
+            assert!(err.contains(why), "{why}: {err}");
+        }
+        assert!(!home.path().join("settings.toml").exists());
+        assert_eq!(SidecarSettings::from_config(&cfg), good);
+    }
+
+    /// A trusted project's own file still wins over a saved value, as it
+    /// does for every setting in `settings.toml`.
+    #[test]
+    fn a_trusted_project_wins_over_the_saved_value() {
+        let home = home_with("");
+        let mut cfg = load(home.path());
+        let mut s = SidecarSettings::from_config(&cfg);
+        s.check_rounds = 7;
+        save(home.path(), &mut cfg, &s).unwrap();
+        let project = tempfile::tempdir().unwrap();
+        std::fs::create_dir(project.path().join(".ryter")).unwrap();
+        std::fs::write(
+            project.path().join(".ryter/config.toml"),
+            "[limits]\ncheck_rounds = 2\n",
+        )
+        .unwrap();
+        let trusted = config::load_at(home.path(), Some(project.path()), true).unwrap();
+        assert_eq!(trusted.limits.check_rounds, 2);
+        let untrusted = config::load_at(home.path(), Some(project.path()), false).unwrap();
+        assert_eq!(untrusted.limits.check_rounds, 7);
+    }
+
+    #[test]
+    fn the_stop_notice_points_to_each_screen() {
+        let core = format!(
+            "stopped: `sh check.sh` still fails after 3 more rounds. Fix it, or tell the model \
+             what is in the way. {}",
+            ryter_core::agent::CHECK_ROUNDS_TAIL
+        );
+        assert!(
+            check_rounds_notice(&core, TUI_CHECK_ROUNDS)
+                .ends_with("what is in the way. /settings → check rounds sets how far it goes on.")
+        );
+        assert!(check_rounds_notice(&core, WINDOW_CHECK_ROUNDS).ends_with(
+            "what is in the way. Settings → Session → Check rounds sets how far it goes on."
+        ));
+        assert_eq!(check_rounds_notice("other", TUI_CHECK_ROUNDS), "other");
+    }
+}

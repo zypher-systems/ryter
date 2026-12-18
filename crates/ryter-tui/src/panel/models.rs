@@ -158,7 +158,7 @@ impl Models {
     }
 
     /// The rows a search of `text` leaves, in the panel's sort.
-    fn filtered_by(&self, text: &str) -> Vec<&ModelInfo> {
+    pub(crate) fn filtered_by(&self, text: &str) -> Vec<&ModelInfo> {
         let f = text.trim().to_ascii_lowercase();
         let mut v: Vec<&ModelInfo> = self
             .items
