@@ -193,7 +193,7 @@ mode = "off"
     for index, phase in enumerate(PHASES):
         if provider:
             provider.responses.extend(simulate_responses(phase, task, spec, args.simulate_broken_build))
-        command = [str(args.binary), '--json', '--mode', phase, '--always-approve',
+        command = [str(args.binary), '--json', '--mode', phase, '--always-approve', '--no-mcp',
                    '--connection', 'fixture' if provider else args.connection,
                    '--model', 'fixture-model' if provider else args.model,
                    '--sandbox', 'off' if provider else 'workspace', '-p', phase_prompt(phase, spec)]

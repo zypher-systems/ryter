@@ -171,6 +171,8 @@ fn lang_for(tool: &str, summary: &str) -> Option<String> {
     match tool {
         "bash" | "shell" | "run" => Some("bash".into()),
         "search_replace" | "apply_patch" | "propose_edit" => Some("diff".into()),
+        // An MCP call's server and tool, then its arguments as JSON.
+        "use_tool" => None,
         _ => {
             let path = summary.split_whitespace().last().unwrap_or("");
             if path.contains('/') || path.contains('.') {
@@ -266,6 +268,7 @@ impl PermissionModal {
             "propose_edit" => "proposed edit",
             "bash" if self.is_root() => "run as root",
             "bash" => "run",
+            "use_tool" => ryter_app::wording::MCP_CARD_VERB,
             other => other,
         };
         format!("{verb}  {target}")
@@ -337,6 +340,10 @@ impl PermissionModal {
             ),
             "propose_edit" => ("edits a file; your yes is the sign-off".into(), false),
             "view_page" => (ryter_core::browser::CARD_NOTE.into(), false),
+            "use_tool" => (
+                ryter_app::wording::mcp_card_note(self.strict).into(),
+                self.strict,
+            ),
             _ => (String::new(), false),
         }
     }
@@ -2266,6 +2273,39 @@ mod tests {
             "{rows:?}"
         );
         assert!(rows.iter().any(|r| r.contains("risk")), "{rows:?}");
+    }
+
+    /// An MCP tool's card (D11) names the call by its server and tool,
+    /// says /undo can't reach it, and offers a yes for that one tool this
+    /// session; one its server marks destructive is asked every time.
+    #[test]
+    fn an_mcp_card_names_the_server_and_tool() {
+        let v = view();
+        let summary = ryter_core::mcp::card_summary(
+            "gh__create_issue",
+            Some(&serde_json::json!({"title": "x"})),
+        );
+        let m = PermissionModal::new("use_tool".into(), summary.clone())
+            .with_answers(false, Some("create_issue calls on gh".into()));
+        assert_eq!(m.title(&v), "allow? · call  gh · create_issue");
+        assert_eq!(m.risk().0, ryter_core::mcp::CARD_NOTE);
+        assert!(
+            m.legend(&v)
+                .contains("⇧⏎ allow create_issue calls on gh this session"),
+            "{}",
+            m.legend(&v)
+        );
+        assert!(!m.legend(&v).contains("add rule"), "{}", m.legend(&v));
+        let d = PermissionModal::new("use_tool".into(), summary).with_answers(true, None);
+        assert_eq!(
+            d.title(&v),
+            "allow? · call  gh · create_issue · asked every time"
+        );
+        assert_eq!(
+            d.risk(),
+            (ryter_core::mcp::CARD_NOTE_DESTRUCTIVE.into(), true)
+        );
+        assert_eq!(d.legend(&v), "⏎ allow once · n deny");
     }
 
     /// A hat switch is a yes/no question: no "allow all", which would

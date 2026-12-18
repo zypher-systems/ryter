@@ -193,6 +193,11 @@ allow_dangerous = false
 # enabled = true
 # timeout_secs = 300                 # a tool call's limit (default 120)
 # env = { GITHUB_TOKEN = "..." }     # API keys are not passed on otherwise
+# A tool its server marks read-only (readOnlyHint) runs in every mode; plan
+# refuses any other, and build asks (Shift+Enter: that tool for the session;
+# a tool marked destructive asks every time). `ryter -p` connects these too:
+# --no-mcp for none, --mcp-config <file> for others, --allow-mcp
+# <server[:tool]> to let a tool run without a person's yes.
 
 # Optional per-model USD / million tokens (wins over every catalog and the
 # shipped tables). `cached_per_million` prices a cache read and

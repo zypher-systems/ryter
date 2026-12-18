@@ -28,7 +28,7 @@ pub const TOOLS_MODES: [ToolsWording; 3] = [
     ToolsWording {
         value: "always",
         short: "yes in the project",
-        prose: "a yes to everything inside the project; writes outside it and to the project's .env still ask.",
+        prose: "a yes to everything inside the project; writes outside it, the project's .env and MCP servers' tools still ask.",
         warn: true,
     },
     ToolsWording {
@@ -46,6 +46,20 @@ pub fn tools_mode(value: &str) -> &'static ToolsWording {
         .iter()
         .find(|t| t.value == value)
         .unwrap_or(&TOOLS_MODES[0])
+}
+
+/// The verb an MCP tool's card names the call by, in both screens:
+/// `call  github · create_issue`.
+pub const MCP_CARD_VERB: &str = "call";
+
+/// What a yes on an MCP tool's card means, in both screens; `destructive`
+/// when its server marks it so, and it is asked every time.
+pub fn mcp_card_note(destructive: bool) -> &'static str {
+    if destructive {
+        ryter_core::mcp::CARD_NOTE_DESTRUCTIVE
+    } else {
+        ryter_core::mcp::CARD_NOTE
+    }
 }
 
 /// Whether sudo's password is kept for five minutes unless the user says

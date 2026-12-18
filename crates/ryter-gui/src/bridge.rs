@@ -945,7 +945,18 @@ fn card_of(req: UserRequest) -> (Value, Pending) {
                 "asks": asks, "reads_only": reads_only, "no_undo": no_undo,
                 // What a yes runs, where the TUI's card says it in its own
                 // words: the browser's (view_page).
-                "risk": (tool == "view_page").then_some(ryter_core::browser::CARD_NOTE),
+                "risk": match tool.as_str() {
+                    "view_page" => Some(ryter_core::browser::CARD_NOTE),
+                    "use_tool" => Some(ryter_app::wording::mcp_card_note(strict)),
+                    _ => None,
+                },
+                // An MCP tool's card names the call as the TUI's title does:
+                // `call  github · create_issue`.
+                "label": (tool == "use_tool").then(|| format!(
+                    "{}  {}",
+                    ryter_app::wording::MCP_CARD_VERB,
+                    summary.lines().next().unwrap_or("")
+                )),
             }),
             Pending::Permission(reply),
         ),
@@ -3359,6 +3370,14 @@ mod tests {
             json!(ryter_core::browser::CARD_NOTE)
         );
         assert_eq!(ask("bash", None, "ls")["risk"], Value::Null);
+        // An MCP tool's card: named as the TUI's title names it, with the
+        // TUI's risk line, and no rule.
+        let summary = ryter_core::mcp::card_summary("gh__create_issue", None);
+        let card = ask("use_tool", None, &summary);
+        assert_eq!(card["label"], json!("call  gh · create_issue"));
+        assert_eq!(card["risk"], json!(ryter_core::mcp::CARD_NOTE));
+        assert_eq!(card["rule"], Value::Null);
+        assert_eq!(ask("bash", None, "ls")["label"], Value::Null);
     }
 
     /// Each mode runs on its own model where it has one, otherwise the

@@ -11,10 +11,11 @@ mod transcript;
 pub use transcript::transcript_snapshot;
 
 pub use client::{
-    Elicit, Elicitation, Listing, LiveServer, McpHub, McpPrompt, McpPromptArg, McpResource,
-    McpServerState, McpServerStatus, PROMPT_TOOLS_PER_SERVER, PROTOCOL_VERSION, RemoteTool,
-    StatusSink, call_tool, call_tool_parts, call_tool_with, elicit_title, get_prompt, mcp_summary,
-    prompt_command, read_resource, search_tools, use_tool,
+    CARD_NOTE, CARD_NOTE_DESTRUCTIVE, Elicit, Elicitation, Listing, LiveServer, McpHub, McpPrompt,
+    McpPromptArg, McpResource, McpServerState, McpServerStatus, PROMPT_TOOLS_PER_SERVER,
+    PROTOCOL_VERSION, RemoteTool, StatusSink, call_tool, call_tool_parts, call_tool_with,
+    card_summary, elicit_title, get_prompt, mcp_summary, prompt_command, read_resource,
+    search_tools, split_key, use_tool,
 };
 pub use listen::{check_tcp, default_socket_path, serve_tcp};
 pub use rpc::{RpcError, RpcId, RpcRequest, RpcResponse};

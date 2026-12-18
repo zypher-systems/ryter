@@ -8138,6 +8138,14 @@ mod tests {
         )
         .unwrap();
         agent.ctx.mcp = Some(Arc::new(std::sync::Mutex::new(hub)));
+        // The tool isn't marked read-only: a yes for the session lets it
+        // run without a card (D11).
+        agent
+            .ctx
+            .allowed
+            .lock()
+            .unwrap()
+            .insert(crate::tools::mcp_allow_key("fake__add"));
         agent.turn("hi").await.unwrap();
         agent.turn("hi again").await.unwrap();
         agent.turn("add a tool").await.unwrap();

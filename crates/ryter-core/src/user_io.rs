@@ -575,6 +575,11 @@ pub const CARD_CHARS: usize = 20_000;
 pub fn card_args(name: &str, args: &Value) -> String {
     match (name, args.get("command").and_then(Value::as_str)) {
         ("bash", Some(command)) => command.to_string(),
+        // The server, the tool, and every argument it is called with.
+        ("use_tool", _) => crate::mcp::card_summary(
+            args.get("name").and_then(Value::as_str).unwrap_or("?"),
+            args.get("arguments"),
+        ),
         _ => summary_args(name, args),
     }
 }
@@ -592,6 +597,11 @@ pub fn summary_args(name: &str, args: &Value) -> String {
         "write" | "search_replace" | "read_file" => args
             .get("path")
             .or_else(|| args.get("target_file"))
+            .and_then(Value::as_str)
+            .unwrap_or(name)
+            .to_string(),
+        "use_tool" => args
+            .get("name")
             .and_then(Value::as_str)
             .unwrap_or(name)
             .to_string(),

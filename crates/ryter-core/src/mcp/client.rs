@@ -124,6 +124,31 @@ pub struct RemoteTool {
     pub description: String,
     /// The tool's arguments, `name: type` (`?` when optional).
     pub args: Vec<String>,
+    /// The server marks it read-only (`annotations.readOnlyHint: true`):
+    /// the plan mode may call it, and no mode asks first. A hint from the
+    /// server, taken as the server's word, as the tool's description is.
+    pub read_only: bool,
+    /// The server marks it destructive (`annotations.destructiveHint:
+    /// true`, said outright; MCP's own default for a tool that isn't
+    /// read-only is not counted): its card is asked every time, with no
+    /// yes for the session.
+    pub destructive: bool,
+}
+
+impl RemoteTool {
+    /// `readOnlyHint` and `destructiveHint` from a `tools/list` entry, each
+    /// only when the server says `true`.
+    pub fn hints(entry: &Value) -> (bool, bool) {
+        let hint = |key: &str| {
+            entry
+                .get("annotations")
+                .and_then(|a| a.get(key))
+                .and_then(Value::as_bool)
+                == Some(true)
+        };
+        let read_only = hint("readOnlyHint");
+        (read_only, !read_only && hint("destructiveHint"))
+    }
 }
 
 /// A resource a server offers: `@server:uri` (or its name) attaches it.
@@ -619,7 +644,8 @@ impl McpHub {
         }
         Some(format!(
             "\n## MCP servers\nTools on the user's MCP servers, by server. search_tool gives a \
-             tool's description and arguments; use_tool calls it as server__tool.\n{}\n",
+             tool's description and arguments; use_tool calls it as server__tool. The plan \
+             mode calls only the tools search_tool marks read-only.\n{}\n",
             rows.join("\n")
         ))
     }
@@ -899,12 +925,15 @@ impl LiveServer {
             if raw.is_empty() || listing.tools.iter().any(|x| x.name == raw) {
                 continue;
             }
+            let (read_only, destructive) = RemoteTool::hints(&t);
             listing.tools.push(RemoteTool {
                 key: format!("{name}__{raw}"),
                 server: name.clone(),
                 name: raw.to_string(),
                 description: str_of(&t, "description"),
                 args: arg_list(t.get("inputSchema")),
+                read_only,
+                destructive,
             });
         }
         if self.offers.resources {
@@ -1096,6 +1125,11 @@ impl McpHub {
                 Error::Mcp(format!("MCP server {} is not connected", tool.server))
             })?;
         Ok((tool, server))
+    }
+
+    /// The tool behind `server__tool`, as its server last listed it.
+    pub fn tool(&self, key: &str) -> Option<RemoteTool> {
+        self.board.tools().into_iter().find(|t| t.key == key)
     }
 
     /// Call `server__tool` with JSON arguments.
@@ -1530,11 +1564,20 @@ pub fn search_tools(hub: &McpHub, query: &str) -> String {
     }
     hits.iter()
         .map(|t| {
+            // What the server says of the tool: the plan mode calls only
+            // the read-only ones, and a destructive one is asked every time.
+            let mark = if t.read_only {
+                " (read-only)"
+            } else if t.destructive {
+                " (destructive)"
+            } else {
+                ""
+            };
             if t.args.is_empty() {
-                format!("{} — {}", t.key, t.description)
+                format!("{}{mark} — {}", t.key, t.description)
             } else {
                 format!(
-                    "{} — {}\n  arguments: {}",
+                    "{}{mark} — {}\n  arguments: {}",
                     t.key,
                     t.description,
                     t.args.join(", ")
@@ -1543,6 +1586,44 @@ pub fn search_tools(hub: &McpHub, query: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// What a yes on an MCP tool's card means, in both screens: the server
+/// does the work, where no checkpoint reaches.
+pub const CARD_NOTE: &str =
+    "an MCP server's tool: it acts outside Ryter, and /undo can't reach what it does";
+
+/// The same for a tool its server marks destructive, asked every time.
+pub const CARD_NOTE_DESTRUCTIVE: &str =
+    "its server marks it destructive · /undo can't reach what it does";
+
+/// The most of a call's arguments an MCP tool's card shows.
+const CARD_ARGS_CHARS: usize = 4000;
+
+/// The server and the tool a `server__tool` key names. Server names have
+/// no `__`, so the first one splits them.
+pub fn split_key(key: &str) -> Option<(&str, &str)> {
+    key.split_once("__")
+        .filter(|(s, t)| !s.is_empty() && !t.is_empty())
+}
+
+/// An MCP tool's card, as both screens show it: `server · tool`, then the
+/// arguments as JSON, cut at a few thousand characters.
+pub fn card_summary(key: &str, arguments: Option<&Value>) -> String {
+    let head = match split_key(key) {
+        Some((server, tool)) => format!("{server} · {tool}"),
+        None => key.to_string(),
+    };
+    let args = match arguments {
+        None | Some(Value::Null) => "{}".to_string(),
+        Some(v) => serde_json::to_string_pretty(v).unwrap_or_else(|_| v.to_string()),
+    };
+    let mut args: String = args.chars().take(CARD_ARGS_CHARS + 1).collect();
+    if args.chars().count() > CARD_ARGS_CHARS {
+        args = args.chars().take(CARD_ARGS_CHARS).collect();
+        args.push_str("\n… (cut)");
+    }
+    format!("{head}\n{args}")
 }
 
 /// Call use_tool.
@@ -1906,6 +1987,8 @@ mod tests {
                     name: "toggle-simulated-logging".into(),
                     description: "Toggles simulated, random-leveled logging on or off.".into(),
                     args: Vec::new(),
+                    read_only: false,
+                    destructive: false,
                 }],
                 ..Listing::default()
             },
@@ -1984,7 +2067,8 @@ mod tests {
         assert_eq!(
             hub.prompt_section().unwrap(),
             "\n## MCP servers\nTools on the user's MCP servers, by server. search_tool gives a \
-             tool's description and arguments; use_tool calls it as server__tool.\n- fake: \
+             tool's description and arguments; use_tool calls it as server__tool. The plan \
+             mode calls only the tools search_tool marks read-only.\n- fake: \
              first, second, third\n"
         );
         let seen = fake::seen_with(dir.path(), "prompts/list");

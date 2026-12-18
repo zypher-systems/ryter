@@ -62,6 +62,7 @@ class Runs(unittest.TestCase):
         ryter = command_for(Run('ryter=or:m'), '/bin/ryter', prompt, 0.5)
         self.assertEqual(ryter[:3], ['/bin/ryter', '--json', '--mode'])
         self.assertIn('--always-approve', ryter)
+        self.assertIn('--no-mcp', ryter)
         self.assertEqual(ryter[ryter.index('--sandbox') + 1], 'workspace')
         self.assertEqual(ryter[-1], prompt)
         claude = command_for(Run('claude=sonnet'), '/bin/ryter', prompt, 0.5)
