@@ -32,6 +32,13 @@ fn slash_list(cmds: Cmds<'_>) {
     let _ = cmds.send(Cmd::SlashList);
 }
 
+/// The project files for an `@` mention being typed: they come back as a
+/// `mentions` event.
+#[tauri::command]
+fn mentions(query: String, cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::Mentions(query));
+}
+
 /// Stop the running turn.
 #[tauri::command]
 fn stop(cmds: Cmds<'_>) {
@@ -323,6 +330,7 @@ fn main() -> ExitCode {
             hello,
             send,
             slash_list,
+            mentions,
             stop,
             new_session,
             resume,

@@ -455,6 +455,10 @@ fn loop_ui(
             }
             view.steering.clear();
         }
+        // The list under an `@` shows a walk of the project once it ends.
+        if crate::mention::poll(view) {
+            dirty = true;
+        }
         if let Some(a) = view.send_queued() {
             actions::perform(view, cx, a);
             dirty = true;
@@ -636,6 +640,7 @@ fn on_paste(view: &mut View, text: &str) {
     }
     view.composer.paste(text);
     crate::palette::refresh(view);
+    crate::mention::refresh(view);
 }
 
 /// A paste, as the loop hands it on.

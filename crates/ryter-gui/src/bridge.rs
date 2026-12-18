@@ -55,6 +55,8 @@ pub const SAY_EVENT: &str = "say";
 /// The palette's rows for your commands and skills (ryter-app's
 /// `slash::entries`).
 pub const SLASH_EVENT: &str = "slash";
+/// The project files that match an `@` mention being typed (#219).
+pub const MENTIONS_EVENT: &str = "mentions";
 
 /// What the window asks of the session.
 #[derive(Debug, Clone, PartialEq)]
@@ -123,6 +125,8 @@ pub enum Cmd {
     },
     /// A change from the settings sheet: `{"do": ..., ...}`.
     Settings(Value),
+    /// The project files for an `@` mention being typed: what follows `@`.
+    Mentions(String),
     /// The window is closing.
     Quit,
 }
@@ -180,6 +184,12 @@ struct Session {
     trusted: bool,
     /// A benchmark run in progress: what stops it.
     bench: std::sync::Arc<std::sync::Mutex<Option<ryter_bench::Cancel>>>,
+    /// The project's files for `@` mentions, walked on a thread of its own
+    /// when first asked for, so a Stop or a Send never waits behind a walk.
+    mention_index: ryter_core::mention::FileIndex,
+    /// The last `@` query answered while a walk ran, and the index's count
+    /// of ended walks then: it is answered again when a walk ends.
+    mention_waiting: Option<(String, u64)>,
 }
 
 /// Whether a product Ryter started is running: the window asks before it
@@ -335,6 +345,8 @@ fn start(p: Prepared, opts: StartOpts) -> Session {
         tools_mode,
         trusted,
         bench: Default::default(),
+        mention_index: ryter_core::mention::FileIndex::new(),
+        mention_waiting: None,
     }
 }
 
@@ -354,6 +366,13 @@ fn run(s: &mut Session, app: &AppHandle, cmds: &Receiver<Cmd>) {
             Ok(c) => on_cmd(s, app, c),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
+        }
+        // A walk of the project for an `@` list ended: answer it again.
+        if let Some((query, generation)) = &s.mention_waiting {
+            if *generation != s.mention_index.generation() {
+                let query = query.clone();
+                on_cmd(s, app, Cmd::Mentions(query));
+            }
         }
     }
     let _ = config::save_route(
@@ -846,6 +865,12 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
             }
             let _ = s.engine.work.send(Work::RevertHunk { base, path, hunk });
         }
+        Cmd::Mentions(query) => {
+            let generation = s.mention_index.generation();
+            let found = mention_matches(&s.mention_index, &s.cwd, &query);
+            s.mention_waiting = (found["reading"] == true).then_some((query, generation));
+            let _ = app.emit(MENTIONS_EVENT, &found);
+        }
         Cmd::CommitOpen => {
             let base = ryter_core::review::head_base(&s.cwd);
             let files = match ryter_core::review::changes(&s.cwd, &base) {
@@ -1207,8 +1232,25 @@ fn clip(text: &str, max: usize) -> String {
     format!("{}\n… cut", &text[..end])
 }
 
+/// The files the page lists under an `@` mention, best first, as the
+/// TUI's list has them (`ryter_core::mention`), with the query they are for
+/// and the hint the TUI shows under its list. `reading`: a walk of the
+/// project is running, and the page is sent the list again when it ends.
+/// Never waits for the walk.
+fn mention_matches(index: &ryter_core::mention::FileIndex, cwd: &Path, query: &str) -> Value {
+    let found = index.matches(cwd, query, 50);
+    json!({
+        "query": query,
+        "files": found.files,
+        "reading": found.reading,
+        "hint": ryter_core::mention::HINT,
+    })
+}
+
 /// A saved user message without the mode note Ryter puts in front of it.
 fn strip_note(content: &str) -> String {
+    // And without the block naming the files it mentioned (#219).
+    let content = ryter_core::mention::strip(content);
     match Role::note_rest(content) {
         Some(rest) => match rest.split_once("]\n\n") {
             Some((_, typed)) => typed.to_string(),
@@ -1273,6 +1315,43 @@ mod tests {
             assert!(ryter_app::slash::BUILT_IN.contains(&k), "alias {k}");
             assert!(names.iter().any(|n| n == v), "alias {k} → {v}");
         }
+    }
+
+    /// The page's list under `@`: `src/ma` finds `src/main.rs`, and `.env`
+    /// and what `.gitignore` names are never offered (#219). A saved
+    /// message is shown without the block naming its files.
+    #[test]
+    fn the_mention_list_is_the_tuis() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        std::fs::create_dir_all(p.join("src")).unwrap();
+        std::fs::write(p.join("src/main.rs"), "fn main() {}").unwrap();
+        std::fs::write(p.join(".env"), "TOKEN=x").unwrap();
+        std::fs::write(p.join(".gitignore"), "out.log\n").unwrap();
+        std::fs::write(p.join("out.log"), "x").unwrap();
+        let index = ryter_core::mention::FileIndex::new();
+        // The first ask starts the walk and does not wait for it.
+        let first = mention_matches(&index, p, "src/ma");
+        assert_eq!(first["reading"], true);
+        assert_eq!(first["files"], json!([]));
+        assert!(index.wait(std::time::Duration::from_secs(10)));
+        let got = mention_matches(&index, p, "src/ma");
+        assert_eq!(got["reading"], false);
+        assert_eq!(got["files"], json!(["src/main.rs"]));
+        assert_eq!(got["query"], "src/ma");
+        let all = mention_matches(&index, p, "");
+        assert_eq!(all["files"], json!([".gitignore", "src/main.rs"]));
+        assert!(
+            mention_matches(&index, p, ".env")["files"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        let saved = format!(
+            "[mode: build]\n\nfix @src/main.rs\n\n{}\n- src/main.rs",
+            ryter_core::mention::BLOCK_HEAD
+        );
+        assert_eq!(strip_note(&saved), "fix @src/main.rs");
     }
 
     /// A permission card carries the rule ryter-app drafts for it, the

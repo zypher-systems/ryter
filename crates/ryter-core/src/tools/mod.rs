@@ -7,8 +7,8 @@ pub use fs::Seen;
 #[cfg(test)]
 pub(crate) use policy::resolve as resolve_path;
 mod packages;
-mod policy;
-mod secret;
+pub(crate) mod policy;
+pub(crate) mod secret;
 /// Whether a project path is one the gate holds secret, for the map.
 pub(crate) use secret::is_secret as secret_path;
 pub(crate) mod shell;

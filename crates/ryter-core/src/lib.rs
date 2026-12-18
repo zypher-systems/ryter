@@ -21,6 +21,7 @@ pub mod llm;
 pub mod map;
 pub mod mcp;
 pub mod memory;
+pub mod mention;
 pub mod observed;
 mod outside;
 pub mod page;

@@ -1006,9 +1006,12 @@ impl Agent {
         } else {
             self.role.hat_note()
         };
+        // Files the user named with `@` (#219): named for the model after
+        // what was typed, and an `@+` one's contents read through the gate.
+        let sent = crate::mention::expand(user, &self.ctx);
         let content = match note {
-            Some(note) => format!("{note}\n\n{user}"),
-            None => user.to_string(),
+            Some(note) => format!("{note}\n\n{sent}"),
+            None => sent,
         };
         self.session.push_message(Message {
             role: "user".into(),
@@ -1058,7 +1061,8 @@ impl Agent {
             // one is asked (#131).
             for text in self.steer.take() {
                 self.emit(AgentEvent::Steered { text: text.clone() })?;
-                self.push_ryter(crate::steer::as_sent(&text))?;
+                let sent = crate::mention::expand(&text, &self.ctx);
+                self.push_ryter(crate::steer::as_sent(&sent))?;
             }
             // Files this round's edits landed in: the check runs after it.
             let mut edited: Vec<String> = Vec::new();
@@ -5439,6 +5443,28 @@ mod tests {
     /// answers on the same provider. Its read is not in the conversation,
     /// its answer and the cost line are the tool's result, and every call
     /// is charged to the plan hat.
+    /// `@+hello.txt` in a message attaches the file through the gate and
+    /// counts as a read; `@.env` is refused and never read; the session's
+    /// title is what was typed (#219).
+    #[tokio::test]
+    async fn a_mention_attaches_through_the_gate_and_counts_as_seen() {
+        let (_home, cwd, mut agent) = setup(ReplayProvider::scripted(vec![say("ok")]));
+        std::fs::write(cwd.path().join(".env"), "TOKEN=hunter2").unwrap();
+        agent.turn("look at @+hello.txt and @.env").await.unwrap();
+        let sent = &agent
+            .session
+            .transcript
+            .iter()
+            .find(|m| m.role == "user")
+            .unwrap()
+            .content;
+        assert!(sent.contains("--- hello.txt ---\n   1|hi there"), "{sent}");
+        assert!(sent.contains("- .env: refused (a secret file)"), "{sent}");
+        assert!(!sent.contains("hunter2"), "{sent}");
+        assert_eq!(agent.ctx.seen.lock().unwrap().len(), 1);
+        assert_eq!(agent.session.meta.title, "look at @+hello.txt and @.env");
+    }
+
     #[tokio::test]
     async fn a_scout_reads_for_the_plan_hat_and_its_reading_stays_out_of_the_conversation() {
         let (_home, _cwd, mut agent) = setup(ReplayProvider::scripted(vec![
