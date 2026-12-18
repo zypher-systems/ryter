@@ -58,6 +58,20 @@ pub struct TaskResult {
 }
 
 impl TaskResult {
+    /// Count one spend event: the call, its tokens and its speed. A call
+    /// whose provider sent no usage carries Ryter's estimate (0.75.0),
+    /// marked `estimated`; its counts are a guess, so they stay out of
+    /// the task's tokens, as the 0 such a call recorded before did.
+    pub(crate) fn count_spend(&mut self, event: &serde_json::Value) {
+        self.calls += 1;
+        if !event["estimated"].as_bool().unwrap_or(false) {
+            self.input_tokens += event["input_tokens"].as_u64().unwrap_or(0);
+            self.cached_tokens += event["cached_tokens"].as_u64().unwrap_or(0);
+            self.output_tokens += event["output_tokens"].as_u64().unwrap_or(0);
+        }
+        self.count_speed(event);
+    }
+
     /// Count one spend event's speed: its TTFT, and its output over the
     /// time it streamed, unless its counts were Ryter's estimate.
     pub(crate) fn count_speed(&mut self, event: &serde_json::Value) {
@@ -460,6 +474,21 @@ mod tests {
         }
         let back: TaskResult = serde_json::from_value(serde_json::Value::Object(old)).unwrap();
         assert!(back.ttft_ms.is_empty() && back.generating_ms == 0);
+    }
+
+    /// 0.75.0 review: an estimated call is counted as a call, and its
+    /// guessed tokens are not added to the task's measured ones.
+    #[test]
+    fn an_estimate_is_not_counted_in_the_tokens() {
+        let mut r = report().results.remove(0);
+        let (calls, input, output) = (r.calls, r.input_tokens, r.output_tokens);
+        r.count_spend(&serde_json::json!({"kind": "spend", "input_tokens": 100,
+            "cached_tokens": 40, "output_tokens": 10}));
+        r.count_spend(&serde_json::json!({"kind": "spend", "input_tokens": 50_000,
+            "output_tokens": 300, "estimated": true}));
+        assert_eq!(r.calls, calls + 2);
+        assert_eq!(r.input_tokens, input + 100);
+        assert_eq!(r.output_tokens, output + 10);
     }
 
     #[test]

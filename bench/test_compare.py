@@ -158,6 +158,8 @@ class Charges(unittest.TestCase):
         c = charge(Run('ryter=c:m'), out)
         self.assertEqual(c['ttft_ms'], [400, 800])
         self.assertEqual((c['generated_tokens'], c['generating_ms']), (100, 2000), 'an estimate is not a speed')
+        self.assertEqual((c['input'], c['output']), (2, 105), 'an estimate is not counted in the tokens')
+        self.assertEqual(c['calls'], 3)
         report = {'runs': ['ryter=c:m', 'claude=s'],
                   'tasks': {'a': {'results': {'ryter=c:m': {'solved': True, 'usd': 0.03, 'seconds': 60, 'charge': c},
                                               'claude=s': {'solved': True, 'usd': 0.03, 'seconds': 60,

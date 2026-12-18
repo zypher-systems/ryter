@@ -345,11 +345,7 @@ fn execute(task: &Task, opts: &Options, base: &Path, on: &mut impl FnMut(Progres
                 };
                 match event.get("kind").and_then(|k| k.as_str()) {
                     Some("spend") => {
-                        result.calls += 1;
-                        result.input_tokens += event["input_tokens"].as_u64().unwrap_or(0);
-                        result.cached_tokens += event["cached_tokens"].as_u64().unwrap_or(0);
-                        result.output_tokens += event["output_tokens"].as_u64().unwrap_or(0);
-                        result.count_speed(&event);
+                        result.count_spend(&event);
                         match event["total_usd"].as_f64() {
                             Some(v) if !event["incomplete"].as_bool().unwrap_or(false) => usd += v,
                             _ => usd_known = false,

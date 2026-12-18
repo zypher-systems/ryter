@@ -222,7 +222,7 @@ async fn scout_rounds(
         let mut stream = tokio::select! {
             biased;
             () = ctx.cancel.cancelled() => return Err(Error::Cancelled),
-            s = call.provider.stream(req) => s?,
+            s = clock.opening(call.provider.stream(req)) => s?,
         };
         let mut text = String::new();
         let mut calls = ToolCallAccumulator::default();
@@ -427,6 +427,17 @@ impl CallClock {
             sent: std::time::Instant::now(),
             first: None,
         }
+    }
+
+    /// Opens the stream with `open` (a provider's `stream`). A provider
+    /// that retried says when its answered attempt went out, and the clock
+    /// counts from then: a rate limit's wait is not the provider's latency.
+    async fn opening<T>(&mut self, open: impl std::future::Future<Output = T>) -> T {
+        let (out, sent) = crate::llm::sending(open).await;
+        if let Some(sent) = sent {
+            self.sent = sent;
+        }
+        out
     }
 
     /// A delta came: the first text, reasoning or tool call is the first
@@ -1295,7 +1306,7 @@ impl Agent {
                 () = self.ctx.cancel.cancelled() => {
                     return self.finish_cancelled(last_text).await;
                 }
-                s = provider.stream(req) => s?,
+                s = clock.opening(provider.stream(req)) => s?,
             };
             let mut text = String::new();
             let mut calls = ToolCallAccumulator::default();
@@ -4951,7 +4962,7 @@ impl Agent {
         let mut stream = tokio::select! {
             biased;
             () = self.ctx.cancel.cancelled() => return Err(Error::Cancelled),
-            s = self.provider.stream(req) => s?,
+            s = clock.opening(self.provider.stream(req)) => s?,
         };
         let mut text = String::new();
         let mut usage = Usage::default();
@@ -6036,6 +6047,74 @@ mod tests {
     /// A turn's spend rows say what kind of call each was, how fast it
     /// came, which turn it was in, what it asked for and what changed for
     /// the provider's cache (0.75.0); a call without usage is estimated.
+    /// A provider that waits out a rate limit, as `HttpProvider` does
+    /// between attempts, then says its last attempt went out.
+    struct RetriesFirst {
+        wait: std::time::Duration,
+        inner: ReplayProvider,
+    }
+
+    #[async_trait::async_trait]
+    impl Provider for RetriesFirst {
+        async fn stream(&self, req: CompletionRequest) -> Result<crate::llm::DeltaStream> {
+            crate::llm::mark_sent();
+            tokio::time::sleep(self.wait).await;
+            crate::llm::mark_sent();
+            self.inner.stream(req).await
+        }
+        async fn list_models(&self) -> Result<Vec<crate::llm::ModelInfo>> {
+            Ok(Vec::new())
+        }
+    }
+
+    /// 0.75.0 review: the time to first token counts from the attempt that
+    /// was answered. A retry's wait is rate limiting, not the provider's
+    /// latency, and it stays out of the TTFT and the call's duration.
+    #[tokio::test]
+    async fn a_retrys_wait_is_not_the_time_to_first_token() {
+        let wait = std::time::Duration::from_millis(400);
+        let answer = || {
+            ReplayProvider::new(vec![
+                StreamDelta::Text("hi".into()),
+                StreamDelta::Usage(Usage {
+                    input_tokens: 10,
+                    output_tokens: 1,
+                    ..Usage::default()
+                }),
+                StreamDelta::Done,
+            ])
+        };
+        let (_home, _cwd, mut agent) = setup(answer());
+        agent.provider = Arc::new(RetriesFirst {
+            wait,
+            inner: answer(),
+        });
+        agent.turn("hi").await.unwrap();
+        agent.provider = Arc::new(RetriesFirst {
+            wait,
+            inner: answer(),
+        });
+        agent.one_shot("system", "draft", 100).await.unwrap();
+        let rows = agent.session.spend_log().unwrap();
+        assert_eq!(rows.len(), 2);
+        for row in &rows {
+            let ttft = row.detail.ttft_ms.expect("a first token");
+            let took = row.detail.duration_ms.unwrap();
+            assert!(ttft < 300, "the wait was counted: {ttft} ms");
+            assert!(took < 300, "the wait was counted: {took} ms");
+        }
+
+        // A provider that never says when it sent is timed from the call.
+        let (_home, _cwd, mut agent) = setup(answer());
+        agent.provider = Arc::new(DelayProvider {
+            delay: wait,
+            inner: answer(),
+        });
+        agent.turn("hi").await.unwrap();
+        let row = &agent.session.spend_log().unwrap()[0];
+        assert!(row.detail.ttft_ms.unwrap() >= 400);
+    }
+
     #[tokio::test]
     async fn spend_rows_say_the_kind_speed_turn_tools_and_cache_change() {
         let used = StreamDelta::Usage(Usage {

@@ -152,6 +152,18 @@ struct Acc {
     gen_ms: u64,
 }
 
+/// The models whose calls have reported cached or written tokens. A
+/// provider without cache fields reports 0 for both, and its calls' hit
+/// rate is not known, as the last miss says (`no cached tokens reported`).
+type Caching = std::collections::HashSet<String>;
+
+fn caching(rows: &[SpendRecord]) -> Caching {
+    rows.iter()
+        .filter(|r| !r.detail.estimated && (r.cached_tokens > 0 || r.cache_write_tokens > 0))
+        .map(|r| r.model.clone())
+        .collect()
+}
+
 /// `v` split `n` ways, the `i`th share: the remainder goes to the first.
 fn share(v: u64, i: usize, n: usize) -> u64 {
     let n = n.max(1) as u64;
@@ -159,8 +171,9 @@ fn share(v: u64, i: usize, n: usize) -> u64 {
 }
 
 impl Acc {
-    /// Count `r`, the `i`th of `n` groups it is split between.
-    fn add(&mut self, r: &SpendRecord, i: usize, n: usize) {
+    /// Count `r`, the `i`th of `n` groups it is split between. `caching`
+    /// is the models that have reported a cache in these rows.
+    fn add(&mut self, r: &SpendRecord, i: usize, n: usize, caching: &Caching) {
         let f = &mut self.f;
         f.calls += 1;
         f.input_tokens += share(r.input_tokens, i, n);
@@ -174,8 +187,9 @@ impl Acc {
         f.unpriced |= r.incomplete;
         f.estimated |= r.detail.estimated;
         // Rates and speeds are of whole calls: a split call is as fast and
-        // as cached in each of its rows.
-        if !r.detail.estimated {
+        // as cached in each of its rows. The hit rate is of the models that
+        // report a cache: a provider that never does is not a 0% one.
+        if !r.detail.estimated && caching.contains(r.model.as_str()) {
             self.usage_input += r.input_tokens;
             self.usage_cached += r.cached_tokens;
         }
@@ -227,6 +241,7 @@ type SubKey = dyn Fn(&SpendRecord) -> Option<String>;
 
 fn grouped(
     rows: &[SpendRecord],
+    caching: &Caching,
     order: Order,
     keys: impl Fn(&SpendRecord) -> Vec<String>,
     sub: Option<&SubKey>,
@@ -240,9 +255,9 @@ fn grouped(
         let n = names.len();
         for (i, name) in names.into_iter().enumerate() {
             let (acc, subs) = accs.entry(name).or_default();
-            acc.add(r, i, n);
+            acc.add(r, i, n, caching);
             if let Some(s) = sub.and_then(|f| f(r)) {
-                subs.entry(s).or_default().add(r, i, n);
+                subs.entry(s).or_default().add(r, i, n, caching);
             }
         }
     }
@@ -314,9 +329,10 @@ fn last_miss(rows: &[SpendRecord]) -> Option<CacheMiss> {
 impl SpendView {
     /// Every grouping of `rows`, a session's spend log, oldest first.
     pub fn of(rows: &[SpendRecord]) -> Self {
+        let caching = caching(rows);
         let mut total = Acc::default();
         for r in rows {
-            total.add(r, 0, 1);
+            total.add(r, 0, 1, &caching);
         }
         let kind_sub = |r: &SpendRecord| -> Option<String> {
             Some(r.kind())
@@ -332,20 +348,35 @@ impl SpendView {
                 .count() as u32,
             by_mode: grouped(
                 rows,
+                &caching,
                 Order::Spent,
                 |r| vec![mode_name(r.role)],
                 Some(&kind_sub),
             ),
-            by_connection: grouped(rows, Order::Spent, |r| vec![r.connection.clone()], None),
+            by_connection: grouped(
+                rows,
+                &caching,
+                Order::Spent,
+                |r| vec![r.connection.clone()],
+                None,
+            ),
             by_host: grouped(
                 rows,
+                &caching,
                 Order::Spent,
                 |r| vec![host_row(&r.connection, r.host.as_deref())],
                 None,
             ),
-            by_model: grouped(rows, Order::Spent, |r| vec![r.model.clone()], None),
+            by_model: grouped(
+                rows,
+                &caching,
+                Order::Spent,
+                |r| vec![r.model.clone()],
+                None,
+            ),
             by_tool: grouped(
                 rows,
+                &caching,
                 Order::Spent,
                 |r| {
                     if !recorded(r) {
@@ -358,9 +389,10 @@ impl SpendView {
                 },
                 None,
             ),
-            by_mcp_server: grouped(rows, Order::Spent, |r| r.detail.mcp.clone(), None),
+            by_mcp_server: grouped(rows, &caching, Order::Spent, |r| r.detail.mcp.clone(), None),
             by_turn: grouped(
                 rows,
+                &caching,
                 Order::Number,
                 |r| {
                     vec![
@@ -371,9 +403,10 @@ impl SpendView {
                 },
                 None,
             ),
-            by_day: grouped(rows, Order::Name, |r| vec![day_of(r)], None),
+            by_day: grouped(rows, &caching, Order::Name, |r| vec![day_of(r)], None),
             by_month: grouped(
                 rows,
+                &caching,
                 Order::Name,
                 |r| {
                     let d = day_of(r);

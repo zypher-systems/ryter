@@ -612,6 +612,36 @@ impl ReasoningDetailsAccumulator {
     }
 }
 
+tokio::task_local! {
+    /// Where [`sending`] keeps the instant the last attempt went out.
+    static SENT_AT: std::sync::Arc<Mutex<Option<std::time::Instant>>>;
+}
+
+/// A provider says an attempt at its request is going out now. One that
+/// retries the opening request calls it before each attempt, so the time
+/// to first token is counted from the attempt that was answered, not
+/// from before its retry waits (0.75.0 review). Outside [`sending`] it
+/// does nothing.
+pub fn mark_sent() {
+    let _ = SENT_AT.try_with(|at| {
+        if let Ok(mut at) = at.lock() {
+            *at = Some(std::time::Instant::now());
+        }
+    });
+}
+
+/// Runs `open` (a provider's `stream`) and gives back, with its result,
+/// the instant its last attempt went out, if the provider said so with
+/// [`mark_sent`].
+pub async fn sending<T>(
+    open: impl std::future::Future<Output = T>,
+) -> (T, Option<std::time::Instant>) {
+    let at = std::sync::Arc::new(Mutex::new(None));
+    let out = SENT_AT.scope(at.clone(), open).await;
+    let sent = at.lock().ok().and_then(|at| *at);
+    (out, sent)
+}
+
 /// Streaming inference backend.
 #[async_trait]
 pub trait Provider: Send + Sync {

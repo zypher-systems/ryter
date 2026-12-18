@@ -218,8 +218,11 @@ fn hit_rate_speed_and_the_last_miss() {
     // Cached over input, of calls with reported usage.
     let glm = find(&v.by_model, "glm");
     assert!(close(glm.figures.cache_hit_rate.unwrap(), 900.0 / 2_200.0));
+    // flash never reported a cache: its rate is not known, not 0%, and
+    // its input is not in the total's.
+    assert_eq!(find(&v.by_model, "flash").figures.cache_hit_rate, None);
     let total = v.total.cache_hit_rate.unwrap();
-    assert!(close(total, 4_900.0 / 12_200.0), "{total}");
+    assert!(close(total, 4_900.0 / 11_700.0), "{total}");
     // Median TTFT of glm's two calls: 500 and 500.
     assert_eq!(glm.figures.median_ttft_ms, Some(500));
     // Output over the time from first token to end: 200 tokens in 4 s.
@@ -264,6 +267,14 @@ fn hit_rate_speed_and_the_last_miss() {
         SpendView::of(&only).last_cache_miss.unwrap().reason,
         CacheChange::NONE_REPORTED
     );
+    // 0.75.0 review: and its hit rate is "—", not a measured 0%.
+    let none = SpendView::of(&only);
+    assert_eq!(none.total.cache_hit_rate, None);
+    assert_eq!(hit_rate_label(none.total.cache_hit_rate), "—");
+    // A model that wrote to its cache reports one, so a miss is a 0%.
+    let mut wrote = only.clone();
+    wrote[0].cache_write_tokens = 800;
+    assert_eq!(SpendView::of(&wrote).total.cache_hit_rate, Some(0.0));
     // Every call cached: no miss.
     let mut hits = fixture();
     hits.retain(|r| r.cached_tokens > 0 && r.kind() == CallKind::Turn);
@@ -291,7 +302,7 @@ fn estimates_are_flagged_and_left_out_of_rates() {
     assert!(!find(&v.by_turn, "4").figures.estimated);
     assert!(!find(&v.by_model, "glm").figures.estimated);
     // The estimate's input is not a miss, nor in the hit rate.
-    assert!(close(v.total.cache_hit_rate.unwrap(), 4_900.0 / 12_200.0));
+    assert!(close(v.total.cache_hit_rate.unwrap(), 4_900.0 / 11_700.0));
     assert_eq!(v.last_cache_miss.unwrap().turn, Some(4));
     assert_eq!(approx(true), "≈");
     assert_eq!(approx(false), "");

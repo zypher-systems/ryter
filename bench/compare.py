@@ -177,9 +177,12 @@ def charge(run, stdout, price=None):
     if run.tool == 'ryter':
         spend = [e for e in json_lines(stdout) if e.get('kind') == 'spend']
         for e in spend:
-            out['input'] += e.get('input_tokens', 0)
-            out['cached'] += e.get('cached_tokens', 0)
-            out['output'] += e.get('output_tokens', 0)
+            # A call whose provider sent no usage carries Ryter's estimate
+            # (0.75.0): a guess, so it stays out of the measured tokens.
+            if not e.get('estimated'):
+                out['input'] += e.get('input_tokens', 0)
+                out['cached'] += e.get('cached_tokens', 0)
+                out['output'] += e.get('output_tokens', 0)
             ttft, duration = e.get('ttft_ms'), e.get('duration_ms')
             if isinstance(ttft, int):
                 out['ttft_ms'].append(ttft)

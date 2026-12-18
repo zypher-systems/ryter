@@ -308,6 +308,8 @@ impl Provider for HttpProvider {
             if attempt > 0 {
                 tokio::time::sleep(backoff(attempt - 1)).await;
             }
+            // The time to first token starts here, after any retry's wait.
+            crate::llm::mark_sent();
             let sent = self
                 .client()
                 .post(self.endpoint())
