@@ -999,17 +999,21 @@ fn changes(cwd: &Path) -> Value {
 }
 
 /// What a saved conversation shows: what was typed, what was answered, and
-/// each tool call in a line. Read straight from the transcript file, so
-/// the worker's copy of the session is never opened twice.
+/// each tool call in a line with how it ended (`ok`, `failed`, or
+/// `interrupted` when no result was saved) and what it returned. Read
+/// straight from the transcript file, so the worker's copy of the session
+/// is never opened twice.
 pub fn history_of(path: &Path) -> Vec<Value> {
     let Ok(text) = std::fs::read_to_string(path) else {
         return Vec::new();
     };
+    let messages: Vec<ryter_core::Message> = text
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    let mut calls = ryter_app::saved::calls(&messages).into_iter().peekable();
     let mut items = Vec::new();
-    for line in text.lines() {
-        let Ok(m) = serde_json::from_str::<ryter_core::Message>(line) else {
-            continue;
-        };
+    for (i, m) in messages.iter().enumerate() {
         match m.role.as_str() {
             "user" => {
                 let typed = strip_note(&m.content);
@@ -1029,13 +1033,15 @@ pub fn history_of(path: &Path) -> Vec<Value> {
                 if !m.content.trim().is_empty() {
                     items.push(json!({ "kind": "assistant", "text": m.content }));
                 }
-                for c in m.tool_calls.iter().flatten() {
+                while let Some(c) = calls.next_if(|c| c.message == i) {
                     let args: Value = serde_json::from_str(&c.arguments).unwrap_or(Value::Null);
                     items.push(json!({
                         "kind": "tool",
                         "id": c.id,
                         "name": c.name,
                         "summary": ryter_core::tool_summary(&c.name, &args),
+                        "outcome": c.outcome.as_str(),
+                        "output": clip(&c.output, HISTORY_OUTPUT),
                     }));
                 }
             }
@@ -1043,6 +1049,22 @@ pub fn history_of(path: &Path) -> Vec<Value> {
         }
     }
     items
+}
+
+/// How much of a saved call's output the page is sent: enough to read
+/// what failed, without a long session's every file read in the payload.
+const HISTORY_OUTPUT: usize = 4000;
+
+/// `text` cut to at most `max` bytes on a character boundary, saying so.
+fn clip(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_string();
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}\n… cut", &text[..end])
 }
 
 /// A saved user message without the mode note Ryter puts in front of it.
@@ -1122,7 +1144,52 @@ mod tests {
         assert_eq!(items[2]["kind"], "tool");
         assert_eq!(items[2]["name"], "read_file");
         assert_eq!(items[2]["summary"], "read src/lib.rs");
+        assert_eq!(items[2]["outcome"], "ok");
+        assert_eq!(items[2]["output"], "fn main() {}");
         assert_eq!(items[3]["text"], "Fixed.");
+    }
+
+    /// #205: a resumed call that failed reads as failed, and one whose
+    /// result was never saved as interrupted, never as done.
+    #[test]
+    fn history_says_how_each_call_ended() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("transcript.jsonl");
+        let lines = [
+            json!({"role": "user", "content": "run the tests"}),
+            json!({"role": "assistant", "content": "", "tool_calls": [
+                {"id": "a", "name": "read_file", "arguments": "{\"path\":\"a.rs\"}"},
+                {"id": "b", "name": "bash", "arguments": "{\"command\":\"cargo test\"}"},
+            ]}),
+            json!({"role": "tool", "content": "fn a() {}", "tool_call_id": "a"}),
+            json!({"role": "tool", "content": "1 failed\n[exit 101]", "tool_call_id": "b"}),
+            json!({"role": "assistant", "content": "Again.", "tool_calls": [
+                {"id": "c", "name": "bash", "arguments": "{\"command\":\"cargo test\"}"},
+            ]}),
+        ];
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        std::fs::write(&path, text).unwrap();
+        let items = history_of(&path);
+        let tools: Vec<(&str, &str)> = items
+            .iter()
+            .filter(|i| i["kind"] == "tool")
+            .map(|i| (i["id"].as_str().unwrap(), i["outcome"].as_str().unwrap()))
+            .collect();
+        assert_eq!(tools, [("a", "ok"), ("b", "failed"), ("c", "interrupted")]);
+        // Each call stays under the reply that made it.
+        let kinds: Vec<&str> = items.iter().map(|i| i["kind"].as_str().unwrap()).collect();
+        assert_eq!(kinds, ["user", "tool", "tool", "assistant", "tool"]);
+        assert_eq!(items[2]["output"], "1 failed\n[exit 101]");
+        assert_eq!(items[4]["output"], "");
+    }
+
+    #[test]
+    fn a_long_output_is_clipped_on_a_character() {
+        let long = "é".repeat(HISTORY_OUTPUT);
+        let cut = clip(&long, HISTORY_OUTPUT);
+        assert!(cut.ends_with("\n… cut"));
+        assert!(cut.len() <= HISTORY_OUTPUT + "\n… cut".len());
+        assert_eq!(clip("short", HISTORY_OUTPUT), "short");
     }
 
     #[test]

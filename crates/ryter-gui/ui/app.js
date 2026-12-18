@@ -741,8 +741,18 @@ function showHistory(items) {
     else if (it.kind === "system") sys(it.text);
     else if (it.kind === "tool") {
       const t = toolRow(it.id, it.name, it.summary, true);
-      t.stat.className = "tool-stat ok";
-      t.stat.textContent = "✓";
+      if (it.outcome === "ok" || it.outcome === "failed") {
+        // Drawn as a live result is: ✓ or ✗, with what it returned. A
+        // failure stays folded to its row, or a long session read back
+        // would open every one; a click opens it.
+        toolResult({ id: it.id, is_error: it.outcome === "failed", output: it.output });
+        t.node.open = false;
+      } else {
+        // No result was saved: the turn stopped before it came.
+        t.stat.className = "tool-stat";
+        t.stat.textContent = "◌ no result";
+        t.stat.title = "The session stopped before this call returned";
+      }
     }
   }
   if (items.length) sys("— resumed —");
