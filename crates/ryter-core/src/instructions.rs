@@ -247,6 +247,12 @@ pub fn read_for_view(part: &crate::event::ContextPart) -> std::io::Result<String
             .ancestors()
             .nth(rel.components().count())
             .unwrap_or(Path::new("/"));
+        if is_kept_from_imports(rel) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "it is a secret file, and secret files are not read",
+            ));
+        }
         return crate::project_file::read(root, rel, VIEW_BYTES);
     }
     use std::io::Read;
@@ -255,6 +261,16 @@ pub fn read_for_view(part: &crate::event::ContextPart) -> std::io::Result<String
         .take(VIEW_BYTES as u64)
         .read_to_end(&mut bytes)?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Whether the project file `rel` is never brought into the prompt or a
+/// viewer: a secret file, which every read tool refuses too, or anything in
+/// `.git/` (its `config` can hold a token in a remote's address).
+fn is_kept_from_imports(rel: &Path) -> bool {
+    crate::tools::secret::is_secret(rel)
+        || rel
+            .components()
+            .any(|c| c.as_os_str().eq_ignore_ascii_case(".git"))
 }
 
 /// The most a viewer reads of a file.
@@ -414,7 +430,13 @@ impl Expand<'_> {
                 return Err(Refused::Because("it is not a file"));
             }
         }
-        Ok(parts.join("/"))
+        let target = parts.join("/");
+        if is_kept_from_imports(Path::new(&target)) {
+            return Err(Refused::Because(
+                "it is a secret file, and secret files are not read",
+            ));
+        }
+        Ok(target)
     }
 }
 
@@ -569,6 +591,49 @@ mod tests {
             1,
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_secret_file_is_never_imported() {
+        let p = project();
+        let root = p.path();
+        fs::create_dir_all(root.join("config")).unwrap();
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::create_dir_all(root.join("pkg")).unwrap();
+        for f in [
+            ".env",
+            ".env.local",
+            "config/credentials.json",
+            "server.key",
+            ".git/config",
+        ] {
+            fs::write(root.join(f), "FAKE_PRIVATE_SENTINEL").unwrap();
+        }
+        fs::write(root.join(".env.example"), "API_KEY=\n").unwrap();
+        fs::write(
+            root.join("RYTER.md"),
+            "Settings: @.env\n@.env.local\n@config/credentials.json\n@server.key\n@.git/config\n@.env.example\n",
+        )
+        .unwrap();
+        // Reached from a folder's file too, by a path that climbs.
+        fs::write(root.join("pkg/AGENTS.md"), "@../.env\n").unwrap();
+        let text = load(root, "RYTER.md").unwrap().text();
+        assert!(!text.contains("FAKE_PRIVATE_SENTINEL"), "{text}");
+        assert_eq!(text.matches("it is a secret file").count(), 5, "{text}");
+        // What a project ships to name its variables holds no values.
+        assert!(text.contains("[`.env.example`, imported here:]"), "{text}");
+        let folder = load(root, "pkg/AGENTS.md").unwrap().text();
+        assert!(!folder.contains("FAKE_PRIVATE_SENTINEL"), "{folder}");
+        assert!(folder.contains("it is a secret file"), "{folder}");
+        // Nor does a viewer open one, whatever a row names.
+        let row = crate::event::ContextPart {
+            name: "instructions".into(),
+            path: Some(".env".into()),
+            file: Some(root.join(".env").to_string_lossy().into_owned()),
+            tokens: 1,
+            note: None,
+        };
+        assert!(read_for_view(&row).is_err());
     }
 
     #[test]

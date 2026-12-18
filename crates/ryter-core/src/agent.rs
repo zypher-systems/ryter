@@ -1524,7 +1524,9 @@ impl Agent {
                     // A folder's own instructions come with the first look
                     // in it, once a session; the system prompt stays as it
                     // was, and its cache with it.
-                    if let Some(found) = self.offer_nested_instructions(&call.name, &args) {
+                    if let Some(found) =
+                        self.offer_nested_instructions(&call.name, &args, &out.text)
+                    {
                         out.text.push_str(&found);
                     }
                 }
@@ -1817,8 +1819,15 @@ impl Agent {
 
     /// The folders' own instruction files that apply where `name` read,
     /// listed, searched or changed, and that this session hasn't been
-    /// given yet: their text, for the call's result.
-    fn offer_nested_instructions(&mut self, name: &str, args: &Value) -> Option<String> {
+    /// given yet: their text, for the call's result. `result` is what the
+    /// call returned, so a read of the instruction file itself is known to
+    /// have brought the whole of it, or not.
+    fn offer_nested_instructions(
+        &mut self,
+        name: &str,
+        args: &Value,
+        result: &str,
+    ) -> Option<String> {
         let root = self.project_root.clone()?;
         let mut named: Vec<(String, bool)> = edited_paths(name, args)
             .into_iter()
@@ -1860,10 +1869,26 @@ impl Agent {
             return None;
         }
         let real_root = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+        // The file this call read whole, if it was one lone read from the
+        // top with nothing cut off: that one the model has already, as it
+        // is on disk. A ranged, cut or several-file read, or an edit (a
+        // diff), brought only some of it, and it is given as for any look.
+        let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(1);
+        let whole_read = name == "read_file"
+            && args.get("paths").is_none()
+            && offset <= 1
+            && !result.contains("… more lines; read again with offset")
+            && !result.contains("its remaining bytes were skipped");
+        let read_whole: Option<String> = whole_read
+            .then(path)
+            .flatten()
+            .and_then(|p| crate::tools::resolve(&self.ctx, &p))
+            .and_then(|abs| {
+                abs.strip_prefix(&real_root)
+                    .ok()
+                    .map(|r| r.to_string_lossy().replace('\\', "/"))
+            });
         let mut found: Vec<String> = Vec::new();
-        // The files the call itself read or wrote: one of those the model
-        // has already, and it is not given again.
-        let mut own: Vec<String> = Vec::new();
         for (p, folder) in named {
             let Some(abs) = crate::tools::resolve(&self.ctx, &p) else {
                 continue;
@@ -1871,9 +1896,6 @@ impl Agent {
             let Ok(rel) = abs.strip_prefix(&real_root) else {
                 continue;
             };
-            if !folder {
-                own.push(rel.to_string_lossy().replace('\\', "/"));
-            }
             let dir = if folder && abs.is_dir() {
                 rel.to_path_buf()
             } else {
@@ -1899,7 +1921,11 @@ impl Agent {
                     pieces: Vec::new(),
                 }
             });
-            if !loaded.pieces.is_empty() && !own.contains(&rel) {
+            // Its imports were not in the read: a file with any is given
+            // whole, imports and all.
+            let had_it = read_whole.as_deref() == Some(rel.as_str())
+                && loaded.pieces.iter().all(|p| p.rel == rel);
+            if !loaded.pieces.is_empty() && !had_it {
                 out.push_str(&crate::instructions::for_tool_result(&loaded));
             }
             self.nested_instructions.push(loaded);
@@ -6802,6 +6828,58 @@ mod tests {
                 .unwrap();
         agent.swap_session(fresh);
         assert!(agent.nested_instructions.is_empty());
+    }
+
+    /// A folder's file the call itself names counts as given only when the
+    /// call brought the whole of it: a ranged read, a read of a file with
+    /// imports (read_file shows them unexpanded) or an edit (a diff) gets
+    /// it appended, imports and all, like any other look there.
+    #[tokio::test]
+    async fn a_folders_file_read_in_part_or_edited_is_still_given_whole() {
+        let (_home, cwd, mut agent) = setup(ReplayProvider::scripted(vec![
+            call(
+                "read_file",
+                serde_json::json!({"path": "pkg/d/AGENTS.md", "limit": 1}),
+            ),
+            say("read part"),
+            call("read_file", serde_json::json!({"path": "pkg/e/AGENTS.md"})),
+            say("read it"),
+            call(
+                "search_replace",
+                serde_json::json!({"path": "pkg/f/AGENTS.md", "old_string": "F_ONE", "new_string": "F_EDITED"}),
+            ),
+            say("edited"),
+        ]));
+        agent.role = Role::Build;
+        agent.ctx.role = Role::Build;
+        let root = cwd.path();
+        for d in ["pkg/d", "pkg/e", "pkg/f", "docs"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        std::fs::write(root.join("pkg/d/AGENTS.md"), "D_ONE\nD_TWO\nD_THREE\n").unwrap();
+        std::fs::write(root.join("pkg/e/AGENTS.md"), "E_ONE\n@../../docs/api.md\n").unwrap();
+        std::fs::write(root.join("docs/api.md"), "API_RULE\n").unwrap();
+        std::fs::write(root.join("pkg/f/AGENTS.md"), "F_ONE\nF_TWO\n").unwrap();
+        agent.ensure_project_map();
+        agent.turn("read d").await.unwrap();
+        agent.turn("read e").await.unwrap();
+        agent.turn("edit f").await.unwrap();
+        let got = answers(&agent);
+        // The rest of the file came with the part read.
+        assert!(
+            got[0].1.contains("D_THREE") && got[0].1.contains("from `pkg/d/AGENTS.md`"),
+            "{got:?}"
+        );
+        // Its import, which the read showed only as a line, came too.
+        assert!(
+            got[1].1.contains("API_RULE") && got[1].1.contains("from `pkg/e/AGENTS.md`"),
+            "{got:?}"
+        );
+        // The edit returned a diff; the file came as it now is.
+        assert!(
+            got[2].1.contains("from `pkg/f/AGENTS.md`") && got[2].1.contains("F_TWO"),
+            "{got:?}"
+        );
     }
 
     fn answers(agent: &Agent) -> Vec<(String, String)> {
