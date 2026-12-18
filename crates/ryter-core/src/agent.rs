@@ -2690,6 +2690,16 @@ impl Agent {
                     .display()
                     .to_string();
                 self.session.set_plan_file(Some(shown.clone()))?;
+                // `[ui] session_titles = "plan"`: the plan's goal names the
+                // session, unless the user named it (0.76.0).
+                if self.cfg.as_ref().is_some_and(|c| c.ui.titles_from_plan())
+                    && self.session.title_from_plan(plan).unwrap_or(false)
+                {
+                    self.emit(AgentEvent::Session {
+                        id: self.session.meta.id.to_string(),
+                        title: self.session.meta.title.clone(),
+                    })?;
+                }
                 self.emit(AgentEvent::Planned { approved: true })?;
                 // A plan says which files it will make and change, and the
                 // user approved it: its edits are not asked about one by
@@ -10080,6 +10090,20 @@ mod tests {
         String,
         Vec<AgentEvent>,
     ) {
+        plan_presented_with(answer, None).await
+    }
+
+    /// [`plan_presented`], with the agent on `cfg`.
+    async fn plan_presented_with(
+        answer: Option<crate::user_io::PlanAnswer>,
+        cfg: Option<crate::Config>,
+    ) -> (
+        TempDir,
+        Agent,
+        Vec<(String, String)>,
+        String,
+        Vec<AgentEvent>,
+    ) {
         let p = ReplayProvider::scripted(vec![
             call(
                 "present_plan",
@@ -10089,6 +10113,9 @@ mod tests {
             say("done"),
         ]);
         let (_home, cwd, mut agent) = repo_setup(p);
+        if cfg.is_some() {
+            agent.cfg = cfg;
+        }
         agent.role = Role::Plan;
         agent.ctx.role = Role::Plan;
         agent.ctx.always_approve = true;
@@ -10167,6 +10194,26 @@ mod tests {
         std::fs::read_dir(cwd.path().join(crate::plan::DIR))
             .map(|d| d.flatten().map(|e| e.path()).collect())
             .unwrap_or_default()
+    }
+
+    /// `[ui] session_titles = "plan"`: the approved plan's goal names the
+    /// session, and the screens are told; by default the first message
+    /// does.
+    #[tokio::test]
+    async fn an_approved_plan_titles_the_session_when_asked() {
+        use crate::user_io::PlanAnswer;
+        let mut cfg = crate::Config::default();
+        cfg.ui.session_titles = "plan".into();
+        let (_cwd, agent, _, _, events) =
+            plan_presented_with(Some(PlanAnswer::Approve), Some(cfg)).await;
+        assert_eq!(agent.session.meta.title, "The readme says what this is.");
+        assert!(events.iter().any(|e| matches!(
+            e,
+            AgentEvent::Session { title, .. } if title == "The readme says what this is."
+        )));
+        let (_cwd, agent, _, _, _) =
+            plan_presented_with(Some(PlanAnswer::Approve), Some(crate::Config::default())).await;
+        assert_eq!(agent.session.meta.title, "plan the readme");
     }
 
     /// An approved plan is saved in the project and built in the same turn:

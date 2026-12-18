@@ -198,9 +198,21 @@ pub struct UiConfig {
     /// where the terminal is one that has the glyphs itself (kitty,
     /// WezTerm, Ghostty, iTerm2, Windows Terminal) or `nerd_font` is on.
     pub caps: String,
+    /// What names a session (0.76.0): `first-message` (the default) is
+    /// its first message; `plan` is the approved plan's goal line once
+    /// there is one, with no model asked. A name the user gave is kept.
+    pub session_titles: String,
 }
 
-impl UiConfig {}
+/// What `[ui] session_titles` takes, the default first.
+pub const SESSION_TITLES: [&str; 2] = ["first-message", "plan"];
+
+impl UiConfig {
+    /// Whether an approved plan names the session.
+    pub fn titles_from_plan(&self) -> bool {
+        self.session_titles.trim().eq_ignore_ascii_case("plan")
+    }
+}
 
 impl Default for UiConfig {
     fn default() -> Self {
@@ -220,6 +232,7 @@ impl Default for UiConfig {
             bell: false,
             nerd_font: crate::config::nerd_font_default(),
             caps: "auto".into(),
+            session_titles: "first-message".into(),
         }
     }
 }
@@ -346,6 +359,7 @@ pub const UI_KEYS: &[&str] = &[
     "bell",
     "nerd_font",
     "caps",
+    "session_titles",
 ];
 
 /// Unknown keys under `[ui]` in a TOML document (empty when none).
@@ -2262,6 +2276,17 @@ fn merge_file(cfg: &mut Config, path: &Path) -> Result<()> {
     } else {
         cfg.ui.caps = caps;
     }
+    let titles = cfg.ui.session_titles.trim().to_ascii_lowercase();
+    if SESSION_TITLES.contains(&titles.as_str()) {
+        cfg.ui.session_titles = titles;
+    } else {
+        cfg.warnings.push(format!(
+            "{}: [ui] session_titles = {:?} is not first-message or plan; using first-message",
+            path.display(),
+            cfg.ui.session_titles
+        ));
+        cfg.ui.session_titles = "first-message".into();
+    }
     Ok(())
 }
 
@@ -2377,6 +2402,8 @@ struct UiFile {
     nerd_font: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     caps: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session_titles: Option<String>,
 }
 
 impl From<&UiConfig> for UiFile {
@@ -2398,6 +2425,7 @@ impl From<&UiConfig> for UiFile {
             bell: Some(ui.bell),
             nerd_font: Some(ui.nerd_font),
             caps: Some(ui.caps.clone()),
+            session_titles: Some(ui.session_titles.clone()),
         }
     }
 }
@@ -2461,6 +2489,9 @@ impl UiFile {
         }
         if let Some(v) = self.caps {
             ui.caps = v;
+        }
+        if let Some(v) = self.session_titles {
+            ui.session_titles = v;
         }
     }
 }
@@ -3469,6 +3500,26 @@ mod tests {
         assert!(unknown_ui_keys(example).is_empty());
         assert!(example.contains("start_in = \"auto\""));
         assert!(!example.contains("watermark"), "the setting was retired");
+    }
+
+    /// `[ui] session_titles` reads `plan` and `first-message`, and warns
+    /// over anything else, keeping the default.
+    #[test]
+    fn session_titles_read_and_warn() {
+        let home = tempfile::tempdir().unwrap();
+        let load = |text: &str| {
+            fs::write(home.path().join("config.toml"), text).unwrap();
+            load_at(home.path(), None, false).unwrap()
+        };
+        assert!(!Config::default().ui.titles_from_plan());
+        let cfg = load("[ui]\nsession_titles = \"Plan\"\n");
+        assert!(cfg.ui.titles_from_plan());
+        assert!(cfg.warnings.is_empty(), "{:?}", cfg.warnings);
+        let cfg = load("[ui]\nsession_titles = \"goal\"\n");
+        assert_eq!(cfg.ui.session_titles, "first-message");
+        assert!(cfg.warnings.iter().any(|w| w.contains("session_titles")));
+        let example = include_str!("../../../config.example.toml");
+        assert!(example.contains("session_titles = \"first-message\""));
     }
 
     #[test]

@@ -675,6 +675,8 @@ pub fn fork(home: &Path, src: &Session, upto: Option<u64>) -> Result<Session> {
     fork.meta.auto = src.meta.auto;
     fork.meta.todos = src.meta.todos.clone();
     fork.meta.plan_file = src.meta.plan_file.clone();
+    // A name the user gave goes with it, as theirs.
+    fork.meta.renamed = src.meta.renamed;
     fork.meta.forked_from = Some(ForkedFrom {
         id: src.meta.id.to_string(),
         turn: upto,

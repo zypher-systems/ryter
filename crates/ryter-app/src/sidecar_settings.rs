@@ -3,7 +3,8 @@
 //! (`[limits] check_rounds`), the project map's size (`[map] chars`), each
 //! mode's reasoning effort (`[reasoning_effort]`), the terminal's colors
 //! (`[ui] colors`), the ignore files read (`[ignore]`, `.ryterignore`) and
-//! the network's CA file and proxy (`[network]`, #222).
+//! the network's CA file and proxy (`[network]`, #222), and what names a
+//! session (`[ui] session_titles`, 0.76.0).
 //!
 //! They go to `~/.ryter/settings.toml` with the rest of `/settings`, never
 //! to `config.toml`. As for the settings already saved there, the saved
@@ -83,6 +84,29 @@ pub struct SidecarSettings {
     /// first on `PATH`.
     #[serde(default)]
     pub browser: Option<String>,
+    /// `[ui] session_titles` (0.76.0): what names a session, one of
+    /// [`SESSION_TITLES`].
+    #[serde(default = "first_message")]
+    pub session_titles: String,
+}
+
+fn first_message() -> String {
+    "first-message".into()
+}
+
+/// What `[ui] session_titles` takes, in the order both screens list them.
+pub const SESSION_TITLES: [&str; 2] = config::SESSION_TITLES;
+
+/// The session titles row's name, the same in both screens.
+pub const SESSION_TITLES_ROW: &str = "session titles";
+
+/// What each [`SESSION_TITLES`] value does, in the words both screens show
+/// beside the row.
+pub fn session_titles_note(value: &str) -> &'static str {
+    match value {
+        "plan" => "the approved plan's goal, once there is one; a name you give is kept",
+        _ => "the first message; a name you give is kept",
+    }
 }
 
 fn log_off() -> String {
@@ -159,6 +183,11 @@ impl SidecarSettings {
             proxy: cfg.network.proxy.clone(),
             no_proxy: cfg.network.no_proxy.clone(),
             browser: cfg.browser.path.clone(),
+            session_titles: if cfg.ui.titles_from_plan() {
+                "plan".into()
+            } else {
+                "first-message".into()
+            },
         }
     }
 
@@ -271,6 +300,14 @@ impl SidecarSettings {
                 COLORS.join(", ")
             ));
         }
+        s.session_titles = self.session_titles.trim().to_ascii_lowercase();
+        if !SESSION_TITLES.contains(&s.session_titles.as_str()) {
+            return Err(format!(
+                "No session titles called {}: they are one of {}.",
+                s.session_titles,
+                SESSION_TITLES.join(", ")
+            ));
+        }
         s.log_level = self.log_level.trim().to_ascii_lowercase();
         if !ryter_core::diag::LEVELS.contains(&s.log_level.as_str()) {
             return Err(format!(
@@ -332,6 +369,7 @@ impl SidecarSettings {
         cfg.network.proxy = self.proxy.clone();
         cfg.network.no_proxy = self.no_proxy.clone();
         cfg.browser.path = self.browser.clone();
+        cfg.ui.session_titles = self.session_titles.clone();
     }
 
     /// The ignore files these settings read.
@@ -397,6 +435,39 @@ mod tests {
 
     fn load(home: &Path) -> Config {
         config::load_at(home, None, false).unwrap()
+    }
+
+    /// `[ui] session_titles` saves to `settings.toml`, loads back over
+    /// `config.toml`'s, and refuses a value that is neither.
+    #[test]
+    fn session_titles_save_to_settings_toml() {
+        let original = "[ui]\nsession_titles = \"first-message\"\n";
+        let home = home_with(original);
+        let mut cfg = load(home.path());
+        let mut want = SidecarSettings::from_config(&cfg);
+        assert_eq!(want.session_titles, "first-message");
+        want.session_titles = " Plan ".into();
+        save(home.path(), &mut cfg, &want).unwrap();
+        assert!(cfg.ui.titles_from_plan());
+        assert_eq!(
+            std::fs::read_to_string(home.path().join("config.toml")).unwrap(),
+            original
+        );
+        let again = load(home.path());
+        assert!(again.ui.titles_from_plan());
+        assert_eq!(SidecarSettings::from_config(&again).session_titles, "plan");
+        assert!(
+            std::fs::read_to_string(home.path().join("settings.toml"))
+                .unwrap()
+                .contains("session_titles = \"plan\"")
+        );
+        want.session_titles = "goal".into();
+        let why = save(home.path(), &mut cfg, &want).unwrap_err();
+        assert!(why.contains("first-message, plan"), "{why}");
+        assert_ne!(
+            session_titles_note("plan"),
+            session_titles_note("first-message")
+        );
     }
 
     /// Every setting saved here loads back from `settings.toml`, over what

@@ -160,6 +160,19 @@ pub struct Meta {
     /// Checkpoints from before it have none.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub checkpoint_turns: std::collections::BTreeMap<String, CheckpointMark>,
+    /// Pinned by the user (0.76.0): never offered by `/storage`'s
+    /// cleanup. The screens show it at the top of their lists.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pinned: bool,
+    /// Archived by the user (0.76.0): still listed and searched, marked,
+    /// and moved out of the way by the screens. Nothing is deleted.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub archived: bool,
+    /// The user named the session themselves (0.76.0): no automatic title
+    /// (the approved plan's goal, with `[ui] session_titles = "plan"`)
+    /// replaces theirs.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub renamed: bool,
 }
 
 impl Meta {
@@ -339,6 +352,36 @@ pub struct Session {
     /// Every write checks it first: another Ryter with the same session
     /// open writes behind this one's back, and the file is the session.
     seen: Seen,
+    /// The user's own marks (title, pin, archive) as this instance last
+    /// read or wrote them: one another Ryter changed since, and this one
+    /// didn't, is taken from the file when the index is saved, so a pin
+    /// set from another window is not written back off.
+    flags: Flags,
+}
+
+/// The parts of the index the user sets from any window, for
+/// [`Session::write_meta`]'s three-way merge.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+struct Flags {
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    renamed: bool,
+    #[serde(default)]
+    pinned: bool,
+    #[serde(default)]
+    archived: bool,
+}
+
+impl Flags {
+    fn of(meta: &Meta) -> Self {
+        Self {
+            title: meta.title.clone(),
+            renamed: meta.renamed,
+            pinned: meta.pinned,
+            archived: meta.archived,
+        }
+    }
 }
 
 /// A transcript file's length and a hash of its bytes: whether it is as an
@@ -479,9 +522,13 @@ impl Session {
             forked_from: None,
             turns: 0,
             checkpoint_turns: Default::default(),
+            pinned: false,
+            archived: false,
+            renamed: false,
         };
         let mut s = Self {
             dir,
+            flags: Flags::of(&meta),
             meta,
             transcript: Vec::new(),
             changed_turns: 0,
@@ -518,6 +565,7 @@ impl Session {
         let repairs = [(&main_path, main.torn_at), (&spend_path, spend.torn_at)];
         let mut session = Self {
             dir: dir.to_path_buf(),
+            flags: Flags::of(&meta),
             meta,
             transcript: main.rows,
             changed_turns: 0,
@@ -716,11 +764,91 @@ impl Session {
         }
     }
 
-    /// Set the display title (trimmed, capped).
+    /// Set the display title (trimmed, capped): Ryter's own, from the
+    /// first message or the approved plan. [`Self::rename`] is the user's,
+    /// and once they have named the session this does nothing.
     pub fn set_title(&mut self, title: &str) -> Result<()> {
+        if self.meta.renamed {
+            return Ok(());
+        }
         let t: String = title.trim().chars().take(120).collect();
         self.meta.title = t;
         self.touch()
+    }
+
+    /// The user names the session: kept over any automatic title from
+    /// then on. An empty name gives the naming back to Ryter.
+    pub fn rename(&mut self, title: &str) -> Result<()> {
+        let t: String = title.trim().chars().take(120).collect();
+        self.meta.renamed = !t.is_empty();
+        self.meta.title = t;
+        self.touch()
+    }
+
+    /// Title the session from the approved plan's goal (`[ui]
+    /// session_titles = "plan"`): only when the user hasn't named it and
+    /// the plan has a goal line. Returns whether the title changed.
+    pub fn title_from_plan(&mut self, plan: &str) -> Result<bool> {
+        if self.meta.renamed {
+            return Ok(false);
+        }
+        let Some(goal) = crate::plan::goal(plan) else {
+            return Ok(false);
+        };
+        let t: String = goal.chars().take(120).collect();
+        if t == self.meta.title {
+            return Ok(false);
+        }
+        self.set_title(&t)?;
+        Ok(true)
+    }
+
+    /// Pin or unpin the session (0.76.0). A mark is not a use: the
+    /// list's order and the cleanup's age go by the last write of the
+    /// conversation, so `updated_at` is left as it was.
+    pub fn set_pinned(&mut self, on: bool) -> Result<()> {
+        self.meta.pinned = on;
+        self.write_meta()
+    }
+
+    /// Archive or bring back the session (0.76.0). Nothing is deleted;
+    /// `updated_at` is left as it was.
+    pub fn set_archived(&mut self, on: bool) -> Result<()> {
+        self.meta.archived = on;
+        self.write_meta()
+    }
+
+    /// Change the user's marks on a session that is not the one open here
+    /// (a row of the list): `None` leaves a mark as it is. The session that
+    /// is open goes through its own [`Session`] (the worker's), so its copy
+    /// of the index stays the file's.
+    pub fn mark_at(
+        dir: &Path,
+        title: Option<&str>,
+        pinned: Option<bool>,
+        archived: Option<bool>,
+    ) -> Result<()> {
+        let mut s = Self::open(dir)?;
+        if let Some(t) = title {
+            let t: String = t.trim().chars().take(120).collect();
+            s.meta.renamed = !t.is_empty();
+            s.meta.title = t;
+        }
+        if let Some(p) = pinned {
+            s.meta.pinned = p;
+        }
+        if let Some(a) = archived {
+            s.meta.archived = a;
+        }
+        // A mark is not a use: the list's order and the cleanup's age go
+        // by the last turn, so `updated_at` is left as it was.
+        s.write_meta()
+    }
+
+    /// The sessions of `cwd` whose conversation holds `query`, newest
+    /// first; see [`crate::search`].
+    pub fn search(home: &Path, cwd: &Path, query: &str) -> Result<Vec<crate::search::Hit>> {
+        crate::search::search(home, cwd, query)
     }
 
     /// Delete a session directory. Requires `meta.json` so we never `rm -rf` a random path.
@@ -1200,10 +1328,30 @@ impl Session {
         if let Some(on_disk) = disk_schema(&path) {
             self.meta.schema = self.meta.schema.max(on_disk);
         }
+        // The user's marks: one this instance left alone and another
+        // changed on disk (a pin from another window) is the disk's.
+        if let Some(disk) = disk_flags(&path) {
+            let was = self.flags.clone();
+            let ours_unchanged = self.meta.title == was.title && self.meta.renamed == was.renamed;
+            let theirs_changed = disk.title != was.title || disk.renamed != was.renamed;
+            // The user's name from elsewhere beats an automatic one here.
+            if ours_unchanged || (theirs_changed && disk.renamed && !self.meta.renamed) {
+                self.meta.title = disk.title;
+                self.meta.renamed = disk.renamed;
+            }
+            if self.meta.pinned == was.pinned {
+                self.meta.pinned = disk.pinned;
+            }
+            if self.meta.archived == was.archived {
+                self.meta.archived = disk.archived;
+            }
+        }
         let body = serde_json::to_vec_pretty(&self.meta).map_err(|e| Error::Io(e.to_string()))?;
         atomic_write(&path, |f| {
             f.write_all(&body).map_err(|e| Error::Io(e.to_string()))
-        })
+        })?;
+        self.flags = Flags::of(&self.meta);
+        Ok(())
     }
 }
 
@@ -1235,6 +1383,12 @@ fn disk_schema(path: &Path) -> Option<u32> {
     }
     let text = fs::read(path).ok()?;
     serde_json::from_slice::<Mark>(&text).ok().map(|m| m.schema)
+}
+
+/// The user's marks in the meta.json at `path`, if it can be read.
+fn disk_flags(path: &Path) -> Option<Flags> {
+    let text = fs::read(path).ok()?;
+    serde_json::from_slice::<Flags>(&text).ok()
 }
 
 /// One project in [`Session::projects`].
@@ -1710,6 +1864,88 @@ mod tests {
             reasoning_details: None,
             parts: Vec::new(),
         }
+    }
+
+    /// Pinned and archived (0.76.0) round-trip through the index, are
+    /// on the list's rows, leave `updated_at` alone, and a session saved
+    /// before them reads as neither.
+    #[test]
+    fn pinned_and_archived_round_trip_and_are_listed() {
+        let home = TempDir::new().unwrap();
+        let cwd = TempDir::new().unwrap();
+        let mut s = Session::create(home.path(), cwd.path(), "c".into(), "m".into()).unwrap();
+        let text = fs::read_to_string(s.dir.join("meta.json")).unwrap();
+        assert!(
+            !text.contains("pinned") && !text.contains("archived") && !text.contains("renamed"),
+            "unset, they are not written: {text}"
+        );
+        let used = s.meta.updated_at.clone();
+        s.set_pinned(true).unwrap();
+        s.set_archived(true).unwrap();
+        assert_eq!(s.meta.updated_at, used, "a mark is not a use");
+        let again = Session::open(&s.dir).unwrap();
+        assert!(again.meta.pinned && again.meta.archived);
+        let listed = Session::list(home.path(), cwd.path()).unwrap();
+        assert_eq!(listed.len(), 1, "an archived session is still listed");
+        assert!(listed[0].meta.archived && listed[0].meta.pinned);
+        s.set_archived(false).unwrap();
+        assert!(!Session::open(&s.dir).unwrap().meta.archived);
+        // An index from before 0.76.0.
+        let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        v.as_object_mut().unwrap().remove("pinned");
+        let old: Meta = serde_json::from_value(v).unwrap();
+        assert!(!old.pinned && !old.archived && !old.renamed);
+    }
+
+    /// A pin or a name set from another window (on disk) is kept when the
+    /// open session saves its index next; a change of its own wins.
+    #[test]
+    fn marks_from_another_window_survive_the_open_sessions_save() {
+        let home = TempDir::new().unwrap();
+        let cwd = TempDir::new().unwrap();
+        let mut open = Session::create(home.path(), cwd.path(), "c".into(), "m".into()).unwrap();
+        open.set_title("first words").unwrap();
+        Session::mark_at(&open.dir, Some("my name"), Some(true), Some(true)).unwrap();
+        open.push_message(message("user", "more")).unwrap();
+        let disk = Session::open(&open.dir).unwrap().meta;
+        assert_eq!(disk.title, "my name");
+        assert!(disk.renamed && disk.pinned && disk.archived);
+        assert_eq!(open.meta.title, "my name");
+        // Its own unpin wins over the file's pin.
+        open.set_pinned(false).unwrap();
+        let disk = Session::open(&open.dir).unwrap().meta;
+        assert!(!disk.pinned && disk.archived);
+        // An automatic title here doesn't replace the user's from there.
+        Session::mark_at(&open.dir, Some("theirs"), None, None).unwrap();
+        open.set_title("automatic").unwrap();
+        assert_eq!(Session::open(&open.dir).unwrap().meta.title, "theirs");
+    }
+
+    /// `[ui] session_titles = "plan"`: the approved plan's goal names the
+    /// session, unless the user named it; a plan with no goal leaves it.
+    #[test]
+    fn a_plan_titles_the_session_unless_the_user_named_it() {
+        let home = TempDir::new().unwrap();
+        let cwd = TempDir::new().unwrap();
+        let mut s = Session::create(home.path(), cwd.path(), "c".into(), "m".into()).unwrap();
+        s.set_title("can you look at the exports").unwrap();
+        assert!(!s.title_from_plan("## Steps\n1. x\n").unwrap());
+        assert_eq!(s.meta.title, "can you look at the exports");
+        assert!(
+            s.title_from_plan("## Goal\nReports download as CSV.\n\n## Steps\n1. x\n")
+                .unwrap()
+        );
+        assert_eq!(s.meta.title, "Reports download as CSV.");
+        assert!(!s.meta.renamed);
+        s.rename("csv work").unwrap();
+        assert!(s.meta.renamed);
+        assert!(!s.title_from_plan("## Goal\nSomething else\n").unwrap());
+        assert_eq!(s.meta.title, "csv work");
+        // An empty name gives the naming back.
+        s.rename("  ").unwrap();
+        assert!(!s.meta.renamed);
+        assert!(s.title_from_plan("## Goal\nSomething else\n").unwrap());
+        assert_eq!(s.meta.title, "Something else");
     }
 
     /// The window's project chooser: each project once, with its session

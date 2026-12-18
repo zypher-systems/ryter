@@ -232,8 +232,24 @@ pub enum Work {
     /// This session's checkpoints: answered with
     /// [`AgentEvent::Checkpoints`].
     ListCheckpoints,
-    /// Set the session title.
+    /// Set the session title: the user's name for it, kept over any
+    /// automatic title ([`ryter_core::session::Session::rename`]).
     Rename(String),
+    /// The user's marks on a saved session, by its folder (0.76.0): its
+    /// name, pin and archive, `None` leaving one as it is. The open
+    /// session is changed through its own copy, so the next save of its
+    /// index keeps them; any other is changed on disk. Answered with
+    /// [`AgentEvent::Session`] when the open session's title changed.
+    MarkSession {
+        /// The session's folder ([`ryter_core::session::SessionInfo::dir`]).
+        dir: PathBuf,
+        /// A new name; empty gives the naming back to Ryter.
+        title: Option<String>,
+        /// Pin or unpin.
+        pinned: Option<bool>,
+        /// Archive or bring back.
+        archived: Option<bool>,
+    },
     /// Switch provider / model.
     Reconnect {
         /// Connection name.
@@ -740,9 +756,40 @@ pub fn run(init: WorkerInit) {
             }
             Ok(Work::Rename(title)) => {
                 if let Some(a) = &mut agent {
-                    let _ = a.session.set_title(&title);
+                    let _ = a.session.rename(&title);
                 } else if let Some(s) = &mut session_hold {
-                    let _ = s.set_title(&title);
+                    let _ = s.rename(&title);
+                }
+            }
+            Ok(Work::MarkSession {
+                dir,
+                title,
+                pinned,
+                archived,
+            }) => {
+                let open = match (&mut agent, &mut session_hold) {
+                    (Some(a), _) => Some(&mut a.session),
+                    (None, Some(s)) => Some(s),
+                    (None, None) => None,
+                };
+                let result = match open.filter(|s| same_dir(&s.dir, &dir)) {
+                    Some(s) => mark_open(s, title.as_deref(), pinned, archived).map(|renamed| {
+                        if renamed {
+                            let _ = ev_tx.send(AgentEvent::Session {
+                                id: s.meta.id.to_string(),
+                                title: s.meta.title.clone(),
+                            });
+                        }
+                    }),
+                    None => ryter_core::session::Session::mark_at(
+                        &dir,
+                        title.as_deref(),
+                        pinned,
+                        archived,
+                    ),
+                };
+                if let Err(e) = result {
+                    send_err(&ev_tx, format!("The session wasn't changed: {e}"));
                 }
             }
             Ok(Work::Context) => {
@@ -1330,6 +1377,36 @@ fn btw_event(
             usd: None,
         },
     }
+}
+
+/// Whether two session folders are the same one, however they were spelled.
+fn same_dir(a: &Path, b: &Path) -> bool {
+    a == b
+        || matches!(
+            (a.canonicalize(), b.canonicalize()),
+            (Ok(x), Ok(y)) if x == y
+        )
+}
+
+/// [`Work::MarkSession`] on the open session. Returns whether its title
+/// changed.
+fn mark_open(
+    s: &mut ryter_core::session::Session,
+    title: Option<&str>,
+    pinned: Option<bool>,
+    archived: Option<bool>,
+) -> ryter_core::Result<bool> {
+    let was = s.meta.title.clone();
+    if let Some(t) = title {
+        s.rename(t)?;
+    }
+    if let Some(p) = pinned {
+        s.set_pinned(p)?;
+    }
+    if let Some(a) = archived {
+        s.set_archived(a)?;
+    }
+    Ok(s.meta.title != was)
 }
 
 fn send_err(tx: &mpsc::Sender<AgentEvent>, message: String) {
@@ -2199,6 +2276,82 @@ mod tests {
     /// connection answers again: a batch that did not include it leaves it,
     /// and the note is cleared only when nothing stands and nothing is in
     /// flight.
+    /// Marks on the open session go through its own copy (a later save
+    /// keeps them, and the screens hear the new name); another session's
+    /// are written on disk.
+    #[test]
+    fn marks_reach_the_open_session_and_any_other() {
+        let home = tempfile::TempDir::new().unwrap();
+        let cwd = tempfile::TempDir::new().unwrap();
+        let cfg = Config::default();
+        let conn = cfg.connections["openrouter"].clone();
+        let other =
+            Session::create(home.path(), cwd.path(), "openrouter".into(), "m".into()).unwrap();
+        let session =
+            Session::create(home.path(), cwd.path(), "openrouter".into(), "m".into()).unwrap();
+        let open_dir = session.dir.clone();
+        let (work_tx, work_rx) = mpsc::channel();
+        let (ev_tx, events) = mpsc::channel();
+        let (user_io, _asks) = UserIo::pair();
+        let worker = std::thread::spawn({
+            let home = home.path().to_path_buf();
+            let cwd = cwd.path().to_path_buf();
+            move || {
+                run(WorkerInit {
+                    cfg,
+                    conn,
+                    key: None,
+                    session,
+                    cwd,
+                    home,
+                    trusted: false,
+                    conn_name: "openrouter".into(),
+                    model: "m".into(),
+                    always_approve: false,
+                    yolo: false,
+                    profile: SandboxProfile::Off,
+                    work_rx,
+                    ev_tx,
+                    cancel: Cancel::new(),
+                    steer: Default::default(),
+                    live_status: Default::default(),
+                    live_spend: Default::default(),
+                    live_transcript: Default::default(),
+                    user_io,
+                })
+            }
+        });
+        work_tx
+            .send(Work::MarkSession {
+                dir: open_dir.clone(),
+                title: Some("mine".into()),
+                pinned: Some(true),
+                archived: None,
+            })
+            .unwrap();
+        work_tx
+            .send(Work::MarkSession {
+                dir: other.dir.clone(),
+                title: None,
+                pinned: None,
+                archived: Some(true),
+            })
+            .unwrap();
+        // The open session saves its index again: the marks stay.
+        work_tx.send(Work::Rename("mine again".into())).unwrap();
+        work_tx.send(Work::Shutdown).unwrap();
+        worker.join().unwrap();
+        let renamed = events
+            .try_iter()
+            .any(|e| matches!(e, AgentEvent::Session { title, .. } if title == "mine"));
+        assert!(renamed, "the screens hear the open session's new name");
+        let open = Session::open(&open_dir).unwrap().meta;
+        assert_eq!(open.title, "mine again");
+        assert!(open.pinned && open.renamed && !open.archived);
+        let other = Session::open(&other.dir).unwrap().meta;
+        assert!(other.archived && !other.pinned);
+    }
+
     #[test]
     fn a_failure_note_outlives_another_connections_batch() {
         let mut standing = BTreeMap::new();

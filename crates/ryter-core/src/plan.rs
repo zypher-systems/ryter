@@ -372,6 +372,67 @@ pub fn on_record(root: &Path) -> Option<String> {
     Some(dated.unwrap_or_else(|| FILE.to_string()))
 }
 
+/// A plan's goal, in one line: the first line under its `Goal` heading
+/// (`## Goal`), or a `Goal: …` line. Markdown marks around it are taken
+/// off. `None` when the plan names no goal. With `[ui] session_titles =
+/// "plan"`, the session is titled with it: no model is asked.
+pub fn goal(plan: &str) -> Option<String> {
+    let clean = |s: &str| -> String {
+        let s = s
+            .trim()
+            .trim_start_matches(['-', '*', '>', '+', ' ', '\t', '_']);
+        s.trim_end_matches(['*', '_', ' ', '\t'])
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let mut lines = plan.lines();
+    while let Some(line) = lines.next() {
+        let t = line.trim();
+        let heading = t.starts_with('#');
+        let bare = t
+            .trim_start_matches('#')
+            .trim()
+            .trim_start_matches(['*', '_']);
+        let word_end = bare
+            .char_indices()
+            .find(|(_, c)| !c.is_alphabetic())
+            .map_or(bare.len(), |(i, _)| i);
+        let (word, rest) = bare.split_at(word_end);
+        if !(word.eq_ignore_ascii_case("goal") || word.eq_ignore_ascii_case("goals")) {
+            continue;
+        }
+        let rest = rest.trim_start_matches(['*', '_']);
+        if let Some(after) = rest.trim_start().strip_prefix(':') {
+            let g = clean(after);
+            if !g.is_empty() {
+                return Some(g);
+            }
+        }
+        if !heading && !clean(rest).trim_end_matches(':').is_empty() {
+            // "Goals are hard" is a sentence, not a heading.
+            continue;
+        }
+        if heading || rest.trim().trim_end_matches(['*', '_', ':']).is_empty() {
+            for next in lines.by_ref() {
+                let n = next.trim();
+                if n.is_empty() {
+                    continue;
+                }
+                if n.starts_with('#') {
+                    return None;
+                }
+                let g = clean(n);
+                if !g.is_empty() {
+                    return Some(g);
+                }
+            }
+            return None;
+        }
+    }
+    None
+}
+
 /// [`save_on`] today.
 pub fn save(root: &Path, title: &str, plan: &str) -> Result<PathBuf> {
     // The user's own date: a plan approved in the evening was filed under
@@ -413,6 +474,27 @@ mod tests {
         // Edited by hand, or copied in: `plan.md` on its own is the plan.
         std::fs::write(&fixed, "# By hand\n\nnothing dated matches\n").unwrap();
         assert_eq!(on_record(root.path()).as_deref(), Some(FILE));
+    }
+
+    /// The goal line, in the shapes plans write it.
+    #[test]
+    fn a_plans_goal_is_its_first_line_under_goal() {
+        assert_eq!(
+            goal("## Goal\nReports download as CSV.\n\n## Steps\n1. Add export_csv()\n").as_deref(),
+            Some("Reports download as CSV.")
+        );
+        assert_eq!(
+            goal("# Title\n\n### goal\n\n- Faster   start-up\n").as_deref(),
+            Some("Faster start-up")
+        );
+        assert_eq!(
+            goal("Intro\n**Goal:** ship the parser\n").as_deref(),
+            Some("ship the parser")
+        );
+        assert_eq!(goal("Goal: one line").as_deref(), Some("one line"));
+        assert_eq!(goal("## Goal\n\n## Steps\n1. x\n"), None);
+        assert_eq!(goal("Goals are hard to name.\n## Steps\n"), None);
+        assert_eq!(goal("## Steps\n1. x\n"), None);
     }
 
     #[test]

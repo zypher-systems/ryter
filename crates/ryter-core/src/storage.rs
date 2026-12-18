@@ -62,6 +62,8 @@ pub struct SessionUse {
     pub updated_ms: Option<u64>,
     /// What it cost, as far as it was priced.
     pub spend_usd: f64,
+    /// Pinned by the user (0.76.0): no cleanup offers it.
+    pub pinned: bool,
 }
 
 impl SessionUse {
@@ -284,6 +286,8 @@ pub struct Plan {
     pub kept: Vec<(Hold, usize)>,
     /// The session the cleanup leaves alone because it is open.
     pub current: Option<String>,
+    /// Sessions old enough to go that stay because they are pinned.
+    pub pinned: usize,
 }
 
 impl Plan {
@@ -344,6 +348,14 @@ impl Plan {
     /// sentences, in order.
     pub fn explain(&self) -> Vec<String> {
         let mut out = Vec::new();
+        if self.is_empty() && self.pinned > 0 && matches!(self.cleanup, Cleanup::OlderThan(_)) {
+            out.push(format!(
+                "Every session of this project that old is pinned, and a pinned session is \
+                 kept: {} stay.",
+                count(self.pinned, "pinned session")
+            ));
+            return out;
+        }
         if self.is_empty() {
             out.push(
                 match self.cleanup {
@@ -422,6 +434,9 @@ impl Plan {
         let mut kept: Vec<String> = Vec::new();
         if self.current.is_some() && matches!(self.cleanup, Cleanup::OlderThan(_)) {
             kept.push("this session".into());
+        }
+        if self.pinned > 0 && matches!(self.cleanup, Cleanup::OlderThan(_)) {
+            kept.push(format!("{} that old", count(self.pinned, "pinned session")));
         }
         for (hold, n) in &self.kept {
             if *n == 0 {
@@ -568,6 +583,10 @@ pub fn report(home: &Path, cwd: &Path, now_ms: u64) -> Result<Report> {
                 .and_then(serde_json::Value::as_f64)
                 .filter(|v| v.is_finite() && *v > 0.0)
                 .unwrap_or(0.0),
+            pinned: meta
+                .get("pinned")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
             dir: dir.clone(),
         });
         out.copies.extend(copies_in(&dir));
@@ -590,6 +609,7 @@ pub fn report(home: &Path, cwd: &Path, now_ms: u64) -> Result<Report> {
 
 /// What `cleanup` would remove, leaving `current` (the open session) alone.
 pub fn plan(report: &Report, cleanup: Cleanup, current: Option<&str>) -> Plan {
+    let mut pinned = 0;
     let mut gone: BTreeSet<String> = BTreeSet::new();
     let mut sessions = Vec::new();
     let mut copies = Vec::new();
@@ -603,6 +623,11 @@ pub fn plan(report: &Report, cleanup: Cleanup, current: Option<&str>) -> Plan {
                     continue;
                 }
                 if s.updated_ms.is_some_and(|t| t < cut) {
+                    // A pinned session is never offered (0.76.0).
+                    if s.pinned {
+                        pinned += 1;
+                        continue;
+                    }
                     gone.insert(s.id.clone());
                     sessions.push(s.clone());
                 }
@@ -651,6 +676,7 @@ pub fn plan(report: &Report, cleanup: Cleanup, current: Option<&str>) -> Plan {
         current: current
             .filter(|c| report.sessions.iter().any(|s| s.id == *c))
             .map(str::to_string),
+        pinned,
     }
 }
 
@@ -680,6 +706,10 @@ pub fn apply(home: &Path, plan: &Plan, now_ms: u64) -> Result<Done> {
             Some(f) if f.updated_ms != s.updated_ms => {
                 done.skipped
                     .push(format!("session {} (used since the preview)", s.short()));
+            }
+            Some(f) if f.pinned => {
+                done.skipped
+                    .push(format!("session {} (pinned since the preview)", s.short()));
             }
             Some(f) => match crate::session::Session::remove(&f.dir) {
                 Ok(()) => {

@@ -148,6 +148,7 @@ mouse = true               # false disables mouse capture (use the terminal's ow
 panel = true               # the instruments beside the conversation at startup; ^b or F2 toggles them
 colors = "auto"            # auto | truecolor | 256 | 16 | mono ; NO_COLOR always wins. Also /settings → colors, and Settings → Appearance in the window
 timestamps = true          # HH:MM beside each question
+session_titles = "first-message" # what names a session: first-message | plan (the approved plan's goal line, no model asked). A name you give it is kept. Also /settings → session titles, and Settings → Session in the window
 line_numbers = true        # gutter in code blocks
 receipts = true            # /commit adds a `Ryter:` trailer: model, cost, tests
 open_pages = true          # open a page the model shows (show_page) in your browser; off, you get the link only
