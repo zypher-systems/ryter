@@ -38,6 +38,7 @@ pub const BUILT_IN: &[&str] = &[
     "changes",
     "diff",
     "commit",
+    "copy",
     "cancel",
     "context",
     "compact",

@@ -9,7 +9,7 @@
       not a git repository
 
 
-      ↑↓ file   ←→ change   x drop change   X undo file   tab scope   esc
+      ↑↓ file   ←→ change   e edit   x drop change   X undo file   c commit
     ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
 
 

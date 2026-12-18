@@ -303,6 +303,17 @@ pub const COMMANDS: &[CommandSpec] = &[
         |_, _| Action::OpenPanel(PanelId::Commit),
     ),
     spec(
+        "copy",
+        &[],
+        Category::Session,
+        "Copy the model's last reply, or the nth from the end, to the clipboard",
+        Some("/copy [n]"),
+        false,
+        None,
+        false,
+        run_copy,
+    ),
+    spec(
         "cancel",
         &[],
         Category::Session,
@@ -587,6 +598,50 @@ fn run_new(view: &mut View, _rest: &str) -> Action {
     } else {
         Action::New
     }
+}
+
+/// `/copy [n]`: the model's nth-last reply (1, the last, by default) as
+/// it wrote it, markdown and all, onto the clipboard, and a line saying
+/// which and how long.
+fn run_copy(view: &mut View, rest: &str) -> Action {
+    let back = match rest.trim() {
+        "" => 1,
+        n => match n.parse::<usize>() {
+            Ok(n) if n > 0 => n,
+            _ => {
+                view.warn("/copy takes how many replies back: /copy, /copy 2");
+                return Action::None;
+            }
+        },
+    };
+    match reply_back(view, back) {
+        Ok(text) => {
+            let lines = text.lines().count().max(1);
+            view.system(ryter_app::wording::copied_reply(back, lines));
+            Action::Clipboard(text)
+        }
+        Err(e) => {
+            view.warn(e);
+            Action::None
+        }
+    }
+}
+
+/// The text of the model's reply `back` from the end (1 is the last):
+/// what it said, not a step that only called tools.
+pub fn reply_back(view: &View, back: usize) -> Result<String, String> {
+    let replies: Vec<&str> = view
+        .messages
+        .iter()
+        .filter(|m| matches!(m.kind, crate::chat::MessageKind::Assistant { .. }))
+        .map(|m| m.body.trim())
+        .filter(|b| !b.is_empty())
+        .collect();
+    replies
+        .len()
+        .checked_sub(back.max(1))
+        .map(|i| replies[i].to_string())
+        .ok_or_else(|| ryter_app::wording::no_reply_to_copy(back, replies.len()))
 }
 
 fn run_sessions(_view: &mut View, rest: &str) -> Action {

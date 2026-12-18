@@ -183,6 +183,29 @@ impl Changes {
         }
     }
 
+    /// `e`: the selected file in `$VISUAL`/`$EDITOR`, at the selected
+    /// change's first line. A deleted file has nothing to open. The path
+    /// is absolute, from the repository's top folder like the diff's.
+    fn edit(&mut self) -> Option<Action> {
+        let f = self.current()?;
+        if f.status == Status::Deleted {
+            self.note = Some(format!("{} is gone · nothing to open", f.path));
+            return None;
+        }
+        // git gives the path from the repository's top folder, which is
+        // not the project folder when Ryter runs in a subfolder: open the
+        // file the diff on screen is of, not a namesake under the project.
+        let path = match review::root(&self.cwd) {
+            Ok(top) => top.join(&f.path),
+            Err(_) => self.cwd.join(&f.path),
+        };
+        let line = self
+            .diff
+            .as_ref()
+            .and_then(|d| ryter_app::open::change_line(d, self.hunk));
+        Some(Action::EditAt { path, line })
+    }
+
     fn scope_line(&self, w: usize, theme: Theme) -> Line<'static> {
         let tab = |label: &str, on: bool| {
             if on {
@@ -379,7 +402,7 @@ impl Panel for Changes {
             Some(Revert::File) => "⏎ put it back · n keep · esc".into(),
             Some(Revert::Hunk(_)) => "⏎ drop it · n keep · esc".into(),
             None => {
-                "↑↓ file · ←→ change · x drop change · X undo file · tab scope · c commit · esc"
+                "↑↓ file · ←→ change · e edit · x drop change · X undo file · tab scope · c commit · esc"
                     .into()
             }
         }
@@ -520,6 +543,11 @@ impl Panel for Changes {
                 self.reload(view);
             }
             KeyCode::Char('r') => self.reload(view),
+            KeyCode::Char('e') if self.current().is_some() => {
+                if let Some(a) = self.edit() {
+                    return Outcome::Act(a);
+                }
+            }
             KeyCode::Char('x') if self.current().is_some() => {
                 if view.busy {
                     self.note =

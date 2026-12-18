@@ -511,8 +511,8 @@ fn loop_ui(
             }
             dirty = true;
         }
-        if let Some(path) = cx.want_edit.take() {
-            edit_with_editor(terminal, view, mouse, &path);
+        if let Some((path, line)) = cx.want_edit.take() {
+            edit_with_editor(terminal, view, mouse, &path, line);
             dirty = true;
         }
         if cx.want_redraw {
@@ -554,13 +554,20 @@ fn loop_ui(
                 .draw(|f| {
                     painted = draw(f, view, theme);
                     motion.render(f, &painted, view, theme, now_ms);
+                    crate::links::apply(f.buffer_mut(), &painted.links);
                 })
                 .map_err(io_err)?;
-            // A selection reads its text from what was on the screen.
+            // A selection reads its text from what was on the screen, and
+            // copies the text, not the links around it.
             if cx.mouse_grabbed {
                 match &mut cx.frame {
                     Some(kept) => kept.clone_from(drawn.buffer),
                     None => cx.frame = Some(drawn.buffer.clone()),
+                }
+                if !painted.links.is_empty() {
+                    if let Some(kept) = cx.frame.as_mut() {
+                        crate::links::plain(kept);
+                    }
                 }
             }
             hit = painted;
@@ -691,6 +698,7 @@ pub(crate) fn mouse_handle(view: &mut View, m: MouseEvent) -> Action {
         activity: Rect::default(),
         composer: Rect::default(),
         clicks: Vec::new(),
+        links: Vec::new(),
     };
     on_mouse(view, m, &hit)
 }
@@ -987,31 +995,189 @@ pub fn ring(out: &mut impl std::io::Write, n: u32) -> std::io::Result<()> {
     out.flush()
 }
 
-/// Release the terminal, run `$EDITOR <path>`, and take it back.
+/// Release the terminal, run `$EDITOR <path>` (at `line` when given), and
+/// take it back.
 fn edit_with_editor(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     view: &mut View,
     mouse: bool,
     path: &Path,
+    line: Option<usize>,
 ) {
-    // An empty `VISUAL` is not an editor: it used to win over `EDITOR`,
-    // and the file itself was run as the command.
-    let set = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
-    let editor = set("VISUAL")
-        .or_else(|| set("EDITOR"))
-        .unwrap_or_else(|| "vi".into());
-    leave_terminal(mouse);
-    let status = std::process::Command::new("sh")
-        .arg("-c")
-        .arg(format!("{editor} \"$1\""))
-        .arg("ryter")
-        .arg(path)
-        .status();
-    let _ = enter_terminal(mouse);
+    let editor = editor_from(|name| std::env::var(name).ok());
+    open_in_editor(view, &editor, path, line, |cmd| {
+        leave_terminal(mouse);
+        let status = cmd.status();
+        let _ = enter_terminal(mouse);
+        status
+    });
     let _ = terminal.clear();
-    match status {
-        Ok(s) if s.success() => view.system(format!("edited {}", path.display())),
+}
+
+/// The editor the user named: `$VISUAL`, then `$EDITOR`, then `vi`. An
+/// empty `VISUAL` is not an editor: it used to win over `EDITOR`, and the
+/// file itself was run as the command.
+pub(crate) fn editor_from(var: impl Fn(&str) -> Option<String>) -> String {
+    let set = |name: &str| var(name).filter(|v| !v.trim().is_empty());
+    set("VISUAL")
+        .or_else(|| set("EDITOR"))
+        .unwrap_or_else(|| "vi".into())
+}
+
+/// How an editor takes a line: ryter-app's table, shared with the window.
+pub(crate) use ryter_app::open::LineForm as LineArg;
+
+/// The form `editor`'s program takes a line in ([`ryter_app::open::line_form`]).
+pub(crate) fn line_arg(editor: &str) -> LineArg {
+    ryter_app::open::line_form(editor)
+}
+
+/// The command that opens `path` in `editor`, at `line` in the form that
+/// editor takes ([`line_arg`]); an editor Ryter doesn't know gets the file
+/// alone. Through `sh`, since an editor is often a command with words
+/// (`code -w`); the path goes as an argument, never into the script.
+pub(crate) fn editor_command(
+    editor: &str,
+    path: &Path,
+    line: Option<usize>,
+) -> std::process::Command {
+    let script = match (line, line_arg(editor)) {
+        (Some(n), LineArg::Plus) => format!("{editor} +{n} \"$1\""),
+        (Some(n), LineArg::Goto) => format!("{editor} -g \"$1:{n}\""),
+        (Some(n), LineArg::Suffix) => format!("{editor} \"$1:{n}\""),
+        (Some(n), LineArg::DashL) => format!("{editor} -l {n} \"$1\""),
+        (None, _) | (Some(_), LineArg::None) => format!("{editor} \"$1\""),
+    };
+    let mut cmd = std::process::Command::new("sh");
+    cmd.arg("-c").arg(script).arg("ryter").arg(path);
+    cmd
+}
+
+/// Run the editor on `path` with `run` (which, on the screen, lets the
+/// terminal go around it), and say in the chat how it went.
+pub(crate) fn open_in_editor(
+    view: &mut View,
+    editor: &str,
+    path: &Path,
+    line: Option<usize>,
+    run: impl FnOnce(&mut std::process::Command) -> io::Result<std::process::ExitStatus>,
+) {
+    let mut cmd = editor_command(editor, path, line);
+    // Only claim the line when the editor was told it.
+    let line = line.filter(|_| line_arg(editor) != LineArg::None);
+    match run(&mut cmd) {
+        Ok(s) if s.success() => view.system(match line {
+            Some(n) => format!("edited {}:{n}", path.display()),
+            None => format!("edited {}", path.display()),
+        }),
         Ok(s) => view.warn(format!("{editor} exited with {s}")),
         Err(e) => view.error(format!("{editor}: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_editor_is_visual_then_editor_then_vi() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| (*v).to_string())
+            }
+        };
+        assert_eq!(
+            editor_from(env(&[("VISUAL", "nvim"), ("EDITOR", "nano")])),
+            "nvim"
+        );
+        assert_eq!(
+            editor_from(env(&[("VISUAL", " "), ("EDITOR", "nano")])),
+            "nano"
+        );
+        assert_eq!(editor_from(env(&[])), "vi");
+    }
+
+    /// The file is an argument of its own: a name with a space or a `$`
+    /// is never read by the shell.
+    #[test]
+    fn the_editor_opens_the_file_at_its_line() {
+        let path = Path::new("/p/src/a $b.rs");
+        let cmd = editor_command("nvim", path, Some(42));
+        assert_eq!(cmd.get_program(), "sh");
+        let args: Vec<_> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args, ["-c", "nvim +42 \"$1\"", "ryter", "/p/src/a $b.rs"]);
+        let cmd = editor_command("vi", path, None);
+        let args: Vec<_> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args[1], "vi \"$1\"");
+    }
+
+    /// Each editor gets the line in the form it reads; `+N` to VS Code
+    /// would open a second, empty file named `+N`. An editor Ryter
+    /// doesn't know gets the file alone.
+    #[test]
+    fn the_line_goes_in_the_form_the_editor_takes() {
+        let script = |editor: &str| {
+            editor_command(editor, Path::new("/p/a.rs"), Some(12))
+                .get_args()
+                .nth(1)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        };
+        assert_eq!(script("vim"), "vim +12 \"$1\"");
+        assert_eq!(
+            script("/usr/bin/emacsclient -t"),
+            "/usr/bin/emacsclient -t +12 \"$1\""
+        );
+        assert_eq!(script("code -w"), "code -w -g \"$1:12\"");
+        assert_eq!(script("codium --wait"), "codium --wait -g \"$1:12\"");
+        assert_eq!(script("subl -w"), "subl -w \"$1:12\"");
+        assert_eq!(script("zed --wait"), "zed --wait \"$1:12\"");
+        assert_eq!(script("hx"), "hx \"$1:12\"");
+        assert_eq!(script("kate -b"), "kate -b -l 12 \"$1\"");
+        assert_eq!(script("TERM=xterm nano"), "TERM=xterm nano +12 \"$1\"");
+        assert_eq!(script("my-editor --flag"), "my-editor --flag \"$1\"");
+    }
+
+    /// An editor told no line is not reported as having opened at one.
+    #[cfg(unix)]
+    #[test]
+    fn an_unknown_editor_is_not_said_to_have_jumped() {
+        use std::os::unix::process::ExitStatusExt;
+        let mut v = View::new("c".into(), "m".into(), "/tmp".into());
+        open_in_editor(&mut v, "my-editor", Path::new("/p/a.rs"), Some(7), |_| {
+            Ok(std::process::ExitStatus::from_raw(0))
+        });
+        assert_eq!(v.messages.last().unwrap().body, "edited /p/a.rs");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn running_the_editor_says_how_it_went() {
+        use std::os::unix::process::ExitStatusExt;
+        let mut v = View::new("c".into(), "m".into(), "/tmp".into());
+        let mut seen = Vec::new();
+        open_in_editor(&mut v, "hx", Path::new("/p/a.rs"), Some(7), |cmd| {
+            seen = cmd
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            Ok(std::process::ExitStatus::from_raw(0))
+        });
+        assert_eq!(seen, ["-c", "hx \"$1:7\"", "ryter", "/p/a.rs"]);
+        assert_eq!(v.messages.last().unwrap().body, "edited /p/a.rs:7");
+        open_in_editor(&mut v, "hx", Path::new("/p/a.rs"), None, |_| {
+            Err(io::Error::new(io::ErrorKind::NotFound, "not found"))
+        });
+        assert_eq!(v.messages.last().unwrap().body, "hx: not found");
     }
 }

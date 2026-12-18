@@ -116,6 +116,13 @@ fn indent_of(line: &str) -> usize {
     line.chars().take_while(|c| *c == ' ').count()
 }
 
+/// `line` from column `col` (one column a character), or empty past its end.
+fn from_column(line: &str, col: usize) -> &str {
+    line.char_indices()
+        .nth(col)
+        .map_or("", |(at, _)| &line[at..])
+}
+
 fn is_blank(line: &str) -> bool {
     line.trim().is_empty()
 }
@@ -417,7 +424,9 @@ fn parse_list(lines: &[&str], start: usize, ordered: bool, depth: usize) -> (Blo
         if ord != ordered || mind != base_indent {
             break;
         }
-        let first = lines[i][cind.min(lines[i].len())..].to_string();
+        // `cind` counts columns; a `• ` marker is wider in bytes than in
+        // columns, so cut at that column's byte, never mid-character.
+        let first = from_column(lines[i], cind).to_string();
         let mut body: Vec<String> = vec![first];
         let mut j = i + 1;
         while j < lines.len() {
@@ -741,14 +750,15 @@ fn runs_to_chunks(runs: &[Run], theme: Theme, base: Style, width: usize) -> Vec<
             }
             if let Some(url) = &r.url {
                 st = st.fg(theme.link).add_modifier(Modifier::UNDERLINED);
-                out.push(Chunk::new(r.text.clone(), st));
+                // A terminal that knows OSC 8 opens it on a click.
+                out.push(Chunk::new(r.text.clone(), crate::links::tag(st, url)));
                 let differs = r.text.trim() != url.trim();
                 let same_link_continues = last_url.as_deref() == Some(url.as_str());
                 if with_urls && differs && !same_link_continues {
-                    out.push(Chunk::new(
-                        format!(" ({url})"),
-                        Style::default().fg(theme.dim).bg(bg),
-                    ));
+                    let dim = Style::default().fg(theme.dim).bg(bg);
+                    out.push(Chunk::new(" (", dim));
+                    out.push(Chunk::new(url.clone(), crate::links::tag(dim, url)));
+                    out.push(Chunk::new(")", dim));
                 }
                 last_url = Some(url.clone());
                 continue;
@@ -1289,5 +1299,17 @@ mod tests {
         assert!(wide[0].contains("(https://example.com/d)"), "{wide:?}");
         let narrow = rows("[docs](https://example.com/d)", 12);
         assert_eq!(narrow[0].trim(), "docs");
+    }
+
+    /// A `•` bullet is three bytes but one column: its item is cut at the
+    /// column, so the line neither panics nor loses its first letter.
+    #[test]
+    fn a_bullet_dot_list_parses() {
+        let blocks = parse_blocks("• item one\n• item two");
+        let text = format!("{blocks:?}");
+        assert!(
+            text.contains("item one") && text.contains("item two"),
+            "{text}"
+        );
     }
 }

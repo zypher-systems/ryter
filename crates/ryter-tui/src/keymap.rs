@@ -81,6 +81,12 @@ pub enum KeyAction {
     ReasoningUp,
     /// Reasoning pane page down.
     ReasoningDown,
+    /// Pick the edit row above the picked one (the newest at first).
+    PickEditUp,
+    /// Pick the edit row below the picked one.
+    PickEditDown,
+    /// Open the picked edit row's file in the editor at its change.
+    EditPicked,
     /// Send.
     Send,
     /// Send once the turn under way is done, instead of steering it.
@@ -251,6 +257,24 @@ pub const KEYMAP: &[Binding] = &[
         "Alt+PgDn",
         KeyAction::ReasoningDown,
         "reasoning pane down",
+    ),
+    b(
+        Ctx::Scroll,
+        "Alt+Up",
+        KeyAction::PickEditUp,
+        "pick an edit row in the conversation, newer to older",
+    ),
+    b(
+        Ctx::Scroll,
+        "Alt+Down",
+        KeyAction::PickEditDown,
+        "pick the next edit row; past the newest, none",
+    ),
+    b(
+        Ctx::Scroll,
+        "Alt+E",
+        KeyAction::EditPicked,
+        "open the picked edit (or the newest) in $VISUAL/$EDITOR at its line",
     ),
     // Composer
     b(

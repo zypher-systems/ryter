@@ -100,8 +100,8 @@ pub use spend::{
     PriceBook, Rates, Usage, format_rates, format_rates_short, format_usd, format_usd_fine,
 };
 pub use tools::{
-    Decision, ToolContext, ToolOutput, ToolsMode, decide, gated_execute, specs_for, specs_for_opts,
-    tools_for,
+    Decision, ToolContext, ToolOutput, ToolsMode, decide, gated_execute, is_secret_path, specs_for,
+    specs_for_opts, tools_for,
 };
 pub use user_io::{Permission, UserIo, UserRequest};
 

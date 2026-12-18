@@ -138,6 +138,9 @@ fn route(view: &mut View, key: KeyEvent) -> Action {
             KeyAction::NextTurn => view.scroll.next_turn(busy),
             KeyAction::ReasoningUp => reasoning_scroll(view, -1),
             KeyAction::ReasoningDown => reasoning_scroll(view, 1),
+            KeyAction::PickEditUp => pick_edit(view, -1),
+            KeyAction::PickEditDown => pick_edit(view, 1),
+            KeyAction::EditPicked => return edit_picked(view),
             _ => {}
         }
         return Action::None;
@@ -154,6 +157,67 @@ fn route(view: &mut View, key: KeyEvent) -> Action {
     }
 
     composer_key(view, key)
+}
+
+/// `Alt+↑`/`Alt+↓`: move the pick over the conversation's edit rows (a
+/// tool row with a diff, in a turn shown whole), and scroll it into sight.
+/// The first `Alt+↑` picks the newest; `Alt+↓` past it picks none.
+pub fn pick_edit(view: &mut View, step: isize) {
+    let rows: Vec<(u64, usize)> = view.scroll.edit_tops.borrow().clone();
+    if rows.is_empty() {
+        view.picked_edit = None;
+        view.flash("no edit in sight to pick · ^o shows folded turns whole");
+        return;
+    }
+    let at = view
+        .picked_edit
+        .and_then(|id| rows.iter().position(|(m, _)| *m == id));
+    let next = match (at, step < 0) {
+        (None, true) => Some(rows.len() - 1),
+        (None, false) => None,
+        (Some(0), true) => Some(0),
+        (Some(i), true) => Some(i - 1),
+        (Some(i), false) => (i + 1 < rows.len()).then_some(i + 1),
+    };
+    view.picked_edit = next.map(|i| rows[i].0);
+    if let Some(i) = next {
+        view.scroll.reveal(rows[i].1, view.busy);
+    }
+}
+
+/// Whether edit row `id` was drawn in the viewport at the last draw.
+fn picked_in_sight(view: &View, id: u64) -> bool {
+    let top = view.scroll.effective.get();
+    let rows = view.scroll.viewport.get();
+    view.scroll
+        .edit_tops
+        .borrow()
+        .iter()
+        .any(|(m, row)| *m == id && *row >= top && *row < top + rows)
+}
+
+/// `Alt+E`: the picked edit row's file (the newest edit's when none is
+/// picked) in the editor, at its first changed line.
+pub fn edit_picked(view: &mut View) -> Action {
+    let id = view
+        .picked_edit
+        .or_else(|| view.scroll.edit_tops.borrow().last().map(|(id, _)| *id));
+    let diff = id.and_then(|id| {
+        view.messages
+            .iter()
+            .find(|m| m.id == id)
+            .and_then(|m| m.meta.diff.as_deref())
+    });
+    match diff {
+        Some(d) => Action::EditAt {
+            path: std::path::PathBuf::from(&d.path),
+            line: ryter_app::open::change_line(d, 0),
+        },
+        None => {
+            view.flash("no edit in sight to open");
+            Action::None
+        }
+    }
 }
 
 /// `Ctrl+C`: clear composer → close panels → cancel turn → quit (double-press).
@@ -212,6 +276,14 @@ fn esc(view: &mut View) -> Action {
     let dropped = view.queued.clear();
     if dropped > 0 {
         view.say_queue_dropped(dropped);
+        return Action::None;
+    }
+    // The first Esc lets go of a pick the user can see. A pick that has
+    // scrolled away or folded is dropped quietly, and Esc goes on to do
+    // what it would have done: a running turn is cancelled at once.
+    if let Some(id) = view.picked_edit.take()
+        && picked_in_sight(view, id)
+    {
         return Action::None;
     }
     if view.busy && !view.cancelling {

@@ -193,6 +193,9 @@ pub struct View {
     pub cancelling: bool,
     /// `Ctrl+O`: every edit's diff shown whole instead of folded.
     pub diffs_expanded: bool,
+    /// The edit row `Alt+↑`/`Alt+↓` picked (a message id): `Alt+E` opens
+    /// its file in the editor.
+    pub picked_edit: Option<u64>,
     /// Project path shown in the header (`~/workspace/ryter`).
     pub cwd: String,
     /// Current git branch, if any.
@@ -557,6 +560,7 @@ impl View {
             bench_sandbox: "workspace",
             cancelling: false,
             diffs_expanded: false,
+            picked_edit: None,
             cwd,
             git_branch: None,
             perm_mode: "ask".into(),
@@ -825,6 +829,9 @@ impl View {
 
     /// Start a turn from user text: push the message, anchor, mark busy.
     pub fn submit_user(&mut self, shown: String, expanded: String) -> Action {
+        // A pick belongs to what was on screen before this message: it
+        // never outlives it, so a later Esc cancels the turn instead.
+        self.picked_edit = None;
         // While the model works, a message steers it: it is handed over at
         // the model's next round (#131).
         if self.busy {
@@ -848,6 +855,7 @@ impl View {
     /// Recording it in the prompt history is the caller's: a queued message
     /// was recorded when it was queued.
     fn start_turn(&mut self, shown: String, expanded: String) -> Action {
+        self.picked_edit = None;
         self.turn += 1;
         let turn = self.turn;
         self.push(MessageKind::User, shown);
@@ -987,6 +995,7 @@ impl View {
     pub fn reset_transcript(&mut self) -> usize {
         self.rack = ryter_core::rack::Rack::default();
         self.messages.clear();
+        self.picked_edit = None;
         self.reasoning.clear();
         self.history.clear();
         self.turn = 0;

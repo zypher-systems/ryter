@@ -6028,3 +6028,257 @@ fn settings_has_the_log_level() {
     assert!(text.to_lowercase().contains("diagnostics"), "{text}");
     assert!(text.contains("log level"));
 }
+
+/// `e` on a file of `/changes` asks for the editor at the selected
+/// change's first line; the open check runs when the loop takes it.
+#[test]
+fn changes_e_opens_the_editor_at_the_change() {
+    let repo = changes_repo();
+    let home = tempfile::tempdir().unwrap();
+    let my_env = PanelEnv {
+        home: home.path().to_path_buf(),
+        cwd: repo.path().to_path_buf(),
+        trusted: true,
+        sandbox: ryter_core::sandbox::SandboxProfile::Off,
+    };
+    let mut v = idle();
+    let _ = panel::open(&mut v, PanelId::Changes, &my_env);
+    let press = |v: &mut View, code: KeyCode| {
+        crate::run_keys_handle(v, KeyEvent::new(code, KeyModifiers::NONE))
+    };
+    let file = repo.path().canonicalize().unwrap().join("config.rs");
+    assert_eq!(
+        press(&mut v, KeyCode::Char('e')),
+        Action::EditAt {
+            path: file.clone(),
+            line: Some(3),
+        }
+    );
+    press(&mut v, KeyCode::Right);
+    assert_eq!(
+        press(&mut v, KeyCode::Char('e')),
+        Action::EditAt {
+            path: file,
+            line: Some(25),
+        }
+    );
+    // The panel stays open under the editor.
+    assert!(v.panels.top().is_some_and(|p| p.kind() == "changes"));
+}
+
+/// Started in a subfolder, `/changes` still lists paths from the
+/// repository's top folder. `e` opens the file whose diff is on screen,
+/// never a namesake under the subfolder, and the project's bounds then
+/// refuse it, since it is outside the folder Ryter was started in.
+#[test]
+fn changes_e_in_a_subfolder_opens_the_listed_file_not_a_namesake() {
+    let repo = changes_repo();
+    let sub = repo.path().join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    // A file of the same name in the subfolder: the wrong one to open.
+    std::fs::write(sub.join("config.rs"), "namesake\n").unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let my_env = PanelEnv {
+        home: home.path().to_path_buf(),
+        cwd: sub.clone(),
+        trusted: true,
+        sandbox: ryter_core::sandbox::SandboxProfile::Off,
+    };
+    let mut v = idle();
+    let _ = panel::open(&mut v, PanelId::Changes, &my_env);
+    let top = repo.path().canonicalize().unwrap();
+    let Action::EditAt { path, line } = crate::run_keys_handle(
+        &mut v,
+        KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE),
+    ) else {
+        panic!("e asks for the editor");
+    };
+    assert_eq!(path, top.join("config.rs"));
+    assert_eq!(line, Some(3));
+    let why = ryter_app::open::check_open(&sub, &path).unwrap_err();
+    assert!(why.contains("outside the project"), "{why}");
+}
+
+/// `/copy` puts the model's last reply on the clipboard, `/copy 2` the
+/// one before it, and says which; past the first reply it says so.
+#[test]
+fn copy_takes_the_nth_last_reply() {
+    let mut v = idle();
+    let model = || MessageKind::Assistant { model: "m".into() };
+    v.push(model(), "first **reply**\nline two");
+    v.push(
+        MessageKind::Tool {
+            name: "bash".into(),
+            status: crate::chat::ToolStatus::Ok,
+        },
+        "ls",
+    );
+    // A step that only called tools says nothing: it is not a reply.
+    v.push(model(), "");
+    v.push(model(), "second reply");
+    assert_eq!(
+        crate::palette::registry::run_command(&mut v, "/copy"),
+        Action::Clipboard("second reply".into())
+    );
+    assert_eq!(
+        v.messages.last().unwrap().body,
+        "copied the last reply · 1 line"
+    );
+    assert_eq!(
+        crate::palette::registry::run_command(&mut v, "/copy 2"),
+        Action::Clipboard("first **reply**\nline two".into())
+    );
+    assert_eq!(
+        v.messages.last().unwrap().body,
+        "copied the reply 2 back · 2 lines"
+    );
+    assert_eq!(
+        crate::palette::registry::run_command(&mut v, "/copy 3"),
+        Action::None
+    );
+    assert_eq!(
+        v.messages.last().unwrap().body,
+        "only 2 replies to copy, not 3"
+    );
+    assert_eq!(
+        crate::palette::registry::run_command(&mut v, "/copy x"),
+        Action::None
+    );
+    assert!(v.messages.last().unwrap().body.starts_with("/copy takes"));
+}
+
+/// `Alt+↑` picks the newest edit row (marked `▶─`), again the one before
+/// it; `Alt+E` asks for the editor at the picked change; Esc lets go.
+#[test]
+fn alt_up_picks_an_edit_row_and_alt_e_opens_it() {
+    let mut v = edited();
+    render_to_string(&v, 120, 40);
+    let press = |v: &mut View, code: KeyCode, mods: KeyModifiers| {
+        crate::run_keys_handle(v, KeyEvent::new(code, mods))
+    };
+    // Nothing picked: Alt+E opens the newest edit.
+    assert_eq!(
+        press(&mut v, KeyCode::Char('e'), KeyModifiers::ALT),
+        Action::EditAt {
+            path: PathBuf::from("test/search.test.js"),
+            line: Some(1),
+        }
+    );
+    press(&mut v, KeyCode::Up, KeyModifiers::ALT);
+    let shown = render_to_string(&v, 120, 40);
+    let marked: Vec<&str> = shown.lines().filter(|l| l.contains("▶─")).collect();
+    assert_eq!(marked.len(), 1, "{shown}");
+    assert!(marked[0].contains("search.test.js"), "{shown}");
+    press(&mut v, KeyCode::Up, KeyModifiers::ALT);
+    let shown = render_to_string(&v, 120, 40);
+    assert!(
+        shown
+            .lines()
+            .any(|l| l.contains("▶─") && l.contains("server.js")),
+        "{shown}"
+    );
+    assert_eq!(
+        press(&mut v, KeyCode::Char('e'), KeyModifiers::ALT),
+        Action::EditAt {
+            path: PathBuf::from("app/server.js"),
+            line: Some(5),
+        }
+    );
+    // The composer never got the letter.
+    assert!(v.composer.is_empty());
+    press(&mut v, KeyCode::Esc, KeyModifiers::NONE);
+    assert_eq!(v.picked_edit, None);
+    assert!(!render_to_string(&v, 120, 40).contains("▶─"));
+}
+
+/// A pick never outlives what was on screen: sending a message or `/new`
+/// lets go of it, and a pick that scrolled away does not swallow the Esc
+/// that cancels a running turn.
+#[test]
+fn a_stale_edit_pick_never_holds_back_esc() {
+    let press = |v: &mut View, code: KeyCode, mods: KeyModifiers| {
+        crate::run_keys_handle(v, KeyEvent::new(code, mods))
+    };
+    // Sending a message drops the pick.
+    let mut v = edited();
+    render_to_string(&v, 120, 40);
+    press(&mut v, KeyCode::Up, KeyModifiers::ALT);
+    assert!(v.picked_edit.is_some());
+    let _ = v.submit_user("next".into(), "next".into());
+    assert_eq!(v.picked_edit, None);
+
+    // So does a new transcript.
+    let mut v = edited();
+    render_to_string(&v, 120, 40);
+    press(&mut v, KeyCode::Up, KeyModifiers::ALT);
+    v.reset_transcript();
+    assert_eq!(v.picked_edit, None);
+
+    // A pick out of sight: the first Esc cancels the turn.
+    let mut v = edited();
+    render_to_string(&v, 120, 40);
+    press(&mut v, KeyCode::Up, KeyModifiers::ALT);
+    assert!(v.picked_edit.is_some());
+    v.busy = true;
+    v.cancelling = false;
+    v.scroll.effective.set(100_000);
+    assert_eq!(
+        press(&mut v, KeyCode::Esc, KeyModifiers::NONE),
+        Action::Cancel
+    );
+    assert_eq!(v.picked_edit, None);
+
+    // A pick in sight: the first Esc only lets go of it.
+    let mut v = edited();
+    render_to_string(&v, 120, 40);
+    press(&mut v, KeyCode::Up, KeyModifiers::ALT);
+    v.busy = true;
+    v.cancelling = false;
+    assert_eq!(
+        press(&mut v, KeyCode::Esc, KeyModifiers::NONE),
+        Action::None
+    );
+    assert_eq!(v.picked_edit, None);
+    assert_eq!(
+        press(&mut v, KeyCode::Esc, KeyModifiers::NONE),
+        Action::Cancel
+    );
+}
+
+/// A link in a reply and a web address in a tool's output come off the
+/// screen as OSC 8 links, a wrapped address whole on each of its rows;
+/// the screen itself is the same text it was.
+#[test]
+fn links_in_replies_and_tool_output_are_found_on_the_screen() {
+    let mut v = idle();
+    let _ = v.submit_user("where?".into(), "where?".into());
+    v.push(
+        MessageKind::Tool {
+            name: "bash".into(),
+            status: crate::chat::ToolStatus::Ok,
+        },
+        "fetched https://tool.example/a/very/long/path/that/wraps/over/the/edge/of/a/narrow/pane/index.html ok",
+    );
+    v.push(
+        MessageKind::Assistant { model: "m".into() },
+        "Read [the guide](https://docs.example/guide) first.",
+    );
+    let hit = crate::draw::render_hit(&v, 80, 30);
+    let urls: Vec<&str> = hit.links.iter().map(|l| l.url.as_str()).collect();
+    assert!(urls.contains(&"https://docs.example/guide"), "{urls:?}");
+    let tool: Vec<&crate::links::Link> = hit
+        .links
+        .iter()
+        .filter(|l| l.url.starts_with("https://tool.example/"))
+        .collect();
+    assert!(tool.len() >= 2, "the address wraps: {tool:?}");
+    assert!(tool.iter().all(|l| l.url.ends_with("/index.html")));
+    let guide = hit
+        .links
+        .iter()
+        .find(|l| l.url == "https://docs.example/guide" && l.text == "the guide");
+    assert!(guide.is_some(), "{:?}", hit.links);
+    let shown = render_to_string(&v, 80, 30);
+    assert!(shown.contains("the guide"), "{shown}");
+    assert!(!shown.contains('\x1b'), "{shown}");
+}

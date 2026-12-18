@@ -76,8 +76,9 @@ pub struct Ctx {
     /// The worker's word on a stop asked for at quit: the loop exits once
     /// it says the product was stopped, and stays if it could not be.
     pub stop_reply: Option<mpsc::Receiver<std::result::Result<String, String>>>,
-    /// A `$EDITOR` request to run with the terminal released.
-    pub want_edit: Option<PathBuf>,
+    /// A `$EDITOR` request to run with the terminal released: the file,
+    /// and the line to start at.
+    pub want_edit: Option<(PathBuf, Option<usize>)>,
     /// Bells the loop still has to ring: one per question opened while
     /// `[ui] bell` is on.
     pub bells: u32,
@@ -485,7 +486,13 @@ pub fn perform(view: &mut View, cx: &mut Ctx, action: Action) {
             }
             Err(e) => view.error(e.to_string()),
         },
-        Action::EditCatalog(path) => cx.want_edit = Some(path),
+        Action::EditCatalog(path) => cx.want_edit = Some((path, None)),
+        Action::EditAt { path, line } => {
+            if let Some(edit) = edit_request(view, &cx.workspace, &path, line) {
+                cx.want_edit = Some(edit);
+            }
+        }
+        Action::Clipboard(text) => cx.clip = Some(text),
         Action::SaveHooks => {
             match config::save_hooks(&cx.home, &view.hooks) {
                 Ok(()) => view.system(format!(
@@ -1770,9 +1777,57 @@ pub fn display_home_path(cwd: &Path) -> String {
     cwd.display().to_string()
 }
 
+/// A file to open in the editor, checked by the shared open check: its
+/// real path and line, or `None` with the refusal said in the chat.
+pub fn edit_request(
+    view: &mut View,
+    workspace: &std::path::Path,
+    path: &std::path::Path,
+    line: Option<usize>,
+) -> Option<(PathBuf, Option<usize>)> {
+    match ryter_app::open::check_open(workspace, path) {
+        Ok(real) => Some((real, line)),
+        Err(why) => {
+            view.warn(why);
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A secret, or a file outside the project, never reaches the editor:
+    /// the chat says why. A project file does, at its line.
+    #[test]
+    fn the_editor_is_only_asked_for_a_project_file_that_is_not_secret() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(dir.path().join(".env"), "K=1\n").unwrap();
+        std::fs::write(dir.path().join("a.rs"), "fn a() {}\n").unwrap();
+        let mut v = View::new("c".into(), "m".into(), "/tmp".into());
+        assert!(edit_request(&mut v, dir.path(), std::path::Path::new(".env"), Some(1)).is_none());
+        assert!(v.messages.last().unwrap().body.contains("secret"));
+        assert!(
+            edit_request(
+                &mut v,
+                dir.path(),
+                std::path::Path::new("/etc/hostname"),
+                None
+            )
+            .is_none()
+        );
+        assert!(
+            v.messages
+                .last()
+                .unwrap()
+                .body
+                .contains("outside the project")
+        );
+        let got = edit_request(&mut v, dir.path(), std::path::Path::new("a.rs"), Some(3)).unwrap();
+        assert_eq!(got.0, dir.path().canonicalize().unwrap().join("a.rs"));
+        assert_eq!(got.1, Some(3));
+    }
 
     /// #205: a resumed call reads as the log says it ended, as the window
     /// shows it: a tool's own failure (`read_file failed: …`, which reads

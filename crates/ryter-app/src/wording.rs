@@ -95,6 +95,29 @@ pub fn context_part_where(part: &ryter_core::event::ContextPart) -> String {
     }
 }
 
+/// What both screens say when a reply of the model's was put on the
+/// clipboard: `back` replies from the end (1 is the last), `lines` long.
+pub fn copied_reply(back: usize, lines: usize) -> String {
+    let lines = match lines {
+        1 => "1 line".to_string(),
+        n => format!("{n} lines"),
+    };
+    match back {
+        0 | 1 => format!("copied the last reply · {lines}"),
+        n => format!("copied the reply {n} back · {lines}"),
+    }
+}
+
+/// What both screens say when there is no reply `back` from the end to
+/// copy: the session has `have` replies.
+pub fn no_reply_to_copy(back: usize, have: usize) -> String {
+    match have {
+        0 => "no reply to copy yet".into(),
+        1 => format!("only 1 reply to copy, not {back}"),
+        n => format!("only {n} replies to copy, not {back}"),
+    }
+}
+
 /// All of it, for a screen that takes its words as data (the window).
 pub fn all() -> serde_json::Value {
     serde_json::json!({
@@ -112,6 +135,14 @@ pub fn all() -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_says_which_reply_and_how_long() {
+        assert_eq!(copied_reply(1, 1), "copied the last reply · 1 line");
+        assert_eq!(copied_reply(3, 12), "copied the reply 3 back · 12 lines");
+        assert_eq!(no_reply_to_copy(1, 0), "no reply to copy yet");
+        assert_eq!(no_reply_to_copy(4, 2), "only 2 replies to copy, not 4");
+    }
 
     #[test]
     fn a_saved_output_is_named_by_its_size_in_kb() {

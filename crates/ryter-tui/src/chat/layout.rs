@@ -25,6 +25,8 @@ enum Gutter {
     Speaker(ratatui::style::Color),
     /// A tool step: `├─`.
     Tool,
+    /// The edit row `Alt+↑`/`Alt+↓` picked: `▶─`, in the accent.
+    Picked,
     /// A notice: `·`, `!` for a warning, `✕` for an error, in its color.
     Note(&'static str, ratatui::style::Color),
     /// More of the same speaker: the spine only.
@@ -182,6 +184,8 @@ fn place(view: &View, width: usize, theme: Theme, pane_cap: usize) -> Laid {
     let mut cache = view.cache.borrow_mut();
     let mut tops = view.scroll.turn_tops.borrow_mut();
     tops.clear();
+    let mut edits = view.scroll.edit_tops.borrow_mut();
+    edits.clear();
     let mut last_hint: Option<String> = None;
     let ledger = true;
     let width = width.saturating_sub(GUTTER).max(12);
@@ -290,6 +294,7 @@ fn place(view: &View, width: usize, theme: Theme, pane_cap: usize) -> Laid {
         } else {
             match &msg.kind {
                 MessageKind::User => Gutter::User(stamp(view, msg)),
+                MessageKind::Tool { .. } if view.picked_edit == Some(msg.id) => Gutter::Picked,
                 MessageKind::Tool { .. } => Gutter::Tool,
                 MessageKind::System {
                     level: SystemLevel::Receipt,
@@ -308,6 +313,9 @@ fn place(view: &View, width: usize, theme: Theme, pane_cap: usize) -> Laid {
                 _ => Gutter::Speaker(msg.accent(theme)),
             }
         };
+        if matches!(msg.kind, MessageKind::Tool { .. }) && msg.meta.diff.is_some() {
+            edits.push((msg.id, row));
+        }
         placed.push(Placed {
             start: row,
             separator,
@@ -611,6 +619,17 @@ fn gutter_spans(g: &Gutter, first: bool, theme: Theme) -> Vec<Span<'static>> {
             pad("  "),
         ],
         Gutter::Tool => vec![pad("       ├─ ")],
+        Gutter::Picked => vec![
+            pad("       "),
+            Span::styled(
+                "▶─",
+                Style::default()
+                    .fg(theme.accent)
+                    .bg(theme.bg)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            pad(" "),
+        ],
         Gutter::End => vec![pad("       ╰─ ")],
         Gutter::Note(mark, c) => vec![
             pad("       "),

@@ -254,8 +254,42 @@ const TERMINAL_EDITORS: &[&str] = &[
 
 /// The program a command line runs (`/usr/bin/nvim -p` → `nvim`).
 fn program(command: &str) -> Option<&str> {
-    let first = command.split_whitespace().next()?;
-    Some(first.rsplit('/').next().unwrap_or(first))
+    // `FOO=1 nvim` runs nvim; `C:\\…\\code.exe` is code.
+    let first = command.split_whitespace().find(|w| !w.contains('='))?;
+    let name = first.rsplit(['/', '\\']).next().unwrap_or(first);
+    Some(name.strip_suffix(".exe").unwrap_or(name))
+}
+
+/// How an editor takes the line to open at: both screens read this one
+/// table, so they open the same editors at the same line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineForm {
+    /// `editor +LINE path`: vi, vim, nvim, emacs, nano, micro, kak and kin.
+    Plus,
+    /// `editor -g path:LINE`: VS Code and its forks.
+    Goto,
+    /// `editor path:LINE`: Sublime Text, Zed, Helix.
+    Suffix,
+    /// `editor -l LINE path`: Kate and KWrite.
+    DashL,
+    /// An editor Ryter doesn't know: the file alone, at no line.
+    None,
+}
+
+/// The form `editor`'s program takes a line in, by its name (`code -w` is
+/// `code`, `/usr/bin/nvim` is `nvim`).
+pub fn line_form(editor: &str) -> LineForm {
+    match program(editor).unwrap_or("") {
+        "vi" | "vim" | "nvim" | "gvim" | "mvim" | "view" | "nvi" | "elvis" | "vis" | "emacs"
+        | "emacsclient" | "nano" | "pico" | "micro" | "kak" | "ne" | "joe" | "jed" | "mg"
+        | "mcedit" | "gedit" | "jove" | "mousepad" | "pluma" | "xed" | "geany" => LineForm::Plus,
+        "code" | "code-insiders" | "codium" | "vscodium" | "cursor" | "windsurf" => LineForm::Goto,
+        "subl" | "sublime_text" | "zed" | "zeditor" | "hx" | "helix" | "gnome-text-editor" => {
+            LineForm::Suffix
+        }
+        "kate" | "kwrite" => LineForm::DashL,
+        _ => LineForm::None,
+    }
 }
 
 /// Whether an `$EDITOR` command draws in a terminal.
@@ -282,30 +316,33 @@ pub fn editor_command(env: impl Fn(&str) -> Option<String>, graphical: bool) -> 
 pub fn editor_argv(editor: &str, path: &Path, line: Option<u32>) -> Vec<String> {
     let mut argv: Vec<String> = editor.split_whitespace().map(str::to_string).collect();
     let file = path.to_string_lossy().into_owned();
-    let prog = program(editor).unwrap_or("");
-    match line {
-        Some(n) => match prog {
-            "code" | "code-insiders" | "codium" | "vscodium" | "cursor" | "windsurf" => {
-                argv.push("-g".into());
-                argv.push(format!("{file}:{n}"));
-            }
-            "subl" | "sublime_text" | "zed" | "zeditor" | "hx" | "helix" | "gnome-text-editor" => {
-                argv.push(format!("{file}:{n}"));
-            }
-            "kate" | "kwrite" => {
-                argv.extend(["-l".into(), n.to_string(), file]);
-            }
-            "vi" | "vim" | "nvim" | "gvim" | "nano" | "pico" | "emacs" | "emacsclient"
-            | "micro" | "kak" | "joe" | "ne" | "mg" | "jed" | "gedit" | "mousepad" | "pluma"
-            | "xed" | "geany" => {
-                argv.push(format!("+{n}"));
-                argv.push(file);
-            }
-            _ => argv.push(file),
-        },
-        None => argv.push(file),
+    match (line, line_form(editor)) {
+        (Some(n), LineForm::Plus) => argv.extend([format!("+{n}"), file]),
+        (Some(n), LineForm::Goto) => argv.extend(["-g".into(), format!("{file}:{n}")]),
+        (Some(n), LineForm::Suffix) => argv.push(format!("{file}:{n}")),
+        (Some(n), LineForm::DashL) => argv.extend(["-l".into(), n.to_string(), file]),
+        (None, _) | (Some(_), LineForm::None) => argv.push(file),
     }
     argv
+}
+
+/// The line an editor opens a change at: the first changed line of hunk
+/// `hunk` of `diff`, as the file is now. A removed line has no number in
+/// the new file; the line after it does.
+pub fn change_line(diff: &ryter_core::diff::FileDiff, hunk: usize) -> Option<usize> {
+    use ryter_core::diff::LineKind;
+    let lines = &diff.hunks.get(hunk)?.lines;
+    let first = lines.iter().position(|l| l.kind != LineKind::Context)?;
+    lines[first..]
+        .iter()
+        .find_map(|l| l.new)
+        .or_else(|| {
+            lines[..first]
+                .iter()
+                .rev()
+                .find_map(|l| l.new.map(|n| n + 1))
+        })
+        .or(lines[first].old)
 }
 
 #[cfg(test)]
