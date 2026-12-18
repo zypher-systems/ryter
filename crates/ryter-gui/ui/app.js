@@ -209,6 +209,7 @@ const S = {
   checkpoint: false,
   slash: [],           // your commands and skills, for the palette (ryter-app's slash::entries)
   attached: [],        // the tray beside the box: { id, chip, label, kind, thumb }
+  queued: [],          // messages waiting their turn: { text, line }, oldest first
 };
 
 const convo = () => $("convo-inner");
@@ -287,6 +288,7 @@ function drawMode() {
 
 function drawBusy() {
   $("stop-btn").hidden = !S.busy;
+  $("queue-btn").hidden = !S.busy;
   $("send-btn").textContent = S.busy ? "Steer" : "Send";
   $("send-btn").classList.toggle("btn-steer", S.busy);
   const asking = S.cards.size > 0;
@@ -1073,6 +1075,10 @@ function onAgent(ev) {
       S.busy = false; drawBusy();
       break;
     case "error":
+      // Only a turn's own failure ends it (ev.turn); another piece of
+      // work failing (a stop of the product) is said, and the turn runs
+      // on, or its message still waits to start.
+      if (!ev.turn) { sys(ev.message, "err"); break; }
       reasoningEnd(); assistantEnd();
       foldEdits();
       sys(ev.message, "err");
@@ -1156,6 +1162,7 @@ function onInit(init) {
   S.contextWindows = init.context_windows || {};
   S.slash = init.slash || [];
   drawTray(init.attachments);
+  drawQueue(init.queue);
   $("tools-mode").textContent = toolsWords(S.toolsMode).short;
   drawBanner(init);
   drawModel(); drawSpend(); drawBusy();
@@ -1210,8 +1217,37 @@ function send() {
   if (text.startsWith("/") && runSlash(text)) return;
   // A steer's words go now; the files stay in the tray for the next message.
   if (files && S.busy) toast("Your words went to the running turn; the images and PDFs wait for your next message.");
-  userMsg(text, S.busy);
+  // The session shows it ("sent") once it goes: now, into the running turn,
+  // or, when messages wait or a turn has yet to close, after them (the
+  // queue's rules are ryter-app's, the TUI's).
   call("send", { text });
+}
+
+// Queue (Alt+Enter): the message waits for the turn under way to end, then
+// goes as a turn of its own, after any already waiting; with none under
+// way it goes now. A command goes as Enter sends it, as in the TUI.
+function queueMsg() {
+  const input = $("input");
+  const text = input.value.trim();
+  if (!text || text.startsWith("/")) { send(); return; }
+  input.value = "";
+  grow();
+  // The files go with it if it is sent now; if it is held, they wait in
+  // the tray, and the session says so (it knows which).
+  call("queue", { text });
+}
+
+// The messages waiting their turn, oldest first, as removable chips above
+// the box: numbered, on one line each, the whole message on hover.
+function drawQueue(items) {
+  S.queued = items || [];
+  const list = $("queue-list");
+  list.replaceChildren(...S.queued.map((q, i) => el("div", { class: "qchip", role: "listitem", title: q.text },
+    el("span", { class: "qnum" }, String(i + 1)),
+    el("span", { class: "qtext" }, q.line),
+    el("button", { type: "button", class: "att-x", title: "Don't send this one", "aria-label": `Remove queued message ${i + 1}`,
+      onclick: () => call("unqueue", { index: i, text: q.text }) }, "×"))));
+  list.hidden = !S.queued.length;
 }
 
 function setMode(mode, auto) {
@@ -1458,6 +1494,8 @@ function wire() {
   const input = $("input");
   input.addEventListener("input", grow);
   input.addEventListener("keydown", (e) => {
+    // Alt+Enter holds the message for after the turn (the Queue button).
+    if (e.key === "Enter" && e.altKey && !composing(e)) { e.preventDefault(); queueMsg(); return; }
     if (e.key === "Enter" && !e.shiftKey && !composing(e)) { e.preventDefault(); send(); }
     // Backspace in an empty box takes the last file out, as in the TUI.
     if (e.key === "Backspace" && !input.value && S.attached.length && !composing(e)) {
@@ -1468,6 +1506,7 @@ function wire() {
   input.addEventListener("paste", onPaste);
   $("attach-btn").addEventListener("click", () => call("choose_files"));
   $("stop-btn").addEventListener("click", () => call("stop"));
+  $("queue-btn").addEventListener("click", () => { queueMsg(); $("input").focus(); });
   $("new-session").addEventListener("click", () => {
     if (S.busy) { toast("A turn is running: stop it first."); return; }
     call("new_session");
@@ -1483,7 +1522,9 @@ function wire() {
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       if (!$("model-menu").hidden) { $("model-menu").hidden = true; return; }
-      if (S.busy) call("stop");
+      // As in the TUI: the newest queued message goes first, one per
+      // press, then the turn stops (Stop stops it at once).
+      if (S.busy || S.queued.length) call("escape");
     }
     if (e.key === "Tab" && document.activeElement === input && !input.value) {
       // Tab goes plan, build, auto, as in the TUI.
@@ -1532,9 +1573,12 @@ async function main() {
   });
   await listen("notice", (e) => toast(e.payload.text));
   await listen("attachments", (e) => drawTray(e.payload));
+  await listen("queue", (e) => drawQueue(e.payload));
   // A file dragged over the window: the box says it takes it.
   await listen("drop_hover", (e) => $("composer-box").classList.toggle("dropping", !!e.payload));
-  // Your command or skill went: its line as the message, as the TUI shows it.
+  // A message went (typed, a command or skill's line, or the next queued
+  // one): the session says so as it hands it over, so a message held on
+  // the queue shows when it goes, not when it was typed.
   await listen("sent", (e) => { userMsg(e.payload.text, e.payload.steer); scrollDown(); });
   // A line in the chat: what the TUI says as a system or warning line.
   await listen("say", (e) => { sys(e.payload.text, e.payload.level); scrollDown(); });

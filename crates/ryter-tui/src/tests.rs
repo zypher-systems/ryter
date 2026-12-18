@@ -5229,6 +5229,7 @@ fn a_failed_turn_holds_the_queue_until_it_closes() {
         &mut v,
         AgentEvent::Error {
             message: "provider said no".into(),
+            turn: true,
         },
     );
     assert!(!v.busy);
@@ -5275,6 +5276,7 @@ fn enter_in_a_failed_turns_gap_waits_behind_the_queue() {
         &mut v,
         AgentEvent::Error {
             message: "provider said no".into(),
+            turn: true,
         },
     );
     assert!(!v.busy && v.turn_open);
@@ -5448,9 +5450,34 @@ fn an_error_before_any_turn_starts_frees_the_queue() {
         &mut v,
         AgentEvent::Error {
             message: "no API key".into(),
+            turn: true,
         },
     );
     assert_eq!(v.send_queued(), Some(Action::Submit("m1".into())));
+}
+
+/// Another piece of work failing (a stop of the product) between a
+/// message's hand-over and its turn's start is said, and does not end that
+/// turn: what is queued still waits for it.
+#[test]
+fn another_works_error_keeps_the_queue_waiting() {
+    let mut v = idle();
+    let _ = v.submit_user("update the client".into(), "update the client".into());
+    let _ = v.queue_user("m1".into(), "m1".into());
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::Error {
+            message: "the project was not stopped: gone".into(),
+            turn: false,
+        },
+    );
+    assert!(v.busy);
+    assert_eq!(v.send_queued(), None, "the first turn is still to come");
+    assert!(
+        v.messages
+            .iter()
+            .any(|m| m.body.contains("the project was not stopped"))
+    );
 }
 
 /// #203: a second Ctrl+N adds to the queue instead of replacing the first;
@@ -5516,7 +5543,8 @@ fn ctrl_n_queues_every_message_and_sends_them_in_order() {
             "then the release notes"
         ]
     );
-    // Esc drops every message still waiting, and says how many.
+    // Esc drops the newest message still waiting, one each press, and
+    // stops the turn only once none waits (0.72.0).
     let _ = v.submit_user("one more".into(), "one more".into());
     let _ = queue(&mut v, "a");
     let _ = queue(&mut v, "b");
@@ -5524,10 +5552,105 @@ fn ctrl_n_queues_every_message_and_sends_them_in_order() {
         crate::run_keys_handle(&mut v, key(KeyCode::Esc)),
         Action::None
     );
-    assert!(v.queued.is_empty());
-    assert!(v.busy, "the first Esc drops the queue, not the turn");
+    assert_eq!(v.queued.iter().collect::<Vec<_>>(), ["a"]);
+    assert!(v.busy, "Esc drops the queue before the turn");
     let frame = render_to_string(&v, 120, 30);
-    assert!(frame.contains("2 queued messages dropped"), "{frame}");
+    assert!(
+        frame.contains("queued message dropped · 1 still queued"),
+        "{frame}"
+    );
+    assert_eq!(
+        crate::run_keys_handle(&mut v, key(KeyCode::Esc)),
+        Action::None
+    );
+    assert!(v.queued.is_empty());
+    assert!(v.busy);
+    assert_eq!(
+        crate::run_keys_handle(&mut v, key(KeyCode::Esc)),
+        Action::Cancel,
+        "with none waiting, Esc stops the turn"
+    );
+}
+
+/// 0.72.0's accept check in the TUI: three queued are listed above the
+/// prompt, numbered. The middle one is taken out with the keys the TUI
+/// has for it: `↑` brings m3 back to the prompt, `Esc` drops m2, and
+/// `Ctrl+N` queues m3 again. m1 and m3 then go in order, a turn each.
+#[test]
+fn queue_three_take_out_the_middle_and_they_send_in_order() {
+    let mut v = idle();
+    let _ = v.submit_user("update the client".into(), "update the client".into());
+    let queue = |v: &mut View, s: &str| {
+        for c in s.chars() {
+            let _ = crate::run_keys_handle(v, key(KeyCode::Char(c)));
+        }
+        crate::run_keys_handle(v, KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL))
+    };
+    let finish = |v: &mut View| {
+        let turn = v.turn;
+        crate::run_events_apply(
+            v,
+            AgentEvent::TurnFinished {
+                turn,
+                tools: 0,
+                duration_ms: 1000,
+            },
+        );
+    };
+    for m in ["m1", "m2", "m3"] {
+        assert_eq!(queue(&mut v, m), Action::None);
+    }
+    // Listed above the prompt, oldest first, numbered, with the keys.
+    let frame = render_to_string(&v, 120, 30);
+    for row in ["1 m1", "2 m2", "3 m3", "↑ edit last · esc drop last"] {
+        assert!(frame.contains(row), "{row}\n{frame}");
+    }
+    // ↑ on the empty prompt takes the newest back to edit.
+    assert_eq!(
+        crate::run_keys_handle(&mut v, key(KeyCode::Up)),
+        Action::None
+    );
+    assert_eq!(v.composer.text(), "m3");
+    assert_eq!(v.queued.iter().collect::<Vec<_>>(), ["m1", "m2"]);
+    // With words in the prompt, ↑ is no recall: m2 stays.
+    assert_eq!(
+        crate::run_keys_handle(&mut v, key(KeyCode::Up)),
+        Action::None
+    );
+    assert_eq!(v.queued.len(), 2);
+    // Esc drops the newest waiting, m2; the prompt keeps m3.
+    assert_eq!(
+        crate::run_keys_handle(&mut v, key(KeyCode::Esc)),
+        Action::None
+    );
+    assert_eq!(v.queued.iter().collect::<Vec<_>>(), ["m1"]);
+    assert_eq!(v.composer.text(), "m3");
+    assert!(v.busy, "the turn runs on");
+    // Queued again, behind m1.
+    assert_eq!(
+        crate::run_keys_handle(
+            &mut v,
+            KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL)
+        ),
+        Action::None
+    );
+    assert_eq!(v.queued.iter().collect::<Vec<_>>(), ["m1", "m3"]);
+    for want in ["m1", "m3"] {
+        assert_eq!(v.send_queued(), None, "the turn under way goes first");
+        finish(&mut v);
+        assert_eq!(v.send_queued(), Some(Action::Submit(want.into())));
+    }
+    finish(&mut v);
+    assert_eq!(v.send_queued(), None);
+    // More than three: two listed and the rest counted.
+    let _ = v.submit_user("again".into(), "again".into());
+    for m in ["a", "b", "c", "d", "e"] {
+        let _ = queue(&mut v, m);
+    }
+    let frame = render_to_string(&v, 120, 30);
+    assert!(frame.contains("1 a") && frame.contains("2 b"), "{frame}");
+    assert!(frame.contains("+3 more queued"), "{frame}");
+    assert!(!frame.contains("3 c"), "{frame}");
 }
 
 /// #202: Alt+PgUp scrolls the reasoning pane back from the tail it was
@@ -6503,6 +6626,7 @@ fn a_refused_message_gets_its_chips_and_words_back() {
         &mut v,
         AgentEvent::Error {
             message: "m doesn't take images; choose a model that does in /models".into(),
+            turn: true,
         },
     );
     let chips: Vec<String> = v.attachments.items().iter().map(|a| a.chip()).collect();
@@ -6523,6 +6647,7 @@ fn a_refused_message_gets_its_chips_and_words_back() {
         &mut v,
         AgentEvent::Error {
             message: "connection reset".into(),
+            turn: true,
         },
     );
     assert!(v.attachments.is_empty() && v.composer.is_empty());

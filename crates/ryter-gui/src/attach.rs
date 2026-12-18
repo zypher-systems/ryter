@@ -222,6 +222,11 @@ pub const NO_DIALOG: &str = "There's no file dialog here yet: drop the file on t
 /// only, and the files wait in the tray for the next message.
 pub const NOT_WHILE_BUSY: &str = "Images and PDFs go with a new message, not into a running turn: they wait beside the box until it ends, or stop it (Esc).";
 
+/// Said when a message joins the queue with files in the tray: a queued
+/// message is words only, and the files wait for the next message.
+pub const NOT_QUEUED: &str =
+    "Your words wait their turn; the images and PDFs wait for your next message.";
+
 #[cfg(test)]
 mod tests {
     use super::*;

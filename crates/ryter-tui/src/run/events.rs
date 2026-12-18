@@ -62,7 +62,11 @@ pub fn apply(view: &mut View, ev: AgentEvent) {
     let closes = matches!(ev, AgentEvent::TurnFinished { .. });
     // A turn that ends, however it ends, before the worker stored the
     // message's files gives them back (`View::give_back`).
-    let ends = closes || matches!(ev, AgentEvent::Error { .. } | AgentEvent::Cancelled);
+    let ends = closes
+        || matches!(
+            ev,
+            AgentEvent::Error { turn: true, .. } | AgentEvent::Cancelled
+        );
     apply_to_shown(view, ev);
     if ends {
         view.give_back();
@@ -328,7 +332,17 @@ fn apply_inner(view: &mut View, ev: &AgentEvent) {
                 Some(e) => view.error(format!("couldn't put back {what}: {e}")),
             }
         }
-        AgentEvent::Error { message } => {
+        // Another piece of work failing (a stop of the product, a
+        // compaction) is said, and leaves the turn as it is: one running
+        // runs on, and a message handed over still waits its turn (#203).
+        AgentEvent::Error {
+            message,
+            turn: false,
+        } => view.error(message.clone()),
+        AgentEvent::Error {
+            message,
+            turn: true,
+        } => {
             let was_busy = view.busy || view.activity.busy();
             view.busy = false;
             view.cancelling = false;
@@ -1222,6 +1236,7 @@ mod tests {
             &mut v,
             AgentEvent::Error {
                 message: "The crew can't work in ~/workspace".into(),
+                turn: true,
             },
         );
         let done = AgentEvent::TurnFinished {

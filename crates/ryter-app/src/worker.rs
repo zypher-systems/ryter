@@ -492,7 +492,11 @@ pub fn run(init: WorkerInit) {
                         let _ = reply.send(out);
                     }
                 } else {
-                    send_err(&ev_tx, "no API key — /provider set-key".into());
+                    // The message's own failure: its turn never starts.
+                    let _ = ev_tx.send(AgentEvent::Error {
+                        message: "no API key — /provider set-key".into(),
+                        turn: true,
+                    });
                     if let Some(reply) = reply {
                         let _ = reply.send(String::new());
                     }
@@ -1164,7 +1168,10 @@ fn btw_event(
 }
 
 fn send_err(tx: &mpsc::Sender<AgentEvent>, message: String) {
-    let _ = tx.send(AgentEvent::Error { message });
+    let _ = tx.send(AgentEvent::Error {
+        message,
+        turn: false,
+    });
 }
 
 /// The routing rules on `name` changed in `/provider`: every copy of the

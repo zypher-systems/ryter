@@ -97,7 +97,68 @@ pub fn workspace_height(view: &View, width: u16) -> u16 {
         .composer
         .rows(workspace_text_width(view, width))
         .clamp(1, MAX_ROWS);
-    u16::try_from(rows).unwrap_or(1) + 3 + u16::from(shows_tray(view))
+    u16::try_from(rows).unwrap_or(1) + 3 + u16::from(shows_tray(view)) + queue_rows(view)
+}
+
+/// The most rows the queued messages take at the head of the prompt; more
+/// than that are counted on the last.
+const QUEUE_ROWS: usize = 3;
+
+/// What the prompt says it does with the queue: `↑` takes the newest back
+/// to change, `Esc` drops it.
+const QUEUE_HINT: &str = "  ↑ edit last · esc drop last";
+
+/// Rows the queued messages take at the head of the prompt: one each, up
+/// to [`QUEUE_ROWS`].
+fn queue_rows(view: &View) -> u16 {
+    if !matches!(view.composer.mode, Mode::Normal) {
+        return 0;
+    }
+    u16::try_from(view.queued.len().min(QUEUE_ROWS)).unwrap_or(0)
+}
+
+/// The queued messages, oldest first, one numbered short line each:
+/// `1 fix the tests`. Past [`QUEUE_ROWS`] the last row counts the rest,
+/// and the last row says what `↑` and `Esc` do where it fits.
+fn queue_lines(view: &View, theme: Theme, bg: Color, width: usize) -> Vec<Line<'static>> {
+    let num = Style::default()
+        .fg(theme.warn)
+        .bg(bg)
+        .add_modifier(Modifier::BOLD);
+    let text = Style::default().fg(theme.fg).bg(bg);
+    let dim = Style::default().fg(theme.dim).bg(bg);
+    let n = view.queued.len();
+    let shown = if n > QUEUE_ROWS { QUEUE_ROWS - 1 } else { n };
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    for (i, item) in view.queued.iter().take(shown).enumerate() {
+        let head = format!("{} ", i + 1);
+        let last = i + 1 == n;
+        let hint = if last && width >= 40 + wrap::width(QUEUE_HINT) {
+            QUEUE_HINT
+        } else {
+            ""
+        };
+        let room = width.saturating_sub(wrap::width(&head) + wrap::width(hint));
+        let words = wrap::truncate(&ryter_app::queue::one_line(item), room);
+        lines.push(Line::from(vec![
+            Span::styled(head, num),
+            Span::styled(words, text),
+            Span::styled(hint, dim),
+        ]));
+    }
+    if n > shown {
+        let more = format!("+{} more queued", n - shown);
+        let hint = if wrap::width(&more) + wrap::width(QUEUE_HINT) <= width {
+            QUEUE_HINT
+        } else {
+            ""
+        };
+        lines.push(Line::from(vec![
+            Span::styled(more, num),
+            Span::styled(hint, dim),
+        ]));
+    }
+    lines
 }
 
 /// Whether the prompt has a row of chips: something is attached, and the
@@ -226,6 +287,21 @@ pub fn draw_workspace(
         width: box_area.width.saturating_sub(2),
         height: box_area.height.saturating_sub(2),
     };
+    // Messages waiting their turn head the prompt, oldest first, above
+    // what is typed now.
+    let q = queue_rows(view);
+    if q > 0 && inner.height > q {
+        let rows = Rect {
+            x: inner.x + 1,
+            width: inner.width.saturating_sub(2),
+            height: q,
+            ..inner
+        };
+        let lines = queue_lines(view, theme, bg, usize::from(rows.width));
+        frame.render_widget(Paragraph::new(lines), rows);
+        inner.y += q;
+        inner.height -= q;
+    }
     // The chips sit on the prompt's first row, above the text they go with.
     if shows_tray(view) && inner.height > 1 {
         let row = Rect {

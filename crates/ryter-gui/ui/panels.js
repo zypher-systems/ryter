@@ -523,8 +523,8 @@ function btwEvent(ev) {
 
 function showHelp() {
   const keys = [
-    ["Enter", "send (Shift+Enter: a new line)"], ["Tab", "plan → build → auto, with the box empty"],
-    ["Esc", "stop the turn, or close a panel"], ["Ctrl+K", "every command"], ["Ctrl+N", "a new session"],
+    ["Enter", "send (Shift+Enter: a new line); while a turn runs, steer it"], ["Alt+Enter", "while a turn runs: send when it is done (Queue); × on a queued message takes it off"], ["Tab", "plan → build → auto, with the box empty"],
+    ["Esc", "close a panel; drop the newest queued message, one per press; then stop the turn"], ["Ctrl+K", "every command"], ["Ctrl+N", "a new session"],
     ["Ctrl+V", "paste an image into the message (or drop a file on the window; /attach)"], ["Backspace", "with the box empty, take the last attached file out"],
     ["Enter / Shift+Enter / N", "answer a permission, plan or run card: yes / yes for the session / no"],
   ];
@@ -569,7 +569,6 @@ function openPalette() {
     closeSheet();
     const text = "/" + raw;
     if (runSlash(text)) return;
-    userMsg(text, S.busy);
     call("send", { text });
   };
   // The list again when your commands come back from the session.

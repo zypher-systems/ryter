@@ -146,6 +146,7 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .btn-stop { border-color: var(--err); color: var(--err); background: transparent; }
 .btn-yes { background: var(--mode); color: var(--chip-text); border-color: transparent; }
 .btn-no { color: var(--err); }
+.btn-queue { background: transparent; color: var(--fg); border-color: var(--border); }
 .btn-send.btn-steer { background: var(--card); color: var(--fg); border-color: var(--border); }
 .app.asking .composer-box:focus-within { border-color: var(--rule); }
 .tool-stat .wait { display: none; color: var(--warn); }
@@ -341,6 +342,11 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .att-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .att-x { border: 0; background: transparent; color: var(--faint); cursor: pointer; font-size: 14px; line-height: 1; padding: 2px 5px; border-radius: 4px; }
 .att-x:hover { background: var(--sel); color: var(--fg); }
+/* Messages waiting their turn (0.72.0): sent in order, one per turn. */
+.queue-list { display: flex; flex-direction: column; gap: 4px; }
+.qchip { display: flex; align-items: center; gap: 8px; border: 1px solid var(--rule); border-radius: 7px; background: var(--side); padding: 3px 4px 3px 8px; font-size: 13px; color: var(--dim); min-width: 0; }
+.qnum { font-family: var(--mono); font-size: 12px; font-weight: 600; color: var(--mode); flex: none; }
+.qtext { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--fg); }
 .composer-box.dropping { border-color: var(--mode); border-style: dashed; }
 /* The images a message or a tool's result held. */
 .media { display: flex; flex-wrap: wrap; gap: 6px; }

@@ -970,6 +970,7 @@ impl Agent {
         if let Err(e) = &out {
             let _ = self.emit(AgentEvent::Error {
                 message: e.to_string(),
+                turn: true,
             });
         }
         let _ = self.emit_asked(None);

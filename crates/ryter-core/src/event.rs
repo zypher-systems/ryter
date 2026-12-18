@@ -289,6 +289,13 @@ pub enum AgentEvent {
     Error {
         /// Human-readable message.
         message: String,
+        /// The message handed over as a turn failed with this: the turn
+        /// ended, or never started. False for other work's failures (a
+        /// stop, a compaction, a resume), which say nothing of a message
+        /// still waiting for its turn to start: a queue must not take
+        /// one of those as that turn's end.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        turn: bool,
     },
     /// `/context` snapshot.
     Context {
