@@ -1090,6 +1090,12 @@ function openModels() {
   const spacer = el("div", { class: "menu-spacer" });
   scroller.append(spacer);
   let flat = [];
+  // The keyboard's place, as the TUI's /models cursor: an index into the
+  // listed models (`picks`), or picks.length for the typed-id row under
+  // them. Focus stays in the filter, so the rows, which are redrawn as the
+  // list scrolls, never hold it: ↑↓ move the cursor and Enter takes it.
+  let picks = [];
+  let cur = 0;
   const choose = (connection, id) => {
     menu.hidden = true;
     const seat = seatOf(S.mode);
@@ -1107,18 +1113,25 @@ function openModels() {
     if (!t || /\s/.test(t) || t.length > 200) return null;
     return S.models.some((m) => m.id === t) ? null : t;
   };
+  // The places the cursor can stand: every listed row, then the typed row.
+  const places = () => picks.length + (typedId() ? 1 : 0);
+  const onTyped = () => !!typedId() && cur === picks.length;
   const paintTyped = () => {
     const t = typedId();
     typed.replaceChildren(t
       ? el("span", {}, "Use model id “" + t + "” on " + S.connection)
       : el("span", { class: "muted" }, "Use model id… type it in the filter"));
+    typed.classList.toggle("cur", onTyped());
     typed.onclick = () => { const id = typedId(); if (id) choose(S.connection, id); else filter.focus(); };
   };
+  // A click on a row must not take focus from the filter.
+  const keepFocus = (e) => e.preventDefault();
   const paintRows = () => {
     const top = scroller.scrollTop, h = scroller.clientHeight || 300;
     const from = Math.max(0, Math.floor(top / MENU_ROW) - 6);
     const to = Math.min(flat.length, Math.ceil((top + h) / MENU_ROW) + 6);
     const seat = seatOf(S.mode);
+    const at = onTyped() ? -1 : picks[cur];
     const nodes = [];
     for (let i = from; i < to; i++) {
       const r = flat[i];
@@ -1129,18 +1142,31 @@ function openModels() {
       const m = r.m, g = r.g;
       const price = m.input_per_million != null || m.output_per_million != null ? perM(m.input_per_million) + " / " + perM(m.output_per_million) : "?";
       nodes.push(place(el("button", {
-        type: "button", class: "menu-item menu-abs" + (m.id === seat.model && g === seat.connection ? " on" : "") + (m.tools === false ? " dim" : ""),
+        type: "button", tabindex: "-1",
+        class: "menu-item menu-abs" + (m.id === seat.model && g === seat.connection ? " on" : "") + (i === at ? " cur" : "") + (m.tools === false ? " dim" : ""),
         title: g + " · " + m.id + (m.tools === false ? " · can't call tools" : ""),
+        onmousedown: keepFocus,
         onclick: () => choose(g, m.id),
       }, el("span", { class: "mid" }, m.id), el("span", { class: "ctx" }, ctxLabel(m.context_length)), el("span", { class: "price" }, price))));
     }
     spacer.replaceChildren(...nodes);
+    typed.classList.toggle("cur", onTyped());
   };
-  const draw = () => {
+  // Scroll the cursor's row into view, then draw what's in view.
+  const showCursor = () => {
+    if (!onTyped() && picks.length) {
+      const y = picks[cur] * MENU_ROW, h = scroller.clientHeight || 300;
+      if (y < scroller.scrollTop) scroller.scrollTop = Math.max(0, y - MENU_ROW);
+      else if (y + MENU_ROW > scroller.scrollTop + h) scroller.scrollTop = y + MENU_ROW - h;
+    }
+    paintRows();
+  };
+  // `keep` names the model the cursor stays on when the list is redrawn
+  // under it (a refresh, a new note); otherwise it goes to the first row.
+  const draw = (keep) => {
     const q = filter.value.toLowerCase().trim();
     note.textContent = S.modelsNote || "";
     note.hidden = !S.modelsNote;
-    paintTyped();
     const rows = sortModels(S.models.filter((m) => !q || (m.id || "").toLowerCase().includes(q) || (m.connection || "").toLowerCase().includes(q)), S.modelSort);
     flat = [];
     const groups = new Map();
@@ -1149,6 +1175,11 @@ function openModels() {
       flat.push({ group: g + " · " + ms.length });
       for (const m of ms) flat.push({ m, g });
     }
+    picks = [];
+    flat.forEach((r, i) => { if (r.m) picks.push(i); });
+    const kept = keep ? picks.findIndex((i) => flat[i].m.id === keep.id && flat[i].g === keep.g) : -1;
+    cur = kept >= 0 ? kept : 0;
+    paintTyped();
     spacer.style.height = flat.length * MENU_ROW + "px";
     if (!rows.length) {
       spacer.style.height = "";
@@ -1156,28 +1187,37 @@ function openModels() {
       return;
     }
     scroller.scrollTop = Math.min(scroller.scrollTop, Math.max(0, flat.length * MENU_ROW - scroller.clientHeight));
-    paintRows();
+    showCursor();
   };
+  // The model the cursor is on, to keep it there across a redraw.
+  const atCursor = () => (!onTyped() && picks.length ? { id: flat[picks[cur]].m.id, g: flat[picks[cur]].g } : null);
   let frame = 0;
   scroller.addEventListener("scroll", () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; paintRows(); }); });
   filter.addEventListener("input", () => { scroller.scrollTop = 0; draw(); });
   filter.addEventListener("keydown", (e) => {
-    if (e.key !== "Enter" || composing(e)) return;
-    e.preventDefault();
-    const id = typedId();
-    if (id) { choose(S.connection, id); return; }
-    const first = flat.find((r) => r.m);
-    if (first) choose(first.g, first.m.id);
+    if (composing(e)) return;
+    const n = places();
+    const page = Math.max(1, Math.floor((scroller.clientHeight || 300) / MENU_ROW) - 1);
+    const move = (to) => { e.preventDefault(); if (!n) return; cur = Math.max(0, Math.min(n - 1, to)); paintTyped(); showCursor(); };
+    if (e.key === "ArrowDown") move(cur + 1);
+    else if (e.key === "ArrowUp") move(cur - 1);
+    else if (e.key === "PageDown") move(cur + page);
+    else if (e.key === "PageUp") move(cur - page);
+    else if (e.key === "Enter") {
+      // The row under the cursor, as the TUI's Enter: the typed id only
+      // when the cursor is on its row, which it is when nothing is listed.
+      e.preventDefault();
+      if (onTyped()) choose(S.connection, typedId());
+      else if (picks.length) { const r = flat[picks[Math.min(cur, picks.length - 1)]]; choose(r.g, r.m.id); }
+    }
   });
-  sortSel.addEventListener("change", () => { S.modelSort = sortSel.value; scroller.scrollTop = 0; draw(); });
-  menu.replaceChildren(el("div", { class: "menu-top" }, filter, sortSel), note, typed, head, scroller);
-  S.redrawModels = draw;
+  sortSel.addEventListener("change", () => { S.modelSort = sortSel.value; scroller.scrollTop = 0; draw(atCursor()); });
+  menu.replaceChildren(el("div", { class: "menu-top" }, filter, sortSel), note, head, scroller, typed);
+  S.redrawModels = () => draw(atCursor());
   menu.hidden = false;
-  draw();
   // Open on the model in use, as the TUI's picker does.
   const seat = seatOf(S.mode);
-  const at = flat.findIndex((r) => r.m && r.m.id === seat.model && r.g === seat.connection);
-  if (at > 0) { scroller.scrollTop = Math.max(0, at * MENU_ROW - 3 * MENU_ROW); paintRows(); }
+  draw({ id: seat.model, g: seat.connection });
   filter.focus();
 }
 

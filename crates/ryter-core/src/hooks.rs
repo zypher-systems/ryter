@@ -97,6 +97,17 @@ pub fn check_hook(h: &HookConfig) -> Result<(), String> {
     }
 }
 
+/// Why a hook list can't be saved: the first fault among the hooks that
+/// are new in `next`. A hook already in `saved`, as loaded from the config
+/// files, is not checked again, so one Ryter can't run (an event copied
+/// from another tool, say) never blocks removing it or adding another, as
+/// the TUI's /hooks checks only the hook it adds.
+pub fn check_new_hooks(saved: &[HookConfig], next: &[HookConfig]) -> Result<(), String> {
+    next.iter()
+        .filter(|h| !saved.contains(h))
+        .try_for_each(check_hook)
+}
+
 /// Allow or deny from a hook.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HookDecision {
@@ -503,6 +514,32 @@ mod tests {
         let p = dir.join(name);
         crate::testing::write_executable(&p, body, 0o755);
         p.to_string_lossy().into_owned()
+    }
+
+    /// A hook already saved that Ryter can't run doesn't block the list:
+    /// it can be removed, and another added beside it. A new bad hook is
+    /// still refused.
+    #[test]
+    fn only_new_hooks_are_checked() {
+        let bad = HookConfig {
+            event: "Stop".into(),
+            command: Some("x".into()),
+            url: None,
+            matcher: None,
+        };
+        let good = hook_from_target("PreToolUse", "./check.sh", "");
+        let saved = vec![bad.clone()];
+        assert_eq!(check_new_hooks(&saved, &[]), Ok(()));
+        assert_eq!(
+            check_new_hooks(&saved, &[bad.clone(), good.clone()]),
+            Ok(())
+        );
+        assert_eq!(
+            check_new_hooks(&[], &[bad.clone()]),
+            Err("unknown hook event Stop".into())
+        );
+        let bad_url = hook_from_target("PreToolUse", "https://a b", "");
+        assert!(check_new_hooks(&saved, &[bad, good, bad_url]).is_err());
     }
 
     #[test]

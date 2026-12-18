@@ -319,6 +319,8 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 #model-menu .menu-typed { display: flex; font-family: inherit; border: 1px dashed var(--rule); }
 #model-menu .menu-typed .muted { color: var(--faint); }
 #model-menu .menu-group.menu-abs { padding-top: 8px; }
+/* The keyboard's row (↑↓ in the filter; Enter takes it). */
+#model-menu .menu-item.cur { background: var(--sel); box-shadow: inset 2px 0 0 var(--mode); }
 
 /* ── rail ──────────────────────────────────────────────── */
 .rail-close { display: none; }

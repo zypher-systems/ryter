@@ -281,7 +281,7 @@ pub enum AgentEvent {
         note: Option<String>,
     },
     /// A model chosen in either screen was tried with one tiny request
-    /// (`Work::CheckModel`): `error` is why the account can't use it, or
+    /// (`ryter_app::ModelChecks`): `error` is why the account can't use it, or
     /// `None` when it answered.
     ModelChecked {
         /// Whose model: `all modes`, or a mode (`plan`, `build`).

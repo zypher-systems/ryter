@@ -246,14 +246,21 @@ pub fn act(s: &mut Session, app: &AppHandle, v: &Value) {
                 return;
             }
             match (opt_str(v, "connection"), opt_str(v, "model")) {
-                (Some(c), Some(m)) if !(c == s.connection && m == s.model) => {
+                (Some(c), Some(m)) if !(c == s.connection && m.trim() == s.model) => {
+                    // A listed id, or one typed under "Use a model id",
+                    // taken as the TUI's /models takes a typed one.
+                    let m = match ryter_app::typed_model_id(&m) {
+                        Ok(m) => m,
+                        Err(why) => {
+                            return notice(app, &format!("That model wasn't chosen: {why}."));
+                        }
+                    };
+                    if !s.cfg.connections.contains_key(&c) {
+                        return notice(app, &format!("No connection called {c}."));
+                    }
                     // Tried when chosen, as the TUI's /models tries a
                     // mode's model.
-                    let _ = s.engine.work.send(Work::CheckModel {
-                        seat: role.clone(),
-                        connection: c.clone(),
-                        model: m.clone(),
-                    });
+                    s.engine.checks.check(&s.cfg, &role, &c, &m);
                     s.cfg.hats.insert(
                         role,
                         RoleModel {
@@ -309,12 +316,11 @@ pub fn act(s: &mut Session, app: &AppHandle, v: &Value) {
                     "A hook didn't read: it needs an event and a command or a URL.",
                 );
             };
-            // Checked as the TUI's /hooks checks one: a URL hook needs an
-            // http(s):// address, and every hook a command or a URL.
-            if let Some(why) = h
-                .iter()
-                .find_map(|x| ryter_core::hooks::check_hook(x).err())
-            {
+            // Checked as the TUI's /hooks checks the hook it adds: a URL
+            // hook needs an http(s):// address, and every hook a command or
+            // a URL. Hooks already saved aren't checked again, so one Ryter
+            // can't run can still be removed.
+            if let Err(why) = ryter_core::hooks::check_new_hooks(&s.cfg.hooks, &h) {
                 return notice(app, &format!("That hook wasn't saved: {why}."));
             }
             if let Err(e) = config::save_hooks(&s.home, &h) {
@@ -582,11 +588,9 @@ pub fn set_model_all(s: &mut Session, app: &AppHandle, connection: String, model
     let _ = config::save_route(&s.home, &route(s));
     // Tried when chosen, as the TUI's /models tries it: a model the
     // account can't use says so now, not on the first message.
-    let _ = s.engine.work.send(Work::CheckModel {
-        seat: "all modes".into(),
-        connection: connection.clone(),
-        model: model.clone(),
-    });
+    s.engine
+        .checks
+        .check(&s.cfg, "all modes", &connection, &model);
     let _ = s.engine.work.send(Work::Reconnect {
         name: connection,
         model: model.clone(),

@@ -24,6 +24,8 @@ use ryter_core::AgentEvent;
 pub struct Ctx {
     /// Request channel to the agent thread.
     pub work_tx: mpsc::Sender<Work>,
+    /// Tries a chosen model, answering on the agent's event channel.
+    pub checks: ryter_app::ModelChecks,
     /// Out-of-band notices produced by background threads.
     pub notice_tx: mpsc::Sender<Notice>,
     /// Shared cancel flag.
@@ -1120,15 +1122,11 @@ fn update_now(view: &mut View, cx: &mut Ctx) {
 }
 
 /// One tiny request with a tool: catch a data policy, missing tools, or no
-/// credits when the model is chosen, not on its first message. The worker
-/// tries it (ryter-app, as the window's choice is tried) and answers with
-/// `AgentEvent::ModelChecked`.
+/// credits when the model is chosen, not on its first message. Tried on a
+/// thread of its own (ryter-app, as the window's choice is tried), so it
+/// answers with `AgentEvent::ModelChecked` even while a turn runs.
 fn check_model(cx: &mut Ctx, connection: String, model: String, seat: String) {
-    cx.send(Work::CheckModel {
-        seat,
-        connection,
-        model,
-    });
+    cx.checks.check(&cx.cfg, &seat, &connection, &model);
 }
 
 /// Switch hats: the hat the next message goes to, now. The agent takes

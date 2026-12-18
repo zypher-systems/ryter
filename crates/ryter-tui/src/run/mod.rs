@@ -159,6 +159,7 @@ pub fn run(opts: TuiOpts) -> ryter_core::Result<()> {
         cancel,
         steer,
         host,
+        checks,
     } = ryter_app::spawn(ryter_app::Spawn {
         cfg: &cfg,
         opts: &opts,
@@ -179,6 +180,7 @@ pub fn run(opts: TuiOpts) -> ryter_core::Result<()> {
     let mouse = cfg.ui.mouse;
     let mut cx = Ctx {
         work_tx: work_tx.clone(),
+        checks,
         notice_tx,
         cancel,
         steer,

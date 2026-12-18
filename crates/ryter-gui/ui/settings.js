@@ -150,13 +150,38 @@ const DRAW = {
     const modeRow = (role) => {
       const own = s.hats[role];
       const value = own && own.model ? (own.connection || s.active.connection) + "\u0000" + own.model : "";
-      return field(role[0].toUpperCase() + role.slice(1) + " mode", select([["", "the model every mode uses"], ...options], value, (v) => act(v ? { do: "set_mode_model", role, ...split(v) } : { do: "set_mode_model", role })));
+      // A mode's own model the lists don't carry (one typed below) still
+      // shows as chosen.
+      const mine = value && !options.some(([v]) => v === value) ? [[value, (own.connection || s.active.connection) + " · " + own.model]] : [];
+      return field(role[0].toUpperCase() + role.slice(1) + " mode", select([["", "the model every mode uses"], ...mine, ...options], value, (v) => act(v ? { do: "set_mode_model", role, ...split(v) } : { do: "set_mode_model", role })));
+    };
+    // An id the lists don't carry, for every mode or for one, as the TUI's
+    // /models takes one typed on any seat: tried when chosen.
+    const typedRow = () => {
+      const conns = s.connections.filter((c) => c.has_key).map((c) => [c.name, c.name]);
+      let seat = "", conn = s.active.connection;
+      const id = text("", "x-ai/grok-4.7:nitro", { "aria-label": "Model id" });
+      const err = el("span", { class: "field-note bad" });
+      const use = () => {
+        const model = id.value.trim();
+        if (!model || /\s/.test(model) || model.length > 200) { err.textContent = "A model id is one word, up to 200 characters."; return; }
+        err.textContent = "";
+        act(seat ? { do: "set_mode_model", role: seat, connection: conn, model } : { do: "set_model_all", connection: conn, model });
+      };
+      id.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); use(); } });
+      return el("div", { class: "row" },
+        field("Use a model id for", select([["", "every mode"], ...s.modes.map((m) => [m, m[0].toUpperCase() + m.slice(1) + " mode"])], seat, (v) => { seat = v; })),
+        field("On", select(conns.length ? conns : [[conn, conn]], conn, (v) => { conn = v; })),
+        field("Model id", id, "Not in the list? Type it; it's tried when chosen."),
+        el("button", { type: "button", class: "btn", onclick: use }, "Use"),
+        err);
     };
     const models = [...new Set([s.active.model, ...Object.values(s.hats).map((m) => m.model).filter(Boolean)])];
     return [
       h("Models", options.length > 1 ? "From your keyed connections' model lists." : "The model lists are on their way; this fills in as they come."),
       field("Every mode", select(options, all, (v) => act({ do: "set_model_all", ...split(v) })), "Choosing one here makes each mode follow it again."),
       ...s.modes.map(modeRow),
+      typedRow(),
       h("Reasoning", "How hard a model thinks, where it can be told."),
       ...models.map((m) => field(m, select(levels, s.reasoning[m] || "", (v) => act({ do: "set_reasoning", model: m, level: v || null })))),
     ];

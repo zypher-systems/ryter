@@ -56,18 +56,6 @@ pub enum Work {
     ListModels,
     /// `GET /models` on every keyed connection (a hat's seat).
     ListAllModels,
-    /// A model was chosen for a seat in either screen: try it with one
-    /// tiny request with a tool, on a thread of its own, and answer with
-    /// `AgentEvent::ModelChecked`, so a model the account can't use fails
-    /// when it's chosen, not on the first real message.
-    CheckModel {
-        /// Whose model: `all modes`, or a mode (`plan`, `build`).
-        seat: String,
-        /// The connection to try it on.
-        connection: String,
-        /// The model id.
-        model: String,
-    },
     /// The connections changed in `/provider` (one added or removed): the
     /// worker's copy, which `ListAllModels` and `Reconnect` read.
     SetConnections(BTreeMap<String, ConnectionConfig>),
@@ -755,23 +743,6 @@ pub fn run(init: WorkerInit) {
                         && resolve_secret(&cfg, &ConnectionId::new(n)).is_ok()
                 });
             }
-            Ok(Work::CheckModel {
-                seat,
-                connection,
-                model,
-            }) => {
-                let cfg = cfg.clone();
-                let tx = ev_tx.clone();
-                std::thread::spawn(move || {
-                    let error = check_model(&cfg, &connection, &model).err();
-                    let _ = tx.send(AgentEvent::ModelChecked {
-                        seat,
-                        connection,
-                        model,
-                        error,
-                    });
-                });
-            }
             Ok(Work::SetConnections(connections)) => {
                 standing.retain(|n, _| connections.contains_key(n));
                 fetching.retain(|n, _| connections.contains_key(n));
@@ -977,15 +948,64 @@ pub fn run(init: WorkerInit) {
     }
 }
 
+/// Tries a model chosen for a seat in either screen, on a thread of its
+/// own, and answers with `AgentEvent::ModelChecked` on the session's event
+/// channel, so a model the account can't use fails when it's chosen, not on
+/// the first real message. Not a `Work` message: the worker takes those
+/// only between turns, and a model chosen while a turn runs is answered
+/// now, not when the turn ends.
+#[derive(Clone)]
+pub struct ModelChecks {
+    tx: mpsc::Sender<AgentEvent>,
+}
+
+impl ModelChecks {
+    /// Checks that answer on `tx`.
+    pub fn new(tx: mpsc::Sender<AgentEvent>) -> Self {
+        Self { tx }
+    }
+
+    /// Try `model` on `connection` with the screen's own config. `seat` is
+    /// whose model it is: `all modes`, or a mode (`plan`, `build`).
+    pub fn check(&self, cfg: &Config, seat: &str, connection: &str, model: &str) {
+        let cfg = cfg.clone();
+        let tx = self.tx.clone();
+        let (seat, connection, model) =
+            (seat.to_string(), connection.to_string(), model.to_string());
+        std::thread::spawn(move || {
+            let error = check_model(&cfg, &connection, &model).err();
+            let _ = tx.send(AgentEvent::ModelChecked {
+                seat,
+                connection,
+                model,
+                error,
+            });
+        });
+    }
+}
+
 /// One tiny request with a tool to `model` on `connection`
 /// ([`ryter_core::probe_model`]): it catches a data policy, missing tool
 /// support, no credits or a retired model when the model is chosen. Its
 /// own runtime and client, made on the thread that uses them.
 pub fn check_model(cfg: &Config, connection: &str, model: &str) -> Result<(), String> {
+    check_model_with(cfg, connection, model, |c| {
+        resolve_secret(cfg, &ConnectionId::new(c)).ok()
+    })
+}
+
+/// [`check_model`] with the connection's key found by `key` (tests give
+/// one that reads no home, environment or keyring).
+fn check_model_with(
+    cfg: &Config,
+    connection: &str,
+    model: &str,
+    key: impl Fn(&str) -> Option<String>,
+) -> Result<(), String> {
     let Some(conn) = cfg.connections.get(connection) else {
         return Err(format!("unknown connection {connection}"));
     };
-    let Ok(key) = resolve_secret(cfg, &ConnectionId::new(connection)) else {
+    let Some(key) = key(connection) else {
         return Err(format!("no key for {connection}"));
     };
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -1343,22 +1363,48 @@ mod tests {
 
     /// A model on a connection Ryter doesn't have, or one with no key,
     /// fails the check with the words both screens show, without a
-    /// request leaving the machine.
+    /// request leaving the machine. The key is looked for nowhere real: no
+    /// home, environment or keyring.
     #[test]
     fn a_check_without_a_connection_or_a_key_says_why() {
         let mut cfg = Config::default();
-        let mut ghost = cfg.connections["openrouter"].clone();
-        ghost.env_key = Some("RYTER_TEST_KEY_THAT_IS_NOT_SET".into());
-        ghost.api_key = None;
+        let ghost = cfg.connections["openrouter"].clone();
         cfg.connections.insert("ghost".into(), ghost);
+        let nowhere = |_: &str| None;
         assert_eq!(
-            check_model(&cfg, "nowhere", "m"),
+            check_model_with(&cfg, "nowhere", "m", |_| panic!("no key is looked for")),
             Err("unknown connection nowhere".into())
         );
         assert_eq!(
-            check_model(&cfg, "ghost", "m"),
+            check_model_with(&cfg, "ghost", "m", nowhere),
             Err("no key for ghost".into())
         );
+    }
+
+    /// A chosen model is answered on the event channel by a thread of its
+    /// own: no worker takes the check, so a turn running can't hold it.
+    #[test]
+    fn a_model_check_answers_without_the_worker() {
+        let (tx, rx) = mpsc::channel();
+        let checks = ModelChecks::new(tx);
+        checks.check(&Config::default(), "plan", "nowhere", "m");
+        let got = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the check answered");
+        match got {
+            AgentEvent::ModelChecked {
+                seat,
+                connection,
+                model,
+                error,
+            } => {
+                assert_eq!(seat, "plan");
+                assert_eq!(connection, "nowhere");
+                assert_eq!(model, "m");
+                assert_eq!(error.as_deref(), Some("unknown connection nowhere"));
+            }
+            other => panic!("expected ModelChecked, got {other:?}"),
+        }
     }
 
     /// A note about a connection that didn't answer stands until that
