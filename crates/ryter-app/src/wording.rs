@@ -175,6 +175,61 @@ pub fn no_reply_to_copy(back: usize, have: usize) -> String {
     }
 }
 
+/// The pre-commit secret check (0.80.0): how many rows are named before
+/// the rest are counted.
+pub const COMMIT_HELD_ROWS: usize = 8;
+
+/// The held commit's first line, in both screens.
+pub fn commit_held_head(n: usize) -> String {
+    if n == 1 {
+        "This commit looks like it holds a secret:".into()
+    } else {
+        format!("This commit looks like it holds {n} secrets:")
+    }
+}
+
+/// One thing the check found: `file:line · kind`, never the value.
+pub fn commit_held_row(f: &ryter_core::secret_scan::SecretFinding) -> String {
+    format!("{} · {}", f.place(), f.kind)
+}
+
+/// The rows both screens list: the first [`COMMIT_HELD_ROWS`], then how
+/// many more.
+pub fn commit_held_rows(findings: &[ryter_core::secret_scan::SecretFinding]) -> Vec<String> {
+    let mut rows: Vec<String> = findings
+        .iter()
+        .take(COMMIT_HELD_ROWS)
+        .map(commit_held_row)
+        .collect();
+    if findings.len() > COMMIT_HELD_ROWS {
+        rows.push(format!("and {} more", findings.len() - COMMIT_HELD_ROWS));
+    }
+    rows
+}
+
+/// Under the rows: what each answer does.
+pub const COMMIT_HELD_NOTE: &str = "The values aren't shown. Back commits nothing and leaves your files, and what you staged, as they are.";
+
+/// What both screens say of a held commit when its sheet or panel was
+/// closed while it was checked.
+pub const COMMIT_HELD_NOTHING: &str = "Nothing was committed.";
+
+/// The window's buttons, and the words in the TUI's keys.
+pub const COMMIT_ANYWAY: &str = "Commit anyway";
+/// The window's button that goes back to the commit.
+pub const COMMIT_BACK: &str = "Back";
+/// The TUI's keys on a held commit.
+pub const COMMIT_HELD_KEYS: &str = "enter commit anyway · n back";
+
+/// What a hook from a trusted project's `.ryter/config.toml` is tagged in
+/// both screens' hook lists (#237).
+pub const PROJECT_HOOK_TAG: &str = "project";
+/// What that tag means.
+pub const PROJECT_HOOK_ABOUT: &str = "From this project's .ryter/config.toml: its approve is never taken, and it isn't saved to your hooks.";
+/// What both screens say to removing a project's hook.
+pub const PROJECT_HOOK_KEPT: &str =
+    "That hook is the project's: remove it from .ryter/config.toml, not here.";
+
 /// All of it, for a screen that takes its words as data (the window).
 pub fn all() -> serde_json::Value {
     serde_json::json!({
@@ -195,6 +250,18 @@ pub fn all() -> serde_json::Value {
         "prompt_file_title": PROMPT_FILE_TITLE,
         "prompt_file_note": PROMPT_FILE_NOTE,
         "context_parts_head": CONTEXT_PARTS_HEAD,
+        // 0.80.0: the pre-commit secret check; #237: a project's hooks.
+        "commit_held": {
+            "note": COMMIT_HELD_NOTE,
+            "nothing": COMMIT_HELD_NOTHING,
+            "anyway": COMMIT_ANYWAY,
+            "back": COMMIT_BACK,
+        },
+        "project_hook": {
+            "tag": PROJECT_HOOK_TAG,
+            "about": PROJECT_HOOK_ABOUT,
+            "kept": PROJECT_HOOK_KEPT,
+        },
         "runtime_mark": ryter_core::llm::runtime::RUNTIME_MARK,
         // 0.77.0: `/effort`, and the prompt cache's rows.
         "effort": {
@@ -332,6 +399,32 @@ mod tests {
             model_unusable("all modes", "m/x", "no credits"),
             "all modes · m/x · can't use: no credits"
         );
+    }
+
+    #[test]
+    fn a_held_commit_names_the_place_and_the_kind_only() {
+        use ryter_core::secret_scan::SecretFinding;
+        let f = |i: u32| SecretFinding {
+            path: "src/a.rs".into(),
+            line: Some(i),
+            kind: "AWS access key".into(),
+        };
+        assert_eq!(
+            commit_held_head(1),
+            "This commit looks like it holds a secret:"
+        );
+        assert_eq!(commit_held_row(&f(3)), "src/a.rs:3 · AWS access key");
+        let file = SecretFinding {
+            path: ".env".into(),
+            line: None,
+            kind: "environment file".into(),
+        };
+        assert_eq!(commit_held_row(&file), ".env · environment file");
+        let many: Vec<_> = (1..=10).map(f).collect();
+        let rows = commit_held_rows(&many);
+        assert_eq!(rows.len(), COMMIT_HELD_ROWS + 1);
+        assert_eq!(rows.last().unwrap(), "and 2 more");
+        assert_eq!(all()["commit_held"]["anyway"], COMMIT_ANYWAY);
     }
 
     #[test]

@@ -157,7 +157,7 @@ impl Panel for Hooks {
                             // A trusted project's hook: its approve is
                             // never taken, and it isn't saved to yours.
                             if h.project {
-                                format!("{kind} · project")
+                                format!("{kind} · {}", ryter_app::wording::PROJECT_HOOK_TAG)
                             } else {
                                 kind.into()
                             },
@@ -320,10 +320,21 @@ impl Panel for Hooks {
                             }
                             line.push_str(&format!("  timeout={}", timeout_of(h)));
                             if h.project {
-                                line.push_str("  (the project's: its approve is never taken)");
+                                line.push_str(&format!(
+                                    "  ({})",
+                                    ryter_app::wording::PROJECT_HOOK_ABOUT
+                                ));
                             }
                             view.system(line);
                         }
+                        Outcome::Stay
+                    }
+                    // A trusted project's hook is the project's file's:
+                    // removed here it would be back at the next start.
+                    KeyCode::Char('d')
+                        if view.hooks.get(self.selected).is_some_and(|h| h.project) =>
+                    {
+                        view.error(ryter_app::wording::PROJECT_HOOK_KEPT);
                         Outcome::Stay
                     }
                     KeyCode::Char('d') if self.selected < view.hooks.len() => {

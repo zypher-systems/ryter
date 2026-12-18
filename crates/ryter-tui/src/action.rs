@@ -310,6 +310,8 @@ pub enum Action {
         paths: Vec<String>,
         /// Full message, receipt included.
         message: String,
+        /// Past the pre-commit secret check: the user said commit anyway.
+        anyway: bool,
     },
     /// Turn commit receipts on or off, and remember it.
     SetReceipts(bool),

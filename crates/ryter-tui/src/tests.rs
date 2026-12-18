@@ -3615,6 +3615,48 @@ fn removing_a_hook_is_a_plain_question() {
     assert!(v.hooks.is_empty(), "Enter removes it");
 }
 
+/// #237: `/hooks` lists the user's hooks and the trusted project's side
+/// by side; a project's is tagged, says what it is on Enter, and `d` on it
+/// is refused in the window's words, nothing removed or saved.
+#[test]
+fn a_projects_hook_is_listed_and_kept() {
+    let mut v = idle();
+    v.hooks = vec![
+        ryter_core::HookConfig {
+            event: "PreToolUse".into(),
+            command: Some("mine.sh".into()),
+            ..Default::default()
+        },
+        ryter_core::HookConfig {
+            event: "Stop".into(),
+            command: Some("theirs.sh".into()),
+            project: true,
+            ..Default::default()
+        },
+    ];
+    let _ = panel::open(&mut v, PanelId::Hooks, &env());
+    let press = |v: &mut View, code: KeyCode| {
+        crate::run_keys_handle(v, KeyEvent::new(code, KeyModifiers::NONE))
+    };
+    let shown = render_to_string(&v, 140, 40);
+    assert!(
+        shown.contains("mine.sh") && shown.contains("theirs.sh"),
+        "{shown}"
+    );
+    assert!(shown.contains("command · project"), "{shown}");
+    press(&mut v, KeyCode::Down);
+    assert_eq!(press(&mut v, KeyCode::Char('d')), Action::None);
+    assert_eq!(v.hooks.len(), 2, "the project's hook stays");
+    let shown = render_to_string(&v, 140, 40);
+    assert!(shown.contains("That hook is the project's"), "{shown}");
+    // The user's own can still be removed.
+    press(&mut v, KeyCode::Up);
+    press(&mut v, KeyCode::Char('d'));
+    assert_eq!(press(&mut v, KeyCode::Enter), Action::SaveHooks);
+    assert_eq!(v.hooks.len(), 1);
+    assert!(v.hooks[0].project);
+}
+
 /// `/hooks` offers every event the engine listens for, and a timeout:
 /// a bad one is refused in the window's words, a good one saved.
 #[test]

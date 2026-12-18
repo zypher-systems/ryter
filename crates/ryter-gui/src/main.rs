@@ -317,13 +317,21 @@ fn draft_commit(paths: Vec<String>, cmds: Cmds<'_>) {
     let _ = cmds.send(Cmd::DraftCommit(paths));
 }
 
-/// Commit these files.
+/// Commit these files; `anyway` past the pre-commit secret check, once
+/// the user saw what it found and chose "Commit anyway".
 #[tauri::command]
-fn commit(paths: Vec<String>, message: String, receipt: bool, cmds: Cmds<'_>) {
+fn commit(
+    paths: Vec<String>,
+    message: String,
+    receipt: bool,
+    anyway: Option<bool>,
+    cmds: Cmds<'_>,
+) {
     let _ = cmds.send(Cmd::Commit {
         paths,
         message,
         receipt,
+        anyway: anyway.unwrap_or(false),
     });
 }
 

@@ -49,6 +49,7 @@ pub mod ryterignore;
 pub mod sandbox;
 pub mod schema;
 pub mod search;
+pub mod secret_scan;
 pub mod session;
 pub mod skill;
 pub mod spend;

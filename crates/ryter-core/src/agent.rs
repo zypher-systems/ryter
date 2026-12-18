@@ -5081,6 +5081,17 @@ impl Agent {
             .sandboxed(|| crate::review::commit(&dir, paths, message))
     }
 
+    /// The pre-commit secret check for `paths`
+    /// ([`crate::review::secrets_to_commit`]), scoped like a tool call.
+    pub fn secrets_to_commit(
+        &self,
+        paths: &[String],
+    ) -> Result<Vec<crate::secret_scan::SecretFinding>> {
+        let dir = self.ctx.workspace.clone();
+        self.ctx
+            .sandboxed(|| crate::review::secrets_to_commit(&dir, paths))
+    }
+
     /// Draft a commit message for `paths` (changes since `HEAD`), from the
     /// diff, the project's recent subjects, and this conversation's why.
     pub async fn draft_commit(&mut self, paths: &[String]) -> Result<String> {

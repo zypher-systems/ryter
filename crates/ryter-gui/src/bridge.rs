@@ -188,11 +188,13 @@ pub enum Cmd {
     CommitOpen,
     /// Draft a message for these paths.
     DraftCommit(Vec<String>),
-    /// Commit these paths with this message, and the receipt when asked.
+    /// Commit these paths with this message, and the receipt when asked;
+    /// `anyway` past the pre-commit secret check.
     Commit {
         paths: Vec<String>,
         message: String,
         receipt: bool,
+        anyway: bool,
     },
     /// A change from the settings sheet: `{"do": ..., ...}`.
     Settings(Value),
@@ -652,6 +654,13 @@ fn screen_of(name: &str, output: &str, is_error: bool) -> Option<String> {
         .flatten()
 }
 
+/// A held commit's head line and rows (0.80.0), as the TUI's commit panel
+/// shows them.
+fn commit_held_words(v: &mut Value, findings: &[ryter_core::secret_scan::SecretFinding]) {
+    v["head"] = json!(ryter_app::wording::commit_held_head(findings.len()));
+    v["rows"] = json!(ryter_app::wording::commit_held_rows(findings));
+}
+
 fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
     // The finished call's own words beside its outcome (a fetch's part of
     // the page), as the TUI puts them on its row.
@@ -792,6 +801,11 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
     } = &ev
     {
         v["line"] = json!(ryter_app::wording::model_unusable(seat, model, why));
+    }
+    // A commit the secret check held, in the TUI's words: the head line
+    // and one row a finding, never the value.
+    if let AgentEvent::CommitHeld { findings } = &ev {
+        commit_held_words(&mut v, findings);
     }
     // Each part of the prompt says where it comes from in the TUI's words.
     if let AgentEvent::Context { parts, .. } = &ev {
@@ -1867,6 +1881,7 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
             paths,
             message,
             receipt: with,
+            anyway,
         } => {
             if s.turn.busy {
                 return notice(app, "Wait for the turn to finish before committing.");
@@ -1879,7 +1894,11 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
             } else {
                 format!("{}\n", message.trim_end())
             };
-            let _ = s.engine.work.send(Work::Commit { paths, message });
+            let _ = s.engine.work.send(Work::Commit {
+                paths,
+                message,
+                anyway,
+            });
         }
         Cmd::Settings(v) => settings::act(s, app, &v),
         Cmd::AttachPaths(paths) => {
@@ -2928,6 +2947,69 @@ mod tests {
         let main = include_str!("main.rs");
         assert!(main.contains("            queue,\n            unqueue,\n"));
         assert!(main.contains("            escape,\n"));
+    }
+
+    /// A commit the secret check held (0.80.0) reaches the page in the
+    /// TUI's words, never the value, and the sheet answers it with
+    /// "Commit anyway" (the same commit, `anyway`) or "Back" (nothing sent).
+    #[test]
+    fn a_held_commit_reaches_the_sheet_in_the_tuis_words() {
+        let ev = AgentEvent::CommitHeld {
+            findings: vec![ryter_core::secret_scan::SecretFinding {
+                path: "conf.py".into(),
+                line: Some(2),
+                kind: "AWS access key".into(),
+            }],
+        };
+        let mut v = serde_json::to_value(&ev).unwrap();
+        let AgentEvent::CommitHeld { findings } = &ev else {
+            unreachable!()
+        };
+        commit_held_words(&mut v, findings);
+        assert_eq!(v["kind"], "commit_held");
+        assert_eq!(v["head"], "This commit looks like it holds a secret:");
+        assert_eq!(v["rows"][0], "conf.py:2 · AWS access key");
+        let w = ryter_app::wording::all();
+        assert_eq!(w["commit_held"]["anyway"], "Commit anyway");
+        assert_eq!(w["commit_held"]["back"], "Back");
+        let js = include_str!("../ui/panels.js");
+        let sheet = &js[js.find("function drawCommit(").unwrap()..];
+        let sheet = &sheet[..sheet.find("\n}\n").unwrap()];
+        // "Commit anyway" sends the commit the check held, not the sheet's
+        // selection by then, and the files and message are locked while held.
+        assert!(
+            sheet.contains(
+                "call(\"commit\", { paths: sent.paths, message: sent.message, receipt: sent.receipt, anyway });"
+            ),
+            "{sheet}"
+        );
+        assert!(
+            sheet.contains("const sent = anyway && c.held ? c.held.sent :"),
+            "{sheet}"
+        );
+        assert!(
+            sheet.contains("const locked = c.committing || !!c.held;"),
+            "{sheet}"
+        );
+        assert!(
+            sheet.contains("\"aria-label\": f.path, disabled: locked || null"),
+            "{sheet}"
+        );
+        assert!(
+            sheet.contains("onclick: () => send(true) }, hw.anyway)"),
+            "{sheet}"
+        );
+        assert!(
+            sheet.contains("onclick: () => { c.held = null; drawCommit(); } }, hw.back)"),
+            "{sheet}"
+        );
+        assert!(sheet.contains("onclick: () => send(false) }"), "{sheet}");
+        assert!(js.contains("case \"commit_held\":"));
+        // A hold with the sheet closed goes to the chat: the sheet's state
+        // outlives the sheet, so it's the open sheet that decides.
+        assert!(js.contains("if (P.open === \"commit\" && P.commit && P.commit.sent) {"));
+        let main = include_str!("main.rs");
+        assert!(main.contains("anyway: anyway.unwrap_or(false),"));
     }
 
     /// The palette's Enter with no matching row still hands the typed line

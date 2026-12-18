@@ -548,6 +548,10 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .receipt-line { font-family: var(--mono); font-size: 12px; color: var(--dim); }
 .check-row { display: flex; gap: 8px; align-items: center; font-size: 13px; color: var(--fg); cursor: pointer; }
 .receipt-preview { padding-left: 24px; margin-top: -4px; }
+.commit-held { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--warn); border-radius: 8px; }
+.commit-held-head { color: var(--warn); font-weight: 600; }
+.commit-held-rows { margin: 6px 0; padding-left: 18px; font-family: var(--mono); font-size: 12.5px; }
+.commit-held .row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 8px; }
 .empty.pad { padding: 8px; }
 .ctx-rows .v.left { text-align: left; }
 .ctx-miss { padding: 0 16px 12px; }

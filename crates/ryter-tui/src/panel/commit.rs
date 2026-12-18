@@ -22,6 +22,9 @@ enum Stage {
     Editing,
     /// Commit sent to git.
     Committing,
+    /// Held by the pre-commit secret check (0.80.0): what it found, by
+    /// file and line. Enter commits anyway, `n` goes back.
+    Held(Vec<ryter_core::secret_scan::SecretFinding>),
 }
 
 /// Commit panel.
@@ -33,6 +36,13 @@ pub struct Commit {
     stage: Stage,
     receipt: Receipt,
     error: Option<String>,
+    /// `view.now_ms` when the secret check held the commit: the question
+    /// opened on its own, so an Enter in its first half second, or one
+    /// still held from the Enter that sent the commit, is no answer.
+    held_ms: u64,
+    /// The last Enter outside the message field, to tell a held key from a
+    /// fresh press.
+    last_enter_ms: Option<u64>,
 }
 
 impl Commit {
@@ -59,6 +69,8 @@ impl Commit {
             stage: Stage::Ready,
             receipt,
             error,
+            held_ms: 0,
+            last_enter_ms: None,
         };
         let act = if c.files.is_empty() {
             if c.error.is_none() {
@@ -112,6 +124,7 @@ impl Panel for Commit {
             Stage::Editing => "type · shift/alt+enter new line · enter done · esc cancel".into(),
             Stage::Drafting => "drafting the message… · space choose files · esc".into(),
             Stage::Committing => "committing…".into(),
+            Stage::Held(_) => ryter_app::wording::COMMIT_HELD_KEYS.into(),
             Stage::Ready => {
                 "enter commit · e edit · d redraft · space choose file · t receipt · esc".into()
             }
@@ -181,12 +194,25 @@ impl Panel for Commit {
             lines.push(widgets::note(&where_, theme));
         }
         lines.push(widgets::blank(theme));
-        match self.stage {
+        match &self.stage {
             Stage::Drafting => lines.push(widgets::note(
                 "drafting a message from the diff and this conversation…",
                 theme,
             )),
             Stage::Editing => lines.push(widgets::note("editing the message below", theme)),
+            Stage::Held(findings) => {
+                let head = ryter_app::wording::commit_held_head(findings.len());
+                lines.push(widgets::colored(&head, theme.warn, theme));
+                for row in ryter_app::wording::commit_held_rows(findings) {
+                    for r in wrap::wrap_plain(&format!("  {row}"), w.saturating_sub(2)) {
+                        lines.push(widgets::colored(&r, theme.warn, theme));
+                    }
+                }
+                for r in wrap::wrap_plain(ryter_app::wording::COMMIT_HELD_NOTE, w.saturating_sub(2))
+                {
+                    lines.push(widgets::note(&r, theme));
+                }
+            }
             _ => {
                 let full = self.full_message(view);
                 for (i, l) in full.lines().enumerate() {
@@ -264,6 +290,38 @@ impl Panel for Commit {
                 }
             };
         }
+        // Every Enter is recorded, so the one that sent the commit, still
+        // held down when the check holds it, is seen as the same key.
+        let enter_held = key.code == KeyCode::Enter
+            && super::modal::enter_held(self.held_ms, &mut self.last_enter_ms, view.now_ms);
+        // A held commit is a question like every other: Enter is the yes,
+        // `n` (or Esc) goes back to the commit, nothing committed. It opened
+        // on its own, so an Enter or `y` in its first half second, or an
+        // Enter still held from before, is no answer.
+        if matches!(self.stage, Stage::Held(_)) {
+            return match key.code {
+                KeyCode::Enter if enter_held => Outcome::Stay,
+                KeyCode::Char('y' | 'Y')
+                    if view.now_ms < self.held_ms + super::modal::ENTER_GUARD_MS =>
+                {
+                    Outcome::Stay
+                }
+                KeyCode::Enter | KeyCode::Char('y' | 'Y') => {
+                    let paths = self.chosen();
+                    self.stage = Stage::Committing;
+                    Outcome::Act(Action::Commit {
+                        paths,
+                        message: self.full_message(view),
+                        anyway: true,
+                    })
+                }
+                KeyCode::Esc | KeyCode::Char('n' | 'N') => {
+                    self.stage = Stage::Ready;
+                    Outcome::Stay
+                }
+                _ => Outcome::Stay,
+            };
+        }
         match key.code {
             KeyCode::Esc => Outcome::Close,
             KeyCode::Up | KeyCode::Char('k') => {
@@ -311,6 +369,7 @@ impl Panel for Commit {
                     return Outcome::Act(Action::Commit {
                         paths,
                         message: self.full_message(view),
+                        anyway: false,
                     });
                 }
                 Outcome::Stay
@@ -319,7 +378,7 @@ impl Panel for Commit {
         }
     }
 
-    fn on_event(&mut self, ev: &AgentEvent, _view: &mut View) {
+    fn on_event(&mut self, ev: &AgentEvent, view: &mut View) {
         match ev {
             AgentEvent::CommitDraft { message, error } if self.stage == Stage::Drafting => {
                 self.stage = Stage::Ready;
@@ -329,6 +388,10 @@ impl Panel for Commit {
                 self.error = error
                     .as_ref()
                     .map(|e| format!("couldn't draft a message: {e} · e to write one"));
+            }
+            AgentEvent::CommitHeld { findings } if self.stage == Stage::Committing => {
+                self.stage = Stage::Held(findings.clone());
+                self.held_ms = view.now_ms;
             }
             AgentEvent::Committed { error: Some(e), .. } => {
                 self.stage = Stage::Ready;
@@ -361,6 +424,133 @@ mod tests {
             .collect()
     }
 
+    fn one_file(stage: Stage) -> Commit {
+        Commit {
+            files: vec![(
+                FileChange {
+                    path: "conf.py".into(),
+                    status: Status::Added,
+                    added: 2,
+                    removed: 0,
+                    binary: false,
+                },
+                true,
+            )],
+            selected: 0,
+            message: "Add the config".into(),
+            stage,
+            receipt: Receipt::default(),
+            error: None,
+            held_ms: 0,
+            last_enter_ms: None,
+        }
+    }
+
+    /// A commit the secret check held names file, line and kind, with
+    /// Enter to commit anyway and `n` to go back (0.80.0).
+    #[test]
+    fn a_held_commit_asks_before_it_goes_ahead() {
+        use crossterm::event::KeyEvent;
+        use ryter_core::secret_scan::SecretFinding;
+        let mut v = View::new("c".into(), "m".into(), "/tmp".into());
+        let mut c = one_file(Stage::Committing);
+        let findings = vec![SecretFinding {
+            path: "conf.py".into(),
+            line: Some(2),
+            kind: "AWS access key".into(),
+        }];
+        c.on_event(
+            &AgentEvent::CommitHeld {
+                findings: findings.clone(),
+            },
+            &mut v,
+        );
+        assert_eq!(c.stage, Stage::Held(findings));
+        let shown = text(c.render(&v, 90, 30, Theme::truecolor_dark()));
+        assert!(
+            shown.contains("This commit looks like it holds a secret:"),
+            "{shown}"
+        );
+        assert!(shown.contains("conf.py:2 · AWS access key"), "{shown}");
+        assert_eq!(c.legend(&v), ryter_app::wording::COMMIT_HELD_KEYS);
+        // n: back, nothing sent.
+        let back = c.key(KeyEvent::from(KeyCode::Char('n')), &mut v);
+        assert!(matches!(back, Outcome::Stay));
+        assert_eq!(c.stage, Stage::Ready);
+        // Held again, Enter past the guard: the same commit, anyway.
+        c.stage = Stage::Held(Vec::new());
+        v.now_ms += 1_000;
+        let yes = c.key(KeyEvent::from(KeyCode::Enter), &mut v);
+        let Outcome::Act(Action::Commit { paths, anyway, .. }) = yes else {
+            panic!("Enter commits anyway")
+        };
+        assert!(anyway);
+        assert_eq!(paths, vec!["conf.py".to_string()]);
+        assert_eq!(c.stage, Stage::Committing);
+        // A plain Enter on a ready commit is not past the check.
+        c.stage = Stage::Ready;
+        let Outcome::Act(Action::Commit { anyway, .. }) =
+            c.key(KeyEvent::from(KeyCode::Enter), &mut v)
+        else {
+            panic!("Enter commits")
+        };
+        assert!(!anyway);
+    }
+
+    /// The Enter that sent the commit, held down or tapped twice, never
+    /// answers the secret check's question: only a fresh press after the
+    /// first half second commits anyway (0.80.0 review).
+    #[test]
+    fn a_held_enter_never_commits_past_the_check() {
+        use crossterm::event::KeyEvent;
+        use ryter_core::secret_scan::SecretFinding;
+        let mut v = View::new("c".into(), "m".into(), "/tmp".into());
+        v.now_ms = 10_000;
+        let mut c = one_file(Stage::Ready);
+        let Outcome::Act(Action::Commit { anyway, .. }) =
+            c.key(KeyEvent::from(KeyCode::Enter), &mut v)
+        else {
+            panic!("Enter commits")
+        };
+        assert!(!anyway);
+        v.now_ms += 40;
+        let findings = vec![SecretFinding {
+            path: "conf.py".into(),
+            line: Some(2),
+            kind: "AWS access key".into(),
+        }];
+        c.on_event(&AgentEvent::CommitHeld { findings }, &mut v);
+        assert!(matches!(c.stage, Stage::Held(_)));
+        // Autorepeat of the same Enter, then a quick second tap and a `y`
+        // inside the guard: none of them commit.
+        for (dt, code) in [
+            (30, KeyCode::Enter),
+            (30, KeyCode::Enter),
+            (100, KeyCode::Char('y')),
+        ] {
+            v.now_ms += dt;
+            assert!(matches!(c.key(KeyEvent::from(code), &mut v), Outcome::Stay));
+            assert!(matches!(c.stage, Stage::Held(_)));
+        }
+        // A held key keeps repeating past the guard: still the same key.
+        for _ in 0..20 {
+            v.now_ms += 40;
+            assert!(matches!(
+                c.key(KeyEvent::from(KeyCode::Enter), &mut v),
+                Outcome::Stay
+            ));
+        }
+        assert!(matches!(c.stage, Stage::Held(_)));
+        // Let go, then a fresh press: commit anyway.
+        v.now_ms += 1_000;
+        let Outcome::Act(Action::Commit { anyway, .. }) =
+            c.key(KeyEvent::from(KeyCode::Enter), &mut v)
+        else {
+            panic!("a fresh Enter commits anyway")
+        };
+        assert!(anyway);
+    }
+
     /// On a short screen the file list says how many files are out of
     /// sight, so a commit of seven files never reads as five.
     #[test]
@@ -386,6 +576,8 @@ mod tests {
             stage: Stage::Ready,
             receipt: Receipt::default(),
             error: None,
+            held_ms: 0,
+            last_enter_ms: None,
         };
         let v = View::new("c".into(), "m".into(), "/tmp".into());
         let short = text(c.render(&v, 90, 12, Theme::truecolor_dark()));

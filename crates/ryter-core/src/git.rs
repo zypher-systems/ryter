@@ -166,6 +166,62 @@ pub fn checkpoint_of(
     Ok(sha)
 }
 
+/// What committing `paths` as they are now would add over `base`, read as
+/// [`crate::review::commit`] commits them (`add -A -- paths` over `HEAD`)
+/// but in a private index, so the user's staging area is never touched to
+/// look. Returns the paths added or changed (not deleted), and the diff
+/// with no context lines, `b/` before the new side's paths.
+pub fn commit_diff(top: &Path, base: &str, paths: &[String]) -> Result<(Vec<String>, String)> {
+    let scratch = Scratch::new(top)?;
+    let index = scratch.path().join("index");
+    git_with_index(top, &index, &["read-tree", base])?;
+    let mut add = vec!["add", "-A", "--"];
+    add.extend(paths.iter().map(String::as_str));
+    git_with_index(top, &index, &add)?;
+    let listing = git_with_index(
+        top,
+        &index,
+        &[
+            "diff",
+            "--cached",
+            "--name-status",
+            "-z",
+            "--no-renames",
+            base,
+        ],
+    )?;
+    let mut touched = Vec::new();
+    let mut fields = listing.split('\0').filter(|f| !f.is_empty());
+    while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
+        if !status.starts_with('D') {
+            touched.push(path.to_string());
+        }
+    }
+    let diff = git_with_index(
+        top,
+        &index,
+        &[
+            "-c",
+            "core.quotePath=off",
+            "diff",
+            "--cached",
+            "-U0",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            // A file git takes as binary, or one `.gitattributes` marks
+            // `-diff`, still goes into the commit whole: its lines are read
+            // too.
+            "--text",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            base,
+        ],
+    )?;
+    Ok((touched, diff))
+}
+
 /// The tree a checkpoint recorded, to compare against the files now.
 pub fn checkpoint_tree(dir: &Path, sha: &str) -> Result<String> {
     Ok(git(dir, &["rev-parse", &format!("{sha}^{{tree}}")])?
