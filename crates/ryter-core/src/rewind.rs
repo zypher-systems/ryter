@@ -209,13 +209,37 @@ pub fn typed(content: &str) -> String {
 pub fn is_turn(m: &Message) -> bool {
     m.role == "user"
         && !crate::compact::is_extract(m)
-        && !m.content.starts_with(crate::steer::NOTE)
-        && !typed(&m.content).starts_with("[Ryter]")
+        && a_turns_words(&m.content)
         && (!m.content.trim().is_empty() || !m.parts.is_empty())
+}
+
+/// Whether `content` is what the user typed as a turn, the test
+/// [`is_turn`] makes of a message's words: steering and Ryter's briefs are
+/// not.
+fn a_turns_words(content: &str) -> bool {
+    let said = typed(content);
+    !content.starts_with(crate::steer::NOTE)
+        && !said.starts_with(crate::steer::NOTE)
+        && !said.starts_with("[Ryter]")
+}
+
+/// The turns of the user's folded into extract `m`, as their words, and
+/// how many more it had no room for. A compaction folds steering and
+/// Ryter's briefs in as the user's too: they are left out here as
+/// [`is_turn`] leaves them out, so a compaction does not move the numbers.
+/// (Those the extract had no room for are counted as they were said: their
+/// words are gone.)
+fn folded_turns(m: &Message) -> (Vec<String>, usize) {
+    let (folded, left_out) = crate::compact::folded_user_turns(m);
+    (
+        folded.into_iter().filter(|t| a_turns_words(t)).collect(),
+        left_out,
+    )
 }
 
 /// How many turns of the user's `transcript` holds or stands for: its own,
 /// and those folded into an extract, the ones it had no room for counted.
+/// Only the count for a session saved without one: [`Session::turns_now`].
 pub fn turns_held(transcript: &[Message]) -> u64 {
     transcript
         .iter()
@@ -223,7 +247,7 @@ pub fn turns_held(transcript: &[Message]) -> u64 {
             if is_turn(m) {
                 1
             } else {
-                let (folded, left_out) = crate::compact::folded_user_turns(m);
+                let (folded, left_out) = folded_turns(m);
                 (folded.len() + left_out) as u64
             }
         })
@@ -239,7 +263,7 @@ pub fn turns(session: &Session) -> Vec<TurnInfo> {
     let base = newest.saturating_sub(live.len() as u64);
     let mut out = Vec::new();
     for m in t.iter().filter(|m| crate::compact::is_extract(m)) {
-        let (folded, _) = crate::compact::folded_user_turns(m);
+        let (folded, _) = folded_turns(m);
         let first = base.saturating_sub(folded.len() as u64);
         for (i, text) in folded.into_iter().enumerate() {
             out.push(TurnInfo {
@@ -287,12 +311,14 @@ pub fn turn_at_message(session: &Session, message: usize) -> Option<u64> {
 /// Where a rewind of files to turn `turn` goes back to.
 pub fn files_target(meta: &Meta, turn: u64) -> FilesTarget {
     // Unplaced: a checkpoint with no mark that no marked checkpoint of an
-    // earlier turn comes after.
+    // earlier turn comes after. Every checkpoint a Ryter that numbers turns
+    // takes is marked, so unmarked ones before a mark of `turn` itself were
+    // taken before it: only a first mark past `turn` leaves them in doubt.
     let mut unplaced = false;
     for sha in &meta.checkpoints {
         match meta.checkpoint_turns.get(sha) {
             Some(mark) if mark.turn >= turn => {
-                return if unplaced {
+                return if unplaced && mark.turn > turn {
                     FilesTarget::Unmatched
                 } else {
                     FilesTarget::At(sha.clone())
@@ -422,8 +448,14 @@ pub(crate) fn rewind_agent(
         Ok(found) => found,
         Err(refused) => return Ok(refused),
     };
+    // Asked before the files are touched: a cut refused after them would
+    // leave them walked back under a conversation that was not.
+    if scope.conversation() && scope.files() {
+        agent.session.check_cut()?;
+    }
     let mut said = Vec::new();
     let mut over = Vec::new();
+    let mut walked = None;
     if scope.files() {
         match files_target(&agent.session.meta, turn) {
             FilesTarget::Nothing => {
@@ -440,7 +472,13 @@ pub(crate) fn rewind_agent(
                 });
             }
             FilesTarget::At(sha) => match walk_back(agent, &sha, force)? {
-                Walked::Done { put, clash } => {
+                Walked::Done {
+                    put,
+                    clash,
+                    before,
+                    undone,
+                } => {
+                    walked = Some((before, undone));
                     if put.is_empty() {
                         said.push(format!("the files were already as turn {turn} found them"));
                     } else {
@@ -472,7 +510,17 @@ pub(crate) fn rewind_agent(
     }
     let mut cut = None;
     if scope.conversation() {
-        let (path, n) = agent.session.cut_transcript(at)?;
+        let (path, n) = match agent.session.cut_transcript(at) {
+            Ok(cut) => cut,
+            Err(e) => {
+                // Another Ryter wrote between the check and the cut: the
+                // files go back as they were too, so nothing was rewound.
+                if let Some((before, undone)) = walked {
+                    roll_back(agent, &before, undone)?;
+                }
+                return Err(e);
+            }
+        };
         renumber_after_cut(&mut agent.session, turn)?;
         agent.conversation_rewound();
         said.insert(0, conversation_said(turn, n, &path));
@@ -493,18 +541,22 @@ pub(crate) fn rewind_agent(
 }
 
 enum Walked {
-    /// The files put back, and the user's edits it went over (forced).
+    /// The files put back, and the user's edits it went over (forced);
+    /// the index before, and how many build turns were undone, to roll it
+    /// back with.
     Done {
         put: Vec<String>,
         clash: Vec<String>,
+        before: Box<Meta>,
+        undone: usize,
     },
     /// Nothing changed.
     Refused { message: String, clash: Vec<String> },
 }
 
-/// Undo build turns until checkpoint `target` has been undone. Refused part
-/// way (the user's edits, no repository), every step taken is redone and
-/// the index put back as it was, so nothing changes.
+/// Undo build turns until checkpoint `target` has been undone. Refused or
+/// failed part way (the user's edits, no repository), every step taken is
+/// redone and the index put back as it was, so nothing changes.
 fn walk_back(agent: &mut crate::Agent, target: &str, force: bool) -> Result<Walked> {
     let before = agent.session.meta.clone();
     let mut undone = 0usize;
@@ -514,18 +566,20 @@ fn walk_back(agent: &mut crate::Agent, target: &str, force: bool) -> Result<Walk
         let left = agent.session.meta.checkpoints.len();
         // Asked plainly first, so a forced walk knows whose edits it goes
         // over.
-        let mut out = agent.undo_checked(false)?;
+        let mut out = match agent.undo_checked(false) {
+            Ok(out) => out,
+            Err(e) => return Err(roll_back(agent, &before, undone).err().unwrap_or(e)),
+        };
         if force && !out.clash.is_empty() {
             over.extend(out.clash.iter().cloned());
-            out = agent.undo_checked(true)?;
+            out = match agent.undo_checked(true) {
+                Ok(out) => out,
+                Err(e) => return Err(roll_back(agent, &before, undone).err().unwrap_or(e)),
+            };
         }
         let stuck = agent.session.meta.checkpoints.len() >= left;
         if !out.clash.is_empty() || stuck {
-            for _ in 0..undone {
-                agent.redo_checked(true)?;
-            }
-            agent.session.restore_checkpoints(&before)?;
-            let _ = agent.emit(agent.checkpoint_event());
+            roll_back(agent, &before, undone)?;
             let message = if out.clash.is_empty() {
                 format!("not rewound: {}", out.message)
             } else {
@@ -552,7 +606,25 @@ fn walk_back(agent: &mut crate::Agent, target: &str, force: bool) -> Result<Walk
     Ok(Walked::Done {
         put: put.into_iter().collect(),
         clash: over.into_iter().collect(),
+        before: Box::new(before),
+        undone,
     })
+}
+
+/// Redo the `undone` build turns a walk back took, forced (they were the
+/// files as they stood), and put the index back as `before` had it. The
+/// index is put back even when a redo fails, whose error is returned.
+fn roll_back(agent: &mut crate::Agent, before: &Meta, undone: usize) -> Result<()> {
+    let mut failed = None;
+    for _ in 0..undone {
+        if let Err(e) = agent.redo_checked(true) {
+            failed = Some(e);
+            break;
+        }
+    }
+    agent.session.restore_checkpoints(before)?;
+    let _ = agent.emit(agent.checkpoint_event());
+    failed.map_or(Ok(()), Err)
 }
 
 /// Fork `src` into a new session in the same project: its conversation up
@@ -677,6 +749,14 @@ pub fn export_to(session: &Session, format: ExportFormat, path: &Path) -> Result
     let mut f = options
         .open(path)
         .map_err(|e| Error::Io(format!("{}: {e}", path.display())))?;
+    // The mode above only holds for a file made here: one already there
+    // keeps its own until it is set.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        f.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| Error::Io(format!("{}: {e}", path.display())))?;
+    }
     f.write_all(text.as_bytes())
         .map_err(|e| Error::Io(format!("{}: {e}", path.display())))
 }
@@ -987,6 +1067,68 @@ mod tests {
         assert_eq!(s.transcript.len(), 1);
     }
 
+    /// Steering and a mode-noted brief folded into an extract are not
+    /// counted as turns: the numbers after a compaction are the ones the
+    /// checkpoints were marked with, and a session with no kept count
+    /// counts the same from its transcript.
+    #[test]
+    fn a_compaction_folding_steering_and_briefs_keeps_the_numbers() {
+        let (_h, _c, mut s) = session(2);
+        s.push_message(Message::plain("user", crate::steer::as_sent("and this")))
+            .unwrap();
+        s.push_message(Message::plain(
+            "user",
+            format!("{}\n\n[Ryter] review it", Role::Build.hat_note().unwrap()),
+        ))
+        .unwrap();
+        s.push_message(Message::plain("assistant", "ok")).unwrap();
+        for i in 3..=6 {
+            s.push_message(user(&format!("turn {i}"))).unwrap();
+            s.push_message(Message::plain("assistant", format!("done {i}")))
+                .unwrap();
+        }
+        assert_eq!(s.turns_now(), 6);
+        let next = crate::compact::compact(&s.transcript, "", 2, 1 << 20);
+        s.replace_transcript(next).unwrap();
+        let numbers: Vec<u64> = turns(&s).iter().map(|t| t.number).collect();
+        assert_eq!(numbers, vec![1, 2, 3, 4, 5, 6]);
+        assert_eq!(turn_text(&s, 5).as_deref(), Some("turn 5"));
+        assert_eq!(turns_held(&s.transcript), 6);
+        s.push_message(user("turn 7")).unwrap();
+        assert_eq!(s.turns_now(), 7);
+    }
+
+    /// Two Ryters with one session open: when one rewinds, the other takes
+    /// in the new count and the marks with the shorter transcript, and its
+    /// next turn is numbered from them, not from its own older count.
+    #[test]
+    fn another_ryters_rewind_is_taken_in_with_its_numbers() {
+        let (_h, _c, mut s) = session(3);
+        s.meta.checkpoints = vec!["c3".into()];
+        s.meta.checkpoint_turns.insert(
+            "c3".into(),
+            crate::session::CheckpointMark {
+                turn: 3,
+                ..Default::default()
+            },
+        );
+        s.save_meta().unwrap();
+        let mut other = Session::open(&s.dir).unwrap();
+        assert_eq!(other.turns_now(), 3);
+        assert!(rewind_conversation(&mut s, 2).unwrap().done);
+        assert_eq!(s.meta.checkpoint_turns["c3"].turn, 1);
+        other.push_message(user("again")).unwrap();
+        assert_eq!(other.turns_now(), 2);
+        assert_eq!(other.meta.checkpoint_turns["c3"].turn, 1);
+        let numbers: Vec<u64> = turns(&other).iter().map(|t| t.number).collect();
+        assert_eq!(numbers, vec![1, 2]);
+        assert_eq!(files_target(&other.meta, 2), FilesTarget::Nothing);
+        assert_eq!(files_target(&other.meta, 1), FilesTarget::At("c3".into()));
+        let back = Session::open(&s.dir).unwrap();
+        assert_eq!(back.meta.turns, 2);
+        assert_eq!(back.meta.checkpoint_turns["c3"].turn, 1);
+    }
+
     #[test]
     fn a_fork_copies_up_to_the_turn_and_leaves_the_original_untouched() {
         let (home, _c, s) = session(3);
@@ -1045,7 +1187,14 @@ mod tests {
         assert_eq!(json["session"]["id"], s.meta.id.as_str());
         let messages: Vec<Message> = serde_json::from_value(json["messages"].clone()).unwrap();
         assert_eq!(messages, s.transcript);
+        // Over a file already there that others could read.
         let out = s.dir.join("x.md");
+        std::fs::write(&out, "old").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
         export_to(&s, ExportFormat::Md, &out).unwrap();
         assert_eq!(std::fs::read_to_string(&out).unwrap(), md);
         #[cfg(unix)]
@@ -1089,7 +1238,10 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert_eq!(files_target(&s.meta, 3), FilesTarget::Unmatched);
+        // An unmarked checkpoint before turn 3's own was taken before it.
+        assert_eq!(files_target(&s.meta, 3), FilesTarget::At("new".into()));
+        // To turn 2, it can't be told whether "old" came before or after.
+        assert_eq!(files_target(&s.meta, 2), FilesTarget::Unmatched);
         s.meta.checkpoint_turns.insert(
             "old".into(),
             crate::session::CheckpointMark {

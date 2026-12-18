@@ -697,8 +697,10 @@ impl Session {
         let ours = self.transcript.len();
         if on_disk.len() >= ours && on_disk[..ours] == self.transcript[..] {
             self.transcript.extend(on_disk[ours..].iter().cloned());
+            self.follow_turns(false);
         } else {
             self.transcript = on_disk;
+            self.follow_turns(true);
         }
         self.seen = now;
         // Rows another Ryter wrote may hold images: their mark is this
@@ -709,6 +711,36 @@ impl Session {
             self.meta.schema = crate::schema::PARTS;
         }
         Ok(true)
+    }
+
+    /// After another Ryter with this session open wrote the transcript:
+    /// take in the turn count and checkpoint marks it saved with it, so this
+    /// instance numbers the turns as the file now holds them. Rewritten (a
+    /// rewind or compaction there), the index's count and marks are the
+    /// file's; appended to, the count is the higher and marks this instance
+    /// lacks are added. An index saved with no count (an older Ryter's)
+    /// leaves the transcript to be counted.
+    fn follow_turns(&mut self, rewritten: bool) {
+        let Some(disk) = fs::read_to_string(self.dir.join("meta.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str::<Meta>(&text).ok())
+        else {
+            return;
+        };
+        // The file's count after a rewrite. None there (an older Ryter
+        // saved the index): the transcript is counted ([`Self::turns_now`]).
+        self.meta.turns = if rewritten || disk.turns == 0 {
+            disk.turns
+        } else {
+            self.meta.turns.max(disk.turns)
+        };
+        if rewritten {
+            self.meta.checkpoint_turns = disk.checkpoint_turns;
+        } else {
+            for (sha, mark) in disk.checkpoint_turns {
+                self.meta.checkpoint_turns.entry(sha).or_insert(mark);
+            }
+        }
     }
 
     /// Answer every tool call the transcript left unanswered, so providers
@@ -747,6 +779,7 @@ impl Session {
                 )));
             }
             messages.extend(on_disk[ours..].iter().cloned());
+            self.follow_turns(false);
         }
         atomic_write(&path, |f| {
             for m in &messages {
@@ -915,11 +948,15 @@ impl Session {
     /// The number of the newest turn of the user's (0.73.0): the count kept
     /// in the index, or, for a session saved before it was kept (or by an
     /// older Ryter since), what the transcript holds, compacted turns
-    /// counted.
+    /// counted. A kept count is never recounted from the transcript: an
+    /// extract only estimates the turns it folded, and a number that moved
+    /// would no longer match the checkpoints' marks.
     pub fn turns_now(&self) -> u64 {
-        self.meta
-            .turns
-            .max(crate::rewind::turns_held(&self.transcript))
+        if self.meta.turns > 0 {
+            self.meta.turns
+        } else {
+            crate::rewind::turns_held(&self.transcript)
+        }
     }
 
     /// Say which turn checkpoint `sha` was taken in: the turn running now,
@@ -982,13 +1019,7 @@ impl Session {
         }
         let _lock = lock_logs(&self.dir)?;
         let path = self.dir.join(TRANSCRIPT_FILE);
-        if Seen::read(&path)? != self.seen {
-            self.take_in(&path)?;
-            return Err(Error::Io(format!(
-                "{} was written by another Ryter with this session open; nothing was rewound",
-                path.display()
-            )));
-        }
+        self.refuse_written_elsewhere(&path)?;
         let (kept, _) = answer_unanswered(&self.transcript[..at]);
         let tail = &self.transcript[at..];
         let cut = next_cut_path(&self.dir);
@@ -1015,6 +1046,29 @@ impl Session {
         self.transcript = kept;
         self.touch()?;
         Ok((cut, n))
+    }
+
+    /// Whether [`Self::cut_transcript`] would be refused now because another
+    /// Ryter with this session open wrote the transcript since this one
+    /// looked: asked before a rewind touches the files, so a refusal leaves
+    /// them alone too. Refused, memory follows the file.
+    pub(crate) fn check_cut(&mut self) -> Result<()> {
+        let _lock = lock_logs(&self.dir)?;
+        let path = self.dir.join(TRANSCRIPT_FILE);
+        self.refuse_written_elsewhere(&path)
+    }
+
+    /// Under the lock: refused, and memory following the file, when the
+    /// transcript is not as this instance last saw it.
+    fn refuse_written_elsewhere(&mut self, path: &Path) -> Result<()> {
+        if Seen::read(path)? != self.seen {
+            self.take_in(path)?;
+            return Err(Error::Io(format!(
+                "{} was written by another Ryter with this session open; nothing was rewound",
+                path.display()
+            )));
+        }
+        Ok(())
     }
 
     /// Put the checkpoints, their records and marks, and what `/redo` can

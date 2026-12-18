@@ -10724,6 +10724,34 @@ mod tests {
         assert_eq!(agent.session.transcript, messages);
     }
 
+    /// Another Ryter with the session open wrote its transcript since this
+    /// one looked: a rewind of both is refused before the files are
+    /// touched, so nothing at all is rewound, as it says.
+    #[tokio::test]
+    async fn rewind_both_refused_by_another_writer_leaves_the_files() {
+        let (_home, cwd, mut agent) = three_build_turns().await;
+        let d = cwd.path();
+        let checkpoints = agent.session.meta.checkpoints.clone();
+        let mut other = Session::open(&agent.session.dir).unwrap();
+        other
+            .push_message(Message::plain("assistant", "from the window"))
+            .unwrap();
+        let err = agent
+            .rewind(2, crate::rewind::RewindScope::Both, false)
+            .unwrap_err();
+        assert!(err.to_string().contains("nothing was rewound"), "{err}");
+        assert!(d.join("b.txt").exists());
+        assert!(d.join("c.txt").exists());
+        assert_eq!(agent.session.meta.checkpoints, checkpoints);
+        assert!(agent.session.meta.redo.is_empty());
+        // Memory follows the file: asked again, it goes ahead.
+        let out = agent
+            .rewind(2, crate::rewind::RewindScope::Both, false)
+            .unwrap();
+        assert!(out.done, "{}", out.message);
+        assert!(!d.join("b.txt").exists());
+    }
+
     /// A rewind of the conversation alone leaves the files, and the
     /// checkpoints of the turns cut belong before the next turn: a later
     /// rewind of files to that turn finds them.
