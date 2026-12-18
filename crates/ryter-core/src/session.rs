@@ -348,7 +348,7 @@ impl Session {
             todos: Vec::new(),
             auto: false,
         };
-        let s = Self {
+        let mut s = Self {
             dir,
             meta,
             transcript: Vec::new(),
@@ -393,6 +393,13 @@ impl Session {
             seen: Seen::default(),
         };
         session.reconcile_spend(&spend.rows);
+        // A transcript that holds images under a lower mark: raise it, so
+        // an older Ryter refuses the session instead of dropping them.
+        if session.meta.schema < crate::schema::PARTS
+            && session.transcript.iter().any(|m| !m.parts.is_empty())
+        {
+            session.meta.schema = crate::schema::PARTS;
+        }
         if repairs.iter().any(|(_, offset)| offset.is_some()) {
             // Persist uncertainty BEFORE discarding an incomplete record. A
             // crash during recovery must not make the next resume trust it.
@@ -646,6 +653,13 @@ impl Session {
             self.transcript = on_disk;
         }
         self.seen = now;
+        // Rows another Ryter wrote may hold images: their mark is this
+        // instance's too, before anything here writes meta.json again.
+        if self.meta.schema < crate::schema::PARTS
+            && self.transcript.iter().any(|m| !m.parts.is_empty())
+        {
+            self.meta.schema = crate::schema::PARTS;
+        }
         Ok(true)
     }
 
@@ -866,13 +880,30 @@ impl Session {
         Ok(())
     }
 
-    fn write_meta(&self) -> Result<()> {
+    /// Save the index. The mark on disk is never lowered: another Ryter
+    /// with this session open may have raised it (an image it wrote), and
+    /// this instance's older copy of the meta must not write it back down.
+    fn write_meta(&mut self) -> Result<()> {
         let path = self.dir.join("meta.json");
+        if let Some(on_disk) = disk_schema(&path) {
+            self.meta.schema = self.meta.schema.max(on_disk);
+        }
         let body = serde_json::to_vec_pretty(&self.meta).map_err(|e| Error::Io(e.to_string()))?;
         atomic_write(&path, |f| {
             f.write_all(&body).map_err(|e| Error::Io(e.to_string()))
         })
     }
+}
+
+/// The `schema` mark of the meta.json at `path`, if it can be read.
+fn disk_schema(path: &Path) -> Option<u32> {
+    #[derive(Deserialize)]
+    struct Mark {
+        #[serde(default = "crate::schema::unmarked")]
+        schema: u32,
+    }
+    let text = fs::read(path).ok()?;
+    serde_json::from_slice::<Mark>(&text).ok().map(|m| m.schema)
 }
 
 /// One project in [`Session::projects`].
@@ -1419,6 +1450,51 @@ mod tests {
             said(&Session::open(&a.dir).unwrap().transcript),
             ["summary3"]
         );
+    }
+
+    /// Two Ryters with the same session open: the one that writes an
+    /// image raises the mark, and the other, still holding the older meta,
+    /// never writes it back down, by any of its meta writes. A session
+    /// found with images under a lower mark is raised on open.
+    #[test]
+    fn another_instance_never_lowers_the_parts_mark() {
+        let home = TempDir::new().unwrap();
+        let cwd = TempDir::new().unwrap();
+        let mut a = Session::create(home.path(), cwd.path(), "c".into(), "m".into()).unwrap();
+        a.push_message(message("user", "one")).unwrap();
+        let mut b = Session::open(&a.dir).unwrap();
+        assert_eq!(b.meta.schema, crate::schema::WRITES);
+        let mut shot = message("user", "see this");
+        shot.parts = vec![crate::media::from_bytes("shot.png", crate::media::SAMPLE_PNG).unwrap()];
+        a.push_message(shot).unwrap();
+        let on_disk = || disk_schema(&a.dir.join("meta.json")).unwrap();
+        assert_eq!(on_disk(), crate::schema::PARTS);
+        // A meta write with nothing taken in.
+        b.set_title("renamed").unwrap();
+        assert_eq!(on_disk(), crate::schema::PARTS);
+        // An append that takes A's image row in.
+        b.push_message(message("assistant", "seen")).unwrap();
+        assert_eq!(b.meta.schema, crate::schema::PARTS);
+        assert_eq!(on_disk(), crate::schema::PARTS);
+        // A spend row.
+        b.record_spend(spend_record(
+            "c".into(),
+            "m".into(),
+            Role::Build,
+            Usage::default(),
+            Some(0.01),
+        ))
+        .unwrap();
+        assert_eq!(on_disk(), crate::schema::PARTS);
+        // Written down by something else: open raises it again.
+        let path = a.dir.join("meta.json");
+        let text = fs::read_to_string(&path).unwrap();
+        let mut meta: serde_json::Value = serde_json::from_str(&text).unwrap();
+        meta["schema"] = 1.into();
+        fs::write(&path, serde_json::to_vec(&meta).unwrap()).unwrap();
+        let c = Session::open(&a.dir).unwrap();
+        assert_eq!(c.meta.schema, crate::schema::PARTS);
+        assert_eq!(on_disk(), crate::schema::PARTS);
     }
 
     /// Both Ryters append: an append takes in what the other wrote first,

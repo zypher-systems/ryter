@@ -34,6 +34,13 @@ pub const IMAGE_MAX_SIDE: u32 = 8_000;
 /// The largest PDF sent, in bytes. Anthropic takes a request of up to 32 MB
 /// and 100 pages; a PDF this size leaves room for the rest of it.
 pub const PDF_MAX_BYTES: u64 = 10 * 1024 * 1024;
+/// The most pages a PDF is sent with: Anthropic refuses a request whose
+/// PDFs come to more.
+pub const PDF_MAX_PAGES: u32 = 100;
+/// The most a request carries in images and PDFs, base64-encoded. Anthropic
+/// refuses a request over 32 MB and OpenAI one over about 50 MB; this
+/// leaves room for the text. Older parts past it are lines instead.
+pub const REQUEST_PARTS_MAX_BYTES: u64 = 20 * 1024 * 1024;
 /// About what a PDF page costs on Anthropic: its text, and the page as an
 /// image (1,500 to 3,000 tokens a page, by Anthropic's account).
 pub const PDF_PAGE_TOKENS: u64 = 3_000;
@@ -183,6 +190,13 @@ impl Media {
         } else {
             format!("{}, {}", self.name, size_label(self.bytes))
         }
+    }
+
+    /// How long the part is once base64-encoded, as a request carries it.
+    pub fn encoded_bytes(&self) -> u64 {
+        self.data
+            .as_ref()
+            .map_or(self.bytes.div_ceil(3) * 4, |d| d.len() as u64)
     }
 
     /// The bytes as base64, read from [`Self::path`] when the part names a
@@ -363,6 +377,12 @@ pub fn from_bytes(name: &str, bytes: &[u8]) -> Result<Part, String> {
                 size_label(PDF_MAX_BYTES)
             ));
         }
+        let pages = pdf_pages(bytes);
+        if pages > PDF_MAX_PAGES {
+            return Err(format!(
+                "{name} has {pages} pages; a PDF is sent up to {PDF_MAX_PAGES} pages"
+            ));
+        }
         return Ok(Part::Document(Media {
             name: name.into(),
             media_type: media_type.into(),
@@ -371,7 +391,7 @@ pub fn from_bytes(name: &str, bytes: &[u8]) -> Result<Part, String> {
             path: None,
             width: None,
             height: None,
-            pages: Some(pdf_pages(bytes)),
+            pages: Some(pages),
         }));
     }
     if size > IMAGE_MAX_BYTES {
@@ -508,6 +528,15 @@ pub fn known_images(model: &str) -> Option<bool> {
 /// /models`. `None` when every part can go.
 pub fn refusal(model: &str, parts: &[Part], takes: Takes, vision: Option<bool>) -> Option<String> {
     let short = model.rsplit('/').next().unwrap_or(model);
+    let total: u64 = parts.iter().map(|p| p.media().encoded_bytes()).sum();
+    if total > REQUEST_PARTS_MAX_BYTES {
+        return Some(format!(
+            "these images and PDFs come to {} once encoded, and one request carries up to {}; \
+             send fewer at a time",
+            size_label(total),
+            size_label(REQUEST_PARTS_MAX_BYTES)
+        ));
+    }
     if parts.iter().any(Part::is_image) {
         if let Some(why) = takes.images_off {
             return Some(format!(
@@ -547,26 +576,56 @@ pub fn not_taken(part: &Part) -> String {
 
 /// The conversation as `model` is sent it: each part a file names is read
 /// in, and a part the wire or the model can't take is a line in its place.
+/// The parts sent come to at most [`REQUEST_PARTS_MAX_BYTES`] encoded: the
+/// newest go, and older ones past that are lines, so a session that has
+/// gathered many screenshots is not refused by the provider for its size.
 pub fn for_wire(messages: &[Message], takes: Takes, vision: Option<bool>) -> Vec<Message> {
     if messages.iter().all(|m| m.parts.is_empty()) {
         return messages.to_vec();
     }
+    let goes = |part: &Part| match part {
+        Part::Image(_) => takes.images && vision != Some(false),
+        Part::Document(_) => takes.documents,
+    };
+    // Newest first: which parts fit in the request's budget.
+    let mut fits: Vec<Vec<bool>> = messages
+        .iter()
+        .map(|m| vec![false; m.parts.len()])
+        .collect();
+    let mut spent = 0u64;
+    for (i, m) in messages.iter().enumerate().rev() {
+        for (j, part) in m.parts.iter().enumerate().rev() {
+            if !goes(part) {
+                continue;
+            }
+            let size = part.media().encoded_bytes();
+            if spent + size <= REQUEST_PARTS_MAX_BYTES {
+                spent += size;
+                fits[i][j] = true;
+            }
+        }
+    }
+    let over = format!(
+        "left out: a request carries up to {} of images and PDFs, and newer ones fill it",
+        size_label(REQUEST_PARTS_MAX_BYTES)
+    );
     messages
         .iter()
-        .map(|m| {
+        .zip(&fits)
+        .map(|(m, fits)| {
             if m.parts.is_empty() {
                 return m.clone();
             }
             let mut out = m.clone();
             out.parts.clear();
             let mut notes = Vec::new();
-            for part in &m.parts {
-                let goes = match part {
-                    Part::Image(_) => takes.images && vision != Some(false),
-                    Part::Document(_) => takes.documents,
-                };
-                if !goes {
+            for (part, &fits) in m.parts.iter().zip(fits) {
+                if !goes(part) {
                     notes.push(not_taken(part));
+                    continue;
+                }
+                if !fits {
+                    notes.push(part.placeholder(&over));
                     continue;
                 }
                 match part.media().base64() {
@@ -771,6 +830,93 @@ pub(crate) mod tests {
             refusal("claude-opus-5-5", &pdf, Takes::MESSAGES, None),
             None
         );
+    }
+
+    /// An image of `encoded` bytes once base64-encoded.
+    fn big_image(name: &str, encoded: usize) -> Part {
+        Part::Image(Media {
+            name: name.into(),
+            media_type: "image/png".into(),
+            bytes: (encoded / 4 * 3) as u64,
+            data: Some("A".repeat(encoded)),
+            path: None,
+            width: Some(2000),
+            height: Some(1000),
+            pages: None,
+        })
+    }
+
+    /// One 5 MB screenshot a turn: the request never passes its budget.
+    /// The newest images go, and older ones are lines saying why.
+    #[test]
+    fn a_request_carries_its_newest_parts_up_to_the_budget() {
+        let five = 5 * 1024 * 1024;
+        let turns: Vec<Message> = (1..=8)
+            .map(|n| Message {
+                parts: vec![big_image(&format!("shot{n}.png"), five)],
+                ..Message::plain("user", format!("turn {n}"))
+            })
+            .collect();
+        let sent = for_wire(&turns, Takes::MESSAGES, Some(true));
+        let carried: u64 = sent
+            .iter()
+            .flat_map(|m| &m.parts)
+            .map(|p| p.media().encoded_bytes())
+            .sum();
+        assert!(carried <= REQUEST_PARTS_MAX_BYTES, "{carried}");
+        let kept = (REQUEST_PARTS_MAX_BYTES / five as u64) as usize;
+        for (n, m) in sent.iter().enumerate() {
+            if n >= turns.len() - kept {
+                assert_eq!(m.parts.len(), 1, "turn {}", n + 1);
+            } else {
+                assert!(m.parts.is_empty(), "turn {}", n + 1);
+                assert!(
+                    m.content
+                        .contains("left out: a request carries up to 20.0 MB"),
+                    "{}",
+                    m.content
+                );
+            }
+        }
+        // Many images in one message (read_file with paths): its last ones go.
+        let one = Message {
+            parts: (1..=16)
+                .map(|n| big_image(&format!("{n}.png"), five))
+                .collect(),
+            ..Message::plain("tool", "sixteen")
+        };
+        let sent = for_wire(&[one], Takes::MESSAGES, Some(true));
+        assert_eq!(sent[0].parts.len(), kept);
+        assert_eq!(sent[0].parts[kept - 1].media().name, "16.png");
+    }
+
+    /// The user's own attachments over the budget are refused before
+    /// anything is sent, with their size.
+    #[test]
+    fn attachments_over_the_request_budget_are_refused() {
+        let parts: Vec<Part> = (1..=5)
+            .map(|n| big_image(&format!("{n}.png"), 5 * 1024 * 1024))
+            .collect();
+        let why = refusal("claude-opus-5-5", &parts, Takes::MESSAGES, Some(true)).unwrap();
+        assert!(why.contains("come to 25.0 MB once encoded"), "{why}");
+        assert!(why.contains("up to 20.0 MB"), "{why}");
+        assert_eq!(
+            refusal("claude-opus-5-5", &parts[..3], Takes::MESSAGES, Some(true)),
+            None
+        );
+    }
+
+    /// A PDF past Anthropic's page limit is refused with its page count.
+    #[test]
+    fn a_pdf_over_the_page_limit_is_refused() {
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        for _ in 0..=PDF_MAX_PAGES {
+            pdf.extend_from_slice(b"<< /Type /Page >>\n");
+        }
+        let why = from_bytes("spec.pdf", &pdf).unwrap_err();
+        assert_eq!(why, "spec.pdf has 101 pages; a PDF is sent up to 100 pages");
+        let ok = &pdf[..pdf.len() - b"<< /Type /Page >>\n".len()];
+        assert!(from_bytes("spec.pdf", ok).is_ok());
     }
 
     #[test]
