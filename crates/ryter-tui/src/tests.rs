@@ -4926,6 +4926,37 @@ fn a_message_sent_while_the_model_works_steers_it() {
     assert!(v.composer.is_empty());
 }
 
+/// #201: Ctrl+N queues a large paste's full text, with what was typed on
+/// both sides of it, as Enter would send it, not the placeholder.
+#[test]
+fn ctrl_n_queues_a_large_paste_in_full() {
+    let mut v = idle();
+    let _ = v.submit_user("update the client".into(), "update the client".into());
+    assert!(v.busy);
+    let typed = |v: &mut View, s: &str| {
+        for c in s.chars() {
+            let _ = crate::run_keys_handle(v, key(KeyCode::Char(c)));
+        }
+    };
+    let pasted: String = "x".repeat(2_001);
+    typed(&mut v, "before ");
+    crate::run::paste_handle(&mut v, &pasted);
+    typed(&mut v, " after");
+    assert!(
+        v.composer.text().contains("[pasted 2,001 chars, 1 lines]"),
+        "{}",
+        v.composer.text()
+    );
+    let a = crate::run_keys_handle(
+        &mut v,
+        KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL),
+    );
+    assert_eq!(a, Action::None);
+    let want = format!("before {pasted} after");
+    assert_eq!(v.queued_prompt.as_deref(), Some(want.as_str()));
+    assert!(v.composer.is_empty());
+}
+
 /// A project with Claude Code's skills and no `.ryter/` is asked about in
 /// those words (#121); the settings screen turns the reading off.
 #[test]

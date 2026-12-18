@@ -382,9 +382,11 @@ fn queue(view: &mut View) -> Action {
     if view.palette.is_some() || trimmed.is_empty() || trimmed.starts_with('/') {
         return submit(view);
     }
-    view.composer.take();
+    // What is queued is what Enter would send: a large paste's full text,
+    // not the placeholder the composer shows for it (#201).
+    let text = view.composer.take().trim().to_string();
     view.history.reset();
-    view.queue_user(trimmed.clone(), trimmed)
+    view.queue_user(text.clone(), text)
 }
 
 #[cfg(test)]
