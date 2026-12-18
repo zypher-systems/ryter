@@ -88,6 +88,9 @@ function popMenu(anchor, items) {
   pop.style.top = (r.bottom + 4) + "px";
   pop.style.position = "fixed";
   document.body.append(pop);
+  // Near the window's foot (the composer's chips), it opens upwards.
+  const h = pop.getBoundingClientRect().height;
+  if (r.bottom + 4 + h > window.innerHeight && r.top - 4 - h >= 0) pop.style.top = (r.top - 4 - h) + "px";
   setTimeout(() => document.addEventListener("mousedown", function off(e) {
     if (!pop.contains(e.target)) { pop.remove(); document.removeEventListener("mousedown", off); }
   }), 0);
@@ -691,6 +694,9 @@ function commands() {
     ["Modes", "auto", "Auto mode: plan and build on its own", "Tab", () => setMode("plan", true)],
     ["Model", "models", "One model for every mode, or one each; reasoning", null, () => openSettings("models")],
     ["Model", "provider", "Switch or add a connection, set API keys", null, () => openSettings("connections")],
+    // `/effort <level> [session]` sets it as typed; `/effort` alone opens
+    // the effort chip's menu (0.77.0).
+    ["Model", "effort", "Reasoning effort for the next message, or the session", null, (rest) => (rest ? call("effort", { args: rest }) : $("effort-chip").click())],
     ["Model", "benchmark", "Tasks solved per dollar on the models you pick", null, () => openSettings("benchmark")],
     ["Context", "context", "Window use and what fills it", null, openContext],
     ["Context", "spend", "Spend by mode, connection, model, tool, turn and day; speed and cache hits", null, openSpend],

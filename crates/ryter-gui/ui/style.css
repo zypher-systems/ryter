@@ -727,3 +727,5 @@ mark.find-hit.current { background: var(--warn); color: var(--chip-text); }
 .hit-snip { font-size: 12px; color: var(--dim); overflow-wrap: anywhere; }
 .hit-snip mark { background: rgba(226,181,109,.28); color: var(--fg); border-radius: 2px; }
 .hit-where { font-size: 11px; color: var(--faint); }
+/* The effort chip (0.77.0): brighter while /effort has chosen one. */
+#effort-chip.on { color: var(--fg); border-color: var(--border); }

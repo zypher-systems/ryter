@@ -322,6 +322,35 @@ function drawModel() {
   chip.title = `${seat.connection} · ${seat.model} (choose another: every mode follows it)`;
 }
 
+// The effort chip (0.77.0): what /effort chose, in the status row's words
+// (ryter-app's effort::status), or auto: the mode's and the model's.
+function drawEffort() {
+  const chip = $("effort-chip");
+  const e = S.effort || {};
+  chip.textContent = e.status || "effort auto";
+  chip.classList.toggle("on", !!e.status);
+  chip.title = (e.status ? e.status + " · " : "") + "Reasoning effort for the next message, or the session (/effort)";
+}
+
+// The chip's menu, from the session (`effort_menu`): auto, each level the
+// mode's model takes, then the model's own, for the next message or the
+// rest of the session. Each pick is /effort's words.
+function effortMenu(m) {
+  const state = m.state || {};
+  const word = (c) => c.choice || "auto";
+  const rows = (scope, now) => m.choices.map((c) => ({
+    label: ((now || null) === (c.choice || null) ? "● " : "○ ") + c.label,
+    run: () => call("effort", { args: word(c) + (scope === "session" ? " session" : "") }),
+  }));
+  popMenu($("effort-chip"), [
+    { note: "Effort · " + m.model },
+    { note: "For the next message" },
+    ...rows("next", state.next),
+    { note: "For the rest of the session" },
+    ...rows("session", state.session),
+  ]);
+}
+
 // What the session had cost when it was shown: its saved total on resume
 // and at startup, nothing for a new one. Spend events add to it.
 function setSpend(sp) {
@@ -1326,6 +1355,7 @@ function onAgent(ev) {
     case "forked": S.resuming = true; break;
     case "exported": onExported(ev); break;
     case "turns": S.turns = ev.items || []; markTurns(); break;
+    case "effort": S.effort = { next: ev.next, session: ev.session, status: ev.status }; drawEffort(); break;
     case "checkpoints": S.checkpoints = ev.items || []; break;
     case "spend":
       if (ev.total_usd == null) S.spendUnknown = true; else S.spend += ev.total_usd;
@@ -1408,7 +1438,8 @@ function onInit(init) {
   drawQueue(init.queue);
   $("tools-mode").textContent = toolsWords(S.toolsMode).short;
   drawBanner(init);
-  drawModel(); drawSpend(); drawBusy();
+  S.effort = init.effort || null;
+  drawModel(); drawEffort(); drawSpend(); drawBusy();
   drawSessions(init.sessions);
   drawChanges(init.changes);
   clearConvo();
@@ -1762,6 +1793,7 @@ function wire() {
   $("seg-build").addEventListener("click", () => setMode("build", S.auto));
   $("seg-auto").addEventListener("click", () => setMode(S.auto ? S.mode : "plan", !S.auto));
   $("model-chip").addEventListener("click", openModels);
+  $("effort-chip").addEventListener("click", () => call("effort_menu"));
   document.addEventListener("click", (e) => {
     if (!e.target.closest(".model-wrap")) $("model-menu").hidden = true;
   });
@@ -1833,6 +1865,7 @@ async function main() {
   // the queue shows when it goes, not when it was typed.
   await listen("sent", (e) => { userMsg(e.payload.text, e.payload.steer); scrollDown(); });
   // A line in the chat: what the TUI says as a system or warning line.
+  await listen("effort_menu", (e) => effortMenu(e.payload));
   await listen("say", (e) => { sys(e.payload.text, e.payload.level); scrollDown(); });
   await listen("slash", (e) => { S.slash = e.payload || []; if (P.open === "palette" && P.redrawPalette) P.redrawPalette(); });
   await listen("models", (e) => {
