@@ -1,0 +1,30 @@
+
+ ●●● RYTER
+
+  New session                                  ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
+  0.2.0-patch                                                           ┊
+                                                                        ┊ MODES
+ ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ ● Plan   grok-4.6
+   override · grok-4.6                                                  ┊ ┃ Build
+  ›· context window  131.1k                                     yours   ┊   grok-4.6
+   · price per M tokens  $2 in · $6 out                        listed   ┊   asks when risky
+                                                                        ┊ ◇ Auto  plans and builds
+   tokens, like 128000 or 128k · what Ryter measures context and com…   ┊
+   saved to ~/.ryter/models.toml · config.toml is left as it is         ┊
+                                                                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                                                                        ┊ Context
+                                                                        ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                                                                        ┊ 12k of 256k           5%
+   ↑↓ move   enter change   d clear   esc back                          ┊
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊
+                                                                        ┊
+                                                                        ┊
+                                                                        ┊
+                                                                        ┊
+                                                                        ┊
+                                                                        ┊
+  ╭──────────────────────────────────────────────────────────────────╮  ┊
+  │ Build  › what should change?                                     │  ┊
+  ╰──────────────────────────────────────────────────────────────────╯  ┊
+                                                                        ┊
+

@@ -254,6 +254,70 @@ const TRANSCRIPT_FILE: &str = "transcript.jsonl";
 /// with the live flag that said whether it failed.
 pub const EVENTS_FILE: &str = "events.jsonl";
 
+/// A session's folder of whole tool outputs ([`Session::out_dir`]).
+pub const OUT_DIR: &str = "out";
+
+/// The most of a saved output a viewer reads: a screen has no use for
+/// more, and the model reads the file itself by range.
+pub const SAVED_OUTPUT_VIEW_BYTES: u64 = 8 << 20;
+
+/// Read a tool output saved by session `session_id` under Ryter's `home`,
+/// for a screen to show (the TUI's pager, the window's viewer). Only a
+/// plain file directly in that session's own `out/` folder is read:
+/// another session's, a link, or any other path is refused. Past
+/// [`SAVED_OUTPUT_VIEW_BYTES`] the rest is left out, and the text says so.
+pub fn read_saved_output(home: &Path, session_id: &str, path: &Path) -> Result<String> {
+    let refused = || {
+        Error::Config(format!(
+            "not a saved output of this session: {}",
+            path.display()
+        ))
+    };
+    if session_id.is_empty()
+        || !path.is_absolute()
+        || path.components().any(|c| {
+            !matches!(
+                c,
+                std::path::Component::Normal(_) | std::path::Component::RootDir
+            )
+        })
+    {
+        return Err(refused());
+    }
+    // The file itself, never a link: what a link points at is not
+    // something this session saved.
+    let meta = fs::symlink_metadata(path).map_err(|_| refused())?;
+    if !meta.file_type().is_file() {
+        return Err(refused());
+    }
+    let real = fs::canonicalize(path).map_err(|_| refused())?;
+    let sessions = fs::canonicalize(home.join("sessions")).map_err(|_| refused())?;
+    let out = real.parent().ok_or_else(refused)?;
+    let session = out.parent().ok_or_else(refused)?;
+    let project = session.parent().ok_or_else(refused)?;
+    if out.file_name().is_none_or(|n| n != OUT_DIR)
+        || session.file_name().is_none_or(|n| n != session_id)
+        || project.parent() != Some(sessions.as_path())
+        || real.extension().is_none_or(|e| e != "txt")
+    {
+        return Err(refused());
+    }
+    let file = File::open(&real).map_err(|e| Error::Io(e.to_string()))?;
+    let mut bytes = Vec::new();
+    file.take(SAVED_OUTPUT_VIEW_BYTES)
+        .read_to_end(&mut bytes)
+        .map_err(|e| Error::Io(e.to_string()))?;
+    let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    if meta.len() > SAVED_OUTPUT_VIEW_BYTES {
+        text.push_str(&format!(
+            "\n… the first {} MB of {} bytes are shown",
+            SAVED_OUTPUT_VIEW_BYTES >> 20,
+            meta.len()
+        ));
+    }
+    Ok(text)
+}
+
 impl Session {
     /// Create a new session under `home/sessions/<slug>/<id>/`.
     pub fn create(home: &Path, cwd: &Path, connection: String, model: String) -> Result<Self> {
@@ -685,6 +749,12 @@ impl Session {
     /// The session's notes folder, which the plan hat may write in.
     pub fn notes_dir(&self) -> PathBuf {
         self.dir.join("notes")
+    }
+
+    /// Where a tool result too long for the model is kept whole, one file
+    /// a call (`<call id>.txt`, `-N` added for a reused id). Removed with the session.
+    pub fn out_dir(&self) -> PathBuf {
+        self.dir.join(OUT_DIR)
     }
 
     /// Update connection + model on the session index.
@@ -1869,6 +1939,51 @@ mod tests {
         drop(s2);
         Session::remove(&dir).unwrap();
         assert!(Session::list(home.path(), cwd.path()).unwrap().is_empty());
+    }
+
+    /// A screen shows a saved output of its own session only (#220): a
+    /// file directly in that session's `out/` folder, not a link, not
+    /// another session's, not any other file.
+    #[test]
+    fn only_a_sessions_own_saved_output_is_shown() {
+        let home = TempDir::new().unwrap();
+        let cwd = TempDir::new().unwrap();
+        let s1 = Session::create(home.path(), cwd.path(), "c".into(), "m".into()).unwrap();
+        let s2 = Session::create(home.path(), cwd.path(), "c".into(), "m".into()).unwrap();
+        let id = s1.meta.id.to_string();
+        for s in [&s1, &s2] {
+            fs::create_dir_all(s.out_dir()).unwrap();
+            fs::write(s.out_dir().join("c1.txt"), "whole output\n").unwrap();
+        }
+        let read = |p: &Path| read_saved_output(home.path(), &id, p);
+        assert_eq!(
+            read(&s1.out_dir().join("c1.txt")).unwrap(),
+            "whole output\n"
+        );
+        for refused in [
+            s2.out_dir().join("c1.txt"),
+            s1.dir.join("meta.json"),
+            s1.dir.join(EVENTS_FILE),
+            s1.out_dir().join("../meta.json"),
+            s1.out_dir(),
+            s1.out_dir().join("missing.txt"),
+            PathBuf::from("/etc/hosts"),
+            PathBuf::from("out/c1.txt"),
+        ] {
+            let e = read(&refused).unwrap_err().to_string();
+            assert!(
+                e.contains("not a saved output of this session"),
+                "{refused:?}: {e}"
+            );
+        }
+        #[cfg(unix)]
+        {
+            let secret = home.path().join("keys");
+            fs::write(&secret, "sk-x").unwrap();
+            std::os::unix::fs::symlink(&secret, s1.out_dir().join("link.txt")).unwrap();
+            assert!(read(&s1.out_dir().join("link.txt")).is_err());
+        }
+        assert!(read_saved_output(home.path(), "", &s1.out_dir().join("c1.txt")).is_err());
     }
 
     /// #205: only the stand-ins read as calls that never ran. The refusal

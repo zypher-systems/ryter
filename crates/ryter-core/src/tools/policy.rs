@@ -131,12 +131,49 @@ fn decide_read(args: &Value, ctx: &ToolContext) -> Decision {
         // Outside the project: scratch space and the user's own folder
         // read as they write.
         None => match resolve_outside(ctx, &path) {
+            // The whole of a result this session cut for the model (#220).
+            Some(p) if own_output(&p, ctx) => Decision::Allow,
             Some(p) if free_place(&p, ctx, false) => Decision::Allow,
             _ => Decision::Deny,
         },
         Some(p) if is_secret(&p, ctx) => Decision::Deny,
         Some(_) => Decision::Allow,
     }
+}
+
+/// Whether `path` (resolved, links followed) is in this session's own
+/// `out/` folder, where a tool result too long for the model is kept
+/// whole ([`crate::tools::save_full_output`]). The one place in Ryter's
+/// own folder the tools may read, and only to read: the session's notes
+/// sit beside it, so its folder is the notes folder's. Another session's
+/// `out/` is not this one.
+pub(crate) fn own_output(path: &Path, ctx: &ToolContext) -> bool {
+    let Some(out) = own_output_dir(ctx) else {
+        return false;
+    };
+    let out = real_path(&out);
+    path != out && is_under(path, &out) && path.extension().is_some_and(|e| e == "txt")
+}
+
+/// Whether `path` (resolved, links followed) is this session's `out/`
+/// folder itself, for `grep` to search: the walk does not follow links,
+/// and reads only what [`own_output`] allows in it. A folder named `out`
+/// that is a link to somewhere else is not it.
+pub(crate) fn is_own_output_dir(path: &Path, ctx: &ToolContext) -> bool {
+    let Some(out) = own_output_dir(ctx) else {
+        return false;
+    };
+    std::fs::symlink_metadata(&out).is_ok_and(|m| m.file_type().is_dir())
+        && normalize(path) == normalize(&real_path(&out))
+}
+
+/// This session's `out/` folder, as named: beside its notes folder.
+/// `None` when the notes folder is not a session's.
+pub(crate) fn own_output_dir(ctx: &ToolContext) -> Option<PathBuf> {
+    if ctx.notes_dir.file_name().is_none_or(|n| n != "notes") {
+        return None;
+    }
+    Some(ctx.notes_dir.parent()?.join(crate::session::OUT_DIR))
 }
 
 fn decide_write(name: &str, args: &Value, ctx: &ToolContext) -> Decision {
@@ -16201,5 +16238,198 @@ mod tests {
         }
         assert_eq!(above("out.txt"), Decision::Allow);
         assert_eq!(above("elsewhere/notes.md"), Decision::Allow);
+    }
+
+    /// A result cut for the model is saved whole in the session's `out/`
+    /// folder (#220), and the model is pointed at it: `read_file` and
+    /// `grep` read a file there without a question, in every mode. Nothing
+    /// else outside the project moves: another session's `out/`, a link
+    /// out of it, the folder itself, the rest of Ryter's folder and every
+    /// shell command decide as they did before the grant. `grep` alone may
+    /// search the folder itself, for the `.txt` files in it.
+    #[cfg(unix)]
+    #[test]
+    fn the_sessions_own_saved_output_is_read_without_asking_and_nothing_else_moves() {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().join("home");
+        let ws = tmp.path().join("ws");
+        let session = home.join(".ryter/sessions/proj/s1");
+        let other = home.join(".ryter/sessions/proj/s2");
+        for d in [
+            ws.clone(),
+            session.join("notes"),
+            session.join("out"),
+            other.join("out"),
+            home.join(".ryter/keys"),
+        ] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(ws.join("x.rs"), "fn main() {}\n").unwrap();
+        let mine = session.join("out/c1.txt");
+        std::fs::write(&mine, "line one\nneedle here\nline three\n").unwrap();
+        let theirs = other.join("out/c1.txt");
+        std::fs::write(&theirs, "their output\n").unwrap();
+        std::fs::write(session.join("meta.json"), "{}").unwrap();
+        std::fs::write(home.join(".ryter/keys/openrouter"), "sk-x").unwrap();
+        let link = session.join("out/link.txt");
+        std::os::unix::fs::symlink(home.join(".ryter/keys/openrouter"), &link).unwrap();
+        // Not a saved output, though it sits in the folder.
+        std::fs::write(session.join("out/stray.md"), "not saved\n").unwrap();
+        // A session whose `out` is a link to another's.
+        let linked = home.join(".ryter/sessions/proj/s3");
+        std::fs::create_dir_all(linked.join("notes")).unwrap();
+        std::os::unix::fs::symlink(other.join("out"), linked.join("out")).unwrap();
+        let ctx_in = |role: Role, notes: &Path| {
+            let mut c = ctx_for(role, &ws);
+            c.notes_dir = notes.to_path_buf();
+            c
+        };
+        let p = |path: &Path| path.display().to_string();
+        at_home(&home, || {
+            for role in [Role::Plan, Role::Build] {
+                let ctx = ctx_in(role, &session.join("notes"));
+                // The grant: this session's own saved output, by its
+                // absolute path, read whole or in part, or searched.
+                assert_eq!(
+                    decide("read_file", &json!({"path": p(&mine)}), &ctx),
+                    Decision::Allow,
+                    "{role:?}"
+                );
+                assert_eq!(
+                    decide(
+                        "read_file",
+                        &json!({"path": p(&mine), "offset": 2, "limit": 1}),
+                        &ctx
+                    ),
+                    Decision::Allow
+                );
+                let read = crate::tools::gated_execute(
+                    "read_file",
+                    &json!({"path": p(&mine), "offset": 2, "limit": 1}),
+                    &ctx,
+                )
+                .unwrap();
+                assert!(!read.is_error, "{role:?}: {}", read.text);
+                assert!(read.text.contains("needle here"), "{}", read.text);
+                let found = crate::tools::gated_execute(
+                    "grep",
+                    &json!({"pattern": "needle", "path": p(&mine)}),
+                    &ctx,
+                )
+                .unwrap();
+                assert!(found.text.contains(":2:needle here"), "{}", found.text);
+                // Everything else outside the project decides as it does
+                // for a context the grant can't apply to.
+                let before = ctx_in(role, &session.join("not-notes"));
+                for path in [
+                    p(&theirs),
+                    p(&link),
+                    p(&session.join("out")),
+                    p(&session.join("meta.json")),
+                    format!("{}/notes/../meta.json", session.display()),
+                    format!("{}/out/../meta.json", session.display()),
+                    p(&home.join(".ryter/keys/openrouter")),
+                    "/etc/hosts".to_string(),
+                ] {
+                    for tool in ["read_file", "list_dir"] {
+                        let args = json!({ "path": path });
+                        assert_eq!(
+                            decide(tool, &args, &ctx),
+                            decide(tool, &args, &before),
+                            "{role:?} {tool} {path}"
+                        );
+                    }
+                    // grep may search the folder itself (below).
+                    if path == p(&session.join("out")) {
+                        continue;
+                    }
+                    let grep = crate::tools::gated_execute(
+                        "grep",
+                        &json!({"pattern": ".", "path": path}),
+                        &ctx,
+                    );
+                    assert!(
+                        grep.as_ref()
+                            .map_or(true, |o| o.is_error || o.text.starts_with("no matches")),
+                        "{role:?} grep {path}: {grep:?}"
+                    );
+                }
+                // grep searches the folder of saved outputs as a whole,
+                // as the elision line offers: its own `.txt` files only,
+                // never through the link in it, and nothing beside it.
+                let found = crate::tools::gated_execute(
+                    "grep",
+                    &json!({"pattern": ".", "path": p(&session.join("out"))}),
+                    &ctx,
+                )
+                .unwrap();
+                assert!(!found.is_error, "{role:?}: {}", found.text);
+                assert!(found.text.contains("needle here"), "{}", found.text);
+                for not in ["sk-x", "their output", "not saved", "{}"] {
+                    assert!(!found.text.contains(not), "{not}: {}", found.text);
+                }
+                // read_file on the folder is refused, as it was.
+                let read = crate::tools::gated_execute(
+                    "read_file",
+                    &json!({"path": p(&session.join("out"))}),
+                    &ctx,
+                )
+                .unwrap();
+                assert!(read.is_error, "{}", read.text);
+                // Another session's folder, and an `out` that is a link to
+                // one, are not this session's.
+                for (notes, out) in [
+                    (session.join("notes"), other.join("out")),
+                    (linked.join("notes"), linked.join("out")),
+                ] {
+                    let ctx = ctx_in(role, &notes);
+                    let grep = crate::tools::gated_execute(
+                        "grep",
+                        &json!({"pattern": ".", "path": p(&out)}),
+                        &ctx,
+                    );
+                    assert!(
+                        grep.as_ref()
+                            .map_or(true, |o| o.is_error && !o.text.contains("their output")),
+                        "{role:?} grep {}: {grep:?}",
+                        out.display()
+                    );
+                }
+                assert_eq!(
+                    decide("read_file", &json!({"path": p(&theirs)}), &ctx),
+                    Decision::Deny
+                );
+                assert_eq!(
+                    decide("read_file", &json!({"path": p(&link)}), &ctx),
+                    Decision::Deny
+                );
+                // The shell's reach is unchanged: the grant is the read
+                // tools' alone.
+                for cmd in [
+                    format!("cat {}", p(&mine)),
+                    format!("sed -n 2p {}", p(&mine)),
+                    format!("cat {}", p(&theirs)),
+                    format!("echo x > {}", p(&mine)),
+                    format!("rm {}", p(&mine)),
+                ] {
+                    let args = json!({ "command": cmd });
+                    assert_eq!(
+                        decide("bash", &args, &ctx),
+                        decide("bash", &args, &before),
+                        "{role:?} {cmd}"
+                    );
+                }
+                // And nothing may be written there.
+                for tool in ["write", "search_replace"] {
+                    let args = json!({"path": p(&mine), "content": "x",
+                        "old_string": "line", "new_string": "x"});
+                    assert_eq!(
+                        decide(tool, &args, &ctx),
+                        decide(tool, &args, &before),
+                        "{role:?} {tool}"
+                    );
+                }
+            }
+        });
     }
 }

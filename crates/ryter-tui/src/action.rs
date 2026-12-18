@@ -56,6 +56,9 @@ pub enum PanelId {
     Benchmark,
     /// `/commit`.
     Commit,
+    /// Enter on an empty prompt: the pager on the newest tool output that
+    /// was saved whole (#220).
+    SavedOutput,
 }
 
 /// Everything the loop knows how to do.
@@ -169,6 +172,31 @@ pub enum Action {
         /// `low` / `medium` / `high` / `default`, or `None` for auto.
         level: Option<String>,
     },
+    /// `/models` → on a row: a model's context window (`None` clears it),
+    /// saved to `~/.ryter/models.toml`.
+    SetContextWindow {
+        /// Model id.
+        model: String,
+        /// Tokens, or `None` for what the lists say.
+        window: Option<u64>,
+    },
+    /// `/models` → on a row: a model's price (`None` clears it).
+    SetPrice {
+        /// Model id.
+        model: String,
+        /// USD per million tokens.
+        price: Option<ryter_core::PriceOverride>,
+    },
+    /// `/spend` `c`: pull the public price catalog, or not.
+    SetCatalog(bool),
+    /// `/mcp` add or `e`: a server added (`was` is `None`) or changed.
+    EditMcpServer {
+        /// The name it had, when edited.
+        was: Option<String>,
+        /// What the wizard made; env values the user did not retype are
+        /// `None`, kept from the saved server.
+        edit: ryter_app::overrides::ServerEdit,
+    },
     /// Switch hats.
     SetMode(ryter_core::Role),
     /// Auto mode: plan and build on its own (#129).
@@ -237,6 +265,12 @@ pub enum Action {
     SaveMcp,
     /// Bind TCP inbound on the running TUI.
     McpListenTcp,
+    /// Stop one outbound MCP server and start it again.
+    ReconnectMcp(String),
+    /// Give the default inbound token a new value, and show it.
+    McpRotateToken,
+    /// Put this text on the clipboard, and say so.
+    CopyText(String),
     /// Write a skill stub and reload the catalog.
     WriteSkill {
         /// Slash name.
@@ -259,6 +293,16 @@ pub enum Action {
     SavePermissions,
     /// Persist settings.toml and apply live knobs.
     SaveSettings,
+    /// Ask every keyed connection for its models (the scout's picker).
+    ListAllModels,
+    /// The scout's model, picked from `/settings`: back to the form, to
+    /// be saved with it. `None` and `None` is the calling mode's model.
+    ScoutPicked {
+        /// The connection its row came from.
+        connection: Option<String>,
+        /// The model id.
+        model: Option<String>,
+    },
     /// Reply to a permission prompt.
     PermissionReply(Permission),
     /// The mouse button came up over a selection: copy what it covers.

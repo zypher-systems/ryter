@@ -77,21 +77,42 @@ currency = "USD"
 # tables don't know is still priced, cache reads and writes included. It lands
 # in ~/.ryter/prices.json and prices only what the shipped tables don't know;
 # false means no pull, the file is left unread, and the tables price what they know.
+# `c` in /spend, or Settings > Models in the window, turns it off and on
+# (saved to ~/.ryter/models.toml, which wins over this line).
 catalog = true
 
 # How far one message may go: model rounds (a reply with its tool calls)
 # before Ryter stops the turn and asks for "continue": the safety net under a
 # model going round in circles. 0 lifts it. Also `rounds a turn` in /settings and
-# `--rounds N` for one run.
+# `--rounds N` for one run. check_rounds: rounds a build turn goes on while
+# the project's check still fails (0 ends it on the model's word); also
+# `check rounds` in /settings and Settings → Session in the window.
+# What /settings and the window save goes to ~/.ryter/settings.toml, which
+# wins over this file.
 # [limits]
 # rounds = 150
+# check_rounds = 3
+
+# The project map put before the model at a session's start, in characters
+# (0 leaves it out). Also `map chars` in /settings and Settings → Session.
+# [map]
+# chars = 12000
+
+# How hard each mode's model reasons: low | medium | high, or "default" to
+# send nothing. Unset, plan is high and build medium. A level chosen for a
+# model in /models wins. Also /settings → reasoning effort and
+# Settings → Models in the window.
+# [reasoning_effort]
+# plan = "high"
+# build = "medium"
 
 # The scout: plan and build send it one question a call (several calls in
 # one reply go out together), and it
 # reads (read_file, list_dir, grep, glob) under the asking mode's gate and
 # answers with paths and lines; its reading stays out of the conversation.
 # It runs on the asking mode's model unless one is named here; a cheap one
-# does. Its rounds are per question.
+# does. Its rounds are per question. Also /settings → scout (its model is
+# picked from the models' list) and Settings → Session in the window.
 # [scout]
 # connection = "openrouter"
 # model = "deepseek/deepseek-v4.1-flash"
@@ -109,7 +130,7 @@ caps = "auto"              # round ends on the mode chip: "round", "square", or 
 reasoning = "collapsed"    # collapsed | expanded | off — startup state of the thinking strip
 mouse = true               # false disables mouse capture (use the terminal's own selection)
 panel = true               # the instruments beside the conversation at startup; ^b or F2 toggles them
-colors = "auto"            # auto | truecolor | 256 | 16 ; NO_COLOR always wins
+colors = "auto"            # auto | truecolor | 256 | 16 | mono ; NO_COLOR always wins. Also /settings → colors, and Settings → Appearance in the window
 timestamps = true          # HH:MM beside each question
 line_numbers = true        # gutter in code blocks
 receipts = true            # /commit adds a `Ryter:` trailer: model, cost, tests
@@ -134,14 +155,20 @@ allow_dangerous = false
 # socket = "~/.ryter/ryter.sock"   # TUI attach + `ryter serve --socket`
 # bind = "127.0.0.1:8765"          # TCP inbound; token from /mcp or --token
 
+# Outbound servers are added and edited in /mcp (`e` edits, env values are
+# typed hidden) or Settings > MCP in the window, saved to ~/.ryter/mcp.toml.
 # [mcp_servers.github]
 # command = "npx"
 # args = ["-y", "@modelcontextprotocol/server-github"]
 # enabled = true
+# timeout_secs = 300                 # a tool call's limit (default 120)
+# env = { GITHUB_TOKEN = "..." }     # API keys are not passed on otherwise
 
 # Optional per-model USD / million tokens (wins over every catalog and the
 # shipped tables). `cached_per_million` prices a cache read and
 # `cache_write_per_million` a cache write; either left out bills as input.
+# Also set in /models (→ on a model's row) or Settings > Models in the window,
+# saved to ~/.ryter/models.toml, which wins over this table for its models.
 # [pricing."grok-4.6"]
 # input_per_million = 2.00
 # cached_per_million = 0.50
@@ -179,5 +206,7 @@ allow_dangerous = false
 
 # Set the actual context window when a catalog omits it or a local server uses
 # a smaller limit. Keys are exact model IDs; positive token counts only.
+# Also set in /models (→ on a model's row) or Settings > Models in the window,
+# saved to ~/.ryter/models.toml, which wins over this table for its models.
 # [context_windows]
 # "your-model-id" = 32768

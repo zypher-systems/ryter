@@ -2,7 +2,6 @@
 //! The search goes through a provider of the user's choosing
 //! (`[search]`): Tavily with a key, or a SearXNG server of their own.
 
-use regex::Regex;
 use serde_json::{Value, json};
 use std::net::IpAddr;
 use std::time::Duration;
@@ -121,10 +120,11 @@ pub fn web_fetch(args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
         .get("url")
         .and_then(Value::as_str)
         .ok_or_else(|| Error::Config("web_fetch: missing url".into()))?;
-    match get_text(url) {
-        Ok(t) => Ok(ToolOutput::ok(t)),
-        Err(e) => Ok(ToolOutput::err(e.to_string())),
-    }
+    let page = Page::of(args);
+    Ok(match fetch(url, &blocked_host, true) {
+        Ok(fetched) => page.render(&fetched),
+        Err(e) => ToolOutput::err(e.to_string()),
+    })
 }
 
 pub fn web_search(args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
@@ -348,42 +348,662 @@ pub(crate) fn render(hits: &[Hit]) -> String {
     out
 }
 
-fn get_text(url: &str) -> Result<String> {
+/// The most bytes of text one page of `web_fetch` returns, under the
+/// output cap with room for its last line: a page of wide characters is
+/// cut by bytes before it is cut in the middle by the cap.
+const PAGE_BYTES: usize = 28_000;
+
+/// The part of a page a `web_fetch` call asks for, in characters of the
+/// page's text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Page {
+    pub offset: usize,
+    pub max_chars: usize,
+}
+
+impl Page {
+    /// `offset` (0) and `max_chars` (24000, and at most that) from the
+    /// call; anything unreadable is the default.
+    pub(crate) fn of(args: &Value) -> Self {
+        let n = |key: &str| {
+            args.get(key)
+                .and_then(|v| v.as_u64().or_else(|| v.as_str()?.trim().parse().ok()))
+                .map(|n| usize::try_from(n).unwrap_or(usize::MAX))
+        };
+        Self {
+            offset: n("offset").unwrap_or(0),
+            max_chars: n("max_chars")
+                .filter(|n| *n > 0)
+                .map_or(MAX_CHARS, |n| n.clamp(200, MAX_CHARS)),
+        }
+    }
+
+    /// What the call asks beyond the page itself, as both screens show it.
+    pub(crate) fn words(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.offset > 0 {
+            out.push(format!("from char {}", self.offset));
+        }
+        if self.max_chars != MAX_CHARS {
+            out.push(format!("{} chars", self.max_chars));
+        }
+        out
+    }
+
+    /// The asked part of a fetched page, with a last line saying which
+    /// part it is and where the next starts when there is more.
+    fn render(&self, fetched: &Fetched) -> ToolOutput {
+        let text = if fetched.html {
+            html_text(&fetched.body)
+        } else {
+            fetched.body.trim().to_string()
+        };
+        let total = text.chars().count();
+        if self.offset > 0 && self.offset >= total {
+            return ToolOutput::err(format!(
+                "web_fetch: offset {} is past the end; the page has {total} characters",
+                self.offset
+            ));
+        }
+        let start = text
+            .char_indices()
+            .nth(self.offset)
+            .map_or(text.len(), |(i, _)| i);
+        let mut end = start;
+        let mut taken = 0usize;
+        for (i, c) in text[start..].char_indices() {
+            if taken == self.max_chars || i + c.len_utf8() > PAGE_BYTES {
+                break;
+            }
+            end = start + i + c.len_utf8();
+            taken += 1;
+        }
+        // A part that stops short of the end stops at a word's end, when
+        // there is one near: the next starts at the next word.
+        if end < text.len() {
+            let part = &text[start..end];
+            if let Some(cut) = part.rfind(char::is_whitespace) {
+                let kept = part[..cut].chars().count();
+                if kept * 10 >= taken * 9 {
+                    taken = kept;
+                    end = start + cut;
+                }
+            }
+        }
+        let last = self.offset + taken;
+        let mut out = String::new();
+        if !fetched.status.is_success() {
+            out.push_str(&format!("HTTP {}\n", fetched.status));
+        }
+        out.push_str(&text[start..end]);
+        if self.offset > 0 || last < total {
+            let rest = if last < total {
+                format!("more at offset {last}")
+            } else {
+                "the end of the page".to_string()
+            };
+            out.push_str(&format!(
+                "\n\n[chars {}–{last} of {total}; {rest}]",
+                self.offset
+            ));
+        }
+        ToolOutput::ok(out)
+    }
+}
+
+/// The part of a page a `web_fetch` output holds, from its last line:
+/// `chars 24000–48000 of 95000`. `None` for a page returned whole.
+pub(crate) fn page_range(output: &str) -> Option<String> {
+    let line = output.trim_end().lines().last()?;
+    let inner = line.strip_prefix("[chars ")?.strip_suffix(']')?;
+    let (range, _) = inner.split_once(';')?;
+    Some(format!("chars {range}"))
+}
+
+/// A fetched answer: its status, its body as text, and whether it is HTML.
+struct Fetched {
+    status: reqwest::StatusCode,
+    body: String,
+    html: bool,
+}
+
+/// GET `url` unless `blocked` refuses its host, before the request or
+/// after its redirects. `proxies`: the machine's proxy settings apply, as
+/// they do to every request Ryter makes; the tests' own server is reached
+/// directly.
+fn fetch(url: &str, blocked: &dyn Fn(&str) -> bool, proxies: bool) -> Result<Fetched> {
+    use std::io::Read;
     let parsed = reqwest::Url::parse(url).map_err(|e| Error::Config(format!("url: {e}")))?;
     if parsed.scheme() != "http" && parsed.scheme() != "https" {
         return Err(Error::Config("only http/https URLs are allowed".into()));
     }
     let host = parsed.host_str().unwrap_or("");
-    if blocked_host(host) {
+    if blocked(host) {
         return Err(Error::Config(format!("blocked host {host}")));
     }
-    let client = reqwest::blocking::Client::builder()
+    let mut builder = reqwest::blocking::Client::builder()
         .timeout(TIMEOUT)
         .redirect(reqwest::redirect::Policy::limited(5))
-        .user_agent(format!("ryter/{}", crate::VERSION))
-        .build()
-        .map_err(|e| Error::Io(e.to_string()))?;
+        .user_agent(format!("ryter/{}", crate::VERSION));
+    if !proxies {
+        builder = builder.no_proxy();
+    }
+    let client = builder.build().map_err(|e| Error::Io(e.to_string()))?;
     let resp = client
         .get(parsed)
         .send()
         .map_err(|e| Error::Io(e.to_string()))?;
     if let Some(h) = resp.url().host_str() {
-        if blocked_host(h) {
+        if blocked(h) {
             return Err(Error::Config(format!("redirected to blocked host {h}")));
         }
     }
     let status = resp.status();
-    let raw = resp.bytes().map_err(|e| Error::Io(e.to_string()))?;
+    let kind = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_ascii_lowercase);
+    // Read to the cap and one byte more, not the whole answer first.
+    let mut raw = Vec::new();
+    resp.take(MAX_BYTES as u64 + 1)
+        .read_to_end(&mut raw)
+        .map_err(|e| Error::Io(e.to_string()))?;
     if raw.len() > MAX_BYTES {
         return Err(Error::Io("response larger than 1MB".into()));
     }
-    let text = String::from_utf8_lossy(&raw);
-    let stripped = strip_html(&text);
-    let mut out = stripped.chars().take(MAX_CHARS).collect::<String>();
-    if !status.is_success() {
-        out = format!("HTTP {status}\n{out}");
+    let body = String::from_utf8_lossy(&raw).into_owned();
+    let html = match &kind {
+        Some(k) => k.contains("html"),
+        None => body.trim_start().starts_with('<'),
+    };
+    Ok(Fetched { status, body, html })
+}
+
+/// An HTML page as text a model reads well: paragraphs and headings on
+/// lines of their own (`## Install`), list items as `- `, table cells
+/// between ` | `, code in backticks and fences, links as `[text](href)`;
+/// scripts, styles and other markup left out, and character references
+/// decoded. When the page marks its content with `<main>`, that is what is
+/// returned, under the page's title; `<article>` likewise, but only when
+/// the articles hold at least half the page's text, since a page also uses
+/// them for teasers, related posts and comments beside a body in a `<div>`. The WHATWG tokenizer reads
+/// it, so broken markup reads as a browser would read it.
+pub(crate) fn html_text(html: &str) -> String {
+    use html5ever::tendril::StrTendril;
+    use html5ever::tokenizer::{BufferQueue, Tokenizer, TokenizerOpts};
+    let input = BufferQueue::default();
+    input.push_back(StrTendril::from(html));
+    let tok = Tokenizer::new(Reader::default(), TokenizerOpts::default());
+    // Only a sink that asks for a script's run stops the tokenizer early,
+    // and this one never does; bounded all the same.
+    for _ in 0..16 {
+        if matches!(tok.feed(&input), html5ever::TokenizerResult::Done) || input.is_empty() {
+            break;
+        }
     }
-    Ok(out)
+    tok.end();
+    tok.sink.0.take().finish()
+}
+
+/// Elements whose content is not text to read.
+const SKIPPED: &[&str] = &[
+    "script", "style", "noscript", "template", "svg", "math", "iframe", "canvas", "select",
+    "button",
+];
+// `<object>` is not left out: what it holds besides void `<param>`s is
+// the fallback a reader is shown, and an unclosed one would hide the rest
+// of the page.
+/// Elements the tokenizer must read as raw text, or their content would be
+/// read as markup.
+const RAW: &[&str] = &[
+    "script", "style", "noscript", "iframe", "xmp", "noembed", "noframes",
+];
+/// Elements that stand as a paragraph: a blank line before and after.
+const PARAGRAPHS: &[&str] = &[
+    "p",
+    "ul",
+    "ol",
+    "dl",
+    "table",
+    "blockquote",
+    "section",
+    "article",
+    "main",
+    "header",
+    "footer",
+    "nav",
+    "aside",
+    "figure",
+    "form",
+    "fieldset",
+    "details",
+    "address",
+];
+/// Elements that start a line of their own.
+const LINES: &[&str] = &[
+    "div",
+    "li",
+    "tr",
+    "dt",
+    "dd",
+    "summary",
+    "figcaption",
+    "caption",
+    "label",
+    "legend",
+];
+
+#[derive(Default)]
+struct Reader(std::cell::RefCell<Text>);
+
+#[derive(Default)]
+struct Text {
+    out: String,
+    /// Blank lines owed before the next text: 1 a line end, 2 a paragraph.
+    breaks: usize,
+    space: bool,
+    /// What the next text on its line starts with (`## `, `- `).
+    prefix: String,
+    /// The open elements whose content is left out, innermost last. A
+    /// stack, not a count, so an end tag closes what a browser would close
+    /// and a start tag that implies an end (a `<button>` in a `<button>`)
+    /// does not leave the rest of the page hidden.
+    skip: Vec<String>,
+    pre: usize,
+    /// Each open list: `None` for bullets, the next number for `<ol>`.
+    lists: Vec<Option<u32>>,
+    /// Cells so far in the row, for the ` | ` between them.
+    cells: usize,
+    /// An open link's address, and whether its text has started.
+    link: Option<(String, bool)>,
+    title: Option<String>,
+    in_title: bool,
+    /// What `<main>` and `<article>` hold of `out`.
+    main: Region,
+    article: Region,
+}
+
+/// An element marking content: how deep it is open, where the open one
+/// began in `out`, and the parts of `out` it held.
+#[derive(Default)]
+struct Region {
+    depth: usize,
+    from: usize,
+    parts: Vec<(usize, usize)>,
+}
+
+impl Region {
+    fn close(&mut self, at: usize) {
+        if self.depth > 0 {
+            self.depth -= 1;
+            if self.depth == 0 {
+                self.parts.push((self.from, at));
+            }
+        }
+    }
+
+    /// The text it held, its parts a paragraph apart.
+    fn text(&self, out: &str) -> String {
+        self.parts
+            .iter()
+            .map(|(a, b)| out[*a..*b].trim())
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+}
+
+impl Text {
+    fn block(&mut self, n: usize) {
+        self.breaks = self.breaks.max(n);
+        self.space = false;
+    }
+
+    /// Settle what is owed before visible text: line ends, a prefix, a space.
+    fn settle(&mut self) {
+        if self.breaks > 0 {
+            if !self.out.is_empty() {
+                while self.out.ends_with([' ', '\t']) {
+                    self.out.pop();
+                }
+                let have = self.out.len() - self.out.trim_end_matches('\n').len();
+                for _ in have..self.breaks {
+                    self.out.push('\n');
+                }
+            }
+            self.breaks = 0;
+            self.space = false;
+            if !self.lists.is_empty() && self.prefix.is_empty() {
+                // A line inside a list item lines up under its text.
+                self.out.push_str(&"  ".repeat(self.lists.len()));
+            }
+            let prefix = std::mem::take(&mut self.prefix);
+            self.out.push_str(&prefix);
+        } else if self.space {
+            if !self.out.is_empty() && !self.out.ends_with([' ', '\n']) {
+                self.out.push(' ');
+            }
+            self.space = false;
+        }
+        if let Some((_, started @ false)) = &mut self.link {
+            *started = true;
+            self.out.push('[');
+        }
+    }
+
+    fn word(&mut self, s: &str) {
+        self.settle();
+        self.out.push_str(s);
+    }
+
+    fn chars(&mut self, s: &str) {
+        if self.in_title {
+            self.title.get_or_insert_with(String::new).push_str(s);
+            return;
+        }
+        if !self.skip.is_empty() {
+            return;
+        }
+        if self.pre > 0 {
+            for line in s.split_inclusive('\n') {
+                self.settle();
+                self.out.push_str(line);
+            }
+            return;
+        }
+        if s.starts_with(char::is_whitespace) {
+            self.space = true;
+        }
+        for (i, w) in s.split_whitespace().enumerate() {
+            if i > 0 {
+                self.space = true;
+            }
+            self.word(w);
+        }
+        if s.ends_with(char::is_whitespace) {
+            self.space = true;
+        }
+    }
+
+    fn start(&mut self, name: &str, tag: &html5ever::tokenizer::Tag) {
+        // A `<select>` or a form control in an open `<select>` ends it, as
+        // a browser's parser does, and is itself left out.
+        if matches!(name, "select" | "input" | "textarea" | "keygen")
+            && self.skip.last().is_some_and(|s| s == "select")
+        {
+            self.skip.pop();
+            return;
+        }
+        if SKIPPED.contains(&name) {
+            // A `<button>` in an open `<button>` closes it and opens itself:
+            // still one deep.
+            let reopens = name == "button" && self.skip.last().is_some_and(|s| s == "button");
+            if !tag.self_closing && !reopens {
+                self.skip.push(name.to_string());
+            }
+            return;
+        }
+        if !self.skip.is_empty() {
+            return;
+        }
+        if name == "title" && self.title.is_none() {
+            self.in_title = true;
+            return;
+        }
+        let attr = |key: &str| {
+            tag.attrs
+                .iter()
+                .find(|a| &*a.name.local == key)
+                .map(|a| a.value.to_string())
+        };
+        if matches!(name, "main" | "article") {
+            if self.region(name).depth == 0 {
+                self.block(2);
+                self.settle_breaks_only();
+                let at = self.out.len();
+                self.region(name).from = at;
+            }
+            self.region(name).depth += 1;
+        }
+        match name {
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+                self.block(2);
+                let level = name[1..].parse::<usize>().unwrap_or(1);
+                self.prefix = format!("{} ", "#".repeat(level));
+            }
+            "ul" | "ol" => {
+                self.block(if self.lists.is_empty() { 2 } else { 1 });
+                self.lists.push((name == "ol").then_some(1));
+            }
+            "li" => {
+                self.block(1);
+                let depth = self.lists.len().saturating_sub(1);
+                let mark = match self.lists.last_mut() {
+                    Some(Some(n)) => {
+                        *n += 1;
+                        format!("{}. ", *n - 1)
+                    }
+                    _ => "- ".to_string(),
+                };
+                self.prefix = format!("{}{mark}", "  ".repeat(depth));
+            }
+            "tr" => {
+                self.block(1);
+                self.cells = 0;
+            }
+            "td" | "th" => {
+                if self.cells > 0 {
+                    self.settle();
+                    self.out.push_str(" | ");
+                }
+                self.cells += 1;
+            }
+            "br" => {
+                self.block(1);
+                // Two in a row are a blank line.
+                if self.out.ends_with('\n') && !self.out.ends_with("\n\n") {
+                    self.out.push('\n');
+                }
+            }
+            "hr" => {
+                self.block(2);
+                self.word("---");
+                self.block(2);
+            }
+            "pre" => {
+                self.block(2);
+                self.word("```");
+                self.block(1);
+                self.pre += 1;
+            }
+            "code" if self.pre == 0 => self.word("`"),
+            "a" => {
+                self.link = attr("href")
+                    .map(|h| h.trim().to_string())
+                    .filter(|h| {
+                        !h.is_empty() && !h.starts_with('#') && !h.starts_with("javascript:")
+                    })
+                    .map(|h| (h, false));
+            }
+            "img" => {
+                if let Some(alt) = attr("alt").filter(|a| !a.trim().is_empty()) {
+                    self.space = true;
+                    self.word(&format!("[image: {}]", alt.trim()));
+                    self.space = true;
+                }
+            }
+            n if PARAGRAPHS.contains(&n) => self.block(2),
+            n if LINES.contains(&n) => self.block(1),
+            _ => {}
+        }
+    }
+
+    fn region(&mut self, name: &str) -> &mut Region {
+        if name == "main" {
+            &mut self.main
+        } else {
+            &mut self.article
+        }
+    }
+
+    /// Owed line ends written, with no prefix or space: where a content
+    /// part starts.
+    fn settle_breaks_only(&mut self) {
+        if self.breaks > 0 && !self.out.is_empty() {
+            let have = self.out.len() - self.out.trim_end_matches('\n').len();
+            for _ in have..self.breaks {
+                self.out.push('\n');
+            }
+        }
+    }
+
+    fn end(&mut self, name: &str) {
+        if SKIPPED.contains(&name) {
+            // Closes the innermost one of its name and what is open inside
+            // it; an end tag with none open is nothing.
+            if let Some(i) = self.skip.iter().rposition(|s| s == name) {
+                self.skip.truncate(i);
+            }
+            return;
+        }
+        if name == "title" {
+            self.in_title = false;
+            return;
+        }
+        if !self.skip.is_empty() {
+            return;
+        }
+        match name {
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+                self.prefix.clear();
+                self.block(2);
+            }
+            "ul" | "ol" => {
+                self.lists.pop();
+                self.block(if self.lists.is_empty() { 2 } else { 1 });
+            }
+            "li" => {
+                self.prefix.clear();
+                self.block(1);
+            }
+            "pre" => {
+                self.pre = self.pre.saturating_sub(1);
+                if !self.out.ends_with('\n') {
+                    self.out.push('\n');
+                }
+                self.out.push_str("```");
+                self.block(2);
+            }
+            "code" if self.pre == 0 => {
+                self.out.push('`');
+            }
+            "a" => {
+                if let Some((href, true)) = self.link.take() {
+                    self.out.push_str(&format!("]({href})"));
+                }
+            }
+            n if PARAGRAPHS.contains(&n) => self.block(2),
+            n if LINES.contains(&n) => self.block(1),
+            _ => {}
+        }
+        if matches!(name, "main" | "article") {
+            let at = self.out.len();
+            self.region(name).close(at);
+        }
+    }
+
+    fn finish(mut self) -> String {
+        let end = self.out.len();
+        for r in [&mut self.main, &mut self.article] {
+            if r.depth > 0 {
+                r.depth = 1;
+                r.close(end);
+            }
+        }
+        let whole = self.out.trim();
+        let main = self.main.text(&self.out);
+        let article = self.article.text(&self.out);
+        let body = if !main.is_empty() {
+            main
+        } else if !article.is_empty() && article.len() * 2 >= whole.len() {
+            article
+        } else {
+            whole.to_string()
+        };
+        let body = body
+            .lines()
+            .map(str::trim_end)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let title = self
+            .title
+            .take()
+            .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|t| !t.is_empty());
+        match title {
+            // The title, unless the text already opens with it.
+            Some(t)
+                if !body
+                    .chars()
+                    .take(t.chars().count() + 200)
+                    .collect::<String>()
+                    .contains(&t) =>
+            {
+                if body.is_empty() {
+                    format!("# {t}")
+                } else {
+                    format!("# {t}\n\n{body}")
+                }
+            }
+            _ => body,
+        }
+    }
+}
+
+impl html5ever::tokenizer::TokenSink for Reader {
+    type Handle = ();
+
+    fn process_token(
+        &self,
+        token: html5ever::tokenizer::Token,
+        _line: u64,
+    ) -> html5ever::tokenizer::TokenSinkResult<()> {
+        use html5ever::tokenizer::states::RawKind;
+        use html5ever::tokenizer::{TagKind, Token, TokenSinkResult};
+        let mut text = self.0.borrow_mut();
+        match token {
+            Token::CharacterTokens(s) => text.chars(&s),
+            Token::TagToken(tag) => {
+                let name = tag.name.to_string();
+                match tag.kind {
+                    TagKind::StartTag => {
+                        text.start(&name, &tag);
+                        if !tag.self_closing {
+                            if name == "title" {
+                                return TokenSinkResult::RawData(RawKind::Rcdata);
+                            }
+                            if name == "textarea" {
+                                return TokenSinkResult::RawData(RawKind::Rcdata);
+                            }
+                            if name == "script" {
+                                return TokenSinkResult::RawData(RawKind::ScriptData);
+                            }
+                            if RAW.contains(&name.as_str()) {
+                                return TokenSinkResult::RawData(RawKind::Rawtext);
+                            }
+                            if name == "plaintext" {
+                                return TokenSinkResult::Plaintext;
+                            }
+                        }
+                    }
+                    TagKind::EndTag => text.end(&name),
+                }
+            }
+            _ => {}
+        }
+        TokenSinkResult::Continue
+    }
 }
 
 /// Hostnames that never resolve anywhere useful, plus the well-known cloud
@@ -464,23 +1084,6 @@ fn is_nonpublic(ip: IpAddr) -> bool {
                 || v.is_unicast_link_local()
         }
     }
-}
-
-fn strip_html(s: &str) -> String {
-    let re_script = Regex::new(r"(?is)<script[^>]*>.*?</script>").ok();
-    let re_style = Regex::new(r"(?is)<style[^>]*>.*?</style>").ok();
-    let re_tag = Regex::new(r"(?is)<[^>]+>").ok();
-    let mut t = s.to_string();
-    if let Some(r) = &re_script {
-        t = r.replace_all(&t, " ").into_owned();
-    }
-    if let Some(r) = &re_style {
-        t = r.replace_all(&t, " ").into_owned();
-    }
-    if let Some(r) = &re_tag {
-        t = r.replace_all(&t, " ").into_owned();
-    }
-    t.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn urlencoding(s: &str) -> String {
@@ -722,10 +1325,200 @@ mod tests {
     }
 
     #[test]
-    fn strip_html_drops_tags() {
-        let t = strip_html("<html><script>x</script><p>Hello <b>world</b></p>");
-        assert!(t.contains("Hello"));
-        assert!(t.contains("world"));
-        assert!(!t.contains("script"));
+    fn html_reads_as_text() {
+        let t = html_text("<html><script>x < y && alert('no')</script><p>Hello <b>world</b></p>");
+        assert_eq!(t, "Hello world");
+    }
+
+    /// A page with the furniture a real one has reads as its content:
+    /// headings, lists, a table, code, links, references decoded; the
+    /// scripts, styles, menus outside `<main>` and the markup gone.
+    #[test]
+    fn a_page_reads_as_its_content() {
+        let page = r#"<!doctype html><html><head><title>Fastify &amp; cookies</title>
+<style>body { color: red }</style><script>var a = "<p>not text</p>";</script></head>
+<body><nav><a href="/">Home</a> <a href="/docs">Docs</a></nav>
+<main><h1>Cookies</h1><p>Set a cookie with <code>reply.setCookie</code>,
+   see <a href="https://example.com/api">the API</a>.</p>
+<ul><li>signed</li><li>plain<ul><li>nested</li></ul></li></ul>
+<ol><li>one</li><li>two</li></ol>
+<table><tr><th>Name</th><th>Type</th></tr><tr><td>path</td><td>string</td></tr></table>
+<pre>fn main() {
+    println!("hi");
+}</pre>
+<p>a&lt;b &copy; 2026<br>next line</p><svg><text>drawn</text></svg></main>
+<footer>© footer</footer></body></html>"#;
+        let t = html_text(page);
+        assert_eq!(
+            t,
+            "# Fastify & cookies\n\n# Cookies\n\nSet a cookie with `reply.setCookie`, see [the API](https://example.com/api).\n\n- signed\n- plain\n  - nested\n\n1. one\n2. two\n\nName | Type\npath | string\n\n```\nfn main() {\n    println!(\"hi\");\n}\n```\n\na<b © 2026\nnext line"
+        );
+        // An <article> beside the body (a teaser, a comment) does not
+        // stand for the page: the whole of it is read.
+        let t = html_text(
+            "<body><div><h1>Real</h1><p>Real content here</p></div><aside><article>teaser</article></aside></body>",
+        );
+        assert_eq!(t, "# Real\n\nReal content here\n\nteaser");
+        // One that holds most of the text does.
+        let t = html_text(
+            "<body><nav>Home</nav><article><h1>Post</h1><p>The body of the post, long enough to be the page.</p></article></body>",
+        );
+        assert_eq!(
+            t,
+            "# Post\n\nThe body of the post, long enough to be the page."
+        );
+        // Without <main>, the whole body, the scripts still left out.
+        let t = html_text(
+            "<body><div>first</div><div>second <a href='#top'>top</a></div><script>gone()</script></body>",
+        );
+        assert_eq!(t, "first\nsecond top");
+    }
+
+    /// Markup a browser closes without an end tag does not hide the rest
+    /// of the page.
+    #[test]
+    fn unclosed_markup_hides_nothing_after_it() {
+        assert_eq!(
+            html_text("<p>x</p><button>A<button>B</button><p>later content</p>"),
+            "x\n\nlater content"
+        );
+        assert_eq!(html_text("<object data=x><p>fallback</p>"), "fallback");
+        assert_eq!(html_text("<select><option>a<select><p>after</p>"), "after");
+        assert_eq!(
+            html_text("<p>a</p><select><option>b</option><input name=q><p>after</p>"),
+            "a\n\nafter"
+        );
+        // A stray end tag closes nothing it shouldn't.
+        assert_eq!(
+            html_text("<p>a</button></p><svg><g><text>no</text></svg><p>b</p>"),
+            "a\n\nb"
+        );
+    }
+
+    /// A one-shot HTTP server on the loopback for the tests: each
+    /// connection gets the next answer. No network leaves the machine.
+    fn serve(answers: Vec<(&'static str, String)>) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for (kind, body) in answers {
+                let Ok((mut conn, _)) = listener.accept() else {
+                    return;
+                };
+                let mut buf = [0u8; 4096];
+                let _ = conn.read(&mut buf);
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = conn.write_all(head.as_bytes());
+                let _ = conn.write_all(body.as_bytes());
+            }
+        });
+        format!("http://{addr}/page")
+    }
+
+    fn get(url: &str, args: Value) -> ToolOutput {
+        let fetched = fetch(url, &|_| false, false).unwrap();
+        Page::of(&args).render(&fetched)
+    }
+
+    /// A long page comes a part at a time; each ends saying which part it
+    /// is and where the next starts, and the parts put together are the
+    /// page.
+    #[test]
+    fn a_long_page_is_read_in_parts() {
+        let words: Vec<String> = (0..12_000).map(|i| format!("w{i}")).collect();
+        let body = format!("<html><body><p>{}</p></body></html>", words.join(" "));
+        let url = serve(vec![("text/html; charset=utf-8", body); 8]);
+        let whole = words.join(" ");
+        let total = whole.chars().count();
+        let first = get(&url, json!({}));
+        assert!(!first.is_error, "{first:?}");
+        let tail = first.text.lines().last().unwrap().to_string();
+        assert!(tail.starts_with("[chars 0–"), "{tail}");
+        assert!(
+            tail.contains(&format!(" of {total}; more at offset ")),
+            "{tail}"
+        );
+        // Put the parts together by following each "more at offset N".
+        let mut read = String::new();
+        let mut offset = 0usize;
+        let mut calls = 0;
+        loop {
+            calls += 1;
+            let out = get(&url, json!({"offset": offset, "max_chars": 20000}));
+            assert!(!out.is_error, "{out:?}");
+            let (part, last) = out.text.rsplit_once("\n\n[chars ").unwrap();
+            read.push_str(part);
+            assert_eq!(
+                page_range(&out.text).unwrap(),
+                format!("chars {}", last.split(';').next().unwrap())
+            );
+            match last.split("more at offset ").nth(1) {
+                Some(n) => offset = n.trim_end_matches(']').parse().unwrap(),
+                None => {
+                    assert!(last.ends_with("the end of the page]"), "{last}");
+                    break;
+                }
+            }
+        }
+        assert!(calls >= 4, "{calls}");
+        assert_eq!(read.split_whitespace().collect::<Vec<_>>(), words);
+        // A part stops at a word's end.
+        assert!(page_range(&first.text).is_some());
+        // Past the end is said, not returned empty.
+        let past = get(&url, json!({"offset": total + 5}));
+        assert!(
+            past.is_error && past.text.contains("past the end"),
+            "{past:?}"
+        );
+    }
+
+    /// A short page comes whole, with no part line, as it always has; a
+    /// page that is not HTML comes as it is.
+    #[test]
+    fn a_short_page_and_plain_text_come_whole() {
+        let url = serve(vec![
+            ("text/html", "<p>short &amp; sweet</p>".to_string()),
+            (
+                "application/json",
+                "{\n  \"a\": \"<b>1</b>\"\n}".to_string(),
+            ),
+        ]);
+        let out = get(&url, json!({}));
+        assert_eq!(out.text, "short & sweet");
+        assert_eq!(page_range(&out.text), None);
+        let out = get(&url, json!({}));
+        assert_eq!(out.text, "{\n  \"a\": \"<b>1</b>\"\n}");
+    }
+
+    /// The SSRF rules hold for the paged fetch: the loopback server is
+    /// refused through the tool as it always was.
+    #[test]
+    fn the_tool_still_refuses_the_loopback() {
+        let url = serve(vec![("text/html", "<p>private</p>".to_string())]);
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut ctx = crate::tools::tests::ctx(crate::Role::Plan, dir.path());
+        ctx.web = true;
+        let out = web_fetch(&json!({"url": url, "offset": 10}), &ctx).unwrap();
+        assert!(out.is_error && out.text.contains("blocked host"), "{out:?}");
+    }
+
+    /// What the row shows, the same words on both screens.
+    #[test]
+    fn the_row_words() {
+        assert_eq!(Page::of(&json!({})).words(), Vec::<String>::new());
+        assert_eq!(
+            Page::of(&json!({"offset": 24000, "max_chars": 8000})).words(),
+            vec!["from char 24000", "8000 chars"]
+        );
+        assert_eq!(Page::of(&json!({"max_chars": 999999})).max_chars, MAX_CHARS);
+        assert_eq!(
+            page_range("text\n\n[chars 24000–48000 of 95000; more at offset 48000]").as_deref(),
+            Some("chars 24000–48000 of 95000")
+        );
+        assert_eq!(page_range("text [chars in the middle]"), None);
     }
 }

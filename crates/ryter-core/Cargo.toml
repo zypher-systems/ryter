@@ -23,6 +23,7 @@ bytes.workspace = true
 regex.workspace = true
 ignore.workspace = true
 glob.workspace = true
+html5ever.workspace = true
 uuid.workspace = true
 similar.workspace = true
 ed25519-dalek.workspace = true

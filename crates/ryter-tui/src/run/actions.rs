@@ -24,6 +24,8 @@ use ryter_core::AgentEvent;
 pub struct Ctx {
     /// Request channel to the agent thread.
     pub work_tx: mpsc::Sender<Work>,
+    /// Tries a chosen model, answering on the agent's event channel.
+    pub checks: ryter_app::ModelChecks,
     /// Out-of-band notices produced by background threads.
     pub notice_tx: mpsc::Sender<Notice>,
     /// Shared cancel flag.
@@ -236,6 +238,79 @@ pub fn perform(view: &mut View, cx: &mut Ctx, action: Action) {
             }
             cx.send(Work::SetModelReasoning(view.model_reasoning.clone()));
         }
+        Action::SetContextWindow { model, window } => {
+            let saved = ryter_app::overrides::save_window(
+                &cx.home,
+                Some(&cx.workspace),
+                cx.trusted,
+                &model,
+                window,
+            );
+            let said = match window {
+                Some(w) => format!("{model}: window {}", ryter_core::format_tokens(w)),
+                None => format!("{model}: window back to what the lists say"),
+            };
+            overrides_saved(view, cx, saved, &said);
+            if model == view.model {
+                if let Some(w) = view.context_windows.get(&model).copied() {
+                    view.ctx_window = Some(w);
+                    view.ctx_window_assumed = false;
+                }
+            }
+        }
+        Action::SetPrice { model, price } => {
+            let said = match &price {
+                Some(p) => format!(
+                    "{model}: ${} in · ${} out per M",
+                    ryter_app::overrides::rate_text(p.input_per_million),
+                    ryter_app::overrides::rate_text(p.output_per_million)
+                ),
+                None => format!("{model}: price back to what the lists say"),
+            };
+            let saved = ryter_app::overrides::save_price(
+                &cx.home,
+                Some(&cx.workspace),
+                cx.trusted,
+                &model,
+                price,
+            );
+            overrides_saved(view, cx, saved, &said);
+        }
+        Action::SetCatalog(on) => {
+            let saved =
+                ryter_app::overrides::save_catalog(&cx.home, Some(&cx.workspace), cx.trusted, on);
+            let said = if on {
+                "price catalog on · pulled once a day from models.dev"
+            } else {
+                "price catalog off · the shipped tables and your prices only"
+            };
+            let ok = saved.is_ok();
+            overrides_saved(view, cx, saved, said);
+            if ok && on {
+                ryter_app::overrides::pull_catalog(cx.home.clone(), cx.work_tx.clone());
+            }
+        }
+        Action::EditMcpServer { was, edit } => {
+            match ryter_app::overrides::edit_server(&mut view.mcp_servers, was.as_deref(), &edit) {
+                Ok(name) => {
+                    if let Some(w) = was.as_deref().filter(|w| *w != name) {
+                        view.mcp_status.remove(w);
+                    }
+                    persist_mcp(view, cx);
+                    // Every server is started again with what was saved:
+                    // the edited one with its new command, env and timeout.
+                    cx.send(Work::SetMcp {
+                        servers: view.mcp_servers.clone(),
+                    });
+                    view.flash(if was.is_some() {
+                        format!("saved {name} · reconnecting")
+                    } else {
+                        format!("added {name} · connecting")
+                    });
+                }
+                Err(e) => view.error(e),
+            }
+        }
         Action::Undo { .. } | Action::Redo { .. } if view.busy => {
             view.warn("wait for this turn to end: it may still be changing files");
         }
@@ -354,6 +429,26 @@ pub fn perform(view: &mut View, cx: &mut Ctx, action: Action) {
                 servers: view.mcp_servers.clone(),
             });
         }
+        Action::ReconnectMcp(name) => {
+            view.flash(format!("reconnecting {name}…"));
+            cx.send(Work::ReconnectMcp { name });
+        }
+        Action::McpRotateToken => {
+            match ryter_app::host::rotate_token(&cx.home, ryter_app::host::DEFAULT_TOKEN) {
+                Ok((_, all)) => {
+                    view.mcp_tokens = all.into_iter().collect();
+                    view.mcp_reveal = Some(ryter_app::host::DEFAULT_TOKEN.into());
+                    view.system(
+                        "new inbound token saved · clients with the old one are refused from the next start",
+                    );
+                }
+                Err(e) => view.error(e),
+            }
+        }
+        Action::CopyText(text) => {
+            view.flash("copied");
+            cx.clip = Some(text);
+        }
         Action::WriteSkill { name, description } => {
             match ryter_core::write_skill(&cx.home, &name, &description) {
                 Ok(path) => {
@@ -399,6 +494,10 @@ pub fn perform(view: &mut View, cx: &mut Ctx, action: Action) {
         }
         Action::SavePermissions => save_permissions(view, cx),
         Action::SaveSettings => save_settings(view, cx),
+        Action::ListAllModels => cx.send(Work::ListAllModels),
+        Action::ScoutPicked { connection, model } => {
+            panel::on_notice(view, &panel::Notice::ScoutPicked { connection, model });
+        }
         Action::CopySelection(sel) => {
             let text = cx
                 .frame
@@ -613,6 +712,8 @@ fn clean_storage(view: &mut View, cx: &mut Ctx, plan: &ryter_core::storage::Plan
 /// The hat note Ryter puts in front of a solo message is for the model; the
 /// chat shows what the user typed.
 fn strip_hat_note(content: &str) -> String {
+    // And without the block naming the files it mentioned (#219).
+    let content = ryter_core::mention::strip(content);
     match ryter_core::Role::note_rest(content) {
         Some(rest) => match rest.split_once("]\n\n") {
             Some((_, typed)) => typed.to_string(),
@@ -726,6 +827,13 @@ fn fill_chat(
         .iter()
         .filter_map(|c| c.result.map(|r| (r, c.outcome)))
         .collect();
+    // Steps whose whole output was saved say so again, as they did live:
+    // each its own file, by the result's row, so a reused id never lends
+    // one call's file to another.
+    let kept: std::collections::HashMap<usize, (String, u64)> = saved
+        .iter()
+        .filter_map(|c| Some((c.result?, c.saved.clone()?)))
+        .collect();
     for (i, m) in messages.iter().enumerate() {
         match m.role.as_str() {
             // What Ryter asked of the model (a review, the fixes):
@@ -752,6 +860,7 @@ fn fill_chat(
             // steered, as typed.
             "user" if m.content.starts_with(ryter_core::steer::NOTE) => {
                 let typed = m.content[ryter_core::steer::NOTE.len()..].trim_start();
+                let typed = ryter_core::mention::strip(typed);
                 view.push(MessageKind::User, typed.to_string());
             }
             "user" if !m.content.trim().is_empty() => {
@@ -820,6 +929,17 @@ fn fill_chat(
                     if outcome == Outcome::Interrupted {
                         view.stop_tool(id);
                         continue;
+                    }
+                    // Live, this came just before the result.
+                    if let Some((path, bytes)) = kept.get(&i) {
+                        crate::run::events::apply(
+                            view,
+                            AgentEvent::ToolOutputSaved {
+                                id: id.clone(),
+                                path: path.clone(),
+                                bytes: *bytes,
+                            },
+                        );
                     }
                     crate::run::events::apply(
                         view,
@@ -1120,35 +1240,11 @@ fn update_now(view: &mut View, cx: &mut Ctx) {
 }
 
 /// One tiny request with a tool: catch a data policy, missing tools, or no
-/// credits when the model is chosen, not on its first message.
+/// credits when the model is chosen, not on its first message. Tried on a
+/// thread of its own (ryter-app, as the window's choice is tried), so it
+/// answers with `AgentEvent::ModelChecked` even while a turn runs.
 fn check_model(cx: &mut Ctx, connection: String, model: String, seat: String) {
-    let tx = cx.notice_tx.clone();
-    let cfg = cx.cfg.clone();
-    std::thread::spawn(move || {
-        let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-        else {
-            return;
-        };
-        let result = match (
-            cfg.connections.get(&connection),
-            resolve_secret(&cfg, &ConnectionId::new(&connection)),
-        ) {
-            (Some(c), Ok(key)) => {
-                let p = ryter_core::http_provider(c, key);
-                rt.block_on(ryter_core::probe_model(&p, &model))
-            }
-            (None, _) => Err(format!("unknown connection {connection}")),
-            (_, Err(_)) => Err(format!("no key for {connection}")),
-        };
-        let _ = tx.send(Notice::ModelChecked {
-            seat,
-            connection,
-            model,
-            result,
-        });
-    });
+    cx.checks.check(&cx.cfg, &seat, &connection, &model);
 }
 
 /// Switch hats: the hat the next message goes to, now. The agent takes
@@ -1385,22 +1481,31 @@ fn save_permissions(view: &mut View, cx: &mut Ctx) {
 // -- settings / theme -----------------------------------------------------------
 
 fn save_settings(view: &mut View, cx: &mut Ctx) {
+    // Built on a copy: a value refused below leaves the running config
+    // as it was, so what runs and what is saved never part.
+    let mut cfg = cx.cfg.clone();
     if !view.rounds_from_flag {
-        cx.cfg.limits.rounds = view.rounds;
+        cfg.limits.rounds = view.rounds;
     }
-    cx.cfg.sandbox.profile = view.sandbox_profile.clone();
-    cx.cfg.mcp.inbound = view.mcp_inbound;
-    cx.cfg.features.web = view.web;
-    let claude_was = cx.cfg.features.claude;
-    cx.cfg.features.claude = view.claude;
-    cx.cfg.ui = view.ui.clone();
-    cx.cfg.update.mode = view.update_mode;
-    cx.cfg.update.window = view.update_window;
-    cx.cfg.tools_mode = view.perm_mode.clone();
-    match config::save_settings(&cx.home, &cx.cfg) {
-        Ok(()) => view.system("settings saved"),
-        Err(e) => view.error(e.to_string()),
+    cfg.sandbox.profile = view.sandbox_profile.clone();
+    cfg.mcp.inbound = view.mcp_inbound;
+    cfg.features.web = view.web;
+    let claude_was = cfg.features.claude;
+    cfg.features.claude = view.claude;
+    cfg.ui = view.ui.clone();
+    cfg.update.mode = view.update_mode;
+    cfg.update.window = view.update_window;
+    cfg.tools_mode = view.perm_mode.clone();
+    // The settings once config.toml-only are checked and saved by the
+    // code the window saves them with, in one write with the rest.
+    if let Err(e) = ryter_app::sidecar_settings::save(&cx.home, &mut cfg, &view.sidecar) {
+        view.error(e);
+        return;
     }
+    cx.cfg = cfg;
+    view.system("settings saved");
+    view.sidecar = ryter_app::SidecarSettings::from_config(&cx.cfg);
+    view.ui.colors = cx.cfg.ui.colors.clone();
     // The tools row sets the live gate as `/tools` does, and is what the
     // next session starts with.
     if let Some(mode) = ryter_core::ToolsMode::parse(&view.perm_mode) {
@@ -1430,6 +1535,7 @@ fn save_settings(view: &mut View, cx: &mut Ctx) {
         reload_catalog(view, cx);
     }
     send_live_settings(view, cx);
+    cx.send(Work::SetSidecarSettings(view.sidecar.clone()));
 }
 
 /// Send the worker the settings as the screen has them.
@@ -1460,6 +1566,31 @@ fn apply_theme(view: &mut View, cx: &mut Ctx, name: &str) -> bool {
 
 // -- mcp ------------------------------------------------------------------------
 
+/// After a window, price or catalog save: the view, the loop's config and
+/// the worker take what is in effect now, and the header is priced again.
+fn overrides_saved(
+    view: &mut View,
+    cx: &mut Ctx,
+    saved: Result<ryter_app::overrides::Saved, String>,
+    said: &str,
+) {
+    match saved {
+        Ok(s) => {
+            view.context_windows = s.now.context_windows.clone();
+            view.pricing = s.now.pricing.clone();
+            view.spend_catalog = s.now.catalog;
+            s.now.apply(&mut cx.cfg);
+            cx.send(Work::SetModelOverrides(s.now));
+            view.reprice = true;
+            match s.note {
+                Some(n) => view.warn(format!("{said} · {n}")),
+                None => view.system(format!("{said} · saved to ~/.ryter/models.toml")),
+            }
+        }
+        Err(e) => view.error(e),
+    }
+}
+
 fn persist_mcp(view: &mut View, cx: &mut Ctx) {
     cx.cfg.mcp.inbound = view.mcp_inbound;
     cx.cfg.mcp.bind = view.mcp_bind.clone();
@@ -1485,24 +1616,12 @@ fn start_mcp_tcp(view: &mut View, cx: &mut Ctx) {
         view.warn("set a TCP bind address first");
         return;
     };
-    let Ok(addr) = bind.parse::<std::net::SocketAddr>() else {
-        view.error(format!("bad MCP bind {bind}"));
-        return;
-    };
     let tokens: Vec<String> = view.mcp_tokens.iter().map(|(_, t)| t.clone()).collect();
-    if tokens.is_empty() {
-        view.warn("create an inbound token first");
-        return;
-    }
-    if let Err(e) = ryter_core::check_tcp(addr, &tokens[0], false) {
-        view.error(e.to_string());
+    if let Err(e) = ryter_app::host::listen_tcp(&bind, tokens, cx.mcp_host.clone()) {
+        view.error(format!("MCP tcp: {e}"));
         return;
     }
     view.mcp_tcp_listen = Some(bind.clone());
-    let host = cx.mcp_host.clone();
-    std::thread::spawn(move || {
-        let _ = ryter_core::serve_tcp(addr, host, tokens);
-    });
     view.system(format!("MCP tcp listening on {bind}"));
 }
 
@@ -1704,6 +1823,81 @@ mod tests {
             .collect();
         assert_eq!(users, ["update the client", "use the v2 endpoint"]);
         assert_eq!(v.turn, 1);
+    }
+
+    /// #220: a provider that sends no call ids gets `call_1` from Ryter
+    /// every round. A resumed session's rows each name their own saved
+    /// file, from the log's order, and a round that was not cut none.
+    #[test]
+    fn a_resumed_reused_id_keeps_each_rows_own_saved_output() {
+        let msg = |role: &str, content: &str| ryter_core::Message {
+            role: role.into(),
+            content: content.into(),
+            tool_call_id: None,
+            tool_calls: None,
+            messages_blocks: None,
+            reasoning_details: None,
+        };
+        let call = |cmd: &str| {
+            let mut m = msg("assistant", "");
+            m.tool_calls = Some(vec![ryter_core::AssistantToolCall {
+                id: "call_1".into(),
+                name: "bash".into(),
+                arguments: serde_json::json!({ "command": cmd }).to_string(),
+            }]);
+            m
+        };
+        let result = |content: &str| {
+            let mut m = msg("tool", content);
+            m.tool_call_id = Some("call_1".into());
+            m
+        };
+        let messages = [
+            msg("user", "run them"),
+            call("seq 1 30000"),
+            result("1\n… seq …"),
+            call("cat big.log"),
+            result("log\n… big …"),
+            call("true"),
+            result("[exit 0]"),
+        ];
+        let dir = tempfile::TempDir::new().unwrap();
+        let saved = |path: &str, bytes: u64| AgentEvent::ToolOutputSaved {
+            id: "call_1".into(),
+            path: path.into(),
+            bytes,
+        };
+        let done = |output: &str| AgentEvent::ToolResult {
+            id: "call_1".into(),
+            output: output.into(),
+            is_error: false,
+            duration_ms: Some(1),
+            diff: None,
+        };
+        let events: String = [
+            saved("/s/out/call_1.txt", 40_000),
+            done("1\n… seq …"),
+            saved("/s/out/call_1-2.txt", 50_000),
+            done("log\n… big …"),
+            done("[exit 0]"),
+        ]
+        .iter()
+        .map(|e| format!("{}\n", serde_json::to_string(e).unwrap()))
+        .collect();
+        std::fs::write(dir.path().join(ryter_core::session::EVENTS_FILE), events).unwrap();
+        let log = ryter_app::saved::logged(dir.path());
+        let mut v = View::new("c".into(), "m".into(), "/tmp".into());
+        fill_chat(&mut v, &messages, "m", &log);
+        let rows: Vec<Option<&str>> = v
+            .messages
+            .iter()
+            .filter(|m| matches!(m.kind, MessageKind::Tool { .. }))
+            .map(|m| m.meta.saved.as_ref().map(|(p, _)| p.as_str()))
+            .collect();
+        assert_eq!(
+            rows,
+            [Some("/s/out/call_1.txt"), Some("/s/out/call_1-2.txt"), None]
+        );
     }
 
     /// The model picker shows a provider's price; the sidebar must use it

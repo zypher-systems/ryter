@@ -2,6 +2,7 @@
     ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
       spend · session                                                   $0
       total  $0
+      price catalog on · models.dev, pulled once a day · c turns it off
 
       by mode
         nothing spent yet
@@ -12,8 +13,7 @@
 
 
 
-
-      p project   e export csv   ↑↓ scroll   esc
+      p project   c price catalog   e export csv   ↑↓ scroll   esc
     ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
 
 

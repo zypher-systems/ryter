@@ -92,6 +92,7 @@ pub fn draw(frame: &mut Frame, view: &View, theme: Theme) -> draw::Hit {
     let ground = margin(stage);
     if view.panels.is_empty() {
         palette::draw(frame, ground, composer_rect.y, view, theme);
+        crate::mention::draw(frame, ground, composer_rect.y, view, theme);
     }
     // A panel floats over the conversation and stops at the prompt: a tall
     // one (`/help`, a plan) used to cover the prompt's top rows and leave
@@ -422,6 +423,29 @@ fn draw_side_foot(frame: &mut Frame, area: Rect, mut y: u16, view: &View, theme:
         // turns to come: hollow dots up to eight read as a quota of eight.
         put(frame, area, y, Line::from(spans));
         y += 1;
+    }
+    // The outbound MCP servers at a glance, red when one is down: `/mcp`
+    // says why and reconnects it.
+    if let Some(summary) = view.mcp_summary() {
+        if y < area.height {
+            let color = if view.mcp_any_down() {
+                theme.error
+            } else {
+                theme.faint
+            };
+            put(
+                frame,
+                area,
+                y,
+                sidebar::ends(
+                    vec![Span::styled(" MCP ", sty(theme.dim, bg))],
+                    vec![Span::styled(summary, sty(color, bg))],
+                    w,
+                    bg,
+                ),
+            );
+            y += 1;
+        }
     }
     for (name, label) in [("plan.md", view.plan_file.as_deref())] {
         let Some(label) = label else { continue };
@@ -892,6 +916,8 @@ fn draw_hint(frame: &mut Frame, area: Rect, view: &View, theme: Theme) {
     let mut items: Vec<(&str, &str)> = Vec::new();
     if view.palette.is_some() {
         items.extend([("↑↓", "move"), ("enter", "run"), ("esc", "close")]);
+    } else if view.mention.is_some() && view.panels.is_empty() {
+        items.extend([("↑↓", "move"), ("tab", "complete"), ("esc", "close")]);
     } else if !view.panels.is_empty() && !asking {
         // A panel has the keys, and names them on its own last row: Tab
         // moves through its form, not through the hats, so the hats' keys

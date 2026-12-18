@@ -13,9 +13,10 @@
                     ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                  ┊
                       spend · session                                                         $0                    ┊
                       total  $0                                                                                     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                                                                    ┊ Context
-                      by mode                                                                                       ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-                        nothing spent yet                                                                           ┊ 12k of 256k                           5%
+                      price catalog on · models.dev, pulled once a day · c turns it off                             ┊ Context
+                                                                                                                    ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                      by mode                                                                                       ┊ 12k of 256k                           5%
+                        nothing spent yet                                                                           ┊
                                                                                                                     ┊
                       by connection                                                                                 ┊
                         nothing spent yet                                                                           ┊
@@ -24,9 +25,8 @@
                                                                                                                     ┊
                                                                                                                     ┊
                                                                                                                     ┊
-                      p project   e export csv   ↑↓ scroll   esc                                                    ┊
+                      p project   c price catalog   e export csv   ↑↓ scroll   esc                                  ┊
                     ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘                  ┊
-                                                                                                                    ┊
                                                                                                                     ┊
                                                                                                                     ┊
                                                                                                                     ┊

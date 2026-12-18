@@ -122,12 +122,10 @@ pub fn target(tool: &str, args: &Value) -> String {
         "check_package" => arg(args, &["name"]),
         _ => arg(args, &["path", "target_file"]),
     };
-    t.unwrap_or("")
-        .lines()
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_string()
+    let t = t.unwrap_or("").lines().next().unwrap_or("").trim();
+    // grep's context and output, web_fetch's part of the page, in the
+    // words the window shows too.
+    ryter_core::tools::with_flags(tool, args, t)
 }
 
 /// Lines shown under an edit before it runs: what goes, what comes.
@@ -281,6 +279,10 @@ pub fn result(tool: &str, output: &str, is_error: bool) -> (String, String) {
             })
             .unwrap_or_else(|| "✗".into());
         return (exit, failure_lines(output));
+    }
+    // The part of a page a fetch returned, as the window says it.
+    if let Some(note) = ryter_core::tools::result_note(tool, output) {
+        return (note, String::new());
     }
     match tool {
         "write" => {
@@ -557,6 +559,34 @@ impl TurnTally {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// grep's options and web_fetch's part of a page are on the row, in
+    /// the words the window uses (the core's `with_flags` and
+    /// `result_note`, which `tool_summary` uses for the window).
+    #[test]
+    fn search_and_fetch_rows_name_their_options() {
+        let args = json!({"pattern": "TODO", "context": 3, "multiline": true});
+        assert_eq!(target("grep", &args), "TODO (±3 lines · multiline)");
+        assert_eq!(
+            ryter_core::tool_summary("grep", &args),
+            format!("grep {}", target("grep", &args))
+        );
+        assert_eq!(target("grep", &json!({"pattern": "TODO"})), "TODO");
+        let args = json!({"url": "https://e.com/doc", "offset": 24000});
+        assert_eq!(
+            target("web_fetch", &args),
+            "https://e.com/doc (from char 24000)"
+        );
+        assert_eq!(
+            result(
+                "web_fetch",
+                "text\n\n[chars 24000–48000 of 95000; more at offset 48000]",
+                false
+            ),
+            ("chars 24000–48000 of 95000".to_string(), String::new())
+        );
+        assert_eq!(result("web_fetch", "a short page", false).0, "");
+    }
 
     #[test]
     fn results_say_what_happened() {

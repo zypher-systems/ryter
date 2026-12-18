@@ -66,6 +66,7 @@
       <form class="composer" id="composer" autocomplete="off">
         <div class="composer-box" id="composer-box">
           <textarea id="input" rows="1" placeholder="Describe a change, or ask a question" aria-label="Message"></textarea>
+          <div class="menu mention-menu" id="mention-menu" hidden role="listbox" aria-label="Files"></div>
           <div class="composer-row">
             <div class="seg" role="group" aria-label="Mode">
               <button type="button" class="seg-btn" id="seg-plan" title="Plan: read and propose (Tab cycles)">Plan</button>
@@ -116,6 +117,7 @@
   <div class="overlay" id="overlay" hidden></div>
   <div class="toast" id="toast" hidden role="status"></div>
   <script src="app.js"></script>
+  <script src="mentions.js"></script>
   <script src="panels.js"></script>
   <script src="settings.js"></script>
   <script src="projects.js"></script>

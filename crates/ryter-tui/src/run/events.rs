@@ -128,6 +128,9 @@ fn apply_inner(view: &mut View, ev: &AgentEvent) {
             }
         }
         AgentEvent::ToolLive { id, tail } => on_tool_live(view, id, tail),
+        AgentEvent::ToolOutputSaved { id, path, bytes } => {
+            on_tool_output_saved(view, id, path, *bytes)
+        }
         AgentEvent::TurnStarted { .. } => {
             view.tally = Default::default();
             view.lookups = None;
@@ -218,7 +221,13 @@ fn apply_inner(view: &mut View, ev: &AgentEvent) {
             // is open: the welcome's count follows.
             view.refresh_sessions_count();
         }
-        AgentEvent::Notice { message } => view.system(message.clone()),
+        // The check loop's stop says where this screen changes it.
+        AgentEvent::Notice { message } => {
+            view.system(ryter_app::sidecar_settings::check_rounds_notice(
+                message,
+                ryter_app::sidecar_settings::TUI_CHECK_ROUNDS,
+            ))
+        }
         // The terminal's force is typed: the message names `/undo force`
         // or `/redo force`, as the window's Force button does.
         AgentEvent::UndoRefused { message, .. } => view.system(message.clone()),
@@ -418,8 +427,32 @@ fn apply_inner(view: &mut View, ev: &AgentEvent) {
             );
         }
         AgentEvent::ModelsNote { note } => view.models_note = note.clone(),
+        AgentEvent::ModelChecked {
+            seat,
+            connection,
+            model,
+            error,
+        } => {
+            // Fail at choose time: the chat says so before a turn spends
+            // on a model the account can't use, in the window's words.
+            if let Some(why) = error {
+                view.error(ryter_app::wording::model_unusable(seat, model, why));
+            }
+            panel::on_notice(
+                view,
+                &Notice::ModelChecked {
+                    seat: seat.clone(),
+                    connection: connection.clone(),
+                    model: model.clone(),
+                    result: error.clone().map_or(Ok(()), Err),
+                },
+            );
+        }
         AgentEvent::McpStatus { servers } => {
-            view.mcp_status = servers.iter().cloned().collect();
+            view.mcp_status = servers
+                .iter()
+                .map(|s| (s.name.clone(), s.state.clone()))
+                .collect();
         }
         // The card was the screen's part; the event is for the log.
         AgentEvent::Asked { .. } => {}
@@ -570,6 +603,20 @@ fn on_tool_call(
 /// A tool finished: its row says what came of it (`new · 48 lines`,
 /// `✓ 12 passed`, `✗ exit 1` and the last lines of output), and the turn's
 /// tally counts it. A failed lookup, folded away, still shows its error.
+/// A step's whole output was saved: its row says so, and Enter on an
+/// empty prompt opens it. A lookup has no row of its own to say it on.
+fn on_tool_output_saved(view: &mut View, id: &str, path: &str, bytes: u64) {
+    if let Some(m) = view
+        .messages
+        .iter_mut()
+        .rev()
+        .find(|m| m.meta.tool_id.as_deref() == Some(id))
+    {
+        m.meta.saved = Some((path.to_string(), bytes));
+        m.touch();
+    }
+}
+
 fn on_tool_result(
     view: &mut View,
     id: &str,

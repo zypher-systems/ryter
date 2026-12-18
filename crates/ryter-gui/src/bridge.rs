@@ -16,7 +16,7 @@ use tauri::{AppHandle, Emitter};
 #[path = "settings.rs"]
 mod settings;
 
-use ryter_app::{Engine, Prepared, StartOpts, Work};
+use ryter_app::{Engine, Prepared, Slash, StartOpts, Work};
 use ryter_core::config::{self, Config};
 use ryter_core::user_io::{PlanAnswer, UserRequest};
 use ryter_core::{AgentEvent, Permission, Role};
@@ -40,10 +40,23 @@ pub const HISTORY_EVENT: &str = "history";
 pub const NOTICE_EVENT: &str = "notice";
 /// The Changes view: the files a scope changed, each with its diff.
 pub const CHANGES_VIEW_EVENT: &str = "changes_view";
+/// A saved tool output's text, for the read-only viewer, or why not.
+pub const SAVED_OUTPUT_EVENT: &str = "saved_output";
 /// The commit panel: the files to commit and the receipt's line.
 pub const COMMIT_VIEW_EVENT: &str = "commit_view";
 /// The model each mode runs on, after any change to one of them.
 pub const MODELS_EVENT: &str = "models";
+/// A user command or skill was sent: the line to show as the user's
+/// message (`/tidy x`), and whether it steers a running turn.
+pub const SENT_EVENT: &str = "sent";
+/// A line for the chat, as the TUI's system and warning lines: `text`,
+/// and `level` (`warn`, or none).
+pub const SAY_EVENT: &str = "say";
+/// The palette's rows for your commands and skills (ryter-app's
+/// `slash::entries`).
+pub const SLASH_EVENT: &str = "slash";
+/// The project files that match an `@` mention being typed (#219).
+pub const MENTIONS_EVENT: &str = "mentions";
 
 /// What the window asks of the session.
 #[derive(Debug, Clone, PartialEq)]
@@ -53,6 +66,8 @@ pub enum Cmd {
     /// A message: a new turn, or, while one runs, a steer for its next
     /// round.
     Send(String),
+    /// Send the palette its rows for your commands and skills.
+    SlashList,
     /// Stop the running turn.
     Stop,
     /// Start a new session.
@@ -87,6 +102,9 @@ pub enum Cmd {
     /// Show what changed: `turn` (since the last build turn's checkpoint) or
     /// `uncommitted` (since the last commit).
     ChangesView(String),
+    /// Show a tool output saved whole (#220): only a file in this
+    /// session's own `out/` folder is read.
+    SavedOutput(String),
     /// Put one file back as `base` had it.
     Revert { base: String, path: String },
     /// Put one change of a file back.
@@ -107,6 +125,8 @@ pub enum Cmd {
     },
     /// A change from the settings sheet: `{"do": ..., ...}`.
     Settings(Value),
+    /// The project files for an `@` mention being typed: what follows `@`.
+    Mentions(String),
     /// The window is closing.
     Quit,
 }
@@ -148,6 +168,10 @@ struct Session {
     next: u64,
     /// The inbound MCP socket, removed at exit.
     socket: Option<PathBuf>,
+    /// The TCP address inbound MCP listens on, when it does.
+    tcp: Option<String>,
+    /// Each outbound MCP server's state, as the engine last told it.
+    mcp_status: Vec<ryter_core::McpServerStatus>,
     /// The newest undo checkpoint: what "since the last turn" compares with.
     checkpoint: Option<String>,
     /// The latest test result, for a commit's receipt.
@@ -160,6 +184,12 @@ struct Session {
     trusted: bool,
     /// A benchmark run in progress: what stops it.
     bench: std::sync::Arc<std::sync::Mutex<Option<ryter_bench::Cancel>>>,
+    /// The project's files for `@` mentions, walked on a thread of its own
+    /// when first asked for, so a Stop or a Send never waits behind a walk.
+    mention_index: ryter_core::mention::FileIndex,
+    /// The last `@` query answered while a walk ran, and the index's count
+    /// of ended walks then: it is answered again when a walk ends.
+    mention_waiting: Option<(String, u64)>,
 }
 
 /// Whether a product Ryter started is running: the window asks before it
@@ -307,12 +337,16 @@ fn start(p: Prepared, opts: StartOpts) -> Session {
         open: Vec::new(),
         next: 1,
         socket: listening.socket,
+        tcp: listening.tcp,
+        mcp_status: Vec::new(),
         checkpoint: None,
         tests: ryter_app::TestsSeen::default(),
         tool_names: HashMap::new(),
         tools_mode,
         trusted,
         bench: Default::default(),
+        mention_index: ryter_core::mention::FileIndex::new(),
+        mention_waiting: None,
     }
 }
 
@@ -332,6 +366,13 @@ fn run(s: &mut Session, app: &AppHandle, cmds: &Receiver<Cmd>) {
             Ok(c) => on_cmd(s, app, c),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
+        }
+        // A walk of the project for an `@` list ended: answer it again.
+        if let Some((query, generation)) = &s.mention_waiting {
+            if *generation != s.mention_index.generation() {
+                let query = query.clone();
+                on_cmd(s, app, Cmd::Mentions(query));
+            }
         }
     }
     let _ = config::save_route(
@@ -381,6 +422,8 @@ fn send_init(s: &Session, app: &AppHandle) {
         "checkpoint": s.checkpoint.is_some(),
         "connections": s.cfg.connections.keys().collect::<Vec<_>>(),
         "version": env!("CARGO_PKG_VERSION"),
+        // Your commands and skills, for the palette.
+        "slash": ryter_app::slash::entries(&commands(s).load()),
     });
     let _ = app.emit(INIT_EVENT, &init);
     for ev in &s.log {
@@ -402,6 +445,9 @@ fn ryter_app_display(p: &Path) -> String {
 }
 
 fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
+    // The finished call's own words beside its outcome (a fetch's part of
+    // the page), as the TUI puts them on its row.
+    let mut note = None;
     match &ev {
         AgentEvent::TurnStarted { .. } => s.busy = true,
         AgentEvent::TurnFinished { .. } | AgentEvent::Cancelled => {
@@ -428,6 +474,8 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
         AgentEvent::ModelsListed { .. } => {
             let _ = s.engine.work.send(Work::Context);
         }
+        // Kept for the settings sheet, which can open after the event.
+        AgentEvent::McpStatus { servers } => s.mcp_status = servers.clone(),
         AgentEvent::Session { id, title } => {
             s.session_id = id.clone();
             s.session_title = title.clone();
@@ -457,17 +505,44 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
         } => {
             if let Some(name) = s.tool_names.remove(id) {
                 s.tests.saw(&name, output, *is_error);
+                note = ryter_core::tools::result_note(&name, output).filter(|_| !*is_error);
             }
         }
         _ => {}
     }
-    let Ok(v) = serde_json::to_value(&ev) else {
+    let Ok(mut v) = serde_json::to_value(&ev) else {
         return;
     };
+    // A model that failed its check is said in the TUI's words.
+    if let AgentEvent::ModelChecked {
+        seat,
+        model,
+        error: Some(why),
+        ..
+    } = &ev
+    {
+        v["line"] = json!(ryter_app::wording::model_unusable(seat, model, why));
+    }
+    // A saved output is named in the TUI's words.
+    if let AgentEvent::ToolOutputSaved { bytes, .. } = &ev {
+        v["line"] = json!(ryter_app::wording::saved_output(*bytes));
+    }
+    if let Some(note) = note {
+        v["note"] = json!(note);
+    }
+    // The check loop's stop says where the window changes it.
+    if let AgentEvent::Notice { message } = &ev {
+        v["message"] = json!(ryter_app::sidecar_settings::check_rounds_notice(
+            message,
+            ryter_app::sidecar_settings::WINDOW_CHECK_ROUNDS,
+        ));
+    }
     // Live output is for the screen only: a reloaded page has no use for
     // the newest three lines of a command long finished.
     match &ev {
-        AgentEvent::ToolLive { .. } => {}
+        // A check's answer is for now: a reloaded page doesn't say again
+        // that a model chosen an hour ago couldn't be used.
+        AgentEvent::ToolLive { .. } | AgentEvent::ModelChecked { .. } => {}
         // Streamed text is kept as one event per run of it: a reload draws
         // the same reply, without replaying every token.
         AgentEvent::Token { text } | AgentEvent::Reasoning { text } => {
@@ -488,7 +563,18 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
 fn on_prompt(s: &mut Session, app: &AppHandle, req: UserRequest) {
     let id = s.next;
     s.next += 1;
-    let (card, pending) = match req {
+    let (card, pending) = card_of(req);
+    let mut card = card;
+    card["id"] = json!(id);
+    s.pending.insert(id, pending);
+    s.open.push((id, card.clone()));
+    let _ = app.emit(ASK_EVENT, &card);
+}
+
+/// A question from the session as the page draws it, and where its answer
+/// goes.
+fn card_of(req: UserRequest) -> (Value, Pending) {
+    match req {
         UserRequest::Permission {
             tool,
             summary,
@@ -502,6 +588,9 @@ fn on_prompt(s: &mut Session, app: &AppHandle, req: UserRequest) {
             reply,
         } => (
             json!({
+                // The pattern "Make this a rule…" prefills: ryter-app's, the
+                // one the TUI's `r` drafts for the same card.
+                "rule": ryter_app::rule_draft(&tool, asks.as_deref(), &summary),
                 "kind": "permission", "tool": tool, "summary": summary,
                 "preview": preview, "strict": strict, "scope": scope, "whole": whole,
                 "asks": asks, "reads_only": reads_only, "no_undo": no_undo,
@@ -533,12 +622,7 @@ fn on_prompt(s: &mut Session, app: &AppHandle, req: UserRequest) {
             json!({ "kind": "password", "prompt": prompt, "again": again }),
             Pending::Password(reply),
         ),
-    };
-    let mut card = card;
-    card["id"] = json!(id);
-    s.pending.insert(id, pending);
-    s.open.push((id, card.clone()));
-    let _ = app.emit(ASK_EVENT, &card);
+    }
 }
 
 /// Start a new session in place of this one. The page is told now, with
@@ -584,11 +668,37 @@ fn close_all(s: &mut Session, app: &AppHandle) {
 fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
     match c {
         Cmd::Hello => send_init(s, app),
+        Cmd::SlashList => {
+            let _ = app.emit(SLASH_EVENT, &ryter_app::slash::entries(&commands(s).load()));
+        }
         Cmd::Send(text) => {
             let text = text.trim().to_string();
             if text.is_empty() {
                 return;
             }
+            // A slash line is read as the TUI reads it (ryter-app's `slash`);
+            // the page ran its own commands before sending.
+            let text = match ryter_app::slash::resolve(&commands(s).load(), &text) {
+                Slash::Text => text,
+                Slash::Run(e) => {
+                    for n in &e.notices {
+                        say(app, n, None);
+                    }
+                    let _ = app.emit(SENT_EVENT, &json!({ "text": e.shown, "steer": s.busy }));
+                    e.prompt
+                }
+                Slash::Removed(hint) => return say(app, &hint, Some("warn")),
+                Slash::BuiltIn { name, .. } => {
+                    return say(
+                        app,
+                        &format!("/{name} is the TUI's; Ctrl+K lists the window's commands"),
+                        Some("warn"),
+                    );
+                }
+                Slash::Unknown(name) => {
+                    return say(app, &ryter_app::slash::unknown(&name), Some("warn"));
+                }
+            };
             if s.busy {
                 // Read at the turn's next round (#131), as in the TUI.
                 s.engine.steer.push(text);
@@ -739,6 +849,10 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
             view["scope"] = json!(scope);
             let _ = app.emit(CHANGES_VIEW_EVENT, &view);
         }
+        Cmd::SavedOutput(path) => {
+            let view = saved_output_view(&s.home, &s.session_id, &path);
+            let _ = app.emit(SAVED_OUTPUT_EVENT, &view);
+        }
         Cmd::Revert { base, path } => {
             if s.busy {
                 return notice(app, "A turn is running: stop it first.");
@@ -750,6 +864,12 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
                 return notice(app, "A turn is running: stop it first.");
             }
             let _ = s.engine.work.send(Work::RevertHunk { base, path, hunk });
+        }
+        Cmd::Mentions(query) => {
+            let generation = s.mention_index.generation();
+            let found = mention_matches(&s.mention_index, &s.cwd, &query);
+            s.mention_waiting = (found["reading"] == true).then_some((query, generation));
+            let _ = app.emit(MENTIONS_EVENT, &found);
         }
         Cmd::CommitOpen => {
             let base = ryter_core::review::head_base(&s.cwd);
@@ -918,6 +1038,21 @@ fn notice(app: &AppHandle, text: &str) {
     let _ = app.emit(NOTICE_EVENT, &json!({ "text": text }));
 }
 
+/// A line in the chat, as the TUI's `system` (`level` none) and `warn`.
+fn say(app: &AppHandle, text: &str, level: Option<&str>) {
+    let _ = app.emit(SAY_EVENT, &json!({ "text": text, "level": level }));
+}
+
+/// Where this session's commands and skills are read from.
+fn commands(s: &Session) -> ryter_app::CatalogAt {
+    ryter_app::CatalogAt {
+        home: s.home.clone(),
+        root: Some(s.cwd.clone()),
+        trusted: s.trusted,
+        claude: s.cfg.features.claude,
+    }
+}
+
 /// The model each mode runs on, as the TUI's `View::model_of` has it: the
 /// mode's own where it has one, otherwise the session's (`all`).
 fn mode_models(s: &Session) -> Value {
@@ -1001,6 +1136,20 @@ fn changes(cwd: &Path) -> Value {
     }
 }
 
+/// What the window's viewer shows of a saved tool output: its text, read
+/// as the TUI's pager reads it (only a file in this session's own `out/`
+/// folder), or why it can't be shown.
+fn saved_output_view(home: &Path, session_id: &str, path: &str) -> Value {
+    let name = Path::new(path)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    match ryter_core::session::read_saved_output(home, session_id, Path::new(path)) {
+        Ok(text) => json!({ "path": path, "name": name, "bytes": text.len(), "text": text }),
+        Err(e) => json!({ "path": path, "name": name, "error": e.to_string() }),
+    }
+}
+
 /// What a saved conversation shows: what was typed, what was answered, and
 /// each tool call in a line with how it ended (`ok`, `failed`, or
 /// `interrupted` when it never ran) and what it returned. Read straight
@@ -1051,7 +1200,13 @@ pub fn history_of(path: &Path) -> Vec<Value> {
                         "name": c.name,
                         "summary": ryter_core::tool_summary(&c.name, &args),
                         "outcome": c.outcome.as_str(),
+                        "note": ryter_core::tools::result_note(&c.name, &c.output),
                         "output": clip(&c.output, HISTORY_OUTPUT),
+                        "saved": c.saved.as_ref().map(|(path, bytes)| json!({
+                            "path": path,
+                            "bytes": bytes,
+                            "line": ryter_app::wording::saved_output(*bytes),
+                        })),
                     }));
                 }
             }
@@ -1077,8 +1232,25 @@ fn clip(text: &str, max: usize) -> String {
     format!("{}\n… cut", &text[..end])
 }
 
+/// The files the page lists under an `@` mention, best first, as the
+/// TUI's list has them (`ryter_core::mention`), with the query they are for
+/// and the hint the TUI shows under its list. `reading`: a walk of the
+/// project is running, and the page is sent the list again when it ends.
+/// Never waits for the walk.
+fn mention_matches(index: &ryter_core::mention::FileIndex, cwd: &Path, query: &str) -> Value {
+    let found = index.matches(cwd, query, 50);
+    json!({
+        "query": query,
+        "files": found.files,
+        "reading": found.reading,
+        "hint": ryter_core::mention::HINT,
+    })
+}
+
 /// A saved user message without the mode note Ryter puts in front of it.
 fn strip_note(content: &str) -> String {
+    // And without the block naming the files it mentioned (#219).
+    let content = ryter_core::mention::strip(content);
     match Role::note_rest(content) {
         Some(rest) => match rest.split_once("]\n\n") {
             Some((_, typed)) => typed.to_string(),
@@ -1091,6 +1263,131 @@ fn strip_note(content: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The palette's Enter with no matching row still hands the typed line
+    /// to the session (through `runSlash`, then as a message), so `review`
+    /// typed there gets the removed-command hint rather than nothing.
+    #[test]
+    fn the_palettes_enter_sends_a_line_no_row_matches() {
+        let js = include_str!("../ui/panels.js");
+        let pal = &js[js.find("function openPalette()").unwrap()..];
+        let pal = &pal[..pal.find("\n}\n").unwrap()];
+        assert!(
+            pal.contains("if (shown[pick]) run(shown[pick]); else runTyped();"),
+            "{pal}"
+        );
+        let typed = &pal[pal.find("const runTyped").unwrap()..];
+        let typed = &typed[..typed.find("};").unwrap()];
+        assert!(typed.contains("runSlash(text)") && typed.contains("call(\"send\""));
+    }
+
+    /// The window's own commands, and the TUI aliases it takes, are in the
+    /// shared built-in list: a user command of one of those names never
+    /// runs from a slash line in either screen (R-PAL-18).
+    #[test]
+    fn the_windows_commands_are_the_shared_built_ins() {
+        let js = include_str!("../ui/panels.js");
+        let body = &js[js.find("function commands()").unwrap()..];
+        let body = &body[..body.find("].map(").unwrap()];
+        let mut names = Vec::new();
+        for line in body.lines() {
+            let mut q = line
+                .trim_start()
+                .strip_prefix("[\"")
+                .into_iter()
+                .flat_map(|l| l.split('"'));
+            // ["Group", "name", ...
+            let (Some(_group), Some(_), Some(name)) = (q.next(), q.next(), q.next()) else {
+                continue;
+            };
+            names.push(name.to_string());
+        }
+        assert!(names.len() > 20, "{names:?}");
+        for n in &names {
+            assert!(ryter_app::slash::BUILT_IN.contains(&n.as_str()), "/{n}");
+        }
+        let aliases = &js[js.find("const ALIASES = {").unwrap()..];
+        let aliases = &aliases[..aliases.find('}').unwrap()];
+        for pair in aliases.trim_start_matches("const ALIASES = {").split(',') {
+            let (k, v) = pair.split_once(':').unwrap();
+            let k = k.trim().trim_matches('"');
+            let v = v.trim().trim_matches('"');
+            assert!(ryter_app::slash::BUILT_IN.contains(&k), "alias {k}");
+            assert!(names.iter().any(|n| n == v), "alias {k} → {v}");
+        }
+    }
+
+    /// The page's list under `@`: `src/ma` finds `src/main.rs`, and `.env`
+    /// and what `.gitignore` names are never offered (#219). A saved
+    /// message is shown without the block naming its files.
+    #[test]
+    fn the_mention_list_is_the_tuis() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        std::fs::create_dir_all(p.join("src")).unwrap();
+        std::fs::write(p.join("src/main.rs"), "fn main() {}").unwrap();
+        std::fs::write(p.join(".env"), "TOKEN=x").unwrap();
+        std::fs::write(p.join(".gitignore"), "out.log\n").unwrap();
+        std::fs::write(p.join("out.log"), "x").unwrap();
+        let index = ryter_core::mention::FileIndex::new();
+        // The first ask starts the walk and does not wait for it.
+        let first = mention_matches(&index, p, "src/ma");
+        assert_eq!(first["reading"], true);
+        assert_eq!(first["files"], json!([]));
+        assert!(index.wait(std::time::Duration::from_secs(10)));
+        let got = mention_matches(&index, p, "src/ma");
+        assert_eq!(got["reading"], false);
+        assert_eq!(got["files"], json!(["src/main.rs"]));
+        assert_eq!(got["query"], "src/ma");
+        let all = mention_matches(&index, p, "");
+        assert_eq!(all["files"], json!([".gitignore", "src/main.rs"]));
+        assert!(
+            mention_matches(&index, p, ".env")["files"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        let saved = format!(
+            "[mode: build]\n\nfix @src/main.rs\n\n{}\n- src/main.rs",
+            ryter_core::mention::BLOCK_HEAD
+        );
+        assert_eq!(strip_note(&saved), "fix @src/main.rs");
+    }
+
+    /// A permission card carries the rule ryter-app drafts for it, the
+    /// pattern the TUI's `r` prefills; a card that can't take a rule
+    /// carries none.
+    #[test]
+    fn a_permission_card_carries_the_tuis_rule_draft() {
+        let ask = |tool: &str, asks: Option<&str>, summary: &str| {
+            let (reply, _rx) = std::sync::mpsc::channel();
+            card_of(UserRequest::Permission {
+                tool: tool.into(),
+                summary: summary.into(),
+                preview: None,
+                strict: false,
+                scope: None,
+                whole: false,
+                asks: asks.map(Into::into),
+                reads_only: false,
+                no_undo: false,
+                reply,
+            })
+            .0
+        };
+        let card = ask("bash", Some("rm -rf target"), "cd x && rm -rf target");
+        assert_eq!(card["rule"], json!("rm -rf target"));
+        assert_eq!(
+            card["rule"],
+            json!(ryter_app::rule_draft(
+                "bash",
+                Some("rm -rf target"),
+                "cd x && rm -rf target"
+            ))
+        );
+        let root = format!("bash {}", ryter_core::tools::AS_ROOT);
+        assert_eq!(ask(&root, None, "apt install x")["rule"], Value::Null);
+    }
 
     /// Each mode runs on its own model where it has one, otherwise the
     /// session's; an empty row is no model of its own.
@@ -1159,6 +1456,33 @@ mod tests {
         assert_eq!(items[3]["text"], "Fixed.");
     }
 
+    /// A search's options and a fetch's part of the page read on the row
+    /// in the TUI's words: the core gives both screens the same.
+    #[test]
+    fn history_names_search_options_and_page_parts() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("transcript.jsonl");
+        let lines = [
+            json!({"role": "user", "content": "look"}),
+            json!({"role": "assistant", "content": "", "tool_calls": [
+                {"id": "c1", "name": "grep", "arguments": "{\"pattern\":\"TODO\",\"context\":2}"},
+                {"id": "c2", "name": "web_fetch", "arguments": "{\"url\":\"https://e.com/d\",\"offset\":24000}"}
+            ]}),
+            json!({"role": "tool", "content": "src/a.rs:3:// TODO", "tool_call_id": "c1"}),
+            json!({"role": "tool", "content": "text\n\n[chars 24000–48000 of 95000; more at offset 48000]", "tool_call_id": "c2"}),
+        ];
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        std::fs::write(&path, text).unwrap();
+        let items = history_of(&path);
+        assert_eq!(items[1]["summary"], "grep TODO (±2 lines)");
+        assert_eq!(items[1]["note"], Value::Null);
+        assert_eq!(
+            items[2]["summary"],
+            "web_fetch https://e.com/d (from char 24000)"
+        );
+        assert_eq!(items[2]["note"], "chars 24000–48000 of 95000");
+    }
+
     /// #205: a resumed call that failed reads as failed, and one whose
     /// result was never saved as interrupted, never as done.
     #[test]
@@ -1202,6 +1526,99 @@ mod tests {
         let cut = clip(&long, HISTORY_OUTPUT);
         assert_eq!(cut, format!("{}\n… cut", "a".repeat(HISTORY_OUTPUT - 1)));
         assert_eq!(clip("short", HISTORY_OUTPUT), "short");
+    }
+
+    /// The viewer reads a saved output of this session only (#220), and a
+    /// resumed call's row still links to it, in the TUI's words.
+    #[test]
+    fn the_viewer_reads_only_this_sessions_saved_outputs() {
+        use ryter_core::{AgentEvent, Session};
+        let home = tempfile::TempDir::new().unwrap();
+        let cwd = tempfile::TempDir::new().unwrap();
+        let s = Session::create(home.path(), cwd.path(), "c".into(), "m".into()).unwrap();
+        let other = Session::create(home.path(), cwd.path(), "c".into(), "m".into()).unwrap();
+        let id = s.meta.id.to_string();
+        let mut saved = Vec::new();
+        for x in [&s, &other] {
+            std::fs::create_dir_all(x.out_dir()).unwrap();
+            let f = x.out_dir().join("c1.txt");
+            std::fs::write(&f, "the whole of it\n").unwrap();
+            saved.push(f.display().to_string());
+        }
+        let v = saved_output_view(home.path(), &id, &saved[0]);
+        assert_eq!(v["text"], "the whole of it\n", "{v}");
+        assert_eq!(v["name"], "c1.txt");
+        for refused in [
+            saved[1].clone(),
+            s.dir.join("meta.json").display().to_string(),
+            "/etc/hosts".into(),
+            format!("{}/../meta.json", s.out_dir().display()),
+        ] {
+            let v = saved_output_view(home.path(), &id, &refused);
+            assert!(v.get("text").is_none(), "{refused}: {v}");
+            assert!(
+                v["error"].as_str().unwrap().contains("not a saved output"),
+                "{v}"
+            );
+        }
+        // History: the saved call's row carries the file and the line.
+        // The provider reuses `c1` every round (as Ryter's own made-up ids
+        // do): each row links to its own file, and the round that was not
+        // cut links to none.
+        let second = s.out_dir().join("c1-2.txt");
+        std::fs::write(&second, "another command\n").unwrap();
+        let second = second.display().to_string();
+        let call = |cmd: &str| {
+            json!({"role": "assistant", "content": "", "tool_calls": [
+                {"id": "c1", "name": "bash", "arguments": json!({"command": cmd}).to_string()},
+            ]})
+        };
+        let lines = [
+            json!({"role": "user", "content": "run it"}),
+            call("seq 1 99999"),
+            json!({"role": "tool", "content": "1\n…", "tool_call_id": "c1"}),
+            call("cat big.log"),
+            json!({"role": "tool", "content": "log\n…", "tool_call_id": "c1"}),
+            call("true"),
+            json!({"role": "tool", "content": "[exit 0]", "tool_call_id": "c1"}),
+        ];
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        std::fs::write(s.dir.join("transcript.jsonl"), text).unwrap();
+        let saved_ev = |path: &str, bytes: u64| {
+            serde_json::to_string(&AgentEvent::ToolOutputSaved {
+                id: "c1".into(),
+                path: path.into(),
+                bytes,
+            })
+            .unwrap()
+        };
+        let result_ev = |output: &str| {
+            serde_json::to_string(&AgentEvent::ToolResult {
+                id: "c1".into(),
+                output: output.into(),
+                is_error: false,
+                duration_ms: Some(1),
+                diff: None,
+            })
+            .unwrap()
+        };
+        let log = [
+            saved_ev(&saved[0], 49_152),
+            result_ev("1\n…"),
+            saved_ev(&second, 2048),
+            result_ev("log\n…"),
+            result_ev("[exit 0]"),
+        ];
+        let log: String = log.iter().map(|l| format!("{l}\n")).collect();
+        std::fs::write(s.dir.join(ryter_core::session::EVENTS_FILE), log).unwrap();
+        let items = history_of(&s.dir.join("transcript.jsonl"));
+        let tools: Vec<&Value> = items.iter().filter(|i| i["kind"] == "tool").collect();
+        assert_eq!(tools.len(), 3);
+        assert_eq!(tools[0]["saved"]["path"], saved[0]);
+        assert_eq!(tools[0]["saved"]["line"], "full output saved (48 KB)");
+        assert_eq!(tools[1]["saved"]["path"], second);
+        assert_eq!(tools[1]["saved"]["line"], "full output saved (2 KB)");
+        assert!(tools[2]["saved"].is_null(), "{}", tools[2]);
     }
 
     /// #205: a call whose tool failed reads as failed from the event log

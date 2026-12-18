@@ -1,0 +1,54 @@
+title = "Move the till from float pounds to whole cents, in every module"
+level = "hard"
+brief = """
+The `till` package keeps money as floats rounded with `round(x, 2)` at odd
+places, so totals drift and ties round whichever way the binary float falls.
+Replace that with a `Money` type held as whole cents and use it in every
+module; nothing returns or keeps a float amount any more.
+
+- `till/money.py`: `Money(cents)`, `cents` an `int` (anything else, `bool`
+  and `float` included, is a `TypeError`), immutable, with `.cents`.
+  - `Money.parse(text)`: an optional `-`, digits, and optionally `.` with one
+    or two digits (`'12'`, `'12.3'`, `'-0.05'`; spaces around are ignored).
+    Anything else is `ValueError('invalid amount: ...')` with the text as
+    `repr` shows it.
+  - `+` and `-` between `Money`s, unary `-`, `*` by an `int` either side,
+    `==`, ordering, hashing, `bool` (non-zero), and `0 + money` is the money,
+    so `sum()` works. Adding or subtracting a bare number, or multiplying
+    by a `float`, is a `TypeError`.
+  - `str()` is `12.30`, `-0.05`, `0.00`.
+  - `times(ratio)`: the amount times an `int`, a `Fraction` or a decimal
+    string (`'0.2'`), rounded to the cent half to even (2.5 cents is 2, 3.5
+    is 4, -2.5 is -2). A `float` ratio is a `TypeError`.
+  - `allocate(weights)`: the amount in parts proportional to the weights
+    (non-negative, with a positive sum, else `ValueError`), summing exactly to
+    it: each part's size in cents rounded toward zero, then the cents left
+    over one each to the parts with the largest fractional remainder, the
+    earlier part first on a tie. A negative amount splits as its size does,
+    every part negative.
+- `till/catalog.py`: an `Item`'s `price` is `Money`, parsed from the catalog
+  line.
+- `till/cart.py`: `Line.total()` and `Cart.subtotal()` are `Money`.
+- `till/discounts.py`: `percent_off(line, percent)` is that percentage of the
+  line's total (`percent` an int or a decimal string such as `'12.5'`),
+  rounded half to even. Coupons are `Money`; `apply_coupon(cart, code)` is
+  the coupon's amount, at most the subtotal, allocated over the lines by
+  their totals as `allocate` does, one `Money` per line in the cart's order
+  (all zero for an empty or zero cart).
+- `till/tax.py`: rates are exact (0.20, 0.05, 0). `tax_by_class(cart,
+  discounts=None)` is, for each tax class, the class's line totals less
+  their discounts summed first, then taxed and rounded once, half to even:
+  `Money` per class.
+- `till/receipt.py`: the same layout, every amount from `str(Money)`; the
+  total is the subtotal less the discounts plus the taxes.
+- `till/split.py`: `split(total, people)` is `total.allocate` over equal
+  shares, so the cents that do not divide go one each to the first people;
+  `people` below 1 is a `ValueError`.
+
+Done when `python3 -m unittest -q test_till` passes.
+"""
+files = ["till/money.py", "till/catalog.py", "till/cart.py", "till/discounts.py", "till/tax.py",
+         "till/receipt.py", "till/split.py"]
+checks = ["python3 -m unittest -q test_till"]
+accept = ["python3 -m unittest -q hidden_test_till"]
+needs = ["python3 --version"]

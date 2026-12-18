@@ -65,7 +65,7 @@ impl Panel for Context {
             lines.push(widgets::colored(
                 &wrap::truncate(
                     &format!(
-                        "{} is assumed · [context_windows] in config.toml sets it",
+                        "{} is assumed · /models, → on its row, sets it",
                         format_tokens(window)
                     ),
                     w.saturating_sub(2),

@@ -159,6 +159,13 @@ pub struct View {
     pub composer: Composer,
     /// Command palette when open.
     pub palette: Option<Palette>,
+    /// The list of project files while an `@` mention is typed (#219).
+    pub mention: Option<crate::mention::Popup>,
+    /// Where the mention starts whose list Esc closed: it stays closed.
+    pub mention_closed: Option<usize>,
+    /// The project's files for that list, walked on a thread of its own
+    /// when it first opens.
+    pub mention_index: Option<ryter_core::mention::FileIndex>,
     /// Popouts.
     pub panels: PanelStack,
     /// Prompt history.
@@ -270,6 +277,13 @@ pub struct View {
     /// The user's reasoning level per model (`low` / `medium` / `high` /
     /// `default`); a model not listed is "auto".
     pub model_reasoning: BTreeMap<String, String>,
+    /// Context windows in effect by model (`[context_windows]` and
+    /// `~/.ryter/models.toml`).
+    pub context_windows: BTreeMap<String, u64>,
+    /// Price overrides in effect by model (`[pricing]` and `models.toml`).
+    pub pricing: BTreeMap<String, ryter_core::PriceOverride>,
+    /// `[spend] catalog`: the public price catalog is pulled.
+    pub spend_catalog: bool,
     /// Each hat's own model, where it has one (set in `/models`).
     pub hats: BTreeMap<String, ryter_core::RoleModel>,
     /// Unix socket path if inbound MCP is listening.
@@ -286,8 +300,8 @@ pub struct View {
     pub mcp_tcp_listen: Option<String>,
     /// Outbound MCP servers.
     pub mcp_servers: BTreeMap<String, ryter_core::McpServerConfig>,
-    /// Outbound server status text (`connected`, last error).
-    pub mcp_status: BTreeMap<String, String>,
+    /// Each outbound server's state, as the engine last told it.
+    pub mcp_status: BTreeMap<String, ryter_core::McpServerState>,
     /// Named inbound bearer tokens (full secret; panel masks unless revealed).
     pub mcp_tokens: Vec<(String, String)>,
     /// Token name to show in the clear.
@@ -323,6 +337,11 @@ pub struct View {
     pub search: SearchRow,
     /// `[ui]` settings in effect.
     pub ui: UiConfig,
+    /// The scout, check rounds, the map's size, each mode's reasoning
+    /// effort and `[ui] colors`, as `/settings` shows and saves them
+    /// (`ryter_app::sidecar_settings`). `colors` here is the one saved;
+    /// `ui.colors` follows it on a save.
+    pub sidecar: ryter_app::SidecarSettings,
     /// Whether the terminal this run is in draws the Powerline half-circles
     /// itself: decided once at startup, what `[ui] caps = "auto"` reads.
     pub caps_terminal: bool,
@@ -486,10 +505,17 @@ impl View {
         ryter_core::config::reasoning_label(self.model_reasoning.get(model).map(String::as_str))
     }
 
-    /// The level `model` actually gets in `role`, after auto picks one.
+    /// The level `model` actually gets in `role`, after auto picks one:
+    /// the model's own level, else the mode's from /settings, as the
+    /// engine reads them.
     pub fn reasoning_effective(&self, role: ryter_core::Role, model: &str) -> String {
-        ryter_core::config::effort_for(None, Some(&self.model_reasoning), role, model)
-            .unwrap_or_else(|| "model's own".into())
+        ryter_core::config::effort_for(
+            Some(&self.sidecar.reasoning_effort),
+            Some(&self.model_reasoning),
+            role,
+            model,
+        )
+        .unwrap_or_else(|| "model's own".into())
     }
 
     pub fn new(connection: String, model: String, cwd: String) -> Self {
@@ -508,6 +534,9 @@ impl View {
             activity: Activity::new(ActivityMode::Collapsed),
             composer: Composer::new(),
             palette: None,
+            mention: None,
+            mention_closed: None,
+            mention_index: None,
             panels: PanelStack::default(),
             history: History::default(),
             panel_visible: true,
@@ -555,6 +584,9 @@ impl View {
             last_tests: None,
             tests_stale: false,
             model_reasoning: BTreeMap::new(),
+            context_windows: BTreeMap::new(),
+            pricing: BTreeMap::new(),
+            spend_catalog: true,
             price_out: None,
             hats: BTreeMap::new(),
             mcp_listen: None,
@@ -582,6 +614,7 @@ impl View {
             claude: true,
             search: SearchRow::default(),
             ui: UiConfig::default(),
+            sidecar: ryter_app::SidecarSettings::from_config(&ryter_core::config::Config::default()),
             caps_terminal: false,
             recent_commands: Vec::new(),
             conn_tests: BTreeMap::new(),
@@ -640,6 +673,45 @@ impl View {
     }
 
     /// Say `text` on the screen's last row for a moment.
+    /// Each configured outbound server's state, in name order: `None`
+    /// when the engine hasn't told it yet (no session running).
+    pub fn mcp_rows(&self) -> Vec<(String, Option<ryter_core::McpServerState>)> {
+        self.mcp_servers
+            .iter()
+            .map(|(name, cfg)| {
+                let state = if cfg.enabled {
+                    self.mcp_status.get(name).cloned()
+                } else {
+                    Some(ryter_core::McpServerState::Disabled)
+                };
+                (name.clone(), state)
+            })
+            .collect()
+    }
+
+    /// `2/3 up`, the words the window shows too; `None` when no server
+    /// is turned on.
+    pub fn mcp_summary(&self) -> Option<String> {
+        let list: Vec<ryter_core::McpServerStatus> = self
+            .mcp_rows()
+            .into_iter()
+            .map(|(name, state)| {
+                ryter_core::McpServerStatus::new(
+                    &name,
+                    state.unwrap_or(ryter_core::McpServerState::Connecting),
+                )
+            })
+            .collect();
+        ryter_core::mcp::mcp_summary(&list)
+    }
+
+    /// Whether a turned-on server is down.
+    pub fn mcp_any_down(&self) -> bool {
+        self.mcp_rows()
+            .iter()
+            .any(|(_, s)| matches!(s, Some(ryter_core::McpServerState::Down { .. })))
+    }
+
     pub fn flash(&mut self, text: impl Into<String>) {
         self.flash = Some((text.into(), self.now_ms + FLASH_MS));
     }
@@ -1205,6 +1277,30 @@ pub fn resolve_username(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The level /models shows follows the mode's effort from /settings,
+    /// as the engine does; a model's own level still wins.
+    #[test]
+    fn the_shown_reasoning_follows_the_settings_effort() {
+        let mut v = View::new("c".into(), "m".into(), "/".into());
+        assert_eq!(
+            v.reasoning_effective(ryter_core::Role::Build, "m"),
+            "medium"
+        );
+        v.sidecar
+            .reasoning_effort
+            .insert("build".into(), "low".into());
+        assert_eq!(v.reasoning_effective(ryter_core::Role::Build, "m"), "low");
+        v.sidecar
+            .reasoning_effort
+            .insert("build".into(), "off".into());
+        assert_eq!(
+            v.reasoning_effective(ryter_core::Role::Build, "m"),
+            "model's own"
+        );
+        v.model_reasoning.insert("m".into(), "high".into());
+        assert_eq!(v.reasoning_effective(ryter_core::Role::Build, "m"), "high");
+    }
 
     #[test]
     fn username_resolution_order() {

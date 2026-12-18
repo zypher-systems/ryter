@@ -13,7 +13,8 @@
 //! - **The tools' download caches,** to write: a build that fetches a
 //!   dependency writes it there.
 //! - **Part of Ryter's own folder:** the active session's notes and pages
-//!   to write; skills and the rules file to read. Records stay outside tools.
+//!   to write; its saved tool outputs (`out/`), skills and the rules file
+//!   to read. Records stay outside tools.
 //!
 //! - **Scratch space,** to read and write: `/tmp` and `/var/tmp`. Tools and
 //!   scripts name `/tmp` outright, and with it shut they failed with
@@ -140,6 +141,14 @@ impl Scope {
         }
         let notes = child_dir(&home, rel)?;
         let pages = child_dir(&home, &Path::new("pages").join(parts[2].as_os_str()))?;
+        // The session's saved tool outputs, to read (#220): the model is
+        // pointed at them when a result was cut.
+        let out = child_dir(
+            &home,
+            &rel.parent()
+                .unwrap_or(Path::new(""))
+                .join(crate::session::OUT_DIR),
+        )?;
         // Start the clerk from the unrestricted parent before any tool thread.
         crate::outside::start();
         std::thread::scope(|scope| {
@@ -151,6 +160,7 @@ impl Scope {
                         &home,
                         &self.machine,
                         &[notes, pages],
+                        &[out],
                     )?;
                     run()
                 })
@@ -475,7 +485,7 @@ pub fn apply_with(
     home: &Path,
     writable: &[PathBuf],
 ) -> Result<()> {
-    apply_scoped(profile, workspace, home, &Machine::here(), writable)
+    apply_scoped(profile, workspace, home, &Machine::here(), writable, &[])
 }
 
 /// [`apply`], on a machine described by hand.
@@ -485,7 +495,7 @@ pub fn apply_on(
     home: &Path,
     machine: &Machine,
 ) -> Result<()> {
-    apply_scoped(profile, workspace, home, machine, &[])
+    apply_scoped(profile, workspace, home, machine, &[], &[])
 }
 
 fn apply_scoped(
@@ -494,13 +504,14 @@ fn apply_scoped(
     home: &Path,
     machine: &Machine,
     writable: &[PathBuf],
+    readable: &[PathBuf],
 ) -> Result<()> {
     if profile == SandboxProfile::Off {
         return Ok(());
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (workspace, home, machine, writable);
+        let _ = (workspace, home, machine, writable, readable);
         Err(Error::Config(format!(
             "sandbox {profile} requested but Landlock is Linux-only"
         )))
@@ -510,7 +521,7 @@ fn apply_scoped(
         // Ryter's own records are kept by a thread that is not in the
         // sandbox, and it has to exist before there is one.
         crate::outside::start();
-        apply_linux(profile, workspace, home, machine, writable)?;
+        apply_linux(profile, workspace, home, machine, writable, readable)?;
         ACTIVE.with(|a| a.set(profile));
         Ok(())
     }
@@ -535,6 +546,7 @@ fn apply_linux(
     home: &Path,
     machine: &Machine,
     writable: &[PathBuf],
+    readable: &[PathBuf],
 ) -> Result<()> {
     use landlock::{
         ABI, Access, AccessFs, CompatLevel, Compatible, Ruleset, RulesetAttr, RulesetCreatedAttr,
@@ -604,6 +616,7 @@ fn apply_linux(
     caches.retain(separate);
     let mut read = existing(SYSTEM_READ);
     read.extend(readable_set(&home)?);
+    read.extend(readable.iter().cloned());
     read.extend(tools);
     let mut write = writable.to_vec();
     write.extend(caches);

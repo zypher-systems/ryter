@@ -5,7 +5,7 @@
 // the TUI makes.
 "use strict";
 
-const ST = { updating: false, snap: null, section: "connections", tests: {}, doctor: null, storage: null, token: null, file: null, routing: null, bench: { running: false, log: [], seats: new Set(), level: "standard", sandbox: "workspace" } };
+const ST = { ruleDraft: null, updating: false, snap: null, section: "connections", tests: {}, doctor: null, storage: null, token: null, file: null, routing: null, bench: { running: false, log: [], seats: new Set(), level: "standard", sandbox: "workspace" } };
 
 function act(change) { return call("settings", { action: change }); }
 
@@ -30,6 +30,13 @@ function paintUpdate() {
   const [label, note] = updateWords();
   if (b) { b.disabled = ST.updating; b.textContent = label; }
   if (n) n.textContent = note;
+}
+
+// Settings > Permissions with a pattern in the add-rule field, from a
+// permission card's "Make this a rule…".
+function openRuleDraft(pattern) {
+  ST.ruleDraft = pattern;
+  openSettings("permissions");
 }
 
 function openSettings(section) {
@@ -68,6 +75,7 @@ function h(title, sub) { return el("div", { class: "set-h" }, el("h3", {}, title
 function drawSettings() {
   const nav = el("nav", { class: "set-nav" }, SECTIONS.map(([k, label]) =>
     el("button", { type: "button", class: "set-nav-item" + (ST.section === k ? " on" : ""), onclick: () => {
+      if (k !== ST.section) ST.ruleDraft = null;
       ST.section = k;
       if (k === "doctor") act({ do: "doctor" });
       if (k === "storage") act({ do: "storage" });
@@ -87,6 +95,35 @@ function drawSettings() {
 }
 
 function redraw() { if (P.open === "settings") drawSettings(); }
+
+// An MCP server's state, as the engine words it: up, connecting, down.
+function mcpChip(st) {
+  if (!st) return el("span", { class: "tag" }, "not connected");
+  const cls = { up: "good", down: "bad", connecting: "warn" }[st.state] || "";
+  return el("span", { class: "tag " + cls, title: st.text }, st.state === "down" ? "down" : st.text);
+}
+// `2/3 up`, as the TUI's rail says it; null when no server is on.
+function mcpSummary(m) {
+  const on = Object.entries(m.servers || {}).filter(([, c]) => c.enabled !== false).map(([n]) => n);
+  if (!on.length) return null;
+  const up = (m.status || []).filter((x) => x.state === "up" && on.includes(x.name)).length;
+  return `${up}/${on.length} up`;
+}
+// The clipboard, or a hidden selection where the webview refuses it.
+function copyText(t) {
+  const fallback = () => {
+    const a = el("textarea", { class: "offscreen", readonly: true, "aria-hidden": "true" });
+    a.value = t;
+    document.body.append(a);
+    a.select();
+    let ok = false;
+    try { ok = document.execCommand("copy"); } catch (_) { ok = false; }
+    a.remove();
+    toast(ok ? "Copied." : "The clipboard didn't answer: select the text and copy it.");
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(() => toast("Copied."), fallback);
+  else fallback();
+}
 
 const DRAW = {
   connections(s) {
@@ -142,28 +179,115 @@ const DRAW = {
     const modeRow = (role) => {
       const own = s.hats[role];
       const value = own && own.model ? (own.connection || s.active.connection) + "\u0000" + own.model : "";
-      return field(role[0].toUpperCase() + role.slice(1) + " mode", select([["", "the model every mode uses"], ...options], value, (v) => act(v ? { do: "set_mode_model", role, ...split(v) } : { do: "set_mode_model", role })));
+      // A mode's own model the lists don't carry (one typed below) still
+      // shows as chosen.
+      const mine = value && !options.some(([v]) => v === value) ? [[value, (own.connection || s.active.connection) + " · " + own.model]] : [];
+      return field(role[0].toUpperCase() + role.slice(1) + " mode", select([["", "the model every mode uses"], ...mine, ...options], value, (v) => act(v ? { do: "set_mode_model", role, ...split(v) } : { do: "set_mode_model", role })));
+    };
+    // An id the lists don't carry, for every mode or for one, as the TUI's
+    // /models takes one typed on any seat: tried when chosen.
+    const typedRow = () => {
+      const conns = s.connections.filter((c) => c.has_key).map((c) => [c.name, c.name]);
+      let seat = "", conn = s.active.connection;
+      const id = text("", "x-ai/grok-4.7:nitro", { "aria-label": "Model id" });
+      const err = el("span", { class: "field-note bad" });
+      const use = () => {
+        const model = id.value.trim();
+        if (!model || /\s/.test(model) || model.length > 200) { err.textContent = "A model id is one word, up to 200 characters."; return; }
+        err.textContent = "";
+        act(seat ? { do: "set_mode_model", role: seat, connection: conn, model } : { do: "set_model_all", connection: conn, model });
+      };
+      id.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); use(); } });
+      return el("div", { class: "row" },
+        field("Use a model id for", select([["", "every mode"], ...s.modes.map((m) => [m, m[0].toUpperCase() + m.slice(1) + " mode"])], seat, (v) => { seat = v; })),
+        field("On", select(conns.length ? conns : [[conn, conn]], conn, (v) => { conn = v; })),
+        field("Model id", id, "Not in the list? Type it; it's tried when chosen."),
+        el("button", { type: "button", class: "btn", onclick: use }, "Use"),
+        err);
     };
     const models = [...new Set([s.active.model, ...Object.values(s.hats).map((m) => m.model).filter(Boolean)])];
+    // A model's own window and price, saved to ~/.ryter/models.toml as the
+    // TUI's /models (→ on a row) saves them; config.toml is left as it is.
+    const ov = s.overrides || { context_windows: {}, pricing: {}, catalog: true };
+    const listed = (id) => S.models.find((m) => m.id === id) || {};
+    const rate = (v) => (v === null || v === undefined ? "" : String(v));
+    const overrideRow = (id) => {
+      const l = listed(id), p = ov.pricing[id] || {};
+      const f = {
+        window: text(ov.context_windows[id] ? String(ov.context_windows[id]) : "", l.context_length ? String(l.context_length) + " (listed)" : "e.g. 128k", { "aria-label": id + " context window" }),
+        input: text(rate(p.input_per_million), l.input_per_million != null && l.input_per_million >= 0 ? "$" + l.input_per_million + " listed" : "input", { "aria-label": id + " input price" }),
+        output: text(rate(p.output_per_million), l.output_per_million != null && l.output_per_million >= 0 ? "$" + l.output_per_million + " listed" : "output", { "aria-label": id + " output price" }),
+        cached: text(rate(p.cached_per_million), "cached (optional)", { "aria-label": id + " cached input price" }),
+        cache_write: text(rate(p.cache_write_per_million), "cache write (optional)", { "aria-label": id + " cache write price" }),
+      };
+      const own = ov.context_windows[id] || ov.pricing[id];
+      return el("div", { class: "conn" },
+        el("div", { class: "conn-top" }, el("span", { class: "conn-name mono" }, id), own ? el("span", { class: "tag tag-on" }, "yours") : null),
+        el("div", { class: "grid2" },
+          field("Context window (tokens)", f.window, "Empty: what the model's list says"),
+          field("Input $ per M", f.input), field("Output $ per M", f.output),
+          field("Cached input $ per M", f.cached), field("Cache write $ per M", f.cache_write)),
+        el("div", { class: "row" },
+          el("button", { type: "button", class: "btn btn-sm", onclick: () => {
+            act({ do: "set_window", model: id, window: f.window.value });
+            act({ do: "set_price", model: id, input: f.input.value, output: f.output.value, cached: f.cached.value, cache_write: f.cache_write.value });
+          } }, "Save"),
+          own ? el("button", { type: "button", class: "btn btn-sm btn-no", onclick: () => {
+            act({ do: "set_window", model: id, window: "" });
+            act({ do: "set_price", model: id });
+          } }, "Clear") : null));
+    };
+    const ownIds = [...new Set([...models, ...Object.keys(ov.context_windows), ...Object.keys(ov.pricing)])];
+    ST.overrideIds = ST.overrideIds || [];
+    const extraIds = ST.overrideIds.filter((x) => !ownIds.includes(x));
+    const another = text("", "another model id", { "aria-label": "Another model id" });
+    const addAnother = () => { const id = another.value.trim(); if (id && !/\s/.test(id)) { ST.overrideIds.push(id); redraw(); } };
+    another.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); addAnother(); } });
     return [
       h("Models", options.length > 1 ? "From your keyed connections' model lists." : "The model lists are on their way; this fills in as they come."),
       field("Every mode", select(options, all, (v) => act({ do: "set_model_all", ...split(v) })), "Choosing one here makes each mode follow it again."),
       ...s.modes.map(modeRow),
+      typedRow(),
+      h("Reasoning by mode", "How hard each mode's model thinks, whatever model it is: auto is plan high, build medium; off sends nothing. A level set for a model below wins."),
+      ...s.modes.map((mode) => field(mode[0].toUpperCase() + mode.slice(1) + " mode", select(effortOptions(s), s.sidecar.reasoning_effort[mode] || "auto", (v) => act({ do: "save_settings", sidecar: { reasoning_effort: { [mode]: v } } })))),
       h("Reasoning", "How hard a model thinks, where it can be told."),
       ...models.map((m) => field(m, select(levels, s.reasoning[m] || "", (v) => act({ do: "set_reasoning", model: m, level: v || null })))),
+      h("Windows and prices", "Your own context window and price for a model, where its list is wrong or silent. Saved to ~/.ryter/models.toml."),
+      ...ownIds.concat(extraIds).map(overrideRow),
+      el("div", { class: "row" }, another, el("button", { type: "button", class: "btn btn-sm", onclick: addAnother }, "Add a model")),
+      field("Price catalog", toggle(ov.catalog, (b) => act({ do: "set_catalog", on: b })), "Pull the public price catalog (models.dev) once a day, so a model the shipped tables don't know is still priced"),
     ];
   },
 
   session(s) {
     const v = { ...s.settings };
-    const save = () => act({ do: "save_settings", ...v });
+    const sc = { ...s.sidecar };
+    const save = () => act({ do: "save_settings", ...v, sidecar: sc });
+    // The scout's model, from the keyed connections' lists as Models has
+    // them; the first row is the calling mode's.
+    const keyed = new Set(s.connections.filter((c) => c.has_key).map((c) => c.name));
+    // A scout on a connection alone (its default model) is a row of its
+    // own, so the first row can still be chosen to clear it.
+    const scoutNow = sc.scout_model || sc.scout_connection ? (sc.scout_connection || "") + "\u0000" + (sc.scout_model || "") : "";
+    const scoutOpts = S.models.filter((m) => keyed.has(m.connection)).map((m) => [m.connection + "\u0000" + m.id, m.connection + " · " + m.id]);
+    if (scoutNow && !scoutOpts.some(([x]) => x === scoutNow)) scoutOpts.unshift([scoutNow, (sc.scout_connection || "the calling mode's connection") + " · " + (sc.scout_model || "its default model")]);
+    const pickScout = (x) => {
+      const [connection, model] = x ? x.split("\u0000") : ["", ""];
+      sc.scout_connection = connection || null; sc.scout_model = model || null;
+    };
     return [
       h("Session", "Saved to ~/.ryter/settings.toml."),
       el("div", { class: "grid2" },
         field("Rounds a message may use", text(String(v.rounds), "", { type: "number", min: "0", onchange: (e) => { v.rounds = Math.max(0, parseInt(e.target.value || "0", 10)); } }), "0 lifts the cap"),
         field("Tools mode", select(((S.wording && S.wording.tools) || [{ value: "ask", short: "asks when risky" }, { value: "always", short: "yes in the project" }, { value: "yolo", short: "yes to every ask" }]).map((w) => [w.value, `${w.value}: ${w.short}`]), v.tools_mode, (x) => { v.tools_mode = x; })),
         field("Start in", select([["auto", "Auto"], ["plan", "Plan"], ["build", "Build"], ["last", "The mode last used"]], v.start_mode, (x) => { v.start_mode = x; })),
-        field("Sandbox", select([["off", "Off"], ["workspace", "Workspace"], ["read-only", "Read-only"]], v.sandbox, (x) => { v.sandbox = x; }), "Linux's Landlock; takes effect at the next start")),
+        field("Sandbox", select([["off", "Off"], ["workspace", "Workspace"], ["read-only", "Read-only"]], v.sandbox, (x) => { v.sandbox = x; }), "Linux's Landlock; takes effect at the next start"),
+        field("Check rounds", text(String(sc.check_rounds), "", { type: "number", min: "0", onchange: (e) => { sc.check_rounds = Math.max(0, parseInt(e.target.value || "0", 10)); } }), "Rounds a build turn goes on while the project's check fails; 0 ends it on the model's word"),
+        field("Project map", text(String(sc.map_chars), "", { type: "number", min: "0", step: "1000", onchange: (e) => { sc.map_chars = Math.max(0, parseInt(e.target.value || "0", 10)); } }), "Characters at most, put before the model at a session's start; 0 leaves it out")),
+      h("Scout", "The reader plan mode sends questions to, with the read tools alone. A cheap model does."),
+      el("div", { class: "grid2" },
+        field("Model", select([["", "The calling mode's model"], ...scoutOpts], scoutNow, pickScout)),
+        field("Rounds a question", text(String(sc.scout_rounds), "", { type: "number", min: "1", onchange: (e) => { sc.scout_rounds = Math.max(1, parseInt(e.target.value || "1", 10)); } }), "It answers with what it has when they run out")),
       el("div", { class: "toggles" },
         field("Web tools (search and fetch)", toggle(v.web, (b) => { v.web = b; })),
         field("Claude Code's rules and skills", toggle(v.claude, (b) => { v.claude = b; })),
@@ -173,7 +297,7 @@ const DRAW = {
       h("Updates", "Ryter updates the TUI and the window together, from signed releases."),
       el("div", { class: "grid2" },
         field("At launch", select([["install", "Install at launch"], ["notify", "Say when one is out"], ["off", "Don't check"]], v.update, (x) => { v.update = x; })),
-        field("Add the window", select([["auto", "When the TUI updates, on a desktop"], ["never", "Never"]], v.update_window, (x) => { v.update_window = x; }), "A window already installed is updated either way")),
+        field("Add the window", select([["auto", "When you update the TUI, on a desktop"], ["never", "Never"]], v.update_window, (x) => { v.update_window = x; }), "A window already installed is updated either way")),
       el("div", { class: "row" },
         el("button", { type: "button", class: "btn", id: "update-now", disabled: ST.updating || null, onclick: updateNow }, updateWords()[0]),
         el("span", { class: "muted", id: "update-now-note" }, updateWords()[1])),
@@ -185,9 +309,15 @@ const DRAW = {
     const p = { edit: s.permissions.edit || null, bash: { ...(s.permissions.bash || {}) } };
     const answers = [["allow", "allow"], ["ask", "ask"], ["deny", "deny"]];
     const save = () => act({ do: "permissions", permissions: p });
-    const pat = text("", "cargo test*"); let ans = "allow";
+    // A card's "Make this a rule…" leaves its draft here (ryter-app's
+    // rule_draft, the TUI's `r`): the field opens with it, to check, and
+    // it stays until it's added or another section is opened.
+    const draft = ST.ruleDraft;
+    const pat = text(draft || "", "cargo test*"); let ans = "allow";
+    if (draft) setTimeout(() => { if (document.body.contains(pat)) { pat.focus(); pat.select(); } }, 0);
     return [
       h("Permissions", "Durable answers the gate gives before it asks. What it refuses stays refused."),
+      draft ? el("p", { class: "field-note" }, "From the card: check the pattern (a * matches anything), choose the answer, then Add. The card waits for its own answer.") : null,
       field("Edits in the project", select([["", "the gate decides"], ...answers], p.edit || "", (v) => { p.edit = v || null; save(); })),
       h("Commands"),
       el("div", { class: "table" }, Object.entries(p.bash).map(([k, a]) => el("div", { class: "tr" },
@@ -195,53 +325,145 @@ const DRAW = {
         select(answers, a, (v) => { p.bash[k] = v; save(); }),
         el("button", { type: "button", class: "btn btn-sm btn-no", onclick: () => { delete p.bash[k]; save(); } }, "Remove"))),
         Object.keys(p.bash).length ? null : el("div", { class: "muted" }, "No command rules.")),
-      el("div", { class: "row" }, pat, select(answers, ans, (v) => { ans = v; }), el("button", { type: "button", class: "btn btn-sm", onclick: () => { const k = pat.value.trim(); if (k) { p.bash[k] = ans; save(); } } }, "Add")),
+      el("div", { class: "row" }, pat, select(answers, ans, (v) => { ans = v; }), el("button", { type: "button", class: "btn btn-sm", onclick: () => { const k = pat.value.trim(); if (k) { ST.ruleDraft = null; p.bash[k] = ans; save(); } } }, "Add")),
     ];
   },
 
   hooks(s) {
     const hooks = s.hooks.map((x) => ({ ...x }));
     const save = () => act({ do: "hooks", hooks });
-    const add = { event: "PreToolUse", command: "", matcher: "" };
+    const add = { event: "PreToolUse", kind: "command", target: "", matcher: "" };
+    // A hook runs a command or POSTs to a URL, as the TUI's /hooks offers;
+    // the bridge checks it as the TUI does before it's saved.
+    const target = text("", "./scripts/check.sh", { oninput: (e) => { add.target = e.target.value; err.textContent = ""; } });
+    const label = el("span", { class: "field-label" }, "Command");
+    const note = el("span", { class: "field-note" }, "Gets the call as JSON on stdin; exit 2 refuses it.");
+    const err = el("span", { class: "field-note bad" }, "");
+    const kind = (k) => {
+      add.kind = k;
+      label.textContent = k === "url" ? "URL" : "Command";
+      target.placeholder = k === "url" ? "https://hooks.example/ryter" : "./scripts/check.sh";
+      note.textContent = k === "url" ? "Gets the call as JSON in a POST; 401, 403 or 409 refuses it." : "Gets the call as JSON on stdin; exit 2 refuses it.";
+      err.textContent = "";
+    };
+    const addHook = () => {
+      const t = add.target.trim();
+      if (!t) { err.textContent = add.kind === "url" ? "A URL is needed." : "A command is needed."; return; }
+      if (add.kind === "url" && !/^https?:\/\/\S+$/.test(t)) { err.textContent = "A URL hook needs an http:// or https:// address."; return; }
+      // An http(s):// address is a URL hook whichever is chosen, as the
+      // TUI's /hooks reads one (ryter_core::hooks::hook_from_target).
+      hooks.push(add.kind === "url" || /^https?:\/\//.test(t)
+        ? { event: add.event, url: t, command: null, matcher: add.matcher.trim() || null }
+        : { event: add.event, command: t, url: null, matcher: add.matcher.trim() || null });
+      save();
+    };
     return [
-      h("Hooks", "Commands Ryter runs around tool calls and at a session's start. A PreToolUse hook that exits 2 refuses the call."),
+      h("Hooks", "Commands or URLs Ryter calls around tool calls and at a session's start. A PreToolUse hook that exits 2, or whose URL answers 401, 403 or 409, refuses the call."),
       el("div", { class: "table" }, hooks.map((x, i) => el("div", { class: "tr" },
-        el("span", { class: "tag" }, x.event), el("span", { class: "mono grow" }, x.command || x.url || ""),
+        el("span", { class: "tag" }, x.event), x.url ? el("span", { class: "tag" }, "url") : null, el("span", { class: "mono grow" }, x.command || x.url || ""),
         x.matcher ? el("span", { class: "muted" }, "on " + x.matcher) : null,
         el("button", { type: "button", class: "btn btn-sm btn-no", onclick: () => { hooks.splice(i, 1); save(); } }, "Remove"))),
         hooks.length ? null : el("div", { class: "muted" }, "No hooks.")),
       el("div", { class: "grid2" },
         field("Event", select([["PreToolUse", "Before a tool runs"], ["PostToolUse", "After a tool runs"], ["SessionStart", "A session starts"]], add.event, (v) => { add.event = v; })),
-        field("Command", text("", "./scripts/check.sh", { oninput: (e) => { add.command = e.target.value; } })),
+        field("Calls", select([["command", "A command"], ["url", "A URL"]], add.kind, kind)),
+        el("label", { class: "field" }, label, target, note, err),
         field("Only for tools", text("", "bash, write", { oninput: (e) => { add.matcher = e.target.value; } }), "Optional")),
-      el("div", { class: "row" }, el("button", { type: "button", class: "btn btn-sm", onclick: () => { if (!add.command.trim()) return; hooks.push({ event: add.event, command: add.command.trim(), matcher: add.matcher.trim() || null }); save(); } }, "Add hook")),
+      el("div", { class: "row" }, el("button", { type: "button", class: "btn btn-sm", onclick: addHook }, "Add hook")),
     ];
   },
 
   mcp(s) {
-    const servers = JSON.parse(JSON.stringify(s.mcp.servers || {}));
+    const m = s.mcp;
+    const servers = JSON.parse(JSON.stringify(m.servers || {}));
     const save = (inbound) => act({ do: "mcp", servers, inbound });
-    const add = { name: "", command: "", args: "" };
+    // The add and edit form. Env values never come back from the session:
+    // a saved one shows as dots and is kept (sent as null) unless retyped.
+    const ed = ST.mcpEdit || { was: null, name: "", command: "", args: "", env: [], timeout: "" };
+    const startEdit = (name, c) => {
+      ST.mcpEdit = { was: name, name, command: c.command, args: (m.args_text || {})[name] ?? (c.args || []).join(" "), env: Object.keys(c.env || {}).map((k) => ({ key: k, value: "", saved: true })), timeout: c.timeout_secs ? String(c.timeout_secs) : "" };
+      redraw();
+    };
+    // A value typed but not saved yet survives a redraw as the field's
+    // property, never as an attribute in the page.
+    const secretIn = (x) => {
+      const i = el("input", { type: "password", autocomplete: "off", "aria-label": "Value of " + (x.key || "the variable"), placeholder: x.saved ? "•••••••• saved; type to replace" : "value", oninput: (e) => { x.value = e.target.value; } });
+      i.value = x.value;
+      return i;
+    };
+    const states = Object.fromEntries((m.status || []).map((x) => [x.name, x]));
+    const summary = mcpSummary(m);
+    const tok = m.default_token || "default";
+    const shown = ST.token && ST.token.name === tok ? ST.token.token : null;
+    const bind = { on: !!m.bind, addr: m.bind || m.default_bind || "127.0.0.1:8765" };
+    const bindIn = text(bind.addr, m.default_bind || "127.0.0.1:8765", { class: "mono", "aria-label": "TCP address", oninput: (e) => { bind.addr = e.target.value; } });
+    const setBind = () => act({ do: "mcp_bind", bind: bind.on ? bind.addr.trim() : null });
+    bindIn.addEventListener("change", () => { if (bind.on) setBind(); });
+    // A field of buttons: a <label> would press the first one when its words are clicked.
+    const group = (label, body, note) => el("div", { class: "field", role: "group", "aria-label": label }, el("span", { class: "field-label" }, label), body, note ? el("span", { class: "field-note" }, note) : null);
     return [
-      h("MCP servers", "Tools from other programs, offered to the model."),
-      el("div", { class: "table" }, Object.entries(servers).map(([name, c]) => el("div", { class: "tr" },
-        toggle(c.enabled !== false, (b) => { c.enabled = b; save(); }),
-        el("span", { class: "conn-name" }, name), el("span", { class: "mono grow" }, [c.command, ...(c.args || [])].join(" ")),
-        el("button", { type: "button", class: "btn btn-sm btn-no", onclick: () => { delete servers[name]; save(); } }, "Remove"))),
+      h("MCP servers", "Tools from other programs, offered to the model." + (summary ? " " + summary + "." : "")),
+      el("div", { class: "table" }, Object.entries(servers).map(([name, c]) => {
+        const st = c.enabled === false ? { state: "disabled", text: "disabled" } : states[name];
+        return el("div", { class: "tr" },
+          toggle(c.enabled !== false, (b) => { c.enabled = b; save(); }),
+          el("span", { class: "conn-name" }, name), el("span", { class: "mono grow" }, [c.command, ...(c.args || [])].join(" ")),
+          mcpChip(st),
+          el("button", { type: "button", class: "btn btn-sm", disabled: c.enabled === false || null, title: "Stop it and start it again, listing its tools afresh", onclick: () => act({ do: "mcp_reconnect", name }) }, "Reconnect"),
+          el("button", { type: "button", class: "btn btn-sm", title: "Change its command, arguments, env or timeout; saving reconnects it", onclick: () => startEdit(name, c) }, "Edit"),
+          el("button", { type: "button", class: "btn btn-sm btn-no", onclick: () => { delete servers[name]; save(); } }, "Remove"));
+      }),
         Object.keys(servers).length ? null : el("div", { class: "muted" }, "No servers.")),
+      ...Object.entries(servers).filter(([name, c]) => c.enabled !== false && states[name] && states[name].state === "down")
+        .map(([name]) => el("div", { class: "conn-sub bad" }, name + ": " + states[name].reason)),
+      h(ed.was ? "Edit " + ed.was : "Add a server"),
       el("div", { class: "grid2" },
-        field("Name", text("", "github", { oninput: (e) => { add.name = e.target.value; } })),
-        field("Command", text("", "npx", { oninput: (e) => { add.command = e.target.value; } })),
-        field("Arguments", text("", "-y @modelcontextprotocol/server-github", { oninput: (e) => { add.args = e.target.value; } }))),
-      el("div", { class: "row" }, el("button", { type: "button", class: "btn btn-sm", onclick: () => {
-        if (!add.name.trim() || !add.command.trim()) return;
-        servers[add.name.trim()] = { command: add.command.trim(), args: add.args.trim() ? add.args.trim().split(/\s+/) : [], enabled: true, env: {} };
-        save();
-      } }, "Add server")),
-      h("Inbound", "Other agents prompting this session, over " + (s.mcp.socket || "a local socket") + "."),
-      field("Inbound MCP", toggle(s.mcp.inbound, (b) => save(b)), "Takes effect at the next start"),
-      el("div", { class: "muted" }, "Client tokens: " + (s.mcp.tokens.length ? s.mcp.tokens.join(", ") : "none")),
-      ST.token ? el("div", { class: "card" }, el("div", { class: "card-note" }, `Token “${ST.token.name}”. It's shown once: copy it now.`), el("div", { class: "card-cmd" }, ST.token.token)) : null,
+        field("Name", text(ed.name, "github", { oninput: (e) => { ed.name = e.target.value; } })),
+        field("Command", text(ed.command, "npx", { oninput: (e) => { ed.command = e.target.value; } })),
+        field("Arguments", text(ed.args, "-y @modelcontextprotocol/server-github", { title: "Separated by spaces; put one that has spaces in \"quotes\"", oninput: (e) => { ed.args = e.target.value; } })),
+        field("Timeout (seconds)", text(ed.timeout, "120", { type: "number", min: "1", oninput: (e) => { ed.timeout = e.target.value; } }), "How long a tool call may run")),
+      group("Environment", el("div", { class: "table" },
+        ed.env.map((x, i) => el("div", { class: "tr" },
+          text(x.key, "GITHUB_TOKEN", { class: "mono", "aria-label": "Variable name", oninput: (e) => { x.key = e.target.value; } }),
+          secretIn(x),
+          el("button", { type: "button", class: "btn btn-sm btn-no", onclick: () => { ed.env.splice(i, 1); ST.mcpEdit = ed; redraw(); } }, "Remove"))),
+        el("div", { class: "row" }, el("button", { type: "button", class: "btn btn-sm", onclick: () => { ed.env.push({ key: "", value: "", saved: false }); ST.mcpEdit = ed; redraw(); } }, "Add a variable"))),
+        "Passed to the server only; keys aren't passed on otherwise. A value isn't shown again once saved."),
+      el("div", { class: "row" },
+        el("button", { type: "button", class: "btn btn-sm btn-yes", onclick: () => {
+          if (!ed.name.trim() || !ed.command.trim()) { toast("A server needs a name and a command."); return; }
+          const env = {};
+          for (const x of ed.env) {
+            const k = x.key.trim();
+            if (!k) continue;
+            // null keeps the saved value; a new variable needs one.
+            env[k] = x.value !== "" ? x.value : (x.saved ? null : "");
+          }
+          const old = ed.was ? servers[ed.was] : null;
+          // The arguments go as typed: the session splits them, keeping "quoted" ones whole.
+          act({ do: "mcp_edit", was: ed.was, timeout: ed.timeout, args: ed.args, server: { name: ed.name.trim(), command: ed.command.trim(), enabled: old ? old.enabled !== false : true, env } });
+          ST.mcpEdit = null;
+        } }, ed.was ? "Save and reconnect" : "Add server"),
+        ed.was ? el("button", { type: "button", class: "btn btn-sm", onclick: () => { ST.mcpEdit = null; redraw(); } }, "Cancel") : null),
+      h("Inbound", "Other agents prompting this session, over " + (m.socket || "a local socket") + (m.listening ? " and TCP " + m.listening : "") + "."),
+      field("Inbound MCP", toggle(m.inbound, (b) => save(b)), "Takes effect at the next start"),
+      group("TCP", el("div", { class: "row" },
+        toggle(bind.on, (b) => { bind.on = b; setBind(); }), bindIn),
+        m.listening ? "Listening on " + m.listening + (m.bind !== m.listening ? "; the change takes effect at the next start" : "")
+          : bind.on ? (m.inbound ? "Saved; not listening yet" : "Saved, but Inbound MCP is off, so TCP won't listen at the next start") : "Off. Clients need a token to connect over TCP"),
+      group("Token", el("div", { class: "row" },
+        el("span", { class: "mono grow" }, shown || (m.tokens.includes(tok) ? "••••••••" : "none yet")),
+        m.tokens.includes(tok) && !shown ? el("button", { type: "button", class: "btn btn-sm", onclick: () => act({ do: "mcp_token_reveal", name: tok }) }, "Reveal") : null,
+        shown ? el("button", { type: "button", class: "btn btn-sm", onclick: () => { ST.token = null; redraw(); } }, "Hide") : null,
+        shown ? el("button", { type: "button", class: "btn btn-sm", onclick: () => copyText(shown) }, "Copy") : null,
+        el("button", { type: "button", class: "btn btn-sm", onclick: () => m.tokens.includes(tok)
+          ? confirmDialog("Rotate the token?", "Clients using the old one are refused from the next start.", "Rotate", false, () => act({ do: "mcp_token", name: tok }))
+          : act({ do: "mcp_token", name: tok }) }, m.tokens.includes(tok) ? "Rotate" : "Make one")),
+        "The bearer token “" + tok + "” for TCP clients"),
+      group("Stdio command", el("div", { class: "row" }, el("span", { class: "card-cmd grow" }, m.stdio), el("button", { type: "button", class: "btn btn-sm", onclick: () => copyText(m.stdio) }, "Copy"))),
+      group("mcp.json", el("div", { class: "row" }, el("span", { class: "card-cmd grow" }, m.snippet), el("button", { type: "button", class: "btn btn-sm", onclick: () => copyText(m.snippet) }, "Copy")), "For Cursor, Claude and other MCP clients"),
+      el("div", { class: "muted" }, "Client tokens: " + (m.tokens.length ? m.tokens.join(", ") : "none")),
+      ST.token && ST.token.name !== tok ? el("div", { class: "card" }, el("div", { class: "card-note" }, `Token “${ST.token.name}”. It's shown once: copy it now.`), el("div", { class: "card-cmd" }, ST.token.token)) : null,
       el("div", { class: "row" }, el("button", { type: "button", class: "btn btn-sm", onclick: () => promptDialog("A new client token", "A name for the client", "default", "Make it", (name) => act({ do: "mcp_token", name })) }, "New client token")),
     ];
   },
@@ -249,11 +471,14 @@ const DRAW = {
   skills(s) {
     return [
       h("Skills & commands", "Skills the model can load, and your own slash commands."),
-      el("div", { class: "table" }, s.skills.map((k) => el("div", { class: "tr" },
+      el("div", { class: "table" }, s.skills.flatMap((k) => [el("div", { class: "tr" },
         el("span", { class: "tag" }, k.kind), el("span", { class: "conn-name" }, "/" + k.name),
         el("span", { class: "muted grow" }, k.description || ""),
+        k.runs ? el("button", { type: "button", class: "btn btn-sm", title: "Send /" + k.name + " as your next message", onclick: () => runFromList(k) }, "Run") : null,
         k.own ? el("button", { type: "button", class: "btn btn-sm", onclick: () => act({ do: "catalog_open", path: k.path }) }, "Edit") : el("span", { class: "muted small" }, "built in or Claude Code's"),
-        k.own ? el("button", { type: "button", class: "btn btn-sm btn-no", onclick: () => confirmDialog("Remove /" + k.name + "?", k.path, "Remove", true, () => { act({ do: "catalog_remove", path: k.path }); }) }, "Remove") : null))),
+        k.own ? el("button", { type: "button", class: "btn btn-sm btn-no", onclick: () => confirmDialog("Remove /" + k.name + "?", k.path, "Remove", true, () => { act({ do: "catalog_remove", path: k.path }); }) }, "Remove") : null),
+        // Its front matter, as the TUI's /skills shows the highlighted one.
+        (k.front || []).length ? el("div", { class: "muted small front" }, k.front.map(([key, v]) => key + ": " + v).join(" · ")) : null])),
       el("div", { class: "row" },
         el("button", { type: "button", class: "btn btn-sm", onclick: () => promptDialog("A new skill", "Its name (letters, digits, -)", "", "Next", (name) => promptDialog("A new skill", "What it's for, in a line", "", "Make it", (description) => act({ do: "skill_new", name, description }))) }, "New skill"),
         el("button", { type: "button", class: "btn btn-sm", onclick: () => promptDialog("A new command", "Its name: /name runs it", "", "Make it", (name) => act({ do: "command_new", name })) }, "New command")),
@@ -381,14 +606,27 @@ const DRAW = {
     ];
   },
 
-  appearance() {
+  appearance(s) {
     const cur = themePref();
     return [
       h("Appearance", "The window's look, kept in this window."),
       field("Theme", select([["system", "Follow the system"], ["dark", "Dark"], ["light", "Light"]], cur, (v) => { setThemePref(v); redraw(); })),
+      // [ui] colors is how many colors the terminal draws: the window
+      // always has them all, so it is set here for the TUI, from the same
+      // settings.toml.
+      s ? field("Terminal colors (the TUI's)", select((s.colors || []).map((c) => [c, COLOR_WORDS[c] || c]), s.sidecar.colors, (v) => act({ do: "save_settings", sidecar: { colors: v } })), "[ui] colors, as /settings sets it. NO_COLOR still wins.") : null,
     ];
   },
 };
+
+// What each of [ui] colors' values means.
+const COLOR_WORDS = { auto: "Auto: as the terminal says", truecolor: "Truecolor", "256": "256 colors", "16": "16 colors", mono: "No color" };
+
+// The reasoning efforts a mode takes, in the TUI's words.
+function effortOptions(s) {
+  const words = { auto: "auto (the mode's own)", off: "off (the model decides)" };
+  return (s.efforts || ["auto", "low", "medium", "high", "off"]).map((e) => [e, words[e] || e]);
+}
 
 // ── the window's theme ────────────────────────────────────────────────────
 
@@ -403,6 +641,15 @@ function applyTheme(v) {
 }
 applyTheme(themePref());
 if (window.matchMedia) window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => applyTheme(themePref()));
+
+// Run a skill or command from the list, as the TUI's /skills runs one on
+// Enter: asked for its arguments first when it takes some.
+function runFromList(k) {
+  const go = (args) => { closeSheet(); runSlash("/" + k.name + (args.trim() ? " " + args.trim() : "")); };
+  if (!k.takes_arguments) { go(""); return; }
+  const label = k.name === "rules" ? "What to remember" : "Arguments" + (k.arguments ? " " + k.arguments : "");
+  promptDialog("Run /" + k.name, label, "", "Run", go);
+}
 
 // ── a file editor, for your skills and commands ───────────────────────────
 
@@ -456,5 +703,9 @@ listen("notice", (e) => {
 });
 listen("agent", (e) => {
   if (e.payload.kind === "models_listed" && P.open === "settings" && ST.section === "models") redraw();
+  if (e.payload.kind === "mcp_status" && ST.snap) {
+    ST.snap.mcp.status = e.payload.servers || [];
+    if (P.open === "settings" && ST.section === "mcp") redraw();
+  }
 });
 $("settings-btn").addEventListener("click", () => openSettings());

@@ -1,0 +1,457 @@
+//! Slash lines, read the same way by every way in: the TUI's composer, the
+//! window's Send, `ryter -p`, and a prompt from inbound MCP
+//! (`ryter_prompt`). The screens' own commands win (`R-PAL-18`), then the
+//! names of commands that were removed, which say what took their place,
+//! then the user's commands and skills, expanded here and nowhere else.
+
+use std::path::PathBuf;
+
+use ryter_core::SlashCatalog;
+
+/// The screens' own commands, with their aliases: the TUI's palette, and
+/// the window's (`open` is the window's alone). A user command or skill of
+/// one of these names never runs from a slash line. The TUI's and the
+/// window's tests hold their lists to this one.
+pub const BUILT_IN: &[&str] = &[
+    "new",
+    "sessions",
+    "resume",
+    "storage",
+    "cleanup",
+    "rename",
+    "delete",
+    "quit",
+    "exit",
+    "models",
+    "model",
+    "provider",
+    "providers",
+    "connections",
+    "build",
+    "plan",
+    "auto",
+    "undo",
+    "redo",
+    "stop",
+    "benchmark",
+    "bench",
+    "changes",
+    "diff",
+    "commit",
+    "cancel",
+    "context",
+    "compact",
+    "spend",
+    "budget",
+    "settings",
+    "theme",
+    "tools",
+    "permissions",
+    "ask",
+    "always",
+    "yolo",
+    "mcp",
+    "skills",
+    "rules",
+    "hooks",
+    "help",
+    "?",
+    "doctor",
+    "update",
+    "open",
+];
+
+/// Built-in commands that are the way in to a skill of the same name:
+/// with words after them they run the skill (`/rules <what to remember>`),
+/// and the palettes list the command, not the skill a second time.
+pub const FRONTS_SKILL: &[&str] = &["rules"];
+
+/// What a command that was removed says in its place.
+pub fn removed(name: &str) -> Option<String> {
+    let name = name.to_ascii_lowercase();
+    match name.as_str() {
+        // The test hat's command, for someone who had it in their hands.
+        "test" => Some(
+            "/test went with the test mode · the build mode starts the product (run_project) \
+             and runs its tests, build, check, lint and format"
+                .into(),
+        ),
+        // Crew mode's commands.
+        "crew" | "crews" | "solo" | "agents" | "auditor" => Some(format!(
+            "/{name} was part of crew mode, which was removed · the plan and build modes do \
+             the work now (Tab) · /models gives each mode its model"
+        )),
+        // The audit and scribe modes' commands, removed with them in 0.56.2.
+        "audit" | "review" | "second" | "second-opinion" | "scribe" | "docs" => Some(format!(
+            "/{name} went with the audit and scribe modes · the modes are plan and build \
+             (Tab); ask build mode to check its work or write the docs"
+        )),
+        _ => None,
+    }
+}
+
+/// Whether `name` is taken before the user's commands and skills: a
+/// built-in, or a removed command's.
+pub fn reserved(name: &str) -> bool {
+    let l = name.to_ascii_lowercase();
+    BUILT_IN.contains(&l.as_str()) || removed(&l).is_some()
+}
+
+/// What is said for a slash name nobody knows.
+pub fn unknown(name: &str) -> String {
+    format!("unknown command /{name}")
+}
+
+/// What `ryter -p` and inbound MCP say for a screen's own command.
+pub fn screens_only(name: &str) -> String {
+    format!(
+        "/{name} is a command of the TUI and the window; a prompt from here is a message, or \
+         one of your commands or skills"
+    )
+}
+
+/// A user command or skill, expanded for the model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Expansion {
+    /// The command's name, as typed.
+    pub name: String,
+    /// What the chat shows as the user's message: `/tidy x`.
+    pub shown: String,
+    /// What the model is sent.
+    pub prompt: String,
+    /// One-line notices to show before it: a model key ignored, an
+    /// argument given no value.
+    pub notices: Vec<String>,
+}
+
+/// A slash line, read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Slash {
+    /// Not a command: a message, sent as typed. A line that doesn't start
+    /// with `/`, or whose first word is no command name (`/etc/hosts`).
+    Text,
+    /// One of the screens' own commands: the screen runs it.
+    BuiltIn {
+        /// Its name, lowercased.
+        name: String,
+        /// The words after it.
+        rest: String,
+    },
+    /// A removed command: what to say instead.
+    Removed(String),
+    /// A user command or skill, ready to send.
+    Run(Expansion),
+    /// A command name nobody knows.
+    Unknown(String),
+}
+
+/// Read a line the user (or a caller) sent.
+pub fn resolve(catalog: &SlashCatalog, line: &str) -> Slash {
+    let line = line.trim();
+    let Some(raw) = line.strip_prefix('/') else {
+        return Slash::Text;
+    };
+    let (cmd, rest) = raw
+        .split_once(char::is_whitespace)
+        .map(|(a, b)| (a, b.trim()))
+        .unwrap_or((raw, ""));
+    let lower = cmd.to_ascii_lowercase();
+    if BUILT_IN.contains(&lower.as_str()) {
+        if FRONTS_SKILL.contains(&lower.as_str()) && !rest.is_empty() {
+            if let Some(e) = run(catalog, cmd, rest) {
+                return Slash::Run(e);
+            }
+        }
+        return Slash::BuiltIn {
+            name: lower,
+            rest: rest.to_string(),
+        };
+    }
+    if !is_name(&lower) {
+        return Slash::Text;
+    }
+    if let Some(hint) = removed(&lower) {
+        return Slash::Removed(hint);
+    }
+    match run(catalog, cmd, rest) {
+        Some(e) => Slash::Run(e),
+        None => Slash::Unknown(cmd.to_string()),
+    }
+}
+
+/// Run the user command or skill `name` with `args`: the one place a
+/// command is expanded. Skills win a name over commands. `None` when there
+/// is neither.
+pub fn run(catalog: &SlashCatalog, name: &str, args: &str) -> Option<Expansion> {
+    let args = args.trim();
+    let prompt = catalog.expand(name, args)?;
+    let l = name.to_ascii_lowercase();
+    let (declared, model) = match catalog
+        .skills
+        .iter()
+        .find(|s| s.user_invocable && s.name == l)
+    {
+        Some(s) => (s.arguments.clone(), s.model.clone()),
+        None => catalog
+            .commands
+            .iter()
+            .find(|c| c.name == l)
+            .map(|c| (c.arguments.clone(), c.model.clone()))
+            .unwrap_or_default(),
+    };
+    let mut notices = Vec::new();
+    if let Some(m) = model {
+        notices.push(ryter_core::skill::model_notice(&l, &m));
+    }
+    let missing: Vec<String> = ryter_core::skill::bind_arguments(&declared, args)
+        .into_iter()
+        .filter(|(_, v)| v.is_empty())
+        .map(|(n, _)| format!("<{n}>"))
+        .collect();
+    if !missing.is_empty() {
+        notices.push(format!("/{l}: no value for {}", missing.join(" ")));
+    }
+    Some(Expansion {
+        name: name.to_string(),
+        shown: if args.is_empty() {
+            format!("/{name}")
+        } else {
+            format!("/{name} {args}")
+        },
+        prompt,
+        notices,
+    })
+}
+
+/// A line from somewhere with no screen (`ryter -p`, inbound MCP): the
+/// prompt to send and the notices to give, or why it isn't sent.
+pub fn headless(catalog: &SlashCatalog, line: &str) -> Result<(String, Vec<String>), String> {
+    match resolve(catalog, line) {
+        Slash::Text => Ok((line.to_string(), Vec::new())),
+        Slash::Run(e) => Ok((e.prompt, e.notices)),
+        Slash::BuiltIn { name, .. } => Err(screens_only(&name)),
+        Slash::Removed(hint) => Err(hint),
+        Slash::Unknown(name) => Err(unknown(&name)),
+    }
+}
+
+/// Where a session's commands and skills are read from: what
+/// [`ryter_core::skill::load_catalog_with`] takes. Read again at every
+/// line, so a command written a moment ago runs.
+#[derive(Debug, Clone, Default)]
+pub struct CatalogAt {
+    /// Ryter's home (`~/.ryter` or `RYTER_HOME`).
+    pub home: PathBuf,
+    /// The project.
+    pub root: Option<PathBuf>,
+    /// Whether the project's own `.ryter` is read.
+    pub trusted: bool,
+    /// Whether Claude Code's skills are read too (`[features] claude`).
+    pub claude: bool,
+}
+
+impl CatalogAt {
+    /// The commands and skills there now.
+    pub fn load(&self) -> SlashCatalog {
+        ryter_core::skill::load_catalog_with(
+            &self.home,
+            self.root.as_deref(),
+            self.trusted,
+            self.claude,
+        )
+    }
+}
+
+/// A command name: a letter, then letters, digits, `-` and `_`.
+fn is_name(s: &str) -> bool {
+    let mut chars = s.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// The palette's rows for the user's commands and skills, as both screens
+/// list them: user-invocable skills (not those a built-in fronts), then
+/// commands, each with its argument hint and whether a built-in of the
+/// same name hides it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Entry {
+    /// Its name.
+    pub name: String,
+    /// `skill` or `command`.
+    pub kind: &'static str,
+    /// Its one-line help.
+    pub description: String,
+    /// `<file> <focus>`, or empty.
+    pub arguments: String,
+    /// Whether running it asks for arguments.
+    pub takes_arguments: bool,
+    /// A built-in or removed command has the name: it never runs from a
+    /// slash line.
+    pub shadowed: bool,
+}
+
+/// The rows in [`Entry`]'s order.
+pub fn entries(catalog: &SlashCatalog) -> Vec<Entry> {
+    let skills = catalog
+        .skills
+        .iter()
+        .filter(|s| s.user_invocable && !FRONTS_SKILL.contains(&s.name.as_str()))
+        .map(|s| Entry {
+            name: s.name.clone(),
+            kind: "skill",
+            description: s.description.clone(),
+            arguments: ryter_core::skill::argument_hint(&s.arguments),
+            takes_arguments: s.takes_arguments(),
+            shadowed: reserved(&s.name),
+        });
+    let commands = catalog.commands.iter().map(|c| Entry {
+        name: c.name.clone(),
+        kind: "command",
+        description: c.description.clone(),
+        arguments: ryter_core::skill::argument_hint(&c.arguments),
+        takes_arguments: c.takes_arguments(),
+        shadowed: reserved(&c.name),
+    });
+    skills.chain(commands).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn home_with_tidy() -> tempfile::TempDir {
+        let home = tempfile::TempDir::new().unwrap();
+        fs::create_dir_all(home.path().join("commands")).unwrap();
+        fs::write(
+            home.path().join("commands/tidy.md"),
+            "---\ndescription: Tidy a file\n---\nTidy $ARGUMENTS and keep its behaviour.\n",
+        )
+        .unwrap();
+        // A user command named like a removed one never runs.
+        fs::write(home.path().join("commands/review.md"), "my review\n").unwrap();
+        fs::write(home.path().join("commands/models.md"), "my models\n").unwrap();
+        home
+    }
+
+    fn at(home: &tempfile::TempDir) -> CatalogAt {
+        CatalogAt {
+            home: home.path().to_path_buf(),
+            ..Default::default()
+        }
+    }
+
+    /// `~/.ryter/commands/tidy.md` runs as `/tidy x`: what every way in
+    /// sends.
+    #[test]
+    fn a_user_command_expands() {
+        let home = home_with_tidy();
+        let cat = at(&home).load();
+        let Slash::Run(e) = resolve(&cat, "/tidy x") else {
+            panic!("{:?}", resolve(&cat, "/tidy x"))
+        };
+        assert_eq!(e.shown, "/tidy x");
+        assert_eq!(e.prompt, "Tidy x and keep its behaviour.\n");
+        assert!(e.notices.is_empty());
+        assert_eq!(
+            headless(&cat, "/tidy x").unwrap().0,
+            "Tidy x and keep its behaviour.\n"
+        );
+    }
+
+    /// `/review` is the removed audit mode's: its hint, never the user's
+    /// command of that name. A built-in wins the same way.
+    #[test]
+    fn built_ins_and_removed_names_win() {
+        let home = home_with_tidy();
+        let cat = at(&home).load();
+        let Slash::Removed(hint) = resolve(&cat, "/review src") else {
+            panic!()
+        };
+        assert!(hint.contains("audit and scribe modes"), "{hint}");
+        assert_eq!(headless(&cat, "/review").unwrap_err(), hint);
+        assert_eq!(
+            resolve(&cat, "/models gpt"),
+            Slash::BuiltIn {
+                name: "models".into(),
+                rest: "gpt".into()
+            }
+        );
+        assert!(
+            headless(&cat, "/models")
+                .unwrap_err()
+                .contains("TUI and the window")
+        );
+        let es = entries(&cat);
+        assert!(es.iter().any(|e| e.name == "review" && e.shadowed));
+        assert!(
+            es.iter()
+                .any(|e| e.name == "tidy" && !e.shadowed && e.takes_arguments)
+        );
+    }
+
+    /// Plain text, a path and an unknown name.
+    #[test]
+    fn text_paths_and_unknown_names() {
+        let cat = SlashCatalog::default();
+        assert_eq!(resolve(&cat, "hello /tidy"), Slash::Text);
+        assert_eq!(resolve(&cat, "/etc/hosts is wrong"), Slash::Text);
+        assert_eq!(resolve(&cat, "/tdy x"), Slash::Unknown("tdy".into()));
+        assert_eq!(
+            headless(&cat, "/tdy x").unwrap_err(),
+            "unknown command /tdy"
+        );
+        assert_eq!(headless(&cat, "fix it").unwrap().0, "fix it");
+    }
+
+    /// `/rules <text>` runs the built-in rules skill; `/rules` alone is the
+    /// screen's. `/canvas` is a skill.
+    #[test]
+    fn rules_with_words_and_canvas() {
+        let home = tempfile::TempDir::new().unwrap();
+        let cat = at(&home).load();
+        let Slash::Run(e) = resolve(&cat, "/rules always British spelling") else {
+            panic!()
+        };
+        assert!(e.prompt.starts_with("# Skill: rules"), "{}", e.prompt);
+        assert!(e.prompt.contains("always British spelling"));
+        assert!(matches!(resolve(&cat, "/rules"), Slash::BuiltIn { .. }));
+        let Slash::Run(e) = resolve(&cat, "/canvas the plan") else {
+            panic!()
+        };
+        assert!(e.prompt.starts_with("# Skill: canvas"));
+        assert!(!entries(&cat).iter().any(|e| e.name == "rules"));
+        assert!(entries(&cat).iter().any(|e| e.name == "canvas"));
+    }
+
+    /// A skill's model key is read and ignored, with one line; declared
+    /// arguments are bound and a missing one is said.
+    #[test]
+    fn model_key_and_arguments() {
+        let home = tempfile::TempDir::new().unwrap();
+        fs::create_dir_all(home.path().join("skills/port")).unwrap();
+        fs::write(
+            home.path().join("skills/port/SKILL.md"),
+            "---\ndescription: Port a file\narguments: [file, target]\nmodel: claude-opus-4\n---\nPort $file to ${target}.\n",
+        )
+        .unwrap();
+        let cat = at(&home).load();
+        let e = run(&cat, "port", "a.py rust please").unwrap();
+        assert_eq!(e.prompt, "# Skill: port\n\nPort a.py to rust please.");
+        assert_eq!(
+            e.notices,
+            ["/port names a model (claude-opus-4); Ryter ignores it: the model is your choice"]
+        );
+        let e = run(&cat, "port", "").unwrap();
+        assert!(
+            e.notices
+                .iter()
+                .any(|n| n == "/port: no value for <file> <target>")
+        );
+        let row = entries(&cat)
+            .into_iter()
+            .find(|e| e.name == "port")
+            .unwrap();
+        assert_eq!(row.arguments, "<file> <target>");
+    }
+}

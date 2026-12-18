@@ -189,6 +189,12 @@ pub struct Available {
 
 /// The latest release, if it is newer than `current`.
 pub fn check(src: &Source, current: Version) -> Result<Option<Available>> {
+    Ok(latest(src)?.filter(|avail| avail.version > current))
+}
+
+/// The latest published release, whatever its version. `None`: a draft or
+/// prerelease, or a tag that isn't a version.
+fn latest(src: &Source) -> Result<Option<Available>> {
     let client = client(Duration::from_secs(15))?;
     let body = get(&client, &src.latest, 1 << 20).map_err(|e| {
         let why = match e {
@@ -214,7 +220,7 @@ pub fn check(src: &Source, current: Version) -> Result<Option<Available>> {
         Some(page) => page.to_string(),
         None => format!("{PAGES}/{tag}"),
     };
-    Ok((version > current).then(|| Available {
+    Ok(Some(Available {
         version,
         tag: tag.to_string(),
         notes,
@@ -330,6 +336,10 @@ impl Program {
 pub struct Machine {
     /// `[update] window`: whether a TUI update adds a missing window.
     pub window: WindowChoice,
+    /// This update was asked for (`ryter update`, `/update`, Update now),
+    /// so it may add a missing window. The launch check doesn't: it only
+    /// says, once, that the window can be added ([`WINDOW_OFFER`]).
+    pub adds_window: bool,
     /// A desktop session is running here (`XDG_CURRENT_DESKTOP`,
     /// `WAYLAND_DISPLAY` or `DISPLAY` is set).
     pub desktop: bool,
@@ -354,6 +364,7 @@ impl Machine {
             .or_else(|| dirs::home_dir().map(|h| h.join(".local").join("share")));
         Self {
             window,
+            adds_window: true,
             desktop,
             data,
             caches: true,
@@ -364,17 +375,37 @@ impl Machine {
 /// The window's desktop id: its menu entry and icon are named for it.
 const APP_ID: &str = "systems.zypher.ryter";
 
+/// What the launch check adds, once, when it updated the TUI and an update
+/// asked for would also have added the missing window. The TUI and the
+/// window both show it as it is.
+pub const WINDOW_OFFER: &str = "The desktop window, ryter-gui, isn't installed beside Ryter, \
+     and the update at launch doesn't add it on its own. To add it, run `ryter update` (or \
+     /update, or Update now in the window's Settings → Updates). To stop this offer, set Add \
+     the window to never in /settings → updates, or in the window's Settings → Updates. This \
+     is said only once.";
+
+/// What an install did beyond the program it replaced.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Installed {
+    /// What to add about the other program, if anything.
+    pub notes: Option<String>,
+    /// The window is missing beside the TUI and an update asked for would
+    /// have added it, but this one (the launch check) didn't.
+    pub window_left_out: bool,
+}
+
 /// Download `avail`, check it, and put it in place of `exe`. The other
 /// program, where it is installed beside `exe` (as install.sh puts them),
-/// is updated with it; the TUI also adds the window where it is missing and
-/// `machine` says it can run. Returns what to add about that, if anything.
+/// is updated with it; the TUI also adds the window where it is missing,
+/// `machine` says it can run and the update was asked for
+/// ([`Machine::adds_window`]). Returns what to add about that, if anything.
 pub fn install(
     src: &Source,
     avail: &Available,
     exe: &Path,
     machine: &Machine,
 ) -> Result<Option<String>> {
-    install_within(src, avail, exe, machine, PROBE_LIMIT)
+    Ok(install_within(src, avail, exe, machine, PROBE_LIMIT)?.notes)
 }
 
 /// One install at a time in this process: the launch check's install and
@@ -401,7 +432,7 @@ fn install_within(
     exe: &Path,
     machine: &Machine,
     limit: Duration,
-) -> Result<Option<String>> {
+) -> Result<Installed> {
     // A panic in another install leaves nothing this one relies on.
     let _one = INSTALLING
         .lock()
@@ -415,19 +446,9 @@ fn install_within(
             std::env::consts::ARCH
         ))
     })?;
-    let key = public_key(&src.key)?;
-    let client = client(Duration::from_secs(300))?;
-    let base = format!("{}/{}", src.downloads, avail.tag);
-    let sums = get(&client, &format!("{base}/SHA256SUMS"), 64 << 10)?;
-    // Releases before 0.9.0 aren't signed.
-    let sig = get(&client, &format!("{base}/SHA256SUMS.sig"), 4 << 10).map_err(|_| {
-        Error::Config(format!(
-            "{} isn't signed (it has no SHA256SUMS.sig); nothing was installed",
-            avail.tag
-        ))
-    })?;
-    verify(&key, &sums, &sig)?;
-    if sum_for(&sums, &asset).is_err() {
+    let fetched = Fetched::new(src, avail)?;
+    let sums = &fetched.sums;
+    if sum_for(sums, &asset).is_err() {
         return Err(Error::Config(match program {
             Program::Tui => format!(
                 "{} has no prebuilt Ryter for {} {} (releases are built for Linux on x86_64); \
@@ -442,17 +463,7 @@ fn install_within(
             ),
         }));
     }
-    // The archive, once it matches the signed sums.
-    let download = |asset: &str| -> Result<Vec<u8>> {
-        let want = sum_for(&sums, asset)?;
-        let tarball = get(&client, &format!("{base}/{asset}"), 200 << 20)?;
-        if hex(&Sha256::digest(&tarball)) != want {
-            return Err(Error::Config(format!(
-                "{asset} doesn't match its checksum; nothing was installed"
-            )));
-        }
-        Ok(tarball)
-    };
+    let download = |asset: &str| fetched.download(asset);
     let tarball = download(&asset)?;
     replace_within(exe, &unpack(&tarball, &path)?, avail.version, limit)?;
     let mut notes = Vec::new();
@@ -462,12 +473,17 @@ fn install_within(
             notes.push(note);
         }
     }
+    let mut window_left_out = false;
     let other = program.other();
+    let done = |notes: Vec<String>, window_left_out: bool| Installed {
+        notes: joined(notes),
+        window_left_out,
+    };
     let Some(beside) = exe.parent().map(|d| d.join(other.file())) else {
-        return Ok(joined(notes));
+        return Ok(done(notes, false));
     };
     let Some((asset, path)) = other.asset() else {
-        return Ok(joined(notes));
+        return Ok(done(notes, false));
     };
     match std::fs::symlink_metadata(&beside) {
         // Only a plain file: a link points at a copy installed some other way.
@@ -476,16 +492,16 @@ fn install_within(
             // without WebKitGTK: a server, a container) is left alone,
             // quietly: its update would fail the same way, every time.
             if probe(&beside, limit).is_err() {
-                return Ok(joined(notes));
+                return Ok(done(notes, false));
             }
-            if sum_for(&sums, &asset).is_err() {
+            if sum_for(sums, &asset).is_err() {
                 notes.push(format!(
                     "{} has no {} for this machine, so {} stays as it was",
                     avail.tag,
                     other.file(),
                     beside.display()
                 ));
-                return Ok(joined(notes));
+                return Ok(done(notes, false));
             }
             let updated = download(&asset).and_then(|tarball| {
                 replace_within(&beside, &unpack(&tarball, &path)?, avail.version, limit)?;
@@ -508,11 +524,14 @@ fn install_within(
             }
         }
         // Only the TUI adds the window; the window never adds the TUI.
+        // Only an update asked for adds it: the launch check says it can.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && program == Program::Tui => {
             let wanted = machine.window == WindowChoice::Auto
                 && machine.desktop
-                && sum_for(&sums, &asset).is_ok();
-            if wanted {
+                && sum_for(sums, &asset).is_ok();
+            if wanted && !machine.adds_window {
+                window_left_out = true;
+            } else if wanted {
                 notes.extend(add_window(
                     &beside,
                     &asset,
@@ -526,7 +545,82 @@ fn install_within(
         }
         _ => {}
     }
-    Ok(joined(notes))
+    Ok(done(notes, window_left_out))
+}
+
+/// A release's signed sums, checked against the release key, and the
+/// client to download its archives with.
+struct Fetched {
+    client: reqwest::blocking::Client,
+    base: String,
+    sums: Vec<u8>,
+}
+
+impl Fetched {
+    fn new(src: &Source, avail: &Available) -> Result<Self> {
+        let key = public_key(&src.key)?;
+        let client = client(Duration::from_secs(300))?;
+        let base = format!("{}/{}", src.downloads, avail.tag);
+        let sums = get(&client, &format!("{base}/SHA256SUMS"), 64 << 10)?;
+        // Releases before 0.9.0 aren't signed.
+        let sig = get(&client, &format!("{base}/SHA256SUMS.sig"), 4 << 10).map_err(|_| {
+            Error::Config(format!(
+                "{} isn't signed (it has no SHA256SUMS.sig); nothing was installed",
+                avail.tag
+            ))
+        })?;
+        verify(&key, &sums, &sig)?;
+        Ok(Self { client, base, sums })
+    }
+
+    /// The archive `asset`, once it matches the signed sums.
+    fn download(&self, asset: &str) -> Result<Vec<u8>> {
+        let want = sum_for(&self.sums, asset)?;
+        let tarball = get(&self.client, &format!("{}/{asset}", self.base), 200 << 20)?;
+        if hex(&Sha256::digest(&tarball)) != want {
+            return Err(Error::Config(format!(
+                "{asset} doesn't match its checksum; nothing was installed"
+            )));
+        }
+        Ok(tarball)
+    }
+}
+
+/// An update asked for, with no newer release: the window added beside the
+/// TUI at `exe` from `avail`, the release this TUI is, where it is missing
+/// and `machine` would add it. What to say about it, if anything.
+fn add_missing_window(
+    src: &Source,
+    avail: &Available,
+    exe: &Path,
+    machine: &Machine,
+    limit: Duration,
+) -> Option<String> {
+    let wanted = Program::of(exe) == Program::Tui
+        && machine.adds_window
+        && machine.window == WindowChoice::Auto
+        && machine.desktop;
+    let gui = exe.parent()?.join(Program::Gui.file());
+    let missing = matches!(
+        std::fs::symlink_metadata(&gui),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound
+    );
+    let (asset, path) = Program::Gui.asset()?;
+    if !wanted || !missing {
+        return None;
+    }
+    let _one = INSTALLING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let fetched = match Fetched::new(src, avail) {
+        Ok(f) => f,
+        Err(e) => return Some(format!("the window wasn't added: {e}")),
+    };
+    // A release without the window: nothing to add, nothing to say.
+    sum_for(&fetched.sums, &asset).ok()?;
+    add_window(&gui, &asset, &path, avail.version, machine, limit, &|a| {
+        fetched.download(a)
+    })
 }
 
 fn joined(notes: Vec<String>) -> Option<String> {
@@ -721,14 +815,26 @@ fn now_with(
     release_build: bool,
     machine: &Machine,
 ) -> Result<String> {
-    let Some(avail) = check(src, current)? else {
-        return Ok(format!("Ryter {current} is the latest release"));
+    let newest = latest(src)?;
+    let Some(avail) = newest.clone().filter(|avail| avail.version > current) else {
+        let said = format!("Ryter {current} is the latest release");
+        // Nothing newer, but a missing window is still added, from the
+        // release this TUI is: the launch check offers it this way.
+        let this = newest.filter(|avail| avail.version == current && release_build);
+        let added = this.and_then(|this| {
+            let exe = exe().ok()?;
+            add_missing_window(src, &this, &exe, machine, PROBE_LIMIT)
+        });
+        return Ok(match added {
+            Some(note) => format!("{said} ({note})"),
+            None => said,
+        });
     };
     if !release_build {
         return Err(Error::Config(built_with_cargo(&avail, current)));
     }
-    let also = install_within(src, &avail, &exe()?, machine, PROBE_LIMIT)?;
-    Ok(installed(&avail, also))
+    let done = install_within(src, &avail, &exe()?, machine, PROBE_LIMIT)?;
+    Ok(installed(&avail, done.notes))
 }
 
 /// What to say once `avail` is installed.
@@ -741,22 +847,42 @@ fn installed(avail: &Available, also: Option<String>) -> String {
     )
 }
 
-/// When it last checked, and whether the launch check is due.
-fn due(home: &Path, now: u64) -> bool {
-    let last = std::fs::read_to_string(home.join("update.json"))
+/// The launch check's own file, `update.json`: when it last checked
+/// (`checked`), and whether it has offered the window (`window_offered`).
+fn state(home: &Path) -> serde_json::Value {
+    std::fs::read_to_string(home.join("update.json"))
         .ok()
         .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        .and_then(|v| v["checked"].as_u64());
+        .filter(serde_json::Value::is_object)
+        .unwrap_or_else(|| serde_json::json!({}))
+}
+
+/// `state` with `key` set to `value`, written back.
+fn remember(home: &Path, key: &str, value: serde_json::Value) {
+    let mut state = state(home);
+    state[key] = value;
+    let _ = std::fs::create_dir_all(home);
+    let _ = std::fs::write(home.join("update.json"), state.to_string());
+}
+
+/// When it last checked, and whether the launch check is due.
+fn due(home: &Path, now: u64) -> bool {
+    let last = state(home)["checked"].as_u64();
     // Never checked is due, whatever the clock says.
     last.is_none_or(|last| now.saturating_sub(last) >= CHECK_EVERY_SECS)
 }
 
 fn record(home: &Path, now: u64) {
-    let _ = std::fs::create_dir_all(home);
-    let _ = std::fs::write(
-        home.join("update.json"),
-        serde_json::json!({ "checked": now }).to_string(),
-    );
+    remember(home, "checked", now.into());
+}
+
+/// [`WINDOW_OFFER`], the first time only.
+fn window_offer(home: &Path) -> Option<&'static str> {
+    if state(home)["window_offered"] == true {
+        return None;
+    }
+    remember(home, "window_offered", true.into());
+    Some(WINDOW_OFFER)
 }
 
 fn now() -> u64 {
@@ -775,10 +901,15 @@ pub fn on_launch(home: &Path, mode: UpdateMode, window: WindowChoice) -> Option<
     }
     let src = Source::new();
     let current = Version::current();
+    // The launch check updates a window already installed, but adds none.
+    let machine = Machine {
+        adds_window: false,
+        ..Machine::here(window)
+    };
     launch(
         home,
         mode,
-        &Machine::here(window),
+        &machine,
         &src,
         current,
         installed_binary,
@@ -808,13 +939,21 @@ fn launch(
     Some(match mode {
         // A cargo build is told it's out, and how to update it.
         _ if !release_build => built_with_cargo(&avail, current),
-        UpdateMode::Install => match exe().and_then(|exe| install(src, &avail, &exe, machine)) {
-            Ok(also) => installed(&avail, also),
-            Err(e) => format!(
-                "Ryter {} is out (you have {current}), but it couldn't be installed: {e}",
-                avail.version
-            ),
-        },
+        UpdateMode::Install => {
+            match exe().and_then(|exe| install_within(src, &avail, &exe, machine, PROBE_LIMIT)) {
+                Ok(done) => {
+                    let said = installed(&avail, done.notes);
+                    match done.window_left_out.then(|| window_offer(home)).flatten() {
+                        Some(offer) => format!("{said} {offer}"),
+                        None => said,
+                    }
+                }
+                Err(e) => format!(
+                    "Ryter {} is out (you have {current}), but it couldn't be installed: {e}",
+                    avail.version
+                ),
+            }
+        }
         _ => format!(
             "Ryter {} is out (you have {current}). `ryter update` installs it. What's new: {}",
             avail.version, avail.notes
@@ -1176,6 +1315,7 @@ mod tests {
     fn quiet() -> Machine {
         Machine {
             window: WindowChoice::Auto,
+            adds_window: true,
             desktop: false,
             data: None,
             caches: false,
@@ -2053,6 +2193,7 @@ mod tests {
     fn desktop(data: &Path, window: WindowChoice) -> Machine {
         Machine {
             window,
+            adds_window: true,
             desktop: true,
             data: Some(data.to_path_buf()),
             caches: false,
@@ -2420,5 +2561,218 @@ mod tests {
             "{said}"
         );
         assert_eq!(version_of(&exe), "ryter 9.9.9");
+    }
+
+    /// The launch check, as `on_launch` describes this machine: a desktop,
+    /// `window`, and no window added by itself.
+    fn at_launch(data: &Path, window: WindowChoice) -> Machine {
+        Machine {
+            adds_window: false,
+            ..desktop(data, window)
+        }
+    }
+
+    /// At launch, a missing window isn't added, even with `auto` on a
+    /// desktop and a release that has it: the TUI is updated, and the
+    /// message says once how to add the window and how to stop the offer.
+    /// The next launch check doesn't say it again.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn the_launch_check_offers_a_missing_window_once() {
+        let home = TempDir::new().unwrap();
+        let data = TempDir::new().unwrap();
+        let (dir, exe) = installed();
+        let at = |p: &Path| {
+            let p = p.to_path_buf();
+            move || Ok(p)
+        };
+        let machine = at_launch(data.path(), WindowChoice::Auto);
+        let src = release_both("9.9.9", true);
+        let said = launch(
+            home.path(),
+            UpdateMode::Install,
+            &machine,
+            &src,
+            Version(0, 1, 0),
+            at(&exe),
+            100,
+            true,
+        )
+        .unwrap();
+        assert!(
+            said.starts_with("Ryter 9.9.9 is installed. Restart Ryter to use it."),
+            "{said}"
+        );
+        assert!(said.ends_with(WINDOW_OFFER), "{said}");
+        assert!(WINDOW_OFFER.contains("`ryter update`"));
+        assert!(WINDOW_OFFER.contains("/update"));
+        assert!(WINDOW_OFFER.contains("Update now"));
+        assert!(WINDOW_OFFER.contains("Add the window to never in /settings"));
+        assert!(WINDOW_OFFER.contains("Settings → Updates"));
+        assert_eq!(version_of(&exe), "ryter 9.9.9");
+        assert!(!dir.path().join("ryter-gui").exists(), "not added");
+        assert_eq!(std::fs::read_dir(data.path()).unwrap().count(), 0);
+
+        // A day later, the next release: updated again, not offered again.
+        let src = release_both("9.9.10", true);
+        let said = launch(
+            home.path(),
+            UpdateMode::Install,
+            &machine,
+            &src,
+            Version(9, 9, 9),
+            at(&exe),
+            100 + CHECK_EVERY_SECS,
+            true,
+        )
+        .unwrap();
+        assert!(said.starts_with("Ryter 9.9.10 is installed."), "{said}");
+        assert!(!said.contains(WINDOW_OFFER), "said once: {said}");
+        assert!(!dir.path().join("ryter-gui").exists(), "still not added");
+        let state = state(home.path());
+        assert_eq!(state["window_offered"], true);
+        assert_eq!(state["checked"], 100 + CHECK_EVERY_SECS);
+    }
+
+    /// At launch, a window already beside the TUI is still updated with it,
+    /// and nothing is offered.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn the_launch_check_updates_an_installed_window() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = TempDir::new().unwrap();
+        let data = TempDir::new().unwrap();
+        let dir = TempDir::new().unwrap();
+        for name in ["ryter", "ryter-gui"] {
+            let p = dir.path().join(name);
+            std::fs::write(&p, format!("#!/bin/sh\necho '{name} 0.1.0'\n")).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let exe = dir.path().join("ryter");
+        let src = release_both("9.9.9", true);
+        let said = launch(
+            home.path(),
+            UpdateMode::Install,
+            &at_launch(data.path(), WindowChoice::Auto),
+            &src,
+            Version(0, 1, 0),
+            move || Ok(exe),
+            100,
+            true,
+        )
+        .unwrap();
+        assert!(
+            said.contains("ryter-gui 9.9.9 is installed beside it"),
+            "{said}"
+        );
+        assert!(!said.contains(WINDOW_OFFER), "{said}");
+        assert_eq!(version_of(&dir.path().join("ryter-gui")), "ryter-gui 9.9.9");
+        assert!(entry_in(data.path()).is_file());
+        assert_ne!(state(home.path())["window_offered"], true);
+    }
+
+    /// An update asked for (`ryter update`, `/update`, Update now) with
+    /// `auto` adds the missing window: with a newer release, and with none,
+    /// from the release this TUI is.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn an_update_asked_for_adds_the_window() {
+        let at = |p: &Path| {
+            let p = p.to_path_buf();
+            move || Ok(p)
+        };
+        let src = release_both("9.9.9", true);
+        let data = TempDir::new().unwrap();
+        let machine = desktop(data.path(), WindowChoice::Auto);
+        let (dir, exe) = installed();
+        let said = now_with(&src, Version(0, 1, 0), at(&exe), true, &machine).unwrap();
+        assert!(
+            said.starts_with(
+                "Ryter 9.9.9 is installed (ryter-gui 9.9.9 is added beside it, with Ryter in \
+                 your applications menu)"
+            ),
+            "{said}"
+        );
+        assert_eq!(version_of(&dir.path().join("ryter-gui")), "ryter-gui 9.9.9");
+
+        // Already the latest (the launch check updated it): the window is
+        // still added, from this release.
+        let data = TempDir::new().unwrap();
+        let machine = desktop(data.path(), WindowChoice::Auto);
+        let (dir, exe) = installed();
+        let said = now_with(&src, Version(9, 9, 9), at(&exe), true, &machine).unwrap();
+        assert_eq!(
+            said,
+            "Ryter 9.9.9 is the latest release (ryter-gui 9.9.9 is added beside it, with Ryter \
+             in your applications menu)"
+        );
+        assert_eq!(version_of(&dir.path().join("ryter-gui")), "ryter-gui 9.9.9");
+        assert!(entry_in(data.path()).is_file());
+        assert!(
+            std::fs::read_to_string(&exe).unwrap().contains("0.1.0"),
+            "the TUI isn't touched"
+        );
+
+        // A cargo build, or a release without the window: nothing added.
+        for (release_build, with_gui) in [(false, true), (true, false)] {
+            let src = release_both("9.9.9", with_gui);
+            let (dir, exe) = installed();
+            let said = now_with(&src, Version(9, 9, 9), at(&exe), release_build, &machine).unwrap();
+            assert_eq!(said, "Ryter 9.9.9 is the latest release");
+            assert!(!dir.path().join("ryter-gui").exists());
+        }
+    }
+
+    /// `never`: the launch check says nothing about the window and adds
+    /// none, and neither does an update asked for.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn never_says_nothing_about_the_window() {
+        let at = |p: &Path| {
+            let p = p.to_path_buf();
+            move || Ok(p)
+        };
+        let home = TempDir::new().unwrap();
+        let data = TempDir::new().unwrap();
+        let src = release_both("9.9.9", true);
+        let (dir, exe) = installed();
+        let said = launch(
+            home.path(),
+            UpdateMode::Install,
+            &at_launch(data.path(), WindowChoice::Never),
+            &src,
+            Version(0, 1, 0),
+            at(&exe),
+            100,
+            true,
+        )
+        .unwrap();
+        assert!(said.starts_with("Ryter 9.9.9 is installed."), "{said}");
+        assert!(!said.contains("ryter-gui"), "{said}");
+        assert!(!dir.path().join("ryter-gui").exists());
+        assert_ne!(state(home.path())["window_offered"], true);
+
+        let machine = desktop(data.path(), WindowChoice::Never);
+        let (dir, exe) = installed();
+        let said = now_with(&src, Version(0, 1, 0), at(&exe), true, &machine).unwrap();
+        assert!(!said.contains("ryter-gui"), "{said}");
+        let said = now_with(&src, Version(9, 9, 9), at(&exe), true, &machine).unwrap();
+        assert_eq!(said, "Ryter 9.9.9 is the latest release");
+        assert!(!dir.path().join("ryter-gui").exists());
+        assert_eq!(std::fs::read_dir(data.path()).unwrap().count(), 0);
+    }
+
+    /// The launch check's file keeps what it holds: recording a check
+    /// keeps the offer said, and a file that isn't an object is replaced.
+    #[test]
+    fn the_launch_state_keeps_the_offer() {
+        let home = TempDir::new().unwrap();
+        assert_eq!(window_offer(home.path()), Some(WINDOW_OFFER));
+        record(home.path(), 5);
+        assert_eq!(window_offer(home.path()), None);
+        assert!(!due(home.path(), 6));
+        std::fs::write(home.path().join("update.json"), "[1]").unwrap();
+        record(home.path(), 7);
+        assert_eq!(state(home.path())["checked"], 7);
     }
 }

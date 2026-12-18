@@ -3,6 +3,7 @@
 use crate::action::{Action, PanelId, SessionsMode};
 use crate::panel::modal::Confirm;
 use crate::view::View;
+use ryter_app::{Expansion, Slash};
 
 /// Palette category, in display order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -536,44 +537,43 @@ pub fn run_command(view: &mut View, raw: &str) -> Action {
         view.note_recent(spec.name);
         return (spec.run)(view, rest);
     }
-    if let Some(expanded) = view.catalog.expand(cmd, rest) {
-        view.note_recent(cmd);
-        let shown = if rest.is_empty() {
-            format!("/{cmd}")
-        } else {
-            format!("/{cmd} {rest}")
-        };
-        return view.submit_user(shown, expanded);
+    // Removed commands' names, then the user's commands and skills: read
+    // as every other way in reads them (ryter-app's `slash`).
+    match ryter_app::slash::resolve(&view.catalog, &format!("/{raw}")) {
+        Slash::Run(e) => {
+            view.note_recent(cmd);
+            run_expansion(view, e)
+        }
+        Slash::Removed(hint) => {
+            view.warn(hint);
+            Action::None
+        }
+        // The window's own (`/open`).
+        Slash::BuiltIn { name, .. } => {
+            view.warn(format!(
+                "/{name} is the window's; the terminal has no /{name}"
+            ));
+            Action::None
+        }
+        // The first word isn't a command's name (`/etc/hosts is wrong`):
+        // an ordinary message, as the window, `-p` and inbound send it.
+        Slash::Text => {
+            let line = format!("/{raw}");
+            view.submit_user(line.clone(), line)
+        }
+        Slash::Unknown(_) => {
+            view.warn(ryter_app::slash::unknown(cmd));
+            Action::None
+        }
     }
-    // The test hat's command, for someone who had it in their hands.
-    if cmd == "test" {
-        view.warn(
-            "/test went with the test mode · the build mode starts the product (run_project) \
-             and runs its tests, build, check, lint and format",
-        );
-        return Action::None;
+}
+
+/// Send a user command or skill, with its notices said first.
+pub fn run_expansion(view: &mut View, e: Expansion) -> Action {
+    for n in e.notices {
+        view.system(n);
     }
-    // Crew mode's commands, for someone who had them in their hands.
-    if matches!(cmd, "crew" | "crews" | "solo" | "agents" | "auditor") {
-        view.warn(format!(
-            "/{cmd} was part of crew mode, which was removed · the plan and build modes do \
-             the work now (Tab) · /models gives each mode its model"
-        ));
-        return Action::None;
-    }
-    // The audit and scribe modes' commands, removed with them in 0.56.2.
-    if matches!(
-        cmd,
-        "audit" | "review" | "second" | "second-opinion" | "scribe" | "docs"
-    ) {
-        view.warn(format!(
-            "/{cmd} went with the audit and scribe modes · the modes are plan and build \
-             (Tab); ask build mode to check its work or write the docs"
-        ));
-        return Action::None;
-    }
-    view.warn(format!("unknown command /{cmd}"));
-    Action::None
+    view.submit_user(e.shown, e.prompt)
 }
 
 fn run_new(view: &mut View, _rest: &str) -> Action {
@@ -681,10 +681,6 @@ fn run_tools(_view: &mut View, rest: &str) -> Action {
     }
 }
 
-/// Built-in commands that are the way in to a skill of the same name:
-/// the palette lists the command, and not the skill a second time.
-pub const FRONTS_SKILL: &[&str] = &["rules"];
-
 /// `/rules` opens the panel. `/rules <what to remember>` hands that to the
 /// model with the built-in `rules` skill, which saves it only after the
 /// user has seen the change and said yes.
@@ -692,8 +688,8 @@ fn run_rules(view: &mut View, rest: &str) -> Action {
     if rest.is_empty() {
         return Action::OpenPanel(PanelId::Rules);
     }
-    match view.catalog.expand("rules", rest) {
-        Some(expanded) => view.submit_user(format!("/rules {rest}"), expanded),
+    match ryter_app::slash::run(&view.catalog, "rules", rest) {
+        Some(e) => run_expansion(view, e),
         None => Action::OpenPanel(PanelId::Rules),
     }
 }
@@ -706,15 +702,8 @@ fn run_skills(view: &mut View, rest: &str) -> Action {
         .split_once(char::is_whitespace)
         .map(|(n, a)| (n, a.trim()))
         .unwrap_or((rest, ""));
-    match view.catalog.expand(name, args) {
-        Some(expanded) => {
-            let shown = if args.is_empty() {
-                format!("/{name}")
-            } else {
-                format!("/{name} {args}")
-            };
-            view.submit_user(shown, expanded)
-        }
+    match ryter_app::slash::run(&view.catalog, name, args) {
+        Some(e) => run_expansion(view, e),
         None => Action::OpenPanel(PanelId::Skills),
     }
 }
@@ -744,6 +733,62 @@ mod tests {
             .filter(|e| e.name == "rules")
             .count();
         assert_eq!(listed, 1);
+    }
+
+    /// The shared list of built-ins (ryter-app's `slash::BUILT_IN`) is
+    /// this palette's names and aliases, and the window's `/open`: what
+    /// `-p`, inbound MCP and the window refuse to hand a user command.
+    #[test]
+    fn the_shared_built_in_list_is_this_palettes() {
+        let mine: Vec<&str> = COMMANDS
+            .iter()
+            .flat_map(|c| std::iter::once(c.name).chain(c.aliases.iter().copied()))
+            .collect();
+        for n in &mine {
+            assert!(ryter_app::slash::BUILT_IN.contains(n), "/{n} missing");
+        }
+        for n in ryter_app::slash::BUILT_IN {
+            assert!(mine.contains(n) || *n == "open", "/{n} is no TUI command");
+        }
+    }
+
+    /// `~/.ryter/commands/tidy.md` runs as `/tidy x`; a user command named
+    /// `review` never runs: `/review` says the audit mode is gone.
+    #[test]
+    fn a_user_command_runs_and_review_is_the_removed_hint() {
+        let home = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir_all(home.path().join("commands")).unwrap();
+        std::fs::write(home.path().join("commands/tidy.md"), "Tidy $ARGUMENTS.\n").unwrap();
+        std::fs::write(home.path().join("commands/review.md"), "mine\n").unwrap();
+        let mut v = View::new("c".into(), "m".into(), "/tmp".into());
+        v.catalog = ryter_core::load_catalog(home.path(), None, false);
+        let a = run_command(&mut v, "/tidy x");
+        assert_eq!(a, Action::Submit("Tidy x.\n".into()));
+        assert!(v.busy);
+        let mut v = View::new("c".into(), "m".into(), "/tmp".into());
+        v.catalog = ryter_core::load_catalog(home.path(), None, false);
+        assert_eq!(run_command(&mut v, "/review"), Action::None);
+        assert!(!v.busy, "nothing was sent");
+        let said = crate::draw::render_to_string(&v, 160, 30);
+        assert!(
+            said.contains("went with the audit and scribe modes"),
+            "{said}"
+        );
+    }
+
+    /// A slash line whose first word is no command's name is a message, as
+    /// every other way in reads it; a name that is no command is unknown.
+    #[test]
+    fn a_path_is_a_message_and_a_stray_name_is_unknown() {
+        let mut v = View::new("c".into(), "m".into(), "/tmp".into());
+        let a = run_command(&mut v, "/etc/hosts is wrong, why?");
+        assert_eq!(a, Action::Submit("/etc/hosts is wrong, why?".into()));
+        assert!(v.busy);
+        let mut v = View::new("c".into(), "m".into(), "/tmp".into());
+        assert_eq!(run_command(&mut v, "/tdy"), Action::None);
+        assert!(!v.busy, "nothing was sent");
+        let said = crate::draw::render_to_string(&v, 160, 30);
+        assert!(said.contains("/tdy"), "{said}");
     }
 
     #[test]

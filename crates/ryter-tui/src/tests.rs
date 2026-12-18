@@ -1730,6 +1730,41 @@ fn the_model_picker_says_where_its_list_stands() {
     assert!(!render_to_string(&v, 120, 30).contains("refreshing"));
 }
 
+/// A model the worker tried and found unusable (ryter-app's check, the
+/// window's too) is said in the chat in the shared words, and the picker's
+/// status names why; one that answered says nothing.
+#[test]
+fn a_failed_model_check_is_said_in_the_chat_and_the_picker() {
+    let mut v = edited();
+    let p = crate::panel::models::Models::new(&mut v, None);
+    v.panels.push(Box::new(p));
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::ModelChecked {
+            seat: "plan".into(),
+            connection: "openrouter".into(),
+            model: "m/x".into(),
+            error: Some("no credits".into()),
+        },
+    );
+    let line = ryter_app::wording::model_unusable("plan", "m/x", "no credits");
+    assert!(v.messages.iter().any(|m| m.body.contains(&line)), "no line");
+    let text = render_to_string(&v, 120, 30);
+    assert!(text.contains("m/x: no credits"), "{text}");
+    let before = v.messages.len();
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::ModelChecked {
+            seat: "plan".into(),
+            connection: "openrouter".into(),
+            model: "m/y".into(),
+            error: None,
+        },
+    );
+    assert_eq!(v.messages.len(), before);
+    assert!(!render_to_string(&v, 120, 30).contains("m/x: no credits"));
+}
+
 /// A repo with one committed file changed in two places.
 fn changes_repo() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
@@ -3651,7 +3686,7 @@ fn the_benchmark_panel_starts_a_run_and_follows_it() {
     panel::on_notice(&mut v, &finished(result("rust-csv-borrow", None, None)));
     let shown = render_to_string(&v, 120, 40);
     assert!(
-        shown.contains("3 of 10 done · 1 solved · spent $0.080"),
+        shown.contains("3 of 13 done · 1 solved · spent $0.080"),
         "{shown}"
     );
     assert!(
@@ -3839,6 +3874,7 @@ fn removing_a_connection_a_server_or_a_skill_is_a_plain_question() {
         model_invocable: true,
         body: "Review.".into(),
         source: PathBuf::from("/home/u/.ryter/skills/review/SKILL.md"),
+        ..Default::default()
     });
     let _ = panel::open(&mut v, PanelId::Skills, &env());
     press(&mut v, KeyCode::Char('d'));
@@ -5434,4 +5470,441 @@ fn the_trust_card_names_claude_codes_skills_and_settings_turn_them_off() {
         .push(Box::new(crate::panel::settings::Settings::new(&v)));
     let shown = render_to_string(&v, 140, 60);
     assert!(shown.contains("read ~/.claude files"), "{shown}");
+}
+
+/// #217: each outbound server's state shows in `/mcp` and on the rail as
+/// the engine tells it; `r` on a server's row reconnects that one alone,
+/// and the inbound rows copy and rotate.
+#[test]
+fn mcp_servers_show_their_state_and_reconnect_one_at_a_time() {
+    use ryter_core::{McpServerState as St, McpServerStatus};
+    let press = |v: &mut View, code: KeyCode| {
+        crate::run_keys_handle(v, KeyEvent::new(code, KeyModifiers::NONE))
+    };
+    let server = |command: &str| ryter_core::McpServerConfig {
+        command: command.into(),
+        args: vec![],
+        enabled: true,
+        env: Default::default(),
+        timeout_secs: None,
+    };
+    let mut v = idle();
+    v.mcp_servers.insert("docs".into(), server("docs-mcp"));
+    v.mcp_servers.insert("git".into(), server("git-mcp"));
+    let tell = |v: &mut View, docs: St, git: St| {
+        crate::run::events::apply(
+            v,
+            ryter_core::AgentEvent::McpStatus {
+                servers: vec![
+                    McpServerStatus::new("docs", docs),
+                    McpServerStatus::new("git", git),
+                ],
+            },
+        );
+    };
+    tell(&mut v, St::Up { tools: 3 }, St::Up { tools: 1 });
+    assert_eq!(v.mcp_summary().as_deref(), Some("2/2 up"));
+    let screen = render_to_string(&v, 160, 40);
+    assert!(screen.contains("MCP"), "{screen}");
+    assert!(screen.contains("2/2 up"), "{screen}");
+
+    tell(
+        &mut v,
+        St::Up { tools: 3 },
+        St::Down {
+            reason: "exited (signal: 9 (SIGKILL))".into(),
+        },
+    );
+    assert_eq!(v.mcp_summary().as_deref(), Some("1/2 up"));
+    assert!(v.mcp_any_down());
+    let _ = panel::open(&mut v, PanelId::Mcp, &env());
+    let status = v.panels.top().map(|p| p.status(&v)).unwrap_or_default();
+    assert_eq!(status, "1/2 up");
+    let screen = render_to_string(&v, 160, 40);
+    assert!(screen.contains("up · 3 tools"), "{screen}");
+    assert!(screen.contains("down: exited"), "{screen}");
+    // The second server's row: its whole reason, and `r` for it alone.
+    press(&mut v, KeyCode::Down);
+    press(&mut v, KeyCode::Down);
+    let screen = render_to_string(&v, 160, 40);
+    assert!(
+        screen.contains("git: exited (signal: 9 (SIGKILL)) · r reconnects it"),
+        "{screen}"
+    );
+    assert_eq!(
+        press(&mut v, KeyCode::Char('r')),
+        Action::ReconnectMcp("git".into())
+    );
+    // On the inbound row, r reconnects them all, as before.
+    press(&mut v, KeyCode::Up);
+    press(&mut v, KeyCode::Up);
+    assert_eq!(press(&mut v, KeyCode::Char('r')), Action::SaveMcp);
+
+    // Inbound: copy the stdio command and the snippet, rotate the token.
+    assert_eq!(press(&mut v, KeyCode::Enter), Action::None);
+    press(&mut v, KeyCode::Down);
+    assert_eq!(
+        press(&mut v, KeyCode::Enter),
+        Action::CopyText(ryter_app::host::STDIO_COMMAND.into())
+    );
+    for _ in 0..3 {
+        press(&mut v, KeyCode::Down);
+    }
+    assert_eq!(press(&mut v, KeyCode::Enter), Action::McpRotateToken);
+    press(&mut v, KeyCode::Down);
+    assert_eq!(
+        press(&mut v, KeyCode::Enter),
+        Action::CopyText(ryter_app::host::CLIENT_SNIPPET.into())
+    );
+    // TCP turned on turns inbound on too: without it, TCP wouldn't come
+    // back at the next start.
+    v.mcp_inbound = false;
+    v.mcp_bind = None;
+    press(&mut v, KeyCode::Up);
+    press(&mut v, KeyCode::Up);
+    assert_eq!(press(&mut v, KeyCode::Enter), Action::McpListenTcp);
+    assert_eq!(v.mcp_bind.as_deref(), Some("127.0.0.1:8765"));
+    assert!(v.mcp_inbound);
+}
+
+/// 0.64.0: `/models` → on a row opens that model's window and price;
+/// what is typed there is the action that saves it to models.toml.
+#[test]
+fn snapshot_model_override_panel() {
+    let mut v = idle();
+    v.context_windows.insert("grok-4.6".into(), 131_072);
+    v.panels
+        .push(Box::new(crate::panel::model_override::ModelOverride::new(
+            &ryter_core::ModelInfo {
+                id: "grok-4.6".into(),
+                context_length: Some(256_000),
+                input_per_million: Some(2.0),
+                output_per_million: Some(6.0),
+                cached_per_million: None,
+                cache_write_per_million: None,
+                connection: Some("spacexsi".into()),
+                created: None,
+                tools: Some(true),
+            },
+        )));
+    all_sizes("panel-model-override", &v);
+}
+
+#[test]
+fn models_right_opens_a_rows_window_and_price_and_keeps_the_filter() {
+    let press = |v: &mut View, code: KeyCode| {
+        crate::run_keys_handle(v, KeyEvent::new(code, KeyModifiers::NONE))
+    };
+    let mut v = idle();
+    let _ = panel::open(&mut v, PanelId::Models, &env());
+    panel::sync_composer(&mut v);
+    press(&mut v, KeyCode::Right);
+    v.composer.set_text("grok");
+    // Within the filter, → moves over it; at its end, it opens the row.
+    press(&mut v, KeyCode::Home);
+    press(&mut v, KeyCode::Right);
+    assert_eq!(v.panels.top().map(|p| p.kind()), Some("models"));
+    press(&mut v, KeyCode::End);
+    press(&mut v, KeyCode::Right);
+    assert_eq!(
+        v.panels.top().map(|p| p.kind()),
+        Some("model override"),
+        "→ on a model's row"
+    );
+    let screen = render_to_string(&v, 120, 40);
+    assert!(screen.contains("context window"), "{screen}");
+    press(&mut v, KeyCode::Enter);
+    v.composer.set_text("64k");
+    match press(&mut v, KeyCode::Enter) {
+        Action::SetContextWindow { window, .. } => assert_eq!(window, Some(64_000)),
+        other => panic!("{other:?}"),
+    }
+    press(&mut v, KeyCode::Esc);
+    assert_eq!(v.panels.top().map(|p| p.kind()), Some("models"));
+    assert_eq!(v.composer.text(), "grok", "the filter is back");
+}
+
+/// The window's size where nothing says otherwise points to /models.
+#[test]
+fn an_assumed_window_points_to_models() {
+    let mut v = idle();
+    v.ctx_window_assumed = true;
+    let _ = panel::open(&mut v, PanelId::Context, &env());
+    let screen = render_to_string(&v, 120, 40);
+    assert!(
+        screen.contains("/models, → on its row, sets it"),
+        "{screen}"
+    );
+    assert!(!screen.contains("config.toml"), "{screen}");
+}
+
+/// 0.64.0: the add-server wizard takes env variables (values typed into
+/// the panel and shown as dots, never in the composer) and a timeout;
+/// `e` edits a server, keeping each value not typed again.
+#[test]
+fn mcp_wizard_takes_env_and_a_timeout_and_e_edits() {
+    let press = |v: &mut View, code: KeyCode| {
+        crate::run_keys_handle(v, KeyEvent::new(code, KeyModifiers::NONE))
+    };
+    let typ = |v: &mut View, s: &str| {
+        for c in s.chars() {
+            crate::run_keys_handle(v, KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+    };
+    let mut v = idle();
+    let _ = panel::open(&mut v, PanelId::Mcp, &env());
+    // The add row: after inbound and no servers.
+    press(&mut v, KeyCode::Down);
+    press(&mut v, KeyCode::Enter);
+    typ(&mut v, "github");
+    press(&mut v, KeyCode::Enter);
+    typ(&mut v, "npx");
+    press(&mut v, KeyCode::Enter);
+    typ(&mut v, "-y server-github");
+    press(&mut v, KeyCode::Enter);
+    // Env: a name, then its value, hidden.
+    typ(&mut v, "GITHUB_TOKEN");
+    press(&mut v, KeyCode::Enter);
+    typ(&mut v, "ghp_s3cret");
+    assert_eq!(v.composer.text(), "", "the value is not in the composer");
+    let screen = render_to_string(&v, 120, 40);
+    assert!(!screen.contains("s3cret"), "{screen}");
+    assert!(screen.contains("value for GITHUB_TOKEN"), "{screen}");
+    assert!(screen.contains("step 4 of 6"), "{screen}");
+    check_snapshot("panel-mcp-env-value-100x30", &render_to_string(&v, 100, 30));
+    press(&mut v, KeyCode::Enter);
+    let screen = render_to_string(&v, 120, 40);
+    assert!(screen.contains("GITHUB_TOKEN = •••••••• (new)"), "{screen}");
+    assert!(!screen.contains("s3cret"), "{screen}");
+    press(&mut v, KeyCode::Enter);
+    typ(&mut v, "0");
+    press(&mut v, KeyCode::Enter);
+    assert!(render_to_string(&v, 120, 40).contains("at least 1 second"));
+    v.composer.set_text("300");
+    press(&mut v, KeyCode::Enter);
+    let screen = render_to_string(&v, 120, 40);
+    assert!(screen.contains("timeout_secs = 300"), "{screen}");
+    assert!(!screen.contains("s3cret"), "{screen}");
+    check_snapshot("panel-mcp-review-100x30", &render_to_string(&v, 100, 30));
+    let edit = match press(&mut v, KeyCode::Enter) {
+        Action::EditMcpServer { was: None, edit } => edit,
+        other => panic!("{other:?}"),
+    };
+    assert!(!format!("{edit:?}").contains("s3cret"));
+    assert_eq!(edit.env["GITHUB_TOKEN"].as_deref(), Some("ghp_s3cret"));
+    assert_eq!(edit.timeout_secs, Some(300));
+    ryter_app::overrides::edit_server(&mut v.mcp_servers, None, &edit).unwrap();
+
+    // `e` on its row: every step filled in, the value kept unless retyped.
+    press(&mut v, KeyCode::Down);
+    press(&mut v, KeyCode::Char('e'));
+    assert_eq!(v.composer.text(), "github");
+    assert!(render_to_string(&v, 120, 40).contains("mcp · edit github"));
+    press(&mut v, KeyCode::Enter);
+    assert_eq!(v.composer.text(), "npx");
+    press(&mut v, KeyCode::Enter);
+    assert_eq!(v.composer.text(), "-y server-github");
+    press(&mut v, KeyCode::Enter);
+    let screen = render_to_string(&v, 120, 40);
+    assert!(
+        screen.contains("GITHUB_TOKEN = •••••••• (saved, kept)"),
+        "{screen}"
+    );
+    typ(&mut v, "EXTRA");
+    press(&mut v, KeyCode::Enter);
+    typ(&mut v, "1");
+    press(&mut v, KeyCode::Enter);
+    press(&mut v, KeyCode::Enter);
+    assert_eq!(v.composer.text(), "300");
+    v.composer.set_text("");
+    press(&mut v, KeyCode::Enter);
+    let edit = match press(&mut v, KeyCode::Enter) {
+        Action::EditMcpServer { was, edit } => {
+            assert_eq!(was.as_deref(), Some("github"));
+            edit
+        }
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(edit.env["GITHUB_TOKEN"], None, "kept, never sent back");
+    assert_eq!(edit.timeout_secs, None);
+    ryter_app::overrides::edit_server(&mut v.mcp_servers, Some("github"), &edit).unwrap();
+    let s = &v.mcp_servers["github"];
+    assert_eq!(s.env["GITHUB_TOKEN"], "ghp_s3cret");
+    assert_eq!(s.env["EXTRA"], "1");
+}
+
+/// 0.64.0 review: `e` straight through on a server config.toml named
+/// with a dot, whose arguments have spaces, changes neither.
+#[test]
+fn mcp_edit_keeps_a_dotted_name_and_spaced_arguments() {
+    let press = |v: &mut View, code: KeyCode| {
+        crate::run_keys_handle(v, KeyEvent::new(code, KeyModifiers::NONE))
+    };
+    let args: Vec<String> = ["--root", "/home/u/My Projects", "-v"]
+        .map(String::from)
+        .to_vec();
+    let mut v = idle();
+    v.mcp_servers.insert(
+        "brave.search".into(),
+        ryter_core::McpServerConfig {
+            command: "srv".into(),
+            args: args.clone(),
+            enabled: true,
+            env: [("KEY".to_string(), "s3cret".to_string())].into(),
+            timeout_secs: None,
+        },
+    );
+    let _ = panel::open(&mut v, PanelId::Mcp, &env());
+    press(&mut v, KeyCode::Down);
+    press(&mut v, KeyCode::Char('e'));
+    assert_eq!(v.composer.text(), "brave.search");
+    press(&mut v, KeyCode::Enter);
+    press(&mut v, KeyCode::Enter);
+    assert_eq!(v.composer.text(), "--root \"/home/u/My Projects\" -v");
+    press(&mut v, KeyCode::Enter);
+    press(&mut v, KeyCode::Enter);
+    press(&mut v, KeyCode::Enter);
+    let edit = match press(&mut v, KeyCode::Enter) {
+        Action::EditMcpServer { was, edit } => {
+            assert_eq!(was.as_deref(), Some("brave.search"));
+            edit
+        }
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(edit.args, args);
+    let name =
+        ryter_app::overrides::edit_server(&mut v.mcp_servers, Some("brave.search"), &edit).unwrap();
+    assert_eq!(name, "brave.search");
+    assert_eq!(v.mcp_servers["brave.search"].args, args);
+    assert_eq!(v.mcp_servers["brave.search"].env["KEY"], "s3cret");
+}
+
+/// A step whose whole output was saved (#220) says so under its row, in
+/// the window's words; Enter on an empty prompt opens the newest in the
+/// pager, which reads only this session's own `out/` folder.
+#[test]
+fn a_saved_output_is_said_on_its_row_and_enter_opens_it() {
+    let home = tempfile::TempDir::new().unwrap();
+    let cwd = tempfile::TempDir::new().unwrap();
+    let s = ryter_core::Session::create(home.path(), cwd.path(), "c".into(), "m".into()).unwrap();
+    let other =
+        ryter_core::Session::create(home.path(), cwd.path(), "c".into(), "m".into()).unwrap();
+    std::fs::create_dir_all(s.out_dir()).unwrap();
+    std::fs::create_dir_all(other.out_dir()).unwrap();
+    let whole: String = (1..=3000).map(|n| format!("line {n}\n")).collect();
+    let mine = s.out_dir().join("b1.txt");
+    std::fs::write(&mine, &whole).unwrap();
+    let theirs = other.out_dir().join("b2.txt");
+    std::fs::write(&theirs, "not yours\n").unwrap();
+    let mut v = idle();
+    v.ryter_home = Some(home.path().to_path_buf());
+    v.session_id = s.meta.id.to_string();
+    let run = |v: &mut View, id: &str, path: &std::path::Path, bytes: u64| {
+        crate::run_events_apply(
+            v,
+            AgentEvent::ToolCall {
+                turn: 0,
+                at: 0,
+                id: id.into(),
+                name: "bash".into(),
+                args: serde_json::json!({"command": "cargo test"}),
+                role: Role::Build,
+                summary: Some("run cargo test".into()),
+            },
+        );
+        crate::run_events_apply(
+            v,
+            AgentEvent::ToolOutputSaved {
+                id: id.into(),
+                path: path.display().to_string(),
+                bytes,
+            },
+        );
+        crate::run_events_apply(
+            v,
+            AgentEvent::ToolResult {
+                id: id.into(),
+                output: "line 1\n… elided …\nline 3000".into(),
+                is_error: false,
+                duration_ms: Some(1200),
+                diff: None,
+            },
+        );
+    };
+    run(&mut v, "b2", &theirs, 10);
+    run(&mut v, "b1", &mine, whole.len() as u64);
+    let screen = render_to_string(&v, 120, 40);
+    assert!(screen.contains("full output saved (29 KB)"), "{screen}");
+    assert!(screen.contains("full output saved (1 KB)"), "{screen}");
+    // Enter on an empty prompt: the newest, in the pager.
+    let a = crate::run_keys_handle(&mut v, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(a, Action::OpenPanel(PanelId::SavedOutput));
+    let _ = panel::open(&mut v, PanelId::SavedOutput, &env());
+    let shown = render_to_string(&v, 120, 40);
+    assert!(shown.contains("full output"), "{shown}");
+    assert!(shown.contains("b1.txt · 29 KB · 2 of 2"), "{shown}");
+    assert!(shown.contains("line 1 "), "{shown}");
+    let _ = crate::run_keys_handle(&mut v, KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+    assert!(render_to_string(&v, 120, 40).contains("line 21 "));
+    // ← steps to the older one, which is another session's: refused.
+    let _ = crate::run_keys_handle(&mut v, KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+    let refused = render_to_string(&v, 120, 40);
+    assert!(
+        refused.contains("not a saved output of this session"),
+        "{refused}"
+    );
+    assert!(!refused.contains("not yours"), "{refused}");
+    // With nothing saved, Enter on an empty prompt still sends nothing.
+    let mut plain = idle();
+    let a = crate::run_keys_handle(
+        &mut plain,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+    );
+    assert_eq!(a, Action::None);
+    assert!(plain.panels.is_empty());
+}
+
+/// `/skills` lists each skill's front matter under the list for the
+/// highlighted one (arguments, allowed tools, paths, a model ignored), as
+/// the window's Settings > Skills shows it on each row; Enter then asks
+/// for its arguments and runs it through the shared expansion.
+#[test]
+fn the_skills_panel_shows_front_matter_and_runs_with_arguments() {
+    let press = |v: &mut View, code: KeyCode| {
+        crate::run_keys_handle(v, KeyEvent::new(code, KeyModifiers::NONE))
+    };
+    let mut v = idle();
+    v.catalog.skills.push(ryter_core::Skill {
+        name: "port".into(),
+        description: "port a file".into(),
+        user_invocable: true,
+        model_invocable: true,
+        body: "Port $file to $target.".into(),
+        source: PathBuf::from("/home/u/.ryter/skills/port/SKILL.md"),
+        arguments: vec!["file".into(), "target".into()],
+        allowed_tools: Some(vec!["Read".into(), "Edit".into()]),
+        paths: vec!["src/**".into()],
+        model: Some("opus".into()),
+    });
+    let _ = panel::open(&mut v, PanelId::Skills, &env());
+    let s = render_to_string(&v, 120, 40);
+    for want in [
+        "arguments: <file> <target>",
+        "allowed tools: read_file, search_replace, patch",
+        "paths: src/**",
+        "model: opus (ignored: the model is your choice)",
+    ] {
+        assert!(s.contains(want), "{want}\n{s}");
+    }
+    press(&mut v, KeyCode::Enter);
+    for c in "a.py rust".chars() {
+        press(&mut v, KeyCode::Char(c));
+    }
+    let a = press(&mut v, KeyCode::Enter);
+    assert_eq!(
+        a,
+        Action::Submit("# Skill: port\n\nPort a.py to rust.".into())
+    );
+    let s = render_to_string(&v, 120, 40);
+    assert!(s.contains("/port names a model (opus)"), "{s}");
 }

@@ -13,26 +13,26 @@
                                                                                                  ┃                  ┊
                       TURNS                                                                      ┃                  ┊
                        rounds a turn (0 = off)  ‹ 150 ›                                  default ┃                  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-                                                                                                 ┃                  ┊ Context
-                      TOOLS                                                                      ┃                  ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-                       permission mode          ‹ ask ›                                  default ┃                  ┊ 12k of 256k                           5%
-                       web tools                [ off ]                                  default ┃                  ┊
-                       read ~/.claude files     [ on ]                                   default ┃                  ┊
-                                                                                                 ┃                  ┊
+                       check rounds (0 = off)   ‹ 3 ›                                    default ┃                  ┊ Context
+                       map chars (0 = off)      ‹ 12000 ›                                default ┃                  ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                                                                                                 ┃                  ┊ 12k of 256k                           5%
+                      REASONING EFFORT                                                           ┃                  ┊
+                       plan                     ‹ auto ›                                 default ┆                  ┊
+                       build                    ‹ auto ›                                 default ┆                  ┊
+                                                                                                 ┆                  ┊
+                      SCOUT                                                                      ┆                  ┊
+                       model                    the calling mode's model                 default ┆                  ┊
+                       rounds a question        ‹ 12 ›                                   default ┆                  ┊
+                                                                                                 ┆                  ┊
+                      TOOLS                                                                      ┆                  ┊
+                       permission mode          ‹ ask ›                                  default ┆                  ┊
+                       web tools                [ off ]                                  default ┆                  ┊
+                       read ~/.claude files     [ on ]                                   default ┆                  ┊
+                                                                                                 ┆                  ┊
                       SANDBOX                                                                    ┆                  ┊
                        profile                  ‹ off ›                                  default ┆                  ┊
                                                                                                  ┆                  ┊
                                       OFF           workspace     read-only                      ┆                  ┊
-                      project files   read, write   read, write   read                           ┆                  ┊
-                      rest of home    read, write   no            no                             ┆                  ┊
-                      your tools      yes           yes           yes                            ┆                  ┊
-                      your keys       rule only †   never         never                          ┆                  ┊
-                      /tmp            read, write   read, write   read, write                    ┆                  ┊
-                      network         yes           yes           yes                            ┆                  ┊
-                      docker          yes           yes *         yes *                          ┆                  ┊
-                                                                                                 ┆                  ┊
-                      use it when     you watch     tools run     you only want                  ┆                  ┊
-                                      each step     unasked       a review                       ┆                  ┊
                       ↑↓ move   space/←→ change   enter edit   esc done                          ┆                  ┊
                     ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘                  ┊
                                                                                                                     ┊

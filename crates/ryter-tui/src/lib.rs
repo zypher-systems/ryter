@@ -10,6 +10,7 @@ mod composer;
 mod draw;
 mod glyphs;
 mod keymap;
+mod mention;
 mod motion;
 mod palette;
 mod panel;

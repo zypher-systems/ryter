@@ -13,12 +13,15 @@ pub mod help;
 pub mod hooks;
 pub mod mcp;
 pub mod modal;
+pub mod model_override;
 pub mod models;
+pub mod output;
 pub mod permissions;
 pub mod plan;
 pub mod providers;
 pub mod routing;
 pub mod rules;
+pub mod scout;
 pub mod sessions;
 pub mod settings;
 pub mod skills;
@@ -183,6 +186,13 @@ pub enum Notice {
     BenchDone(Box<ryter_bench::Comparison>),
     /// `/update` finished: what it did, or why it didn't.
     Updated(Result<String, String>),
+    /// The scout's model was picked: for the `/settings` form under it.
+    ScoutPicked {
+        /// The connection its row came from; `None` is the calling mode's.
+        connection: Option<String>,
+        /// The model id; `None` is the calling mode's.
+        model: Option<String>,
+    },
 }
 
 /// A popout.
@@ -495,6 +505,10 @@ pub fn open(view: &mut View, id: PanelId, env: &PanelEnv) -> Action {
         PanelId::Storage => Box::new(storage::Storage::new(view, env)),
         PanelId::Changes => Box::new(changes::Changes::new(view, env)),
         PanelId::Benchmark => Box::new(benchmark::Benchmark::new(view)),
+        PanelId::SavedOutput => match output::SavedOutput::newest(view) {
+            Some(p) => Box::new(p),
+            None => return Action::None,
+        },
         PanelId::Commit => {
             let (p, act) = commit::Commit::new(view, env);
             view.panels.push(Box::new(p));

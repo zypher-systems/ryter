@@ -10,7 +10,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter};
 
-use ryter_app::{LiveSettings, Work};
+use ryter_app::{LiveSettings, Work, host, overrides};
 use ryter_core::config::{self, ConnectionConfig, resolve_secret};
 use ryter_core::ids::ConnectionId;
 use ryter_core::llm::Provider;
@@ -69,12 +69,35 @@ pub fn snapshot(s: &Session) -> Value {
         s.cfg.features.claude,
     );
     let own = |p: &Path| p.starts_with(&s.home);
+    // Each with its front matter, as the TUI's /skills shows it, and
+    // whether Run can send it: a name a built-in or a removed command
+    // holds never runs, and `rules` is run with what to remember.
+    let front = |rows: Vec<(&str, String)>| -> Vec<[String; 2]> {
+        rows.into_iter().map(|(k, v)| [k.to_string(), v]).collect()
+    };
     let skills: Vec<Value> = catalog
         .skills
         .iter()
-        .map(|k| json!({ "name": k.name, "description": k.description, "path": k.source, "kind": "skill", "own": own(&k.source) }))
+        .map(|k| {
+            let fronted = ryter_app::slash::FRONTS_SKILL.contains(&k.name.as_str());
+            json!({
+                "name": k.name, "description": k.description, "path": k.source,
+                "kind": "skill", "own": own(&k.source),
+                "front": front(k.front_matter()),
+                "runs": k.user_invocable && (fronted || !ryter_app::slash::reserved(&k.name)),
+                "takes_arguments": fronted || k.takes_arguments(),
+                "arguments": ryter_core::skill::argument_hint(&k.arguments),
+            })
+        })
         .chain(catalog.commands.iter().map(|c| {
-            json!({ "name": c.name, "description": c.description, "path": c.source, "kind": "command", "own": own(&c.source) })
+            json!({
+                "name": c.name, "description": c.description, "path": c.source,
+                "kind": "command", "own": own(&c.source),
+                "front": front(c.front_matter()),
+                "runs": !ryter_app::slash::reserved(&c.name),
+                "takes_arguments": c.takes_arguments(),
+                "arguments": ryter_core::skill::argument_hint(&c.arguments),
+            })
         }))
         .collect();
     let rules_global = ryter_core::rules::read_with(&s.home, s.cfg.features.claude);
@@ -90,6 +113,12 @@ pub fn snapshot(s: &Session) -> Value {
         "modes": MODES,
         "hats": s.cfg.hats,
         "reasoning": s.cfg.model_reasoning,
+        // A model's own window and price, and the catalog (models.toml).
+        "overrides": {
+            "context_windows": s.cfg.context_windows,
+            "pricing": s.cfg.pricing,
+            "catalog": s.cfg.spend.catalog,
+        },
         "settings": {
             "rounds": s.cfg.limits.rounds,
             "tools_mode": s.tools_mode,
@@ -104,14 +133,32 @@ pub fn snapshot(s: &Session) -> Value {
             "mcp_inbound": s.cfg.mcp.inbound,
             "start_mode": s.cfg.ui.start_hat,
         },
+        // The scout, check rounds, the map, each mode's reasoning effort
+        // and the terminal's colors, as ryter-app saves them for both
+        // screens.
+        "sidecar": ryter_app::SidecarSettings::from_config(&s.cfg),
+        "efforts": ryter_app::sidecar_settings::EFFORTS,
+        "colors": ryter_app::sidecar_settings::COLORS,
         "permissions": s.cfg.permissions,
         "hooks": s.cfg.hooks,
         "mcp": {
-            "servers": s.cfg.mcp_servers,
+            // Env values stay here: the page gets their names only.
+            "servers": overrides::masked_all(&s.cfg.mcp_servers),
+            // Each server's arguments as the Edit form shows them, quoted
+            // where one has spaces, so a save gives the same list back.
+            "args_text": s.cfg.mcp_servers.iter()
+                .map(|(n, c)| (n.clone(), overrides::args_text(&c.args)))
+                .collect::<BTreeMap<_, _>>(),
+            "status": s.mcp_status,
             "inbound": s.cfg.mcp.inbound,
             "bind": s.cfg.mcp.bind,
+            "default_bind": host::DEFAULT_BIND,
+            "listening": s.tcp,
             "socket": s.socket,
             "tokens": config::list_mcp_tokens(&s.home).into_keys().collect::<Vec<_>>(),
+            "default_token": host::DEFAULT_TOKEN,
+            "stdio": host::STDIO_COMMAND,
+            "snippet": host::CLIENT_SNIPPET,
         },
         "skills": skills,
         "rules": {
@@ -246,7 +293,21 @@ pub fn act(s: &mut Session, app: &AppHandle, v: &Value) {
                 return;
             }
             match (opt_str(v, "connection"), opt_str(v, "model")) {
-                (Some(c), Some(m)) if !(c == s.connection && m == s.model) => {
+                (Some(c), Some(m)) if !(c == s.connection && m.trim() == s.model) => {
+                    // A listed id, or one typed under "Use a model id",
+                    // taken as the TUI's /models takes a typed one.
+                    let m = match ryter_app::typed_model_id(&m) {
+                        Ok(m) => m,
+                        Err(why) => {
+                            return notice(app, &format!("That model wasn't chosen: {why}."));
+                        }
+                    };
+                    if !s.cfg.connections.contains_key(&c) {
+                        return notice(app, &format!("No connection called {c}."));
+                    }
+                    // Tried when chosen, as the TUI's /models tries a
+                    // mode's model.
+                    s.engine.checks.check(&s.cfg, &role, &c, &m);
                     s.cfg.hats.insert(
                         role,
                         RoleModel {
@@ -302,6 +363,13 @@ pub fn act(s: &mut Session, app: &AppHandle, v: &Value) {
                     "A hook didn't read: it needs an event and a command or a URL.",
                 );
             };
+            // Checked as the TUI's /hooks checks the hook it adds: a URL
+            // hook needs an http(s):// address, and every hook a command or
+            // a URL. Hooks already saved aren't checked again, so one Ryter
+            // can't run can still be removed.
+            if let Err(why) = ryter_core::hooks::check_new_hooks(&s.cfg.hooks, &h) {
+                return notice(app, &format!("That hook wasn't saved: {why}."));
+            }
             if let Err(e) = config::save_hooks(&s.home, &h) {
                 return notice(app, &e.to_string());
             }
@@ -309,10 +377,16 @@ pub fn act(s: &mut Session, app: &AppHandle, v: &Value) {
             let _ = s.engine.work.send(Work::SetHooks { hooks: h });
         }
         "mcp" => {
-            let Ok(servers) = serde_json::from_value::<BTreeMap<String, ryter_core::McpServerConfig>>(
+            // The list as the page holds it, env values masked: each one
+            // not typed again is kept from what is saved.
+            let servers = match serde_json::from_value::<BTreeMap<String, overrides::ServerEdit>>(
                 v.get("servers").cloned().unwrap_or_default(),
-            ) else {
-                return notice(app, "A server didn't read: it needs a command.");
+            )
+            .map_err(|_| "it needs a command".to_string())
+            .and_then(|edits| overrides::merge_servers(&s.cfg.mcp_servers, &edits))
+            {
+                Ok(servers) => servers,
+                Err(why) => return notice(app, &format!("A server didn't read: {why}.")),
             };
             s.cfg.mcp_servers = servers.clone();
             if let Some(on) = v.get("inbound").and_then(Value::as_bool) {
@@ -324,19 +398,67 @@ pub fn act(s: &mut Session, app: &AppHandle, v: &Value) {
             let _ = s.engine.work.send(Work::SetMcp { servers });
         }
         "mcp_token" => {
-            // A new token for an MCP client, shown once, as /mcp does.
-            let name = opt_str(v, "name").unwrap_or_else(|| "default".into());
-            let token = ryter_core::new_inbound_token();
-            let mut tokens = config::list_mcp_tokens(&s.home);
-            tokens.insert(name.clone(), token.clone());
-            if let Err(e) = config::save_mcp_tokens(&s.home, &tokens) {
-                return notice(app, &e.to_string());
-            }
+            // A new token for an MCP client, or a new value for one: shown
+            // once, as /mcp does.
+            let name = opt_str(v, "name").unwrap_or_else(|| host::DEFAULT_TOKEN.into());
+            let token = match host::rotate_token(&s.home, &name) {
+                Ok((token, _)) => token,
+                Err(e) => return notice(app, &e),
+            };
             let _ = app.emit(
                 SETTINGS_EVENT,
                 &json!({ "token_shown": { "name": name, "token": token } }),
             );
         }
+        "mcp_token_reveal" => {
+            // `v` in the TUI's /mcp: the token in the clear, on asking.
+            let name = opt_str(v, "name").unwrap_or_else(|| host::DEFAULT_TOKEN.into());
+            let Some(token) = config::list_mcp_tokens(&s.home).remove(&name) else {
+                return notice(app, &format!("There is no token called {name}."));
+            };
+            let _ = app.emit(
+                SETTINGS_EVENT,
+                &json!({ "token_shown": { "name": name, "token": token } }),
+            );
+            return;
+        }
+        "mcp_edit" => mcp_edit(s, app, v),
+        "set_window" => {
+            let model = str_of(v, "model").to_string();
+            let window = match overrides::parse_window(str_of(v, "window")) {
+                Ok(w) => w,
+                Err(why) => return notice(app, &format!("That window wasn't saved: {why}.")),
+            };
+            let saved = overrides::save_window(&s.home, Some(&s.cwd), s.trusted, &model, window);
+            overrides_saved(s, app, saved);
+        }
+        "set_price" => {
+            let model = str_of(v, "model").to_string();
+            let price = match price_of(v) {
+                Ok(p) => p,
+                Err(why) => return notice(app, &format!("That price wasn't saved: {why}.")),
+            };
+            let saved = overrides::save_price(&s.home, Some(&s.cwd), s.trusted, &model, price);
+            overrides_saved(s, app, saved);
+        }
+        "set_catalog" => {
+            let on = v.get("on").and_then(Value::as_bool).unwrap_or(true);
+            let saved = overrides::save_catalog(&s.home, Some(&s.cwd), s.trusted, on);
+            let ok = saved.is_ok();
+            overrides_saved(s, app, saved);
+            if ok && on {
+                overrides::pull_catalog(s.home.clone(), s.engine.work.clone());
+            }
+        }
+        "mcp_reconnect" => {
+            let name = str_of(v, "name").to_string();
+            if !s.cfg.mcp_servers.contains_key(&name) {
+                return notice(app, &format!("No MCP server called {name}."));
+            }
+            let _ = s.engine.work.send(Work::ReconnectMcp { name });
+            return;
+        }
+        "mcp_bind" => mcp_bind(s, app, opt_str(v, "bind")),
         "skill_new" => {
             match ryter_core::write_skill(&s.home, str_of(v, "name"), str_of(v, "description")) {
                 Ok(p) => open_file(app, &p),
@@ -484,6 +606,147 @@ pub fn act(s: &mut Session, app: &AppHandle, v: &Value) {
     refresh(s, app);
 }
 
+/// Inbound MCP over TCP on `bind`, or off: saved to `mcp.toml` as the
+/// TUI's `/mcp` saves it, and listening from now when it can. An address
+/// Ryter won't listen on is refused before it is saved. TCP comes back at
+/// the next start only with inbound MCP on, so turning TCP on turns that
+/// on too. A token is made first when there is none, and shown, since TCP
+/// needs one. Off stops listening at the next start, as in the TUI.
+/// A price from the page's four fields, as the TUI's one line reads.
+fn price_of(v: &Value) -> Result<Option<ryter_core::PriceOverride>, String> {
+    overrides::price_from(
+        str_of(v, "input"),
+        str_of(v, "output"),
+        str_of(v, "cached"),
+        str_of(v, "cache_write"),
+    )
+}
+
+/// After a window, price or catalog save: the session and the worker take
+/// what is in effect now, as the TUI's do.
+fn overrides_saved(s: &mut Session, app: &AppHandle, saved: Result<overrides::Saved, String>) {
+    match saved {
+        Ok(saved) => {
+            saved.now.apply(&mut s.cfg);
+            let _ = s.engine.work.send(Work::SetModelOverrides(saved.now));
+            if let Some(n) = saved.note {
+                notice(app, &format!("{}{}.", n[..1].to_uppercase(), &n[1..]));
+            }
+        }
+        Err(e) => notice(app, &e),
+    }
+}
+
+/// An MCP server from the page's form: `{was, server}`.
+fn server_edit_of(v: &Value) -> Result<(Option<String>, overrides::ServerEdit), String> {
+    let was = opt_str(v, "was");
+    let mut edit: overrides::ServerEdit =
+        serde_json::from_value(v.get("server").cloned().unwrap_or_default())
+            .map_err(|_| "it needs a name and a command".to_string())?;
+    // The page sends the timeout and the arguments as typed.
+    if let Some(t) = v.get("timeout").and_then(Value::as_str) {
+        edit.timeout_secs = overrides::parse_timeout(t)?;
+    }
+    if let Some(a) = v.get("args").and_then(Value::as_str) {
+        edit.args = overrides::parse_args(a)?;
+    }
+    Ok((was, edit))
+}
+
+/// Settings > MCP's Add and Edit: saved as the TUI's /mcp saves, and every
+/// server started again, the edited one with what was saved.
+fn mcp_edit(s: &mut Session, app: &AppHandle, v: &Value) {
+    let (was, edit) = match server_edit_of(v) {
+        Ok(x) => x,
+        Err(why) => return notice(app, &format!("That server wasn't saved: {why}.")),
+    };
+    let mut servers = s.cfg.mcp_servers.clone();
+    let name = match overrides::edit_server(&mut servers, was.as_deref(), &edit) {
+        Ok(n) => n,
+        Err(why) => return notice(app, &format!("That server wasn't saved: {why}.")),
+    };
+    s.cfg.mcp_servers = servers.clone();
+    if let Err(e) = config::save_mcp(&s.home, &s.cfg) {
+        return notice(app, &e.to_string());
+    }
+    let _ = s.engine.work.send(Work::SetMcp { servers });
+    notice(
+        app,
+        &if was.is_some() {
+            format!("Saved {name}; reconnecting.")
+        } else {
+            format!("Added {name}.")
+        },
+    );
+}
+
+fn mcp_bind(s: &mut Session, app: &AppHandle, bind: Option<String>) {
+    let bind = bind.map(|b| b.trim().to_string());
+    if let Some(b) = &bind {
+        if let Err(e) = host::check_bind(b) {
+            return notice(
+                app,
+                &format!("Inbound MCP over TCP: {e}. Nothing was saved."),
+            );
+        }
+    }
+    let inbound_was = s.cfg.mcp.inbound;
+    let bind_was = std::mem::replace(&mut s.cfg.mcp.bind, bind.clone());
+    if bind.is_some() {
+        s.cfg.mcp.inbound = true;
+    }
+    if let Some(p) = &s.socket {
+        s.cfg.mcp.socket = Some(p.display().to_string());
+    }
+    if let Err(e) = config::save_mcp(&s.home, &s.cfg) {
+        s.cfg.mcp.inbound = inbound_was;
+        s.cfg.mcp.bind = bind_was;
+        return notice(app, &e.to_string());
+    }
+    if bind.is_some() && !inbound_was {
+        notice(
+            app,
+            "Inbound MCP is on too: TCP listens at each start only with it on.",
+        );
+    }
+    let Some(bind) = bind else {
+        if s.tcp.is_some() {
+            notice(app, "TCP is off from the next start.");
+        }
+        return;
+    };
+    if let Some(on) = &s.tcp {
+        if *on != bind {
+            notice(
+                app,
+                &format!("Listening on {on} until the next start, then on {bind}."),
+            );
+        }
+        return;
+    }
+    let tokens = match host::ensure_token(&s.home) {
+        Ok((tokens, made)) => {
+            if made {
+                if let Some(t) = tokens.get(host::DEFAULT_TOKEN) {
+                    let _ = app.emit(
+                        SETTINGS_EVENT,
+                        &json!({ "token_shown": { "name": host::DEFAULT_TOKEN, "token": t } }),
+                    );
+                }
+            }
+            tokens.into_values().collect()
+        }
+        Err(e) => return notice(app, &e),
+    };
+    match host::listen_tcp(&bind, tokens, s.engine.host.clone()) {
+        Ok(()) => {
+            s.tcp = Some(bind.clone());
+            notice(app, &format!("Inbound MCP listening on {bind}."));
+        }
+        Err(e) => notice(app, &format!("Inbound MCP over TCP: {e}")),
+    }
+}
+
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -537,6 +800,15 @@ fn use_connection(s: &mut Session, app: &AppHandle, name: &str) {
 /// `/model`: the session moves to it, the modes that had their own follow
 /// it again, and a line says which did.
 pub fn set_model_all(s: &mut Session, app: &AppHandle, connection: String, model: String) {
+    // A row's id, or one typed into "Use model id…": taken as the TUI's
+    // /models takes a typed one.
+    let model = match ryter_app::typed_model_id(&model) {
+        Ok(m) => m,
+        Err(why) => return notice(app, &format!("That model wasn't chosen: {why}.")),
+    };
+    if !s.cfg.connections.contains_key(&connection) {
+        return notice(app, &format!("No connection called {connection}."));
+    }
     let Ok(key) = resolve_secret(&s.cfg, &ConnectionId::new(&connection)) else {
         return notice(
             app,
@@ -556,6 +828,11 @@ pub fn set_model_all(s: &mut Session, app: &AppHandle, connection: String, model
         save_hats(s, app);
     }
     let _ = config::save_route(&s.home, &route(s));
+    // Tried when chosen, as the TUI's /models tries it: a model the
+    // account can't use says so now, not on the first message.
+    s.engine
+        .checks
+        .check(&s.cfg, "all modes", &connection, &model);
     let _ = s.engine.work.send(Work::Reconnect {
         name: connection,
         model: model.clone(),
@@ -702,8 +979,11 @@ fn save_settings(s: &mut Session, app: &AppHandle, v: &Value) {
     if let Some(t) = tools {
         cfg.tools_mode = t.as_str().to_string();
     }
-    if let Err(e) = config::save_settings(&s.home, &cfg) {
-        return notice(app, &e.to_string());
+    // The settings once config.toml-only, checked and saved by the code
+    // the TUI saves them with, in one write with the rest.
+    let sidecar = read_sidecar(&cfg, v);
+    if let Err(why) = ryter_app::sidecar_settings::save(&s.home, &mut cfg, &sidecar) {
+        return notice(app, &why);
     }
     s.cfg = cfg;
     if let Some(t) = tools {
@@ -716,10 +996,57 @@ fn save_settings(s: &mut Session, app: &AppHandle, v: &Value) {
         claude: s.cfg.features.claude,
         open_pages: s.cfg.ui.open_pages,
     }));
+    let _ = s.engine.work.send(Work::SetSidecarSettings(
+        ryter_app::SidecarSettings::from_config(&s.cfg),
+    ));
+    // A row of Models or Appearance sends its one value alone.
+    let only_sidecar = v
+        .as_object()
+        .is_some_and(|o| o.keys().all(|k| k == "do" || k == "sidecar"));
     notice(
         app,
-        "Settings saved. The sandbox and inbound MCP take effect the next time Ryter starts.",
+        if only_sidecar {
+            "Saved to ~/.ryter/settings.toml."
+        } else {
+            "Settings saved. The sandbox and inbound MCP take effect the next time Ryter starts."
+        },
     );
+}
+
+/// The sheet's scout, check rounds, map, reasoning efforts and colors over
+/// what `cfg` has: a key the sheet didn't send keeps its value. The scout's
+/// connection and model are sent together: an empty or missing pair is
+/// the calling mode's model.
+fn read_sidecar(cfg: &config::Config, v: &Value) -> ryter_app::SidecarSettings {
+    let mut out = ryter_app::SidecarSettings::from_config(cfg);
+    let Some(x) = v.get("sidecar").filter(|x| x.is_object()) else {
+        return out;
+    };
+    let num = |k: &str| x.get(k).and_then(Value::as_u64);
+    if x.get("scout_model").is_some() || x.get("scout_connection").is_some() {
+        out.scout_connection = opt_str(x, "scout_connection");
+        out.scout_model = opt_str(x, "scout_model");
+    }
+    if let Some(n) = num("scout_rounds") {
+        out.scout_rounds = u32::try_from(n).unwrap_or(u32::MAX);
+    }
+    if let Some(n) = num("check_rounds") {
+        out.check_rounds = u32::try_from(n).unwrap_or(u32::MAX);
+    }
+    if let Some(n) = num("map_chars") {
+        out.map_chars = usize::try_from(n).unwrap_or(usize::MAX);
+    }
+    if let Some(e) = x.get("reasoning_effort").and_then(Value::as_object) {
+        for (mode, level) in e {
+            if let Some(l) = level.as_str() {
+                out.reasoning_effort.insert(mode.clone(), l.to_string());
+            }
+        }
+    }
+    if let Some(c) = opt_str(x, "colors") {
+        out.colors = c;
+    }
+    out
 }
 
 /// The sheet's two update choices, into `update`; what's wrong, if one
@@ -1005,6 +1332,122 @@ mod tests {
         assert_eq!(u, before);
         read_update(&mut u, &json!({})).unwrap();
         assert_eq!(u, before);
+    }
+
+    /// Settings → Session, Models and Appearance send the scout, check
+    /// rounds, the map, each mode's effort and the colors under
+    /// `sidecar`; what isn't sent keeps its value. Saved through
+    /// ryter-app, it loads back as the TUI's /settings reads it, and
+    /// config.toml is the same to the byte.
+    #[test]
+    fn the_sidecar_settings_are_read_and_saved() {
+        let home = tempfile::TempDir::new().unwrap();
+        let original = "[scout]\nmodel = \"hand-typed\"\n";
+        std::fs::write(home.path().join("config.toml"), original).unwrap();
+        let mut cfg = config::load_at(home.path(), None, false).unwrap();
+        // Nothing sent: everything as it was.
+        let same = read_sidecar(&cfg, &json!({ "rounds": 10 }));
+        assert_eq!(same, ryter_app::SidecarSettings::from_config(&cfg));
+        let sent = read_sidecar(
+            &cfg,
+            &json!({ "sidecar": {
+                "scout_connection": "openrouter",
+                "scout_model": "z-ai/glm-5.3",
+                "scout_rounds": 6,
+                "check_rounds": 0,
+                "map_chars": 4000,
+                "reasoning_effort": { "build": "high" },
+                "colors": "16",
+            } }),
+        );
+        assert_eq!(sent.effort("plan"), "auto", "not sent, kept");
+        ryter_app::sidecar_settings::save(home.path(), &mut cfg, &sent).unwrap();
+        let back = ryter_app::SidecarSettings::from_config(
+            &config::load_at(home.path(), None, false).unwrap(),
+        );
+        assert_eq!(back.scout_connection.as_deref(), Some("openrouter"));
+        assert_eq!(back.scout_model.as_deref(), Some("z-ai/glm-5.3"));
+        assert_eq!(
+            (back.scout_rounds, back.check_rounds, back.map_chars),
+            (6, 0, 4000)
+        );
+        assert_eq!(
+            (back.effort("plan"), back.effort("build")),
+            ("auto", "high")
+        );
+        assert_eq!(back.colors, "16");
+        assert_eq!(
+            std::fs::read_to_string(home.path().join("config.toml")).unwrap(),
+            original
+        );
+        // The calling mode's model: an empty pair clears both.
+        let cleared = read_sidecar(
+            &cfg,
+            &json!({ "sidecar": { "scout_connection": "", "scout_model": "" } }),
+        );
+        assert_eq!(
+            (cleared.scout_connection, cleared.scout_model),
+            (None, None)
+        );
+    }
+
+    /// Settings > Models' price fields read as the TUI's line does: all
+    /// empty clears, input and output both are needed.
+    #[test]
+    fn the_price_fields_are_read() {
+        assert_eq!(price_of(&json!({})), Ok(None));
+        let p = price_of(&json!({ "input": "$3", "output": "15", "cached": "0.3" }))
+            .unwrap()
+            .unwrap();
+        assert_eq!(p.input_per_million, Some(3.0));
+        assert_eq!(p.cached_per_million, Some(0.3));
+        assert!(price_of(&json!({ "input": "3" })).is_err());
+        assert!(price_of(&json!({ "input": "x", "output": "1" })).is_err());
+    }
+
+    /// Settings > MCP's form: the timeout as typed, env values kept when
+    /// sent as null, and the page never gets a value back.
+    #[test]
+    fn an_mcp_edit_from_the_page_keeps_what_it_never_saw() {
+        let mut servers = BTreeMap::new();
+        servers.insert(
+            "gh".to_string(),
+            ryter_core::McpServerConfig {
+                command: "npx".into(),
+                args: vec![],
+                enabled: true,
+                env: [("TOKEN".to_string(), "s3cret".to_string())].into(),
+                timeout_secs: None,
+            },
+        );
+        let page = serde_json::to_value(overrides::masked_all(&servers)).unwrap();
+        assert!(!page.to_string().contains("s3cret"), "{page}");
+        let mut server = page["gh"].clone();
+        server["env"]["NEW"] = json!("v");
+        let (was, edit) =
+            server_edit_of(&json!({ "was": "gh", "server": server, "timeout": "45" })).unwrap();
+        assert_eq!(was.as_deref(), Some("gh"));
+        assert_eq!(edit.timeout_secs, Some(45));
+        overrides::edit_server(&mut servers, was.as_deref(), &edit).unwrap();
+        assert_eq!(servers["gh"].env["TOKEN"], "s3cret");
+        assert_eq!(servers["gh"].env["NEW"], "v");
+        // Arguments come as typed, quoted where one has spaces.
+        let typed = overrides::args_text(&["--root".into(), "/home/u/My Projects".into()]);
+        let (_, edit) =
+            server_edit_of(&json!({ "was": "gh", "server": page["gh"].clone(), "args": typed }))
+                .unwrap();
+        assert_eq!(
+            edit.args,
+            vec!["--root".to_string(), "/home/u/My Projects".into()]
+        );
+        assert!(
+            server_edit_of(&json!({ "server": page["gh"].clone(), "args": "\"open" })).is_err()
+        );
+        assert!(
+            server_edit_of(&json!({ "server": {"name": "x", "command": "y"}, "timeout": "0" }))
+                .is_err()
+        );
+        assert!(server_edit_of(&json!({ "server": 5 })).is_err());
     }
 
     /// The window's editor opens and writes your own skills and commands,

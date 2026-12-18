@@ -1,8 +1,9 @@
 //! `/mcp` — outbound servers and inbound listener (`R-POP-56..59`).
 
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::text::Line;
-use ryter_core::{AgentEvent, McpServerConfig};
+use ryter_app::overrides::ServerEdit;
+use ryter_core::{AgentEvent, McpServerConfig, McpServerState};
 
 use super::{Body, Outcome, Panel, widgets};
 use crate::action::Action;
@@ -10,40 +11,128 @@ use crate::chat::wrap;
 use crate::theme::Theme;
 use crate::view::View;
 
-/// Add-server wizard (`R-POP-57`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Add-server wizard (`R-POP-57`), and `e`'s edit of a server: the same
+/// steps, filled in with what is saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
     Name,
-    Command {
-        name: String,
-    },
-    Args {
-        name: String,
-        command: String,
-    },
-    Review {
-        name: String,
-        command: String,
-        args: Vec<String>,
-    },
+    Command,
+    Args,
+    /// An env variable's name; empty goes on.
+    EnvName,
+    /// Its value, typed into the panel and shown as dots, never into the
+    /// composer.
+    EnvValue,
+    Timeout,
+    Review,
 }
 
+/// The wizard's steps, for "step n of N".
+const STEPS: usize = 6;
+
 impl Step {
-    fn number(&self) -> usize {
+    fn number(self) -> usize {
         match self {
             Step::Name => 1,
-            Step::Command { .. } => 2,
-            Step::Args { .. } => 3,
-            Step::Review { .. } => 4,
+            Step::Command => 2,
+            Step::Args => 3,
+            Step::EnvName | Step::EnvValue => 4,
+            Step::Timeout => 5,
+            Step::Review => 6,
         }
     }
 
-    fn title(&self) -> &'static str {
+    fn title(self) -> &'static str {
         match self {
             Step::Name => "server name",
-            Step::Command { .. } => "command",
-            Step::Args { .. } => "arguments",
-            Step::Review { .. } => "review",
+            Step::Command => "command",
+            Step::Args => "arguments",
+            Step::EnvName => "env variable",
+            Step::EnvValue => "env value",
+            Step::Timeout => "timeout seconds",
+            Step::Review => "review",
+        }
+    }
+
+    fn back(self) -> Option<Step> {
+        match self {
+            Step::Name => None,
+            Step::Command => Some(Step::Name),
+            Step::Args => Some(Step::Command),
+            Step::EnvName => Some(Step::Args),
+            Step::EnvValue => Some(Step::EnvName),
+            Step::Timeout => Some(Step::EnvName),
+            Step::Review => Some(Step::Timeout),
+        }
+    }
+}
+
+/// A value typed for an env variable: never printed, by `Debug` either.
+#[derive(Clone, Default, PartialEq, Eq)]
+struct Hidden(String);
+
+impl std::fmt::Debug for Hidden {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Hidden({} chars)", self.0.chars().count())
+    }
+}
+
+/// The server the wizard is making.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Draft {
+    /// The name it had, when it is an edit.
+    was: Option<String>,
+    name: String,
+    command: String,
+    args: Vec<String>,
+    enabled: Option<bool>,
+    /// A new value, or `None` to keep the saved one.
+    env: std::collections::BTreeMap<String, Option<Hidden>>,
+    timeout: Option<u64>,
+    /// The variable whose value is being typed.
+    key: String,
+    /// The value being typed.
+    typed: Hidden,
+}
+
+impl Draft {
+    fn of(name: &str, server: &McpServerConfig) -> Self {
+        let m = ryter_app::overrides::masked(server);
+        Self {
+            was: Some(name.to_string()),
+            name: name.to_string(),
+            command: m.command,
+            args: m.args,
+            enabled: m.enabled,
+            env: m.env.into_keys().map(|k| (k, None)).collect(),
+            timeout: m.timeout_secs,
+            ..Self::default()
+        }
+    }
+
+    fn edit(&self) -> ServerEdit {
+        ServerEdit {
+            name: self.name.clone(),
+            command: self.command.clone(),
+            args: self.args.clone(),
+            enabled: self.enabled,
+            env: self
+                .env
+                .iter()
+                .map(|(k, v)| (k.clone(), v.as_ref().map(|h| h.0.clone())))
+                .collect(),
+            timeout_secs: self.timeout,
+        }
+    }
+
+    /// What a step's field opens with.
+    fn field(&self, step: Step) -> String {
+        match step {
+            Step::Name => self.name.clone(),
+            Step::Command => self.command.clone(),
+            Step::Args => ryter_app::overrides::args_text(&self.args),
+            Step::Timeout => self.timeout.map(|t| t.to_string()).unwrap_or_default(),
+            _ => String::new(),
         }
     }
 }
@@ -62,6 +151,8 @@ pub struct Mcp {
     pane: Pane,
     selected: usize,
     error: Option<String>,
+    /// The server being added or edited.
+    draft: Draft,
 }
 
 impl Default for Mcp {
@@ -70,16 +161,32 @@ impl Default for Mcp {
             pane: Pane::Home,
             selected: 0,
             error: None,
+            draft: Draft::default(),
         }
     }
 }
 
 /// `ryter mcp serve` — stdio command clients spawn.
-pub const STDIO_CMD: &str = "ryter mcp serve";
+pub const STDIO_CMD: &str = ryter_app::host::STDIO_COMMAND;
 
 /// JSON snippet for a client `mcp.json`.
-pub const CLIENT_SNIPPET: &str =
-    r#"{"mcpServers":{"ryter":{"command":"ryter","args":["mcp","serve"]}}}"#;
+pub const CLIENT_SNIPPET: &str = ryter_app::host::CLIENT_SNIPPET;
+
+/// A server's state in its row's words and color.
+fn state_chip(state: Option<&McpServerState>, theme: Theme) -> (String, ratatui::style::Color) {
+    match state {
+        None => ("not connected".into(), theme.dim),
+        Some(s) => (
+            s.text(),
+            match s {
+                McpServerState::Up { .. } => theme.success,
+                McpServerState::Down { .. } => theme.error,
+                McpServerState::Connecting => theme.warn,
+                McpServerState::Disabled => theme.dim,
+            },
+        ),
+    }
+}
 
 /// Unix URI for attach, if listening.
 pub fn unix_uri(view: &View) -> Option<String> {
@@ -90,21 +197,6 @@ pub fn unix_uri(view: &View) -> Option<String> {
             format!("unix:///{p}")
         }
     })
-}
-
-fn sanitize(name: &str) -> String {
-    name.trim()
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect::<String>()
-        .trim_matches('-')
-        .to_string()
 }
 
 impl Mcp {
@@ -122,8 +214,175 @@ impl Mcp {
 
     fn enter_step(&mut self, view: &mut View, step: Step) {
         view.composer.clear();
+        view.composer.set_text(&self.draft.field(step));
         self.error = None;
+        self.draft.typed = Hidden::default();
         self.pane = Pane::Add(step);
+    }
+
+    /// A key on one of the wizard's steps.
+    fn add_key(&mut self, step: Step, key: KeyEvent, view: &mut View) -> Outcome {
+        if step == Step::EnvValue {
+            return self.value_key(key, view);
+        }
+        match key.code {
+            KeyCode::Esc => {
+                match step.back() {
+                    Some(s) => self.enter_step(view, s),
+                    None => {
+                        self.pane = Pane::Home;
+                        self.draft = Draft::default();
+                        view.composer.clear();
+                    }
+                }
+                Outcome::Stay
+            }
+            KeyCode::Enter => {
+                let text = view.composer.text().trim().to_string();
+                let d = &mut self.draft;
+                match step {
+                    Step::Name => {
+                        // A name kept as it was stays as written; a new or
+                        // changed one is made safe.
+                        let name = if d.was.as_deref() == Some(text.as_str()) {
+                            text.clone()
+                        } else {
+                            ryter_app::overrides::server_name(&text)
+                        };
+                        if name.is_empty() {
+                            self.error = Some("name required".into());
+                            return Outcome::Stay;
+                        }
+                        if d.was.as_deref() != Some(name.as_str())
+                            && view.mcp_servers.contains_key(&name)
+                        {
+                            self.error = Some(format!("`{name}` already exists"));
+                            return Outcome::Stay;
+                        }
+                        d.name = name;
+                        self.enter_step(view, Step::Command);
+                    }
+                    Step::Command => {
+                        if text.is_empty() {
+                            self.error = Some("command required".into());
+                            return Outcome::Stay;
+                        }
+                        d.command = text;
+                        self.enter_step(view, Step::Args);
+                    }
+                    Step::Args => match ryter_app::overrides::parse_args(&text) {
+                        Ok(args) => {
+                            d.args = args;
+                            self.enter_step(view, Step::EnvName);
+                        }
+                        Err(e) => {
+                            self.error = Some(e);
+                            return Outcome::Stay;
+                        }
+                    },
+                    Step::EnvName => {
+                        if text.is_empty() {
+                            self.enter_step(view, Step::Timeout);
+                        } else if let Some(gone) = text.strip_prefix('-') {
+                            if d.env.remove(gone.trim()).is_none() {
+                                self.error = Some(format!("no variable called {}", gone.trim()));
+                                return Outcome::Stay;
+                            }
+                            self.enter_step(view, Step::EnvName);
+                        } else if !ryter_app::overrides::env_name_ok(&text) {
+                            self.error =
+                                Some("letters, digits and _, not starting with a digit".into());
+                            return Outcome::Stay;
+                        } else {
+                            d.key = text;
+                            self.enter_step(view, Step::EnvValue);
+                        }
+                    }
+                    Step::Timeout => match ryter_app::overrides::parse_timeout(&text) {
+                        Ok(t) => {
+                            d.timeout = t;
+                            view.composer.clear();
+                            self.error = None;
+                            self.pane = Pane::Add(Step::Review);
+                        }
+                        Err(e) => {
+                            self.error = Some(e);
+                            return Outcome::Stay;
+                        }
+                    },
+                    Step::Review => {
+                        let was = d.was.clone();
+                        let edit = d.edit();
+                        self.draft = Draft::default();
+                        self.pane = Pane::Home;
+                        self.selected = 0;
+                        return Outcome::Act(Action::EditMcpServer { was, edit });
+                    }
+                    Step::EnvValue => {}
+                }
+                Outcome::Stay
+            }
+            _ => {
+                if step != Step::Review {
+                    super::edit_field(&mut view.composer, key);
+                    self.error = None;
+                }
+                Outcome::Stay
+            }
+        }
+    }
+
+    /// Keys while an env value is typed: into the panel, never the composer.
+    fn value_key(&mut self, key: KeyEvent, view: &mut View) -> Outcome {
+        let chord = key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        match key.code {
+            KeyCode::Esc => self.enter_step(view, Step::EnvName),
+            KeyCode::Enter if self.draft.typed.0.is_empty() => {
+                self.error = Some("type a value, or esc".into());
+            }
+            KeyCode::Enter => {
+                let value = std::mem::take(&mut self.draft.typed);
+                let k = std::mem::take(&mut self.draft.key);
+                self.draft.env.insert(k, Some(value));
+                self.enter_step(view, Step::EnvName);
+            }
+            KeyCode::Backspace => {
+                self.draft.typed.0.pop();
+            }
+            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.draft.typed.0.clear();
+            }
+            KeyCode::Char(c) if !chord => {
+                self.draft.typed.0.push(c);
+                self.error = None;
+            }
+            _ => {}
+        }
+        Outcome::Stay
+    }
+
+    /// The draft's env rows: a new value as dots, a saved one as kept.
+    fn env_rows(&self, w: usize, theme: Theme) -> Vec<Line<'static>> {
+        if self.draft.env.is_empty() {
+            return vec![widgets::note("  no env variables", theme)];
+        }
+        self.draft
+            .env
+            .iter()
+            .map(|(k, v)| {
+                let value = match v {
+                    Some(_) => "•••••••• (new)",
+                    None => "•••••••• (saved, kept)",
+                };
+                widgets::colored(
+                    &wrap::truncate(&format!("  {k} = {value}"), w.saturating_sub(2)),
+                    theme.code_fg,
+                    theme,
+                )
+            })
+            .collect()
     }
 }
 
@@ -136,22 +395,18 @@ impl Panel for Mcp {
         match &self.pane {
             Pane::Home => "mcp".into(),
             Pane::Inbound => "mcp · inbound".into(),
-            Pane::Add(_) => "mcp · add server".into(),
+            Pane::Add(_) => match &self.draft.was {
+                Some(n) => format!("mcp · edit {n}"),
+                None => "mcp · add server".into(),
+            },
             Pane::ConfirmRemove(n) => format!("mcp · remove {n}"),
         }
     }
 
     fn status(&self, view: &View) -> String {
         match &self.pane {
-            Pane::Home => {
-                let up = view
-                    .mcp_status
-                    .values()
-                    .filter(|s| s.starts_with("connected"))
-                    .count();
-                format!("{up}/{} up", view.mcp_servers.len())
-            }
-            Pane::Add(s) => format!("step {} of 4", s.number()),
+            Pane::Home => view.mcp_summary().unwrap_or_else(|| "0/0 up".into()),
+            Pane::Add(s) => format!("step {} of {STEPS}", s.number()),
             _ => String::new(),
         }
     }
@@ -159,11 +414,16 @@ impl Panel for Mcp {
     fn legend(&self, _view: &View) -> String {
         match &self.pane {
             Pane::Home => {
-                "enter open/toggle · r reconnect · d remove · esc  · changes apply immediately"
+                "enter open/toggle · e edit · r reconnect · d remove · esc  · changes apply immediately"
                     .into()
             }
             Pane::Inbound => "enter toggle/copy · v reveal token · esc back".into(),
-            Pane::Add(Step::Review { .. }) => "enter write ~/.ryter/mcp.toml · esc back".into(),
+            Pane::Add(Step::Review) => "enter write ~/.ryter/mcp.toml · esc back".into(),
+            Pane::Add(Step::EnvName) => {
+                "type a name · enter its value next · -NAME removes · empty enter: next · esc back"
+                    .into()
+            }
+            Pane::Add(Step::EnvValue) => "type it (hidden) · enter keep · esc back".into(),
             Pane::Add(_) => "type · enter next · esc back".into(),
             Pane::ConfirmRemove(_) => "⏎ remove · n keep · esc".into(),
         }
@@ -171,15 +431,46 @@ impl Panel for Mcp {
 
     fn input(&self, _view: &View) -> Option<String> {
         match &self.pane {
-            Pane::Add(s) if !matches!(s, Step::Review { .. }) => Some(s.title().into()),
+            Pane::Add(s) if !matches!(s, Step::Review | Step::EnvValue) => Some(s.title().into()),
             _ => None,
         }
+    }
+
+    fn prefill(&self, _view: &View) -> Option<String> {
+        match &self.pane {
+            Pane::Add(s) => Some(self.draft.field(*s)),
+            _ => None,
+        }
+    }
+
+    /// An env value is the panel's own text: it never reaches the composer.
+    fn takes_text(&self) -> bool {
+        self.pane == Pane::Add(Step::EnvValue)
+    }
+
+    fn paste(&mut self, text: &str) -> bool {
+        if self.pane != Pane::Add(Step::EnvValue) {
+            return false;
+        }
+        self.draft
+            .typed
+            .0
+            .push_str(text.split(['\n', '\r']).next().unwrap_or_default());
+        true
     }
 
     fn size(&self, view: &View) -> (u16, u16) {
         (
             super::MEDIUM,
-            (Self::home_len(view).max(Self::INBOUND_LEN) + 6).clamp(10, 22) as u16,
+            (Self::home_len(view)
+                .max(Self::INBOUND_LEN)
+                // The wizard's env rows, under its lines.
+                .max(match self.pane {
+                    Pane::Add(_) => self.draft.env.len() + 8,
+                    _ => 0,
+                })
+                + 6)
+            .clamp(10, 22) as u16,
         )
     }
 
@@ -215,21 +506,11 @@ impl Panel for Mcp {
                 ));
                 lines.push(widgets::blank(theme));
                 lines.push(widgets::note("outbound servers", theme));
-                for (i, (name, cfg)) in view.mcp_servers.iter().enumerate() {
-                    let status = view.mcp_status.get(name).cloned().unwrap_or_else(|| {
-                        if cfg.enabled {
-                            "not connected".into()
-                        } else {
-                            "disabled".into()
-                        }
-                    });
-                    let color = if status.starts_with("connected") {
-                        theme.success
-                    } else if status.starts_with("error") {
-                        theme.error
-                    } else {
-                        theme.dim
-                    };
+                let rows = view.mcp_rows();
+                for (i, ((name, cfg), (_, state))) in
+                    view.mcp_servers.iter().zip(rows.iter()).enumerate()
+                {
+                    let (status, color) = state_chip(state.as_ref(), theme);
                     let cmd = format!("{} {}", cfg.command, cfg.args.join(" "))
                         .trim()
                         .to_string();
@@ -246,6 +527,20 @@ impl Panel for Mcp {
                 }
                 if view.mcp_servers.is_empty() {
                     lines.push(widgets::note("  none configured", theme));
+                }
+                // The whole reason a selected server is down: its row has
+                // room for the start of it only.
+                if let Some((name, Some(McpServerState::Down { reason }))) =
+                    self.selected.checked_sub(1).and_then(|i| rows.get(i))
+                {
+                    lines.push(widgets::colored(
+                        &wrap::truncate(
+                            &format!("  {name}: {reason} · r reconnects it"),
+                            w.saturating_sub(2),
+                        ),
+                        theme.error,
+                        theme,
+                    ));
                 }
                 lines.push(widgets::list_row(
                     "+",
@@ -277,7 +572,7 @@ impl Panel for Mcp {
                             "[ off ]".into()
                         },
                     ),
-                    ("stdio command", STDIO_CMD.into(), "copy to chat".into()),
+                    ("stdio command", STDIO_CMD.into(), "enter copies".into()),
                     (
                         "unix socket",
                         unix_uri(view).unwrap_or_else(|| "not listening".into()),
@@ -300,12 +595,12 @@ impl Panel for Mcp {
                             Some(_) => "••••••••  (v to reveal)".into(),
                             None => "none · enter creates one".into(),
                         },
-                        String::new(),
+                        "enter rotates".into(),
                     ),
                     (
                         "client snippet",
                         "mcp.json for Cursor / Claude".into(),
-                        "copy to chat".into(),
+                        "enter copies".into(),
                     ),
                 ];
                 for (i, (label, value, status)) in rows.iter().enumerate() {
@@ -322,41 +617,76 @@ impl Panel for Mcp {
                 }
             }
             Pane::Add(step) => {
-                lines.push(widgets::step_line(step.number(), 4, step.title(), theme));
+                lines.push(widgets::step_line(
+                    step.number(),
+                    STEPS,
+                    step.title(),
+                    theme,
+                ));
                 lines.push(widgets::blank(theme));
+                let d = &self.draft;
                 match step {
                     Step::Name => lines.push(widgets::text("letters, digits, - and _", theme)),
-                    Step::Command { .. } => {
+                    Step::Command => {
                         lines.push(widgets::text("executable to spawn, e.g. `npx`", theme))
                     }
-                    Step::Args { .. } => lines.push(widgets::text(
-                        "space-separated; leave empty for none",
+                    Step::Args => lines.push(widgets::text(
+                        "space-separated, \"quoted\" when one has spaces; empty for none",
                         theme,
                     )),
-                    Step::Review {
-                        name,
-                        command,
-                        args,
-                    } => {
+                    Step::EnvName => {
+                        lines.push(widgets::text(
+                            "variables the server starts with (keys are not passed on otherwise)",
+                            theme,
+                        ));
+                        lines.push(widgets::note(
+                            "a name, then its value · a saved one is kept unless retyped",
+                            theme,
+                        ));
+                        lines.extend(self.env_rows(w, theme));
+                    }
+                    Step::EnvValue => {
+                        let dots = "•".repeat(d.typed.0.chars().count().min(w.saturating_sub(12)));
+                        lines.push(widgets::text(&format!("value for {}", d.key), theme));
+                        lines.push(widgets::colored(&format!("  {dots}▏"), theme.warn, theme));
+                        lines.push(widgets::note(
+                            "hidden as you type · never shown again · goes to ~/.ryter/mcp.toml",
+                            theme,
+                        ));
+                    }
+                    Step::Timeout => lines.push(widgets::text(
+                        "how long a tool call may run; empty for 120",
+                        theme,
+                    )),
+                    Step::Review => {
                         lines.push(widgets::note("will write to ~/.ryter/mcp.toml:", theme));
                         lines.push(widgets::blank(theme));
-                        for row in [
-                            format!("[servers.{name}]"),
-                            format!("command = \"{command}\""),
+                        let mut rows = vec![
+                            format!("[servers.{}]", d.name),
+                            format!("command = \"{}\"", d.command),
                             format!(
                                 "args = [{}]",
-                                args.iter()
-                                    .map(|a| format!("\"{a}\""))
+                                d.args
+                                    .iter()
+                                    .map(|a| format!("{a:?}"))
                                     .collect::<Vec<_>>()
                                     .join(", ")
                             ),
-                            "enabled = true".to_string(),
-                        ] {
+                            format!("enabled = {}", d.enabled.unwrap_or(true)),
+                        ];
+                        if let Some(t) = d.timeout {
+                            rows.push(format!("timeout_secs = {t}"));
+                        }
+                        for row in rows {
                             lines.push(widgets::colored(
                                 &wrap::truncate(&row, w.saturating_sub(2)),
                                 theme.code_fg,
                                 theme,
                             ));
+                        }
+                        lines.extend(self.env_rows(w, theme));
+                        if d.was.is_some() {
+                            lines.push(widgets::note("saving reconnects it", theme));
                         }
                     }
                 }
@@ -399,10 +729,33 @@ impl Panel for Mcp {
                             }
                             return Outcome::Act(Action::SaveMcp);
                         }
+                        self.draft = Draft::default();
                         self.enter_step(view, Step::Name);
                         Outcome::Stay
                     }
-                    KeyCode::Char('r') => Outcome::Act(Action::SaveMcp),
+                    // On a server's row, that server alone; elsewhere, all.
+                    KeyCode::Char('r') => match self
+                        .selected
+                        .checked_sub(1)
+                        .and_then(|i| Self::server_names(view).get(i).cloned())
+                    {
+                        Some(name) => Outcome::Act(Action::ReconnectMcp(name)),
+                        None => Outcome::Act(Action::SaveMcp),
+                    },
+                    // Edit the server on this row: the wizard, filled in.
+                    KeyCode::Char('e') => {
+                        if let Some(name) = self
+                            .selected
+                            .checked_sub(1)
+                            .and_then(|i| Self::server_names(view).get(i).cloned())
+                        {
+                            if let Some(server) = view.mcp_servers.get(&name) {
+                                self.draft = Draft::of(&name, server);
+                                self.enter_step(view, Step::Name);
+                            }
+                        }
+                        Outcome::Stay
+                    }
                     KeyCode::Char('d') => {
                         let names = Self::server_names(view);
                         if self.selected >= 1 {
@@ -461,7 +814,7 @@ impl Panel for Mcp {
                     }
                     1 => {
                         view.system(format!("mcp stdio: {STDIO_CMD}"));
-                        Outcome::Stay
+                        Outcome::Act(Action::CopyText(STDIO_CMD.into()))
                     }
                     2 => {
                         let uri = unix_uri(view).unwrap_or_else(|| {
@@ -476,6 +829,11 @@ impl Panel for Mcp {
                             Outcome::Act(Action::SaveMcp)
                         } else {
                             view.mcp_bind = Some("127.0.0.1:8765".into());
+                            // TCP listens at each start only with inbound on.
+                            if !view.mcp_inbound {
+                                view.mcp_inbound = true;
+                                view.system("inbound MCP is on too: TCP needs it at each start");
+                            }
                             if view.mcp_tokens.is_empty() {
                                 view.mcp_tokens
                                     .push(("default".into(), ryter_core::new_inbound_token()));
@@ -484,115 +842,24 @@ impl Panel for Mcp {
                             Outcome::Act(Action::McpListenTcp)
                         }
                     }
-                    4 => {
-                        let tok = ryter_core::new_inbound_token();
-                        if let Some(row) = view.mcp_tokens.iter_mut().find(|(n, _)| n == "default")
-                        {
-                            row.1 = tok;
-                        } else {
-                            view.mcp_tokens.push(("default".into(), tok));
-                        }
-                        view.mcp_reveal = Some("default".into());
-                        Outcome::Act(Action::SaveMcp)
-                    }
+                    4 => Outcome::Act(Action::McpRotateToken),
                     _ => {
                         view.system(CLIENT_SNIPPET);
-                        Outcome::Stay
+                        Outcome::Act(Action::CopyText(CLIENT_SNIPPET.into()))
                     }
                 },
                 _ => Outcome::Stay,
             },
-            Pane::Add(step) => match key.code {
-                KeyCode::Esc => {
-                    let back = match step {
-                        Step::Name => None,
-                        Step::Command { .. } => Some(Step::Name),
-                        Step::Args { name, .. } => Some(Step::Command { name }),
-                        Step::Review { name, command, .. } => Some(Step::Args { name, command }),
-                    };
-                    match back {
-                        Some(s) => self.enter_step(view, s),
-                        None => {
-                            self.pane = Pane::Home;
-                            view.composer.clear();
-                        }
-                    }
-                    Outcome::Stay
-                }
-                KeyCode::Enter => {
-                    let text = view.composer.text().trim().to_string();
-                    match step {
-                        Step::Name => {
-                            let name = sanitize(&text);
-                            if name.is_empty() {
-                                self.error = Some("name required".into());
-                                return Outcome::Stay;
-                            }
-                            if view.mcp_servers.contains_key(&name) {
-                                self.error = Some(format!("`{name}` already exists"));
-                                return Outcome::Stay;
-                            }
-                            self.enter_step(view, Step::Command { name });
-                        }
-                        Step::Command { name } => {
-                            if text.is_empty() {
-                                self.error = Some("command required".into());
-                                return Outcome::Stay;
-                            }
-                            self.enter_step(
-                                view,
-                                Step::Args {
-                                    name,
-                                    command: text,
-                                },
-                            );
-                        }
-                        Step::Args { name, command } => {
-                            let args = text.split_whitespace().map(str::to_string).collect();
-                            view.composer.clear();
-                            self.error = None;
-                            self.pane = Pane::Add(Step::Review {
-                                name,
-                                command,
-                                args,
-                            });
-                        }
-                        Step::Review {
-                            name,
-                            command,
-                            args,
-                        } => {
-                            view.mcp_servers.insert(
-                                name,
-                                McpServerConfig {
-                                    command,
-                                    args,
-                                    enabled: true,
-                                    env: std::collections::BTreeMap::new(),
-                                    timeout_secs: None,
-                                },
-                            );
-                            self.pane = Pane::Home;
-                            self.selected = 0;
-                            return Outcome::Act(Action::SaveMcp);
-                        }
-                    }
-                    Outcome::Stay
-                }
-                _ => {
-                    if !matches!(step, Step::Review { .. }) {
-                        super::edit_field(&mut view.composer, key);
-                        self.error = None;
-                    }
-                    Outcome::Stay
-                }
-            },
+            Pane::Add(step) => self.add_key(step, key, view),
         }
     }
 
     fn on_event(&mut self, ev: &AgentEvent, view: &mut View) {
         if let AgentEvent::McpStatus { servers } = ev {
-            view.mcp_status = servers.iter().cloned().collect();
+            view.mcp_status = servers
+                .iter()
+                .map(|s| (s.name.clone(), s.state.clone()))
+                .collect();
         }
     }
 

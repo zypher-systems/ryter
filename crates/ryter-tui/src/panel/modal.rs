@@ -218,12 +218,14 @@ impl PermissionModal {
 
     /// `r` opens `/permissions` with a draft for this bash ask. Outside,
     /// `.env`, and root stay y-only every time (no durable carve-out here).
+    /// The draft is ryter-app's, so the window's "Make this a rule…"
+    /// prefills the same pattern.
+    fn rule_draft(&self) -> Option<String> {
+        ryter_app::rule_draft(&self.tool, self.asks.as_deref(), &self.summary)
+    }
+
     fn can_add_rule(&self) -> bool {
-        self.base_tool() == "bash"
-            && !self.is_hat()
-            && !self.is_outside()
-            && !self.is_secret()
-            && !self.is_root()
+        self.rule_draft().is_some()
     }
 
     fn base_tool(&self) -> &str {
@@ -781,8 +783,7 @@ impl Panel for PermissionModal {
             // `r` stacks `/permissions` with a draft; the card stays until
             // answered. Outside / .env / root do not offer this.
             KeyCode::Char('r' | 'R') if self.can_add_rule() => {
-                let draft =
-                    ryter_core::permissions::suggest_pattern(self.asks.as_deref(), &self.summary);
+                let draft = self.rule_draft().unwrap_or_default();
                 Outcome::Push(Box::new(super::permissions::Permissions::new(
                     view,
                     Some(draft),
@@ -1620,6 +1621,17 @@ mod tests {
             outside.legend(&v)
         );
         assert!(matches!(press(&mut outside, 'r'), Outcome::Stay));
+        // The pattern `r` prefills is ryter-app's draft for the card, the
+        // one the window's "Make this a rule…" prefills.
+        let mut s = PermissionModal::new("bash".into(), "cd x && rm -rf target".into())
+            .with_answers(true, None)
+            .asking(Some("rm -rf target".into()));
+        let want = ryter_app::rule_draft("bash", Some("rm -rf target"), "cd x && rm -rf target");
+        assert_eq!(want.as_deref(), Some("rm -rf target"));
+        match press(&mut s, 'r') {
+            Outcome::Push(child) => assert_eq!(child.prefill(&v), want),
+            _ => panic!("r did not open /permissions"),
+        }
     }
 
     /// Enter approves, but not in the first half-second, when it may be a

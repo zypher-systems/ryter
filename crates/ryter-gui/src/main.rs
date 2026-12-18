@@ -26,6 +26,19 @@ fn send(text: String, cmds: Cmds<'_>) {
     let _ = cmds.send(Cmd::Send(text));
 }
 
+/// The palette's rows for your commands and skills.
+#[tauri::command]
+fn slash_list(cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::SlashList);
+}
+
+/// The project files for an `@` mention being typed: they come back as a
+/// `mentions` event.
+#[tauri::command]
+fn mentions(query: String, cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::Mentions(query));
+}
+
 /// Stop the running turn.
 #[tauri::command]
 fn stop(cmds: Cmds<'_>) {
@@ -124,6 +137,12 @@ fn stop_product(cmds: Cmds<'_>) {
 #[tauri::command]
 fn changes_view(scope: String, cmds: Cmds<'_>) {
     let _ = cmds.send(Cmd::ChangesView(scope));
+}
+
+/// A tool output saved whole: the read-only viewer's text.
+#[tauri::command]
+fn saved_output(path: String, cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::SavedOutput(path));
 }
 
 /// Put a file back, or one change of it.
@@ -310,6 +329,8 @@ fn main() -> ExitCode {
         .invoke_handler(tauri::generate_handler![
             hello,
             send,
+            slash_list,
+            mentions,
             stop,
             new_session,
             resume,
@@ -326,6 +347,7 @@ fn main() -> ExitCode {
             set_tools,
             stop_product,
             changes_view,
+            saved_output,
             revert,
             commit_open,
             draft_commit,

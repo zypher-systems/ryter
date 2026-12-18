@@ -21,6 +21,7 @@ pub mod llm;
 pub mod map;
 pub mod mcp;
 pub mod memory;
+pub mod mention;
 pub mod observed;
 mod outside;
 pub mod page;
@@ -76,8 +77,8 @@ pub use llm::{
     ReplayProvider, StreamDelta, ToolSpec, http_provider, probe_model,
 };
 pub use mcp::{
-    EchoHost, InboundHost, McpHub, StatusSnapshot, check_tcp, default_socket_path, serve_echo,
-    serve_inbound, serve_session, serve_tcp,
+    EchoHost, InboundHost, McpHub, McpServerState, McpServerStatus, StatusSnapshot, check_tcp,
+    default_socket_path, serve_echo, serve_inbound, serve_session, serve_tcp,
 };
 
 #[cfg(unix)]

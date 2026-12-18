@@ -56,18 +56,43 @@ pub const SUDO_REMEMBER_DEFAULT: bool = true;
 /// extracts the rest; it writes no summary.
 pub const COMPACT_SUMMARY: &str = "Keep recent turns, extract the rest";
 
+/// What both screens say when a model chosen for a seat failed its check
+/// (`AgentEvent::ModelChecked`): `plan · x-ai/grok-4.7 · can't use: no
+/// credits`.
+pub fn model_unusable(seat: &str, model: &str, why: &str) -> String {
+    format!("{seat} · {model} · can't use: {why}")
+}
+
+/// What a tool row says when the call's whole output was saved because it
+/// was too long for the model (`AgentEvent::ToolOutputSaved`): `full
+/// output saved (48 KB)`. Both screens open the file from it.
+pub fn saved_output(bytes: u64) -> String {
+    format!("full output saved ({} KB)", bytes.div_ceil(1024))
+}
+
+/// The title both screens give the viewer of a saved output.
+pub const SAVED_OUTPUT_TITLE: &str = "full output";
+
 /// All of it, for a screen that takes its words as data (the window).
 pub fn all() -> serde_json::Value {
     serde_json::json!({
         "tools": TOOLS_MODES,
         "sudo_remember": SUDO_REMEMBER_DEFAULT,
         "compact": COMPACT_SUMMARY,
+        "saved_output_title": SAVED_OUTPUT_TITLE,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_saved_output_is_named_by_its_size_in_kb() {
+        assert_eq!(saved_output(48 * 1024), "full output saved (48 KB)");
+        assert_eq!(saved_output(32_001), "full output saved (32 KB)");
+        assert_eq!(saved_output(1), "full output saved (1 KB)");
+    }
 
     #[test]
     fn every_tools_mode_has_words() {
@@ -84,6 +109,14 @@ mod tests {
         let y = tools_mode("yolo");
         assert!(!y.prose.contains("sudo included"));
         assert!(y.prose.contains("Root still asks"));
+    }
+
+    #[test]
+    fn a_failed_check_names_the_seat_and_the_model() {
+        assert_eq!(
+            model_unusable("all modes", "m/x", "no credits"),
+            "all modes · m/x · can't use: no credits"
+        );
     }
 
     #[test]

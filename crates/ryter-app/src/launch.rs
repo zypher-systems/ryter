@@ -15,7 +15,7 @@ use ryter_core::{
 };
 
 use crate::host::SessionHost;
-use crate::worker::{self, Work, WorkerInit};
+use crate::worker::{self, ModelChecks, Work, WorkerInit};
 
 /// Launch flags from the CLI.
 #[derive(Debug, Clone, Default)]
@@ -237,6 +237,8 @@ pub struct Engine {
     pub steer: ryter_core::steer::Steer,
     /// The session as inbound MCP sees it.
     pub host: Arc<SessionHost>,
+    /// Tries a chosen model and answers on `events`, even while a turn runs.
+    pub checks: ModelChecks,
 }
 
 /// Start the worker on the prepared session, ask it for the model list,
@@ -244,6 +246,7 @@ pub struct Engine {
 pub fn spawn(s: Spawn<'_>) -> Engine {
     let (user_io, prompts) = UserIo::pair();
     let (ev_tx, events) = mpsc::channel::<AgentEvent>();
+    let checks = ModelChecks::new(ev_tx.clone());
     let (work, work_rx) = mpsc::channel::<Work>();
     let cancel = Cancel::new();
     let steer = ryter_core::steer::Steer::default();
@@ -290,6 +293,12 @@ pub fn spawn(s: Spawn<'_>) -> Engine {
         });
     }
 
+    let commands = crate::slash::CatalogAt {
+        home: s.home.clone(),
+        root: Some(s.cwd.clone()),
+        trusted: s.trusted,
+        claude: s.cfg.features.claude,
+    };
     let start_mode = start_tools_mode(s.opts, s.cfg);
     // `--rounds` is for this run: the worker gets it, the loaded config
     // that `/settings` and `/theme` save does not.
@@ -324,6 +333,7 @@ pub fn spawn(s: Spawn<'_>) -> Engine {
         live_status,
         live_spend,
         live_transcript,
+        commands,
     ));
     Engine {
         work,
@@ -332,6 +342,7 @@ pub fn spawn(s: Spawn<'_>) -> Engine {
         cancel,
         steer,
         host,
+        checks,
     }
 }
 

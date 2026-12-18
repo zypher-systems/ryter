@@ -2,17 +2,17 @@
     ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
       settings                                                             ┃
       STARTUP                                                              ┃
-     › start in                 ‹ auto ›                           default ┃
+     › start in                 ‹ auto ›                           default ┆
          plans and builds on its own                                       ┆
                                                                            ┆
       TURNS                                                                ┆
        rounds a turn (0 = off)  ‹ 150 ›                            default ┆
+       check rounds (0 = off)   ‹ 3 ›                              default ┆
+       map chars (0 = off)      ‹ 12000 ›                          default ┆
                                                                            ┆
-      TOOLS                                                                ┆
-       permission mode          ‹ ask ›                            default ┆
-       web tools                [ off ]                            default ┆
-       read ~/.claude files     [ on ]                             default ┆
-                                                                           ┆
+      REASONING EFFORT                                                     ┆
+       plan                     ‹ auto ›                           default ┆
+       build                    ‹ auto ›                           default ┆
       ↑↓ move   space/←→ change   enter edit   esc done                    ┆
     ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
 

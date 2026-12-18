@@ -49,6 +49,65 @@ impl HookEvent {
     }
 }
 
+/// Whether `target` is a URL hook's address rather than a command: the
+/// `/hooks` wizard and the window's form read it the same way.
+pub fn is_url(target: &str) -> bool {
+    let t = target.trim();
+    t.starts_with("http://") || t.starts_with("https://")
+}
+
+/// A hook from what a person typed: an `http(s)://` target is a URL to
+/// POST to, anything else a shell command. An empty matcher is none.
+pub fn hook_from_target(event: &str, target: &str, matcher: &str) -> HookConfig {
+    let target = target.trim().to_string();
+    let m = matcher.trim();
+    let (command, url) = if is_url(&target) {
+        (None, Some(target))
+    } else {
+        (Some(target), None)
+    };
+    HookConfig {
+        event: event.to_string(),
+        command,
+        url,
+        matcher: (!m.is_empty()).then(|| m.to_string()),
+    }
+}
+
+/// Why a hook can't be saved, in the words both screens show: an event
+/// Ryter doesn't listen for, no command and no URL (or both), or a URL
+/// that isn't `http://` or `https://`.
+pub fn check_hook(h: &HookConfig) -> Result<(), String> {
+    if HookEvent::parse(&h.event).is_none() {
+        return Err(format!("unknown hook event {}", h.event));
+    }
+    let command = h
+        .command
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| !c.is_empty());
+    let url = h.url.as_deref().map(str::trim).filter(|u| !u.is_empty());
+    match (command, url) {
+        (None, None) => Err("command or url required".into()),
+        (Some(_), Some(_)) => Err("a hook is a command or a url, not both".into()),
+        (None, Some(u)) if !is_url(u) || u.contains(char::is_whitespace) => {
+            Err("a url hook needs an http:// or https:// address".into())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Why a hook list can't be saved: the first fault among the hooks that
+/// are new in `next`. A hook already in `saved`, as loaded from the config
+/// files, is not checked again, so one Ryter can't run (an event copied
+/// from another tool, say) never blocks removing it or adding another, as
+/// the TUI's /hooks checks only the hook it adds.
+pub fn check_new_hooks(saved: &[HookConfig], next: &[HookConfig]) -> Result<(), String> {
+    next.iter()
+        .filter(|h| !saved.contains(h))
+        .try_for_each(check_hook)
+}
+
 /// Allow or deny from a hook.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HookDecision {
@@ -455,6 +514,67 @@ mod tests {
         let p = dir.join(name);
         crate::testing::write_executable(&p, body, 0o755);
         p.to_string_lossy().into_owned()
+    }
+
+    /// A hook already saved that Ryter can't run doesn't block the list:
+    /// it can be removed, and another added beside it. A new bad hook is
+    /// still refused.
+    #[test]
+    fn only_new_hooks_are_checked() {
+        let bad = HookConfig {
+            event: "Stop".into(),
+            command: Some("x".into()),
+            url: None,
+            matcher: None,
+        };
+        let good = hook_from_target("PreToolUse", "./check.sh", "");
+        let saved = vec![bad.clone()];
+        assert_eq!(check_new_hooks(&saved, &[]), Ok(()));
+        assert_eq!(
+            check_new_hooks(&saved, &[bad.clone(), good.clone()]),
+            Ok(())
+        );
+        assert_eq!(
+            check_new_hooks(&[], &[bad.clone()]),
+            Err("unknown hook event Stop".into())
+        );
+        let bad_url = hook_from_target("PreToolUse", "https://a b", "");
+        assert!(check_new_hooks(&saved, &[bad, good, bad_url]).is_err());
+    }
+
+    #[test]
+    fn a_typed_target_is_a_command_or_a_url() {
+        let h = hook_from_target("PreToolUse", " https://hooks.example/x ", " bash ");
+        assert_eq!(h.url.as_deref(), Some("https://hooks.example/x"));
+        assert_eq!(h.command, None);
+        assert_eq!(h.matcher.as_deref(), Some("bash"));
+        assert_eq!(check_hook(&h), Ok(()));
+        let h = hook_from_target("PostToolUse", "./check.sh", "");
+        assert_eq!(h.command.as_deref(), Some("./check.sh"));
+        assert_eq!(h.url, None);
+        assert_eq!(h.matcher, None);
+        assert_eq!(check_hook(&h), Ok(()));
+    }
+
+    #[test]
+    fn a_hook_that_cant_fire_is_refused() {
+        let url = |u: &str| HookConfig {
+            event: "PreToolUse".into(),
+            command: None,
+            url: Some(u.into()),
+            matcher: None,
+        };
+        assert!(check_hook(&url("ftp://x")).is_err());
+        assert!(check_hook(&url("hooks.example")).is_err());
+        assert!(check_hook(&url("https://a b")).is_err());
+        assert!(check_hook(&url("   ")).is_err());
+        assert_eq!(check_hook(&url("http://127.0.0.1:9/h")), Ok(()));
+        let mut both = url("https://x");
+        both.command = Some("true".into());
+        assert!(check_hook(&both).is_err());
+        let mut odd = url("https://x");
+        odd.event = "Whenever".into();
+        assert!(check_hook(&odd).is_err());
     }
 
     #[test]

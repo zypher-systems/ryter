@@ -74,6 +74,20 @@ impl Skills {
         view.catalog.commands.get(i - ns).map(|c| c.name.clone())
     }
 
+    /// The front matter of the skill or command at `i`, as both screens
+    /// list it (`ryter_core::skill::front_matter_rows`).
+    fn front_matter_at(view: &View, i: usize) -> Vec<(&'static str, String)> {
+        let ns = view.catalog.skills.len();
+        if i < ns {
+            return view.catalog.skills[i].front_matter();
+        }
+        view.catalog
+            .commands
+            .get(i - ns)
+            .map(ryter_core::UserCommand::front_matter)
+            .unwrap_or_default()
+    }
+
     fn go(&mut self, view: &mut View, pane: Pane) {
         view.composer.clear();
         self.error = None;
@@ -174,6 +188,18 @@ impl Panel for Skills {
         match &self.pane {
             Pane::Home | Pane::ConfirmRemove(_) => {
                 let n = Self::home_len(view);
+                // The highlighted one's front matter, under the list.
+                let front: Vec<Line<'static>> = Self::front_matter_at(view, self.selected)
+                    .into_iter()
+                    .map(|(k, v)| {
+                        widgets::note(
+                            &wrap::truncate(&format!("{k}: {v}"), w.saturating_sub(2)),
+                            theme,
+                        )
+                    })
+                    .collect();
+                let footer = if front.is_empty() { 0 } else { front.len() + 1 };
+                let h = h.saturating_sub(footer).max(1);
                 let first = super::window(self.selected, n, h.saturating_sub(1).max(1));
                 let ns = view.catalog.skills.len();
                 for i in first..n.min(first + h) {
@@ -226,6 +252,10 @@ impl Panel for Skills {
                         ));
                     }
                 }
+                if !front.is_empty() {
+                    lines.push(widgets::blank(theme));
+                    lines.extend(front);
+                }
                 if let Pane::ConfirmRemove(p) = &self.pane {
                     lines.push(widgets::blank(theme));
                     lines.push(widgets::colored(
@@ -245,9 +275,15 @@ impl Panel for Skills {
                     theme,
                 ));
                 lines.push(widgets::note(
-                    "arguments are appended (skills) or replace $ARGUMENTS (commands)",
+                    "arguments fill $ARGUMENTS and each declared $name, or follow the text",
                     theme,
                 ));
+                for (k, v) in Self::front_matter_at(view, self.selected) {
+                    lines.push(widgets::note(
+                        &wrap::truncate(&format!("{k}: {v}"), w.saturating_sub(2)),
+                        theme,
+                    ));
+                }
             }
             Pane::SkillName | Pane::SkillDesc { .. } | Pane::CmdName => {
                 if let Some((s, of, t)) = Self::step_of(&self.pane) {
@@ -368,17 +404,12 @@ impl Panel for Skills {
                 }
                 KeyCode::Enter => {
                     let args = view.composer.text().trim().to_string();
-                    let Some(expanded) = view.catalog.expand(&name, &args) else {
+                    let Some(e) = ryter_app::slash::run(&view.catalog, &name, &args) else {
                         self.error = Some("not found".into());
                         return Outcome::Stay;
                     };
-                    let shown = if args.is_empty() {
-                        format!("/{name}")
-                    } else {
-                        format!("/{name} {args}")
-                    };
                     view.composer.clear();
-                    Outcome::CloseAct(view.submit_user(shown, expanded))
+                    Outcome::CloseAct(crate::palette::registry::run_expansion(view, e))
                 }
                 _ => {
                     super::edit_field(&mut view.composer, key);

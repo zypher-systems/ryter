@@ -80,6 +80,18 @@ pub enum AgentEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         diff: Option<Box<crate::diff::FileDiff>>,
     },
+    /// A tool call's result was longer than the model is sent, and the
+    /// whole of it was saved: the model's copy names the file. Comes just
+    /// before the call's [`AgentEvent::ToolResult`].
+    ToolOutputSaved {
+        /// Provider tool-call id.
+        id: String,
+        /// The file, absolute: `<session>/out/<call id>[-N].txt`, its own even when the
+        /// id is reused. Screens pair it with the `ToolResult` that follows it.
+        path: String,
+        /// Its size in bytes.
+        bytes: u64,
+    },
     /// Newest lines from a running `bash` (or `run_project` shell step).
     /// Ephemeral screen update: not written to `events.jsonl`.
     ToolLive {
@@ -280,13 +292,28 @@ pub enum AgentEvent {
         /// One line for the picker.
         note: Option<String>,
     },
+    /// A model chosen in either screen was tried with one tiny request
+    /// (`ryter_app::ModelChecks`): `error` is why the account can't use it, or
+    /// `None` when it answered.
+    ModelChecked {
+        /// Whose model: `all modes`, or a mode (`plan`, `build`).
+        seat: String,
+        /// The connection it was tried on.
+        connection: String,
+        /// The model id.
+        model: String,
+        /// Why it can't be used, or `None`.
+        #[serde(default)]
+        error: Option<String>,
+    },
     /// In-flight turn stopped because the user (or MCP) cancelled.
     Cancelled,
-    /// Outbound MCP servers (re)connected; per-server status text.
+    /// Every outbound MCP server's state, whenever one changes: as they
+    /// start, when one stops on its own, and as one is reconnected.
     McpStatus {
-        /// `name → connected · N tools` or `error: …`.
+        /// Each server, in name order.
         #[serde(default)]
-        servers: Vec<(String, String)>,
+        servers: Vec<crate::mcp::McpServerStatus>,
     },
     /// The model's todo list, whole, as it saved it, or as the session
     /// opened with it (#128).

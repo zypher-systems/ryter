@@ -159,6 +159,7 @@ pub fn run(opts: TuiOpts) -> ryter_core::Result<()> {
         cancel,
         steer,
         host,
+        checks,
     } = ryter_app::spawn(ryter_app::Spawn {
         cfg: &cfg,
         opts: &opts,
@@ -179,6 +180,7 @@ pub fn run(opts: TuiOpts) -> ryter_core::Result<()> {
     let mouse = cfg.ui.mouse;
     let mut cx = Ctx {
         work_tx: work_tx.clone(),
+        checks,
         notice_tx,
         cancel,
         steer,
@@ -253,6 +255,7 @@ pub(crate) fn populate_view(
     opts: &TuiOpts,
 ) {
     view.ui = cfg.ui.clone();
+    view.sidecar = ryter_app::SidecarSettings::from_config(cfg);
     // The terminal is asked once, here, whether it has the round caps;
     // the file's `auto` stays `auto`, so a save keeps it, and the drawing
     // never asks the environment, so a frame is the same anywhere.
@@ -279,6 +282,9 @@ pub(crate) fn populate_view(
     view.rounds = opts.rounds.unwrap_or(cfg.limits.rounds);
     view.rounds_from_flag = opts.rounds.is_some();
     view.model_reasoning = cfg.model_reasoning.clone();
+    view.context_windows = cfg.context_windows.clone();
+    view.pricing = cfg.pricing.clone();
+    view.spend_catalog = cfg.spend.catalog;
     view.sandbox_profile = cfg.sandbox.profile.clone();
     view.update_mode = cfg.update.mode;
     view.update_window = cfg.update.window;
@@ -406,17 +412,6 @@ fn loop_ui(
             paint_now = true;
         }
         while let Ok(n) = notice_rx.try_recv() {
-            if let Notice::ModelChecked {
-                seat,
-                model,
-                result: Err(why),
-                ..
-            } = &n
-            {
-                // Fail at choose time: the chat says so before a turn spends
-                // on a model the account can't use.
-                view.error(format!("{seat} · {model} · can't use: {why}"));
-            }
             if let Notice::Updated(said) = &n {
                 view.updating = false;
                 match said {
@@ -459,6 +454,10 @@ fn loop_ui(
                 dirty = true;
             }
             view.steering.clear();
+        }
+        // The list under an `@` shows a walk of the project once it ends.
+        if crate::mention::poll(view) {
+            dirty = true;
         }
         if let Some(a) = view.send_queued() {
             actions::perform(view, cx, a);
@@ -641,6 +640,7 @@ fn on_paste(view: &mut View, text: &str) {
     }
     view.composer.paste(text);
     crate::palette::refresh(view);
+    crate::mention::refresh(view);
 }
 
 /// A paste, as the loop hands it on.

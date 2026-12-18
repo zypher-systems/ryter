@@ -2,10 +2,10 @@
  ●●● RYTER
 
   New session                                  ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
-  0.2.0-patch                                                           ┊
- ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ MODES
-   spend · session                                                 $0   ┊ ● Plan   grok-4.6
-   total  $0                                                            ┊ ┃ Build
+ ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊
+   spend · session                                                 $0   ┊ MODES
+   total  $0                                                            ┊ ● Plan   grok-4.6
+   price catalog on · models.dev, pulled once a day · c turns it off    ┊ ┃ Build
                                                                         ┊   grok-4.6
    by mode                                                              ┊   asks when risky
      nothing spent yet                                                  ┊ ◇ Auto  plans and builds
@@ -17,7 +17,7 @@
                                                                         ┊ 12k of 256k           5%
                                                                         ┊
                                                                         ┊
-   p project   e export csv   ↑↓ scroll   esc                           ┊
+   p project   c price catalog   e export csv   ↑↓ scroll   esc         ┊
  ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊
                                                                         ┊
                                                                         ┊

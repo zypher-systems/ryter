@@ -157,12 +157,15 @@ const S = {
   turnTools: 0,
   turnStart: 0,
   models: [],          // ModelsListed rows
+  modelsNote: null,    // ModelsNote: where the list stands
+  modelSort: "list",   // the model menu's sort
   sessionId: "",
   cards: new Map(),    // id → { card, node }
   tools: new Map(),    // tool id → { node, stat, body, live, name }
   assistant: null,     // the reply streaming now: { node, text, body }
   reasoning: null,     // { node, pre, text }
   checkpoint: false,
+  slash: [],           // your commands and skills, for the palette (ryter-app's slash::entries)
 };
 
 const convo = () => $("convo-inner");
@@ -388,7 +391,8 @@ function drawBanner(init) {
 function userMsg(text, steer) {
   const node = el("div", { class: "msg msg-user" },
     el("div", { class: "msg-head" }, el("span", { class: "msg-who" }, "you")),
-    el("div", { class: "msg-body" }, text),
+    // The files it named with `@` as chips (mentions.js).
+    el("div", { class: "msg-body" }, typeof withMentions === "function" ? withMentions(text) : text),
     steer ? el("div", { class: "steer-note" }, "sent while it works: read at the next round") : null);
   push(node);
 }
@@ -461,12 +465,16 @@ function toolRow(id, name, summary, done) {
   const body = el("div", { class: "tool-body" });
   const live = el("div", { class: "tool-live" });
   live.hidden = true;
+  // The whole output, saved because it was too long for the model: a
+  // link under the row opens it (see savedOutput).
+  const saved = el("div", { class: "tool-saved" });
+  saved.hidden = true;
   const node = el("details", { class: "tool", "data-tool": name },
     el("summary", {}, el("span", { class: "tool-verb" }, verb), whatNode, stat),
     body);
-  const wrap = el("div", {}, node, live);
+  const wrap = el("div", {}, node, live, saved);
   push(wrap);
-  S.tools.set(id, { node, stat, body, live, name, what: whatNode });
+  S.tools.set(id, { node, stat, body, live, saved, name, what: whatNode });
   return S.tools.get(id);
 }
 
@@ -494,6 +502,9 @@ function toolResult(ev) {
   t.stat.className = "tool-stat " + (ev.is_error ? "err" : "ok");
   const parts = [];
   if (ev.diff) parts.push(`+${ev.diff.added} −${ev.diff.removed}`);
+  // The core's words for what came back (a fetch's part of the page,
+  // `chars 24000–48000 of 95000`), as the TUI puts them on its row.
+  if (ev.note) parts.push(ev.note);
   if (ev.duration_ms != null && ev.duration_ms >= 100) parts.push(secs(ev.duration_ms));
   t.stat.replaceChildren((ev.is_error ? "✗ " : "✓ ") + parts.join(" · "));
   t.body.replaceChildren();
@@ -515,6 +526,17 @@ function toolResult(ev) {
     if (ev.is_error) t.node.open = true;
   }
   t.node.classList.toggle("opens", t.body.childNodes.length > 0);
+}
+
+// A call's whole output was saved (it was too long for the model): its
+// row says so in the TUI's words (`full output saved (48 KB)`), as a link
+// to the read-only viewer (panels.js, openSavedOutput).
+function savedOutput(ev) {
+  const t = S.tools.get(ev.id);
+  if (!t || !ev.path) return;
+  t.saved.replaceChildren(el("button", { type: "button", class: "linkish", title: ev.path,
+    onclick: () => openSavedOutput(ev.path) }, ev.line || "full output saved"));
+  t.saved.hidden = false;
 }
 
 // A finished turn: its edits fold to their rows (file and counts), so
@@ -599,6 +621,12 @@ function card(c) {
         c.scope && !c.strict
           ? el("button", { type: "button", class: "linkish card-always", onclick: yes("always") },
             "Yes, " + c.scope + " this session", el("span", { class: "kbd" }, "⇧Enter"))
+          : null,
+        // A durable rule from this card, as the TUI's `r`: Settings >
+        // Permissions opens with the bridge's draft (ryter-app's) to check
+        // and add. The card stays for its own answer.
+        c.rule
+          ? el("button", { type: "button", class: "linkish card-rule", title: "Add a permission rule for commands like this one", onclick: () => openRuleDraft(c.rule) }, "Make this a rule…")
           : null));
   } else if (c.kind === "plan" || c.kind === "run") {
     const adjust = el("textarea", { rows: 2, placeholder: "What should change in it?" });
@@ -869,6 +897,7 @@ function onAgent(ev) {
       break;
     }
     case "tool_result": toolResult(ev); break;
+    case "tool_output_saved": savedOutput(ev); break;
     case "turn_started": staleForce();
       S.busy = true; S.turnTools = 0; S.turnStart = Date.now();
       S.agentMode = ev.role === "plan" ? "plan" : "build";
@@ -921,8 +950,20 @@ function onAgent(ev) {
     case "models_listed": {
       const covered = new Set(ev.covered || []);
       S.models = S.models.filter((m) => !covered.has(m.connection)).concat(ev.models || []);
+      if (!$("model-menu").hidden && S.redrawModels) S.redrawModels();
       break;
     }
+    // Where the model list stands (from the cache, still downloading, or
+    // why it didn't come): the TUI's /models says it in its status.
+    case "models_note":
+      S.modelsNote = ev.note || null;
+      if (!$("model-menu").hidden && S.redrawModels) S.redrawModels();
+      break;
+    // A model chosen here or in Settings was tried (ryter-app, as the
+    // TUI's choice is): one the account can't use says so now.
+    case "model_checked":
+      if (ev.error) sys(ev.line || `${ev.seat} · ${ev.model} · can't use: ${ev.error}`, "err");
+      break;
     case "planned": sys(ev.approved ? "plan approved" : "plan rejected"); break;
     case "reverted": staleForce(); sys(ev.error ? `couldn't put back ${ev.path}: ${ev.error}` : `put back ${ev.path}`, ev.error ? "err" : null); break;
     case "product":
@@ -955,6 +996,7 @@ function onInit(init) {
   S.toolsMode = init.tools_mode || "ask";
   S.checkpoint = !!init.checkpoint;
   S.wording = init.wording || S.wording;
+  S.slash = init.slash || [];
   $("tools-mode").textContent = toolsWords(S.toolsMode).short;
   drawBanner(init);
   drawModel(); drawSpend(); drawBusy();
@@ -975,7 +1017,8 @@ function showHistory(items) {
         // Drawn as a live result is: ✓ or ✗, with what it returned. A
         // failure stays folded to its row, or a long session read back
         // would open every one; a click opens it.
-        toolResult({ id: it.id, is_error: it.outcome === "failed", output: it.output });
+        toolResult({ id: it.id, is_error: it.outcome === "failed", output: it.output, note: it.note });
+        if (it.saved) savedOutput({ id: it.id, path: it.saved.path, line: it.saved.line });
         t.node.open = false;
       } else {
         // It never ran, or never came back: the turn stopped first. Not
@@ -998,6 +1041,9 @@ function send() {
   if (!text) return;
   input.value = "";
   grow();
+  // A command: the window's own run here; your commands and skills go to
+  // the session, which shows the line once it is sent ("sent").
+  if (text.startsWith("/") && runSlash(text)) return;
   userMsg(text, S.busy);
   call("send", { text });
 }
@@ -1021,45 +1067,183 @@ function grow() {
   i.style.height = Math.min(220, i.scrollHeight) + "px";
 }
 
+// A context window as the TUI's /models writes it (format_tokens): 200k,
+// 1M, 1.5M.
+function ctxLabel(n) {
+  if (n == null) return "?";
+  if (n >= 1e6) return (n % 1e6 === 0 ? n / 1e6 : (n / 1e6).toFixed(1)) + "M";
+  if (n >= 1e3) return (n % 1e3 === 0 ? n / 1e3 : (n / 1e3).toFixed(1)) + "k";
+  return String(n);
+}
+
+// A price per million as the TUI's picker shows it: a router's -1 is
+// "varies", none is "?".
+function perM(v) {
+  if (v == null) return "?";
+  if (v < 0) return "varies";
+  return "$" + String(+(+v).toFixed(2));
+}
+
+// The model menu's rows in the order chosen, as the TUI's `s` sorts
+// /models: the list's own order, by name, by context (largest first) or
+// by input price (cheapest first; unknown and "varies" last).
+const MODEL_SORTS = [["list", "list order"], ["name", "name"], ["context", "context"], ["price", "price"]];
+function sortModels(rows, by) {
+  const v = rows.slice();
+  const known = (p) => (p == null || p < 0 ? Infinity : +p);
+  if (by === "name") v.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  else if (by === "context") v.sort((a, b) => (b.context_length || 0) - (a.context_length || 0));
+  else if (by === "price") v.sort((a, b) => known(a.input_per_million) - known(b.input_per_million));
+  return v;
+}
+
+// The model chip's menu: a filter, the list's note, a row to use an id the
+// list doesn't carry, and every listed model with its context and prices.
+// Only the rows in view are drawn, so an OpenRouter list of 500 or more
+// scrolls as one of 20 does.
+const MENU_ROW = 26;
 function openModels() {
   const menu = $("model-menu");
   if (!menu.hidden) { menu.hidden = true; return; }
-  const filter = el("input", { type: "search", placeholder: "Filter models", "aria-label": "Filter models" });
-  const list = el("div", {});
-  const draw = () => {
-    const q = filter.value.toLowerCase();
-    list.replaceChildren();
-    const rows = S.models.filter((m) => !q || (m.id || "").toLowerCase().includes(q) || (m.connection || "").includes(q));
-    if (!rows.length) {
-      list.append(el("div", { class: "empty pad" }, S.models.length ? "No model matches." : "The model list hasn't come yet."));
-      return;
-    }
+  S.modelSort = S.modelSort || "list";
+  const filter = el("input", { type: "search", placeholder: "Filter models, or type a model id", "aria-label": "Filter models" });
+  const sortSel = el("select", { "aria-label": "Sort models", title: "Sort, as s does in the TUI's /models" },
+    MODEL_SORTS.map(([v, l]) => el("option", { value: v, selected: v === S.modelSort ? true : null }, "sort: " + l)));
+  const note = el("div", { class: "menu-note" });
+  const typed = el("button", { type: "button", class: "menu-item menu-typed" });
+  const head = el("div", { class: "menu-cols" }, el("span", {}, "model"), el("span", {}, "context"), el("span", {}, "in / out per M"));
+  const scroller = el("div", { class: "menu-scroll" });
+  const spacer = el("div", { class: "menu-spacer" });
+  scroller.append(spacer);
+  let flat = [];
+  // The keyboard's place, as the TUI's /models cursor: an index into the
+  // listed models (`picks`), or picks.length for the typed-id row under
+  // them. Focus stays in the filter, so the rows, which are redrawn as the
+  // list scrolls, never hold it: ↑↓ move the cursor and Enter takes it.
+  let picks = [];
+  let cur = 0;
+  const choose = (connection, id) => {
+    menu.hidden = true;
     const seat = seatOf(S.mode);
+    if (id === seat.model && connection === seat.connection) return;
+    // Every mode follows the model chosen here, as the TUI's /model.
+    // The chip changes when the bridge says so (`models`): it can refuse
+    // (a turn running, no key), and a guess here would then name a model
+    // no mode runs on.
+    call("set_model", { connection, model: id });
+  };
+  // A typed id that no row is: offered on the session's connection, as the
+  // TUI's /models offers one on All modes.
+  const typedId = () => {
+    const t = filter.value.trim();
+    if (!t || /\s/.test(t) || t.length > 200) return null;
+    return S.models.some((m) => m.id === t) ? null : t;
+  };
+  // The places the cursor can stand: every listed row, then the typed row.
+  const places = () => picks.length + (typedId() ? 1 : 0);
+  const onTyped = () => !!typedId() && cur === picks.length;
+  const paintTyped = () => {
+    const t = typedId();
+    typed.replaceChildren(t
+      ? el("span", {}, "Use model id “" + t + "” on " + S.connection)
+      : el("span", { class: "muted" }, "Use model id… type it in the filter"));
+    typed.classList.toggle("cur", onTyped());
+    typed.onclick = () => { const id = typedId(); if (id) choose(S.connection, id); else filter.focus(); };
+  };
+  // A click on a row must not take focus from the filter.
+  const keepFocus = (e) => e.preventDefault();
+  const paintRows = () => {
+    const top = scroller.scrollTop, h = scroller.clientHeight || 300;
+    const from = Math.max(0, Math.floor(top / MENU_ROW) - 6);
+    const to = Math.min(flat.length, Math.ceil((top + h) / MENU_ROW) + 6);
+    const seat = seatOf(S.mode);
+    const at = onTyped() ? -1 : picks[cur];
+    const nodes = [];
+    for (let i = from; i < to; i++) {
+      const r = flat[i];
+      // Placed through the style object: the page's CSP refuses inline
+      // style attributes.
+      const place = (n) => { n.style.top = i * MENU_ROW + "px"; return n; };
+      if (r.group) { nodes.push(place(el("div", { class: "menu-group menu-abs" }, r.group))); continue; }
+      const m = r.m, g = r.g;
+      const price = m.input_per_million != null || m.output_per_million != null ? perM(m.input_per_million) + " / " + perM(m.output_per_million) : "?";
+      nodes.push(place(el("button", {
+        type: "button", tabindex: "-1",
+        class: "menu-item menu-abs" + (m.id === seat.model && g === seat.connection ? " on" : "") + (i === at ? " cur" : "") + (m.tools === false ? " dim" : ""),
+        title: g + " · " + m.id + (m.tools === false ? " · can't call tools" : ""),
+        onmousedown: keepFocus,
+        onclick: () => choose(g, m.id),
+      }, el("span", { class: "mid" }, m.id), el("span", { class: "ctx" }, ctxLabel(m.context_length)), el("span", { class: "price" }, price))));
+    }
+    spacer.replaceChildren(...nodes);
+    typed.classList.toggle("cur", onTyped());
+  };
+  // Scroll the cursor's row into view, then draw what's in view.
+  const showCursor = () => {
+    if (!onTyped() && picks.length) {
+      const y = picks[cur] * MENU_ROW, h = scroller.clientHeight || 300;
+      if (y < scroller.scrollTop) scroller.scrollTop = Math.max(0, y - MENU_ROW);
+      else if (y + MENU_ROW > scroller.scrollTop + h) scroller.scrollTop = y + MENU_ROW - h;
+    }
+    paintRows();
+  };
+  // `keep` names the model the cursor stays on when the list is redrawn
+  // under it (a refresh, a new note); otherwise it goes to the first row.
+  const draw = (keep) => {
+    const q = filter.value.toLowerCase().trim();
+    note.textContent = S.modelsNote || "";
+    note.hidden = !S.modelsNote;
+    const rows = sortModels(S.models.filter((m) => !q || (m.id || "").toLowerCase().includes(q) || (m.connection || "").toLowerCase().includes(q)), S.modelSort);
+    flat = [];
     const groups = new Map();
     for (const m of rows) { const g = m.connection || S.connection; if (!groups.has(g)) groups.set(g, []); groups.get(g).push(m); }
     for (const [g, ms] of groups) {
-      list.append(el("div", { class: "menu-group" }, g));
-      for (const m of ms.slice(0, 200)) {
-        const price = m.input_per_million != null ? `$${(+m.input_per_million).toFixed(2)} / $${(+(m.output_per_million ?? 0)).toFixed(2)}` : "";
-        list.append(el("button", {
-          type: "button", class: "menu-item" + (m.id === seat.model && g === seat.connection ? " on" : ""),
-          onclick: () => {
-            menu.hidden = true;
-            if (m.id === seat.model && g === seat.connection) return;
-            // Every mode follows the model chosen here, as the TUI's /model.
-            // The chip changes when the bridge says so (`models`): it can
-            // refuse (a turn running, no key), and a guess here would then
-            // name a model no mode runs on.
-            call("set_model", { connection: g, model: m.id });
-          },
-        }, el("span", {}, m.id), el("span", { class: "price" }, price)));
-      }
+      flat.push({ group: g + " · " + ms.length });
+      for (const m of ms) flat.push({ m, g });
     }
+    picks = [];
+    flat.forEach((r, i) => { if (r.m) picks.push(i); });
+    const kept = keep ? picks.findIndex((i) => flat[i].m.id === keep.id && flat[i].g === keep.g) : -1;
+    cur = kept >= 0 ? kept : 0;
+    paintTyped();
+    spacer.style.height = flat.length * MENU_ROW + "px";
+    if (!rows.length) {
+      spacer.style.height = "";
+      spacer.replaceChildren(el("div", { class: "empty pad" }, S.models.length ? "No model matches." : "The model list hasn't come yet."));
+      return;
+    }
+    scroller.scrollTop = Math.min(scroller.scrollTop, Math.max(0, flat.length * MENU_ROW - scroller.clientHeight));
+    showCursor();
   };
-  filter.addEventListener("input", draw);
-  menu.replaceChildren(filter, list);
-  draw();
+  // The model the cursor is on, to keep it there across a redraw.
+  const atCursor = () => (!onTyped() && picks.length ? { id: flat[picks[cur]].m.id, g: flat[picks[cur]].g } : null);
+  let frame = 0;
+  scroller.addEventListener("scroll", () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; paintRows(); }); });
+  filter.addEventListener("input", () => { scroller.scrollTop = 0; draw(); });
+  filter.addEventListener("keydown", (e) => {
+    if (composing(e)) return;
+    const n = places();
+    const page = Math.max(1, Math.floor((scroller.clientHeight || 300) / MENU_ROW) - 1);
+    const move = (to) => { e.preventDefault(); if (!n) return; cur = Math.max(0, Math.min(n - 1, to)); paintTyped(); showCursor(); };
+    if (e.key === "ArrowDown") move(cur + 1);
+    else if (e.key === "ArrowUp") move(cur - 1);
+    else if (e.key === "PageDown") move(cur + page);
+    else if (e.key === "PageUp") move(cur - page);
+    else if (e.key === "Enter") {
+      // The row under the cursor, as the TUI's Enter: the typed id only
+      // when the cursor is on its row, which it is when nothing is listed.
+      e.preventDefault();
+      if (onTyped()) choose(S.connection, typedId());
+      else if (picks.length) { const r = flat[picks[Math.min(cur, picks.length - 1)]]; choose(r.g, r.m.id); }
+    }
+  });
+  sortSel.addEventListener("change", () => { S.modelSort = sortSel.value; scroller.scrollTop = 0; draw(atCursor()); });
+  menu.replaceChildren(el("div", { class: "menu-top" }, filter, sortSel), note, head, scroller, typed);
+  S.redrawModels = () => draw(atCursor());
   menu.hidden = false;
+  // Open on the model in use, as the TUI's picker does.
+  const seat = seatOf(S.mode);
+  draw({ id: seat.model, g: seat.connection });
   filter.focus();
 }
 
@@ -1141,6 +1325,11 @@ async function main() {
     showHistory(e.payload.items || []);
   });
   await listen("notice", (e) => toast(e.payload.text));
+  // Your command or skill went: its line as the message, as the TUI shows it.
+  await listen("sent", (e) => { userMsg(e.payload.text, e.payload.steer); scrollDown(); });
+  // A line in the chat: what the TUI says as a system or warning line.
+  await listen("say", (e) => { sys(e.payload.text, e.payload.level); scrollDown(); });
+  await listen("slash", (e) => { S.slash = e.payload || []; if (P.open === "palette" && P.redrawPalette) P.redrawPalette(); });
   await listen("models", (e) => {
     S.modeModels = e.payload;
     if (e.payload.all) { S.model = e.payload.all.model; S.connection = e.payload.all.connection; }

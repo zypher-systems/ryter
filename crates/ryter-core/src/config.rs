@@ -10,6 +10,9 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, Result};
 use crate::ids::ConnectionId;
 
+mod models_file;
+pub use models_file::{ModelsFile, load_models_file, models_path, save_models_file};
+
 const KEYRING_SERVICE: &str = "ryter";
 
 /// Top-level harness config after defaults + files are merged.
@@ -781,8 +784,9 @@ impl Default for McpSettings {
     }
 }
 
-/// One outbound MCP server (`[mcp_servers.<name>]`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// One outbound MCP server (`[mcp_servers.<name>]`). Its `Debug` names
+/// the env variables and leaves their values out: they are often keys.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct McpServerConfig {
     /// Executable.
     pub command: String,
@@ -798,6 +802,18 @@ pub struct McpServerConfig {
     /// Seconds a tool call may run before Ryter stops waiting (default 120).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_secs: Option<u64>,
+}
+
+impl std::fmt::Debug for McpServerConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpServerConfig")
+            .field("command", &self.command)
+            .field("args", &self.args)
+            .field("enabled", &self.enabled)
+            .field("env", &self.env.keys().collect::<Vec<_>>())
+            .field("timeout_secs", &self.timeout_secs)
+            .finish()
+    }
 }
 
 fn default_true() -> bool {
@@ -877,7 +893,8 @@ impl UpdateMode {
 #[serde(rename_all = "lowercase")]
 pub enum WindowChoice {
     /// Add it where it can run: Linux on x86_64, a desktop session, and a
-    /// release that has it.
+    /// release that has it. Only an update asked for adds it; the launch
+    /// check says once that it can.
     #[default]
     Auto,
     /// Never add it. A window already installed beside the TUI is still
@@ -1150,7 +1167,11 @@ pub fn write_default_config(home: &Path) -> Result<()> {
 pub fn load_at(home: &Path, project_root: Option<&Path>, trusted: bool) -> Result<Config> {
     let mut cfg = Config::default();
     // Both are read leniently below, and a save would then replace them.
-    for path in [home.join("settings.toml"), routing_path(home)] {
+    for path in [
+        home.join("settings.toml"),
+        routing_path(home),
+        models_path(home),
+    ] {
         if let Ok(text) = fs::read_to_string(&path) {
             crate::schema::refuse_newer(crate::schema::of_toml(&text), path.display())?;
         }
@@ -1171,6 +1192,8 @@ pub fn load_at(home: &Path, project_root: Option<&Path>, trusted: bool) -> Resul
     // project that sets its own value wins: applied last, a saved setting
     // silently overrode every project's own.
     apply_settings_file(&mut cfg, &home.join("settings.toml"));
+    // Windows, prices and the catalog chosen on a screen: as settings.toml.
+    models_file::apply_models_file(&mut cfg, &models_path(home));
     let mut project_routing: Vec<(String, Option<Box<RoutingConfig>>)> = Vec::new();
     if trusted {
         if let Some(root) = project_root {
@@ -1432,6 +1455,9 @@ fn apply_mcp_file(cfg: &mut Config, path: &Path) {
 }
 
 /// Persist inbound flags + outbound servers (does not rewrite `config.toml`).
+/// The file holds the servers' env values, API keys among them, so it is
+/// written 0600, and an older file left readable by others is tightened
+/// before the new body goes in.
 pub fn save_mcp(home: &Path, cfg: &Config) -> Result<()> {
     fs::create_dir_all(home).map_err(|e| Error::Config(e.to_string()))?;
     let file = McpFile {
@@ -1441,7 +1467,23 @@ pub fn save_mcp(home: &Path, cfg: &Config) -> Result<()> {
         servers: Some(cfg.mcp_servers.clone()),
     };
     let body = toml::to_string(&file).map_err(|e| Error::Config(e.to_string()))?;
-    fs::write(home.join("mcp.toml"), body).map_err(|e| Error::Config(e.to_string()))
+    let path = home.join("mcp.toml");
+    let mut open = fs::OpenOptions::new();
+    open.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open.mode(0o600);
+    }
+    let mut out = open.open(&path).map_err(|e| Error::Config(e.to_string()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        out.set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(|e| Error::Config(e.to_string()))?;
+    }
+    out.write_all(body.as_bytes())
+        .map_err(|e| Error::Config(e.to_string()))
 }
 
 fn mcp_tokens_path(home: &Path) -> PathBuf {
@@ -1691,6 +1733,40 @@ struct SettingsFile {
     /// `install.sh` writes it too (`RYTER_GUI=0` is `never`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     update_window: Option<WindowChoice>,
+    /// `[limits] check_rounds`, as both screens set it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    check_rounds: Option<u32>,
+    /// `[scout]`, as both screens set it. An empty connection or model is
+    /// the calling mode's: it clears one `config.toml` names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scout: Option<ScoutFile>,
+    /// `[map] chars`, as both screens set it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    map: Option<MapFile>,
+    /// `[reasoning_effort]` per mode, as both screens set it, laid over
+    /// `config.toml`'s key by key. `auto` is the mode's own default.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    reasoning_effort: BTreeMap<String, String>,
+}
+
+/// `settings.toml`'s `[scout]`: only the keys present win.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct ScoutFile {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    connection: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rounds: Option<u32>,
+}
+
+/// `settings.toml`'s `[map]`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct MapFile {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chars: Option<usize>,
 }
 
 fn apply_settings_file(cfg: &mut Config, path: &Path) {
@@ -1743,11 +1819,87 @@ fn apply_settings_file(cfg: &mut Config, path: &Path) {
     if let Some(v) = file.update_window {
         cfg.update.window = v;
     }
+    if let Some(v) = file.check_rounds {
+        cfg.limits.check_rounds = v;
+    }
+    if let Some(scout) = file.scout {
+        let named = |v: String| (!v.trim().is_empty()).then(|| v.trim().to_string());
+        if let Some(v) = scout.connection {
+            cfg.scout.connection = named(v);
+        }
+        if let Some(v) = scout.model {
+            cfg.scout.model = named(v);
+        }
+        if let Some(v) = scout.rounds {
+            cfg.scout.rounds = v;
+        }
+    }
+    if let Some(v) = file.map.and_then(|m| m.chars) {
+        cfg.map.chars = v;
+    }
+    for (k, v) in file.reasoning_effort {
+        cfg.reasoning_effort
+            .insert(hat_seat_name(&k).to_string(), v);
+    }
 }
 
-/// Persist rounds / sandbox / inbound / web (does not rewrite `config.toml`).
+/// The `settings.toml` keys a screen saves one by one, as the user
+/// changed them: `None` keeps what the file already holds. They are never
+/// written from a whole [`Config`], which holds a trusted project's own
+/// values too: those would follow the user into every other project.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SettingsChanges {
+    /// `[limits] check_rounds`.
+    pub check_rounds: Option<u32>,
+    /// `[scout] connection`; `Some(None)` is the calling mode's.
+    pub scout_connection: Option<Option<String>>,
+    /// `[scout] model`; `Some(None)` is the calling mode's.
+    pub scout_model: Option<Option<String>>,
+    /// `[scout] rounds`.
+    pub scout_rounds: Option<u32>,
+    /// `[map] chars`.
+    pub map_chars: Option<usize>,
+    /// `[reasoning_effort]`, per mode: only the modes named change.
+    pub reasoning_effort: BTreeMap<String, String>,
+}
+
+/// Persist rounds, sandbox, inbound, web, `[ui]` and updates (does not
+/// rewrite `config.toml`). The keys saved one by one
+/// ([`SettingsChanges`]) keep what the file holds.
 pub fn save_settings(home: &Path, cfg: &Config) -> Result<()> {
+    save_settings_with(home, cfg, &SettingsChanges::default())
+}
+
+/// [`save_settings`], with `changes` laid over the keys saved one by one:
+/// the check rounds, the scout, the map and each mode's reasoning effort.
+pub fn save_settings_with(home: &Path, cfg: &Config, changes: &SettingsChanges) -> Result<()> {
     fs::create_dir_all(home).map_err(|e| Error::Config(e.to_string()))?;
+    let path = home.join("settings.toml");
+    // What the file holds already, read as leniently as a load reads it.
+    let held = fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| toml::from_str::<SettingsFile>(&t).ok())
+        .unwrap_or_default();
+    let mut scout = held.scout.unwrap_or_default();
+    if let Some(v) = &changes.scout_connection {
+        scout.connection = Some(v.clone().unwrap_or_default());
+    }
+    if let Some(v) = &changes.scout_model {
+        scout.model = Some(v.clone().unwrap_or_default());
+    }
+    if let Some(v) = changes.scout_rounds {
+        scout.rounds = Some(v);
+    }
+    let scout = (scout.connection.is_some() || scout.model.is_some() || scout.rounds.is_some())
+        .then_some(scout);
+    let map = changes
+        .map_chars
+        .or(held.map.and_then(|m| m.chars))
+        .map(|chars| MapFile { chars: Some(chars) });
+    let mut reasoning_effort = held.reasoning_effort;
+    for (k, v) in &changes.reasoning_effort {
+        reasoning_effort.insert(hat_seat_name(k).to_string(), v.clone());
+    }
     let file = SettingsFile {
         schema: Some(crate::schema::SCHEMA),
         rounds: Some(cfg.limits.rounds),
@@ -1761,9 +1913,13 @@ pub fn save_settings(home: &Path, cfg: &Config) -> Result<()> {
         ui: Some(UiFile::from(&cfg.ui)),
         update: Some(cfg.update.mode),
         update_window: Some(cfg.update.window),
+        check_rounds: changes.check_rounds.or(held.check_rounds),
+        scout,
+        map,
+        reasoning_effort,
     };
     let body = toml::to_string(&file).map_err(|e| Error::Config(e.to_string()))?;
-    fs::write(home.join("settings.toml"), body).map_err(|e| Error::Config(e.to_string()))
+    fs::write(path, body).map_err(|e| Error::Config(e.to_string()))
 }
 
 /// Persist `[[hooks]]` (does not rewrite `config.toml`).
@@ -3603,7 +3759,40 @@ mod tests {
                 timeout_secs: None,
             },
         );
+        // An older mcp.toml left readable by others is tightened on save.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::write(dir.path().join("mcp.toml"), "").unwrap();
+            fs::set_permissions(
+                dir.path().join("mcp.toml"),
+                fs::Permissions::from_mode(0o644),
+            )
+            .unwrap();
+        }
         save_mcp(dir.path(), &cfg).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(dir.path().join("mcp.toml"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "mcp.toml holds env values: owner only");
+        }
+        fs::remove_file(dir.path().join("mcp.toml")).unwrap();
+        save_mcp(dir.path(), &cfg).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(dir.path().join("mcp.toml"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "a new mcp.toml is owner only");
+        }
         let live = load_at(dir.path(), None, false).unwrap();
         assert_eq!(live.mcp.bind.as_deref(), Some("127.0.0.1:8765"));
         assert_eq!(live.mcp_servers["github"].command, "npx");

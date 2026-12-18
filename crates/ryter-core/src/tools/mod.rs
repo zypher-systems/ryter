@@ -7,8 +7,8 @@ pub use fs::Seen;
 #[cfg(test)]
 pub(crate) use policy::resolve as resolve_path;
 mod packages;
-mod policy;
-mod secret;
+pub(crate) mod policy;
+pub(crate) mod secret;
 /// Whether a project path is one the gate holds secret, for the map.
 pub(crate) use secret::is_secret as secret_path;
 pub(crate) mod shell;
@@ -25,6 +25,38 @@ use crate::role::Role;
 pub use fs::changed_lines;
 pub(crate) use policy::{Effects, effects, on_this_machine, resolve, write_makes};
 pub use web::Search;
+
+/// What a call asks beyond its target, in the words both screens put on
+/// its row: grep's `±3 lines · multiline · counts`, web_fetch's `from char
+/// 24000`. `None` for a plain call, whose row is as it always was.
+pub fn call_flags(name: &str, args: &Value) -> Option<String> {
+    let words = match name {
+        "grep" => fs::GrepOptions::of(args).ok()?.words(),
+        "web_fetch" => web::Page::of(args).words(),
+        _ => Vec::new(),
+    };
+    (!words.is_empty()).then(|| words.join(" · "))
+}
+
+/// A row's target with the call's flags after it, as both screens show
+/// it: `TODO (±3 lines · counts)`.
+pub fn with_flags(name: &str, args: &Value, target: &str) -> String {
+    match call_flags(name, args) {
+        None => target.to_string(),
+        Some(f) if target.is_empty() => f,
+        Some(f) => format!("{target} ({f})"),
+    }
+}
+
+/// What a finished call's output gives its row beside the outcome, in the
+/// same words on both screens: the part of a page `web_fetch` returned,
+/// `chars 24000–48000 of 95000`.
+pub fn result_note(name: &str, output: &str) -> Option<String> {
+    match name {
+        "web_fetch" => web::page_range(output),
+        _ => None,
+    }
+}
 pub(crate) use web::TAVILY_KEY_VAR;
 
 /// What `a` ("allow for this session") on this call's prompt would cover:
@@ -232,6 +264,67 @@ pub struct ToolOutput {
     /// write, before any hook ran: what a patch put back is measured by.
     /// Never sent to the model.
     pub wrote: Option<(String, String)>,
+    /// The whole text, when [`cap_output`] cut it for the model: what
+    /// [`save_full_output`] writes to the session's `out/` folder.
+    /// Never sent to the model.
+    pub full: Option<String>,
+    /// The whole of an output too long to keep in memory while it was read
+    /// (a command's), in pieces, the middle of it spilled to an unnamed
+    /// file in the session's `out/` folder: what [`save_full_output`]
+    /// writes in place of `full`, which then holds only its head and tail.
+    pub whole: Option<WholeOutput>,
+}
+
+/// A piece of a [`WholeOutput`].
+#[derive(Debug, Clone)]
+pub enum OutputPiece {
+    /// Bytes held in memory.
+    Bytes(Vec<u8>),
+    /// The first `n` bytes of a file that has no name (it was removed as
+    /// soon as it was made), so nothing but Ryter can reach it.
+    Spilled(Arc<std::fs::File>, u64),
+}
+
+/// A command's output as it was printed, every byte of it, though only
+/// its head and tail were kept in memory ([`OutputPiece`]).
+#[derive(Debug, Clone, Default)]
+pub struct WholeOutput(pub Vec<OutputPiece>);
+
+impl WholeOutput {
+    /// Its size in bytes.
+    pub fn len(&self) -> u64 {
+        self.0
+            .iter()
+            .map(|p| match p {
+                OutputPiece::Bytes(b) => b.len() as u64,
+                OutputPiece::Spilled(_, n) => *n,
+            })
+            .sum()
+    }
+
+    /// Whether it holds nothing.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Write it out, in order.
+    fn write_to(&self, to: &mut impl std::io::Write) -> std::io::Result<()> {
+        use std::io::{Read, Seek};
+        for piece in &self.0 {
+            match piece {
+                OutputPiece::Bytes(b) => to.write_all(b)?,
+                OutputPiece::Spilled(file, n) => {
+                    let mut from = &**file;
+                    from.seek(std::io::SeekFrom::Start(0))?;
+                    let copied = std::io::copy(&mut from.take(*n), to)?;
+                    if copied != *n {
+                        return Err(std::io::Error::other("the spilled output is short"));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Ceiling on one tool result, in bytes (~8k tokens at the bytes/4 estimate).
@@ -249,15 +342,192 @@ pub fn cap_output(text: String) -> String {
     if text.len() <= MAX_TOOL_OUTPUT_BYTES {
         return text;
     }
+    cap_saying(&text, None, 0)
+}
+
+/// [`cap_output`]'s cut, its elision line naming where the whole text was
+/// saved when it was.
+fn cap_saying(text: &str, saved: Option<&std::path::Path>, more: u64) -> String {
     let keep = MAX_TOOL_OUTPUT_BYTES / 2;
-    let head_end = floor_boundary(&text, keep);
-    let tail_start = ceil_boundary(&text, text.len() - keep);
-    let dropped = tail_start - head_end;
-    format!(
-        "{}\n… {dropped} bytes elided; narrow the command or read a range …\n{}",
-        &text[..head_end],
-        &text[tail_start..]
-    )
+    let head_end = floor_boundary(text, keep);
+    let tail_start = ceil_boundary(text, text.len() - keep);
+    let dropped = (tail_start - head_end) as u64 + more;
+    let said = match saved {
+        Some(path) => format!(
+            "… {dropped} bytes elided; the whole output is saved at {}: read_file it \
+             with offset and limit, or grep it, instead of running this again …",
+            path.display()
+        ),
+        None => format!("… {dropped} bytes elided; narrow the command or read a range …"),
+    };
+    format!("{}\n{said}\n{}", &text[..head_end], &text[tail_start..])
+}
+
+/// Where a call's whole output was saved, and how big it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedOutput {
+    /// The file: `<session>/out/<call id>[-N].txt`, absolute, its own.
+    pub path: std::path::PathBuf,
+    /// Its size in bytes.
+    pub bytes: u64,
+}
+
+/// The file name a call's output is saved under first: its id, with anything
+/// but letters, digits, `-` and `_` made `_`, so no id names another
+/// folder.
+pub fn saved_output_name(call_id: &str) -> String {
+    let mut name: String = call_id
+        .chars()
+        .take(120)
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if name.is_empty() {
+        name.push('_');
+    }
+    name.push_str(".txt");
+    name
+}
+
+/// Write the whole of a result [`cap_output`] cut to `dir/<call id>.txt`,
+/// or `dir/<call id>-N.txt` when an earlier call of the same id has it
+/// (the folder `0700`, the file `0600`: as private as the transcript
+/// beside it), and make the elision line the model reads name it. A
+/// result that was not cut is left as it is, and so is one whose file
+/// could not be written: the model is never pointed at a file that is not
+/// there.
+pub fn save_full_output(
+    out: &mut ToolOutput,
+    dir: &std::path::Path,
+    call_id: &str,
+) -> std::io::Result<Option<SavedOutput>> {
+    let Some(full) = out.full.as_deref() else {
+        return Ok(None);
+    };
+    prepare_out_dir(dir)?;
+    // Call ids are not unique within a session (a provider that sends
+    // none gets `call_1` from Ryter every round), so a name already taken
+    // is never written over: the model's earlier elision line still names
+    // that file. The next free `<id>-N.txt` is made instead, created new
+    // (`O_EXCL`, so a link left at a name is never followed either).
+    let first = saved_output_name(call_id);
+    let stem = first.strip_suffix(".txt").unwrap_or(&first).to_string();
+    let mut n: u32 = 1;
+    let (path, file) = loop {
+        let name = if n == 1 {
+            first.clone()
+        } else {
+            format!("{stem}-{n}.txt")
+        };
+        let path = dir.join(name);
+        match create_private(&path, false) {
+            Ok(file) => break (path, file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 100_000 => n += 1,
+            Err(e) => return Err(e),
+        }
+    };
+    let written = {
+        use std::io::Write;
+        let mut to = std::io::BufWriter::new(file);
+        let wrote = match &out.whole {
+            Some(whole) => whole.write_to(&mut to),
+            None => to.write_all(full.as_bytes()),
+        };
+        wrote.and_then(|()| to.flush())
+    };
+    if let Err(e) = written {
+        // Half a file is not the whole output: never point the model at it.
+        let _ = std::fs::remove_file(&path);
+        return Err(e);
+    }
+    let bytes = match &out.whole {
+        Some(whole) => whole.len(),
+        None => full.len() as u64,
+    };
+    let path = std::fs::canonicalize(&path).unwrap_or(path);
+    let capped = cap_saying(full, None, 0);
+    // What the text in memory had already lost while it was read is part
+    // of what the model did not see.
+    let more = bytes.saturating_sub(full.len() as u64);
+    let said = cap_saying(full, Some(&path), more);
+    // Anything added after the cut (a note from Ryter) stays.
+    out.text = match out.text.strip_prefix(&capped) {
+        Some(rest) => format!("{said}{rest}"),
+        None => format!(
+            "{}\n[Ryter] the whole output is saved at {}",
+            out.text,
+            path.display()
+        ),
+    };
+    Ok(Some(SavedOutput { path, bytes }))
+}
+
+/// Make the session's `out/` folder ready to write in: there, a real
+/// folder (never a link to somewhere else), `0700`.
+fn prepare_out_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if !std::fs::symlink_metadata(dir)?.file_type().is_dir() {
+            return Err(std::io::Error::other("out is not a folder"));
+        }
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+/// Create `path` new (`O_EXCL`, and a link at it is not followed), `0600`,
+/// to write, and to `read` back too.
+fn create_private(path: &std::path::Path, read: bool) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(read).write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600)
+            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+    }
+    let file = opts.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(file)
+}
+
+/// A file in `dir` (the session's `out/` folder) for what a command
+/// prints past what is kept in memory, so that its whole output can be
+/// saved ([`WholeOutput`]). It is made as every file there is (a new name
+/// of its own, `O_EXCL`, no link followed, `0600` in a `0700` folder) and
+/// removed at once: what is written to it is reachable only through the
+/// handle, and goes when the output does. Made by the thread outside the
+/// sandbox, which keeps the folder from the command itself.
+pub(crate) fn open_spill(dir: &std::path::Path) -> std::io::Result<std::fs::File> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let dir = dir.to_path_buf();
+    crate::outside::run(move || {
+        prepare_out_dir(&dir)?;
+        for _ in 0..1_000 {
+            let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let path = dir.join(format!(".spill-{}-{n}.part", std::process::id()));
+            match create_private(&path, true) {
+                Ok(file) => {
+                    std::fs::remove_file(&path)?;
+                    return Ok(file);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(std::io::Error::other("no free name for the spilled output"))
+    })
 }
 
 /// Largest char boundary at or below `at`.
@@ -280,11 +550,20 @@ fn ceil_boundary(s: &str, at: usize) -> usize {
 
 impl ToolOutput {
     pub(crate) fn ok(text: impl Into<String>) -> Self {
+        Self::capped(text.into(), false)
+    }
+
+    /// The text as the model gets it, the whole of it kept beside when the
+    /// cap cut it.
+    fn capped(text: String, is_error: bool) -> Self {
+        let full = (text.len() > MAX_TOOL_OUTPUT_BYTES).then(|| text.clone());
         Self {
-            text: cap_output(text.into()),
-            is_error: false,
+            text: cap_output(text),
+            is_error,
             diff: None,
             wrote: None,
+            full,
+            whole: None,
         }
     }
 
@@ -299,12 +578,7 @@ impl ToolOutput {
     }
 
     pub(crate) fn err(text: impl Into<String>) -> Self {
-        Self {
-            text: cap_output(text.into()),
-            is_error: true,
-            diff: None,
-            wrote: None,
-        }
+        Self::capped(text.into(), true)
     }
 }
 
@@ -366,18 +640,28 @@ fn spec(name: &str) -> Option<ToolSpec> {
             json!({"type":"object","properties":{"path":{"type":"string"}}}),
         ),
         "grep" => (
-            "Search file contents with a regex. Respects .gitignore. Narrow with \
+            "Search file contents with a regex. Leaves out what .gitignore names, \
+             in a git repository or not. Narrow with \
              path (a directory) and include (a glob such as \"*.rs\"). Use this to \
-             find code before reading files, not bash grep.",
+             find code before reading files, not bash grep. context (or before and \
+             after) shows lines around each match, so you need not read the file for \
+             them; multiline lets the pattern span lines; output \"files\" lists the \
+             files that match and \"count\" how many lines match in each.",
             json!({"type":"object","properties":{
                 "pattern":{"type":"string","description":"Rust regex"},
                 "path":{"type":"string","description":"directory to search, relative to the workspace"},
                 "include":{"type":"string","description":"file glob, e.g. *.rs"},
-                "case_insensitive":{"type":"boolean"}
+                "case_insensitive":{"type":"boolean"},
+                "context":{"type":"integer","description":"lines shown before and after each match (at most 20)"},
+                "before":{"type":"integer","description":"lines shown before each match; overrides context"},
+                "after":{"type":"integer","description":"lines shown after each match; overrides context"},
+                "multiline":{"type":"boolean","description":"the pattern may span lines: . matches a line end, ^ and $ match at each line"},
+                "output":{"type":"string","enum":["lines","files","count"],"description":"lines (the default): the matching lines; files: the paths that match; count: matching lines per file"}
             },"required":["pattern"]}),
         ),
         "glob" => (
-            "Find files by glob relative to the workspace (\"src/**/*.rs\").",
+            "Find files by glob relative to the workspace (\"src/**/*.rs\"). Leaves \
+             out what .gitignore names, in a git repository or not, as grep does.",
             json!({"type":"object","properties":{"pattern":{"type":"string"}},"required":["pattern"]}),
         ),
         "write" => (
@@ -633,9 +917,15 @@ fn spec(name: &str) -> Option<ToolSpec> {
             },"required":["question"]}),
         ),
         "web_fetch" => (
-            "HTTP GET a public URL and return its text. For the plan mode. No localhost \
-             or private addresses.",
-            json!({"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}),
+            "HTTP GET a public URL and return its text (an HTML page as readable text, \
+             with its links). For the plan mode. No localhost or private addresses. A \
+             long page comes a part at a time: the text ends with \"more at offset N\"; \
+             call again with that offset for the next part.",
+            json!({"type":"object","properties":{
+                "url":{"type":"string"},
+                "offset":{"type":"integer","description":"character to start at; 0 by default"},
+                "max_chars":{"type":"integer","description":"most characters to return (24000 by default, and at most)"}
+            },"required":["url"]}),
         ),
         "web_search" => (
             "Search the web through the user's configured provider ([search] in config: tavily or \
@@ -997,6 +1287,8 @@ fn read_many(reads: &[Value], ctx: &ToolContext) -> Result<ToolOutput> {
         is_error: failed == reads.len(),
         diff: None,
         wrote: None,
+        full: None,
+        whole: None,
     })
 }
 
@@ -1804,6 +2096,153 @@ mod tests {
             out.text.len()
         );
         assert!(out.text.contains("elided"), "{}", out.text);
+    }
+
+    /// Past the cap the whole result is kept in the session's `out/`
+    /// folder, private to the user (#220), and the line the model reads
+    /// where the middle was cut names the file. A result under the cap
+    /// writes nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_cut_result_is_saved_whole_and_its_elision_names_the_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new().unwrap();
+        let out_dir = dir.path().join("s1/out");
+        let whole: String = (1..=20_000).map(|n| format!("{n}\n")).collect();
+        assert!(whole.len() > MAX_TOOL_OUTPUT_BYTES);
+        let mut out = ToolOutput::err(whole.clone());
+        assert_eq!(out.full.as_deref(), Some(whole.as_str()));
+        // A note Ryter adds after the cut stays after it.
+        out.text.push_str("\n[Ryter] a note");
+        let saved = save_full_output(&mut out, &out_dir, "call/1:x")
+            .unwrap()
+            .unwrap();
+        let path = std::fs::canonicalize(out_dir.join("call_1_x.txt")).unwrap();
+        assert_eq!(saved.path, path);
+        assert_eq!(saved.bytes, whole.len() as u64);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), whole);
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(&out_dir), 0o700);
+        assert!(
+            out.text
+                .contains(&format!("the whole output is saved at {}", path.display())),
+            "{}",
+            out.text
+        );
+        assert!(out.text.contains("read_file it with offset and limit"));
+        assert!(out.text.starts_with("1\n2\n"), "the head stays");
+        assert!(
+            out.text.ends_with("20000\n\n[Ryter] a note"),
+            "the tail and the note stay"
+        );
+        assert!(out.text.len() < MAX_TOOL_OUTPUT_BYTES + 400);
+        // Another call with the same id (a provider that sends none gets
+        // `call_1` every round) gets a file of its own: the first, which
+        // the model was pointed at, still holds what it was told.
+        let other: String = (1..=20_000).map(|n| format!("other {n}\n")).collect();
+        let mut again = ToolOutput::ok(other.clone());
+        let second = save_full_output(&mut again, &out_dir, "call/1:x")
+            .unwrap()
+            .unwrap();
+        let second_path = std::fs::canonicalize(out_dir.join("call_1_x-2.txt")).unwrap();
+        assert_eq!(second.path, second_path);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), whole);
+        assert_eq!(std::fs::read_to_string(&second_path).unwrap(), other);
+        assert_eq!(mode(&second_path), 0o600);
+        assert!(
+            again
+                .text
+                .contains(&format!("saved at {}", second_path.display())),
+            "{}",
+            again.text
+        );
+        let mut third = ToolOutput::ok(other.clone());
+        let third = save_full_output(&mut third, &out_dir, "call/1:x")
+            .unwrap()
+            .unwrap();
+        assert!(third.path.ends_with("call_1_x-3.txt"), "{:?}", third.path);
+        // Small: nothing written, nothing said.
+        let mut small = ToolOutput::ok("fine");
+        assert!(small.full.is_none());
+        assert!(
+            save_full_output(&mut small, &dir.path().join("s2/out"), "c")
+                .unwrap()
+                .is_none()
+        );
+        assert!(!dir.path().join("s2/out").exists());
+        assert_eq!(small.text, "fine");
+    }
+
+    /// A link left where a saved output goes is never written through:
+    /// the output goes to a free name of its own.
+    #[cfg(unix)]
+    #[test]
+    fn saving_an_output_never_writes_through_a_link() {
+        let dir = TempDir::new().unwrap();
+        let out_dir = dir.path().join("out");
+        std::fs::create_dir_all(&out_dir).unwrap();
+        let target = dir.path().join("target.txt");
+        std::fs::write(&target, "keep").unwrap();
+        std::os::unix::fs::symlink(&target, out_dir.join("c1.txt")).unwrap();
+        let mut out = ToolOutput::ok("x".repeat(MAX_TOOL_OUTPUT_BYTES + 10));
+        let saved = save_full_output(&mut out, &out_dir, "c1").unwrap().unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+        assert!(saved.path.ends_with("c1-2.txt"), "{:?}", saved.path);
+        assert!(std::fs::symlink_metadata(&saved.path).unwrap().is_file());
+        // A link that points nowhere is not followed into a new file.
+        std::os::unix::fs::symlink(dir.path().join("made.txt"), out_dir.join("c2.txt")).unwrap();
+        let mut out = ToolOutput::ok("x".repeat(MAX_TOOL_OUTPUT_BYTES + 10));
+        let saved = save_full_output(&mut out, &out_dir, "c2").unwrap().unwrap();
+        assert!(!dir.path().join("made.txt").exists());
+        assert!(saved.path.ends_with("c2-2.txt"), "{:?}", saved.path);
+    }
+
+    /// A command that prints more than is kept in memory while it runs
+    /// (`CAPTURE_BYTES`) is still saved whole: what memory drops goes to
+    /// an unnamed file in the session's `out/` folder as it is read, and
+    /// the saved file is every byte the command printed, stdout and
+    /// stderr, in the order the text gives them. Without a session folder
+    /// to spill to, the middle is gone, and nothing claims to be whole.
+    #[cfg(unix)]
+    #[test]
+    fn a_command_past_the_capture_is_saved_whole() {
+        let dir = TempDir::new().unwrap();
+        let mut c = ctx(Role::Build, dir.path());
+        c.notes_dir = dir.path().join("s1/notes");
+        std::fs::create_dir_all(&c.notes_dir).unwrap();
+        let out_dir = dir.path().join("s1/out");
+        let cmd = "seq 1 400000; echo oops >&2; exit 3";
+        let mut out = execute("bash", &json!({ "command": cmd }), &c).unwrap();
+        let printed: String = (1..=400_000).map(|n| format!("{n}\n")).collect();
+        assert!(printed.len() > shell::CAPTURE_BYTES);
+        assert!(out.is_error);
+        assert!(out.whole.is_some(), "spilled");
+        let saved = save_full_output(&mut out, &out_dir, "big")
+            .unwrap()
+            .unwrap();
+        let expected = format!("{printed}\noops\n[exit 3]");
+        let got = std::fs::read_to_string(&saved.path).unwrap();
+        assert_eq!(got.len(), expected.len());
+        assert!(got == expected, "the saved file is not the whole output");
+        assert_eq!(saved.bytes, expected.len() as u64);
+        assert!(!got.contains("elided while reading"));
+        assert!(
+            out.text.contains("the whole output is saved at"),
+            "{}",
+            out.text
+        );
+        // The spill files had no names; only the saved output is there.
+        let names: Vec<_> = std::fs::read_dir(&out_dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["big.txt"]);
+        // No session folder: no claim.
+        let plain = ctx(Role::Build, dir.path());
+        let out = execute("bash", &json!({ "command": "seq 1 400000" }), &plain).unwrap();
+        assert!(out.full.is_none() && out.whole.is_none());
+        assert!(out.text.contains("narrow the command"), "{}", out.text);
     }
 
     /// A multibyte file must not panic the head/tail split.

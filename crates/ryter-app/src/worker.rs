@@ -70,6 +70,9 @@ pub enum Work {
     },
     /// The price catalog was pulled: price with it from here on.
     ReloadPrices,
+    /// Windows, prices or the catalog choice were saved on a screen
+    /// (`crate::overrides`): measure and price with them from here on.
+    SetModelOverrides(crate::overrides::ModelOverrides),
     /// Replace each hat's own model.
     SetHats {
         /// Assignments.
@@ -79,6 +82,12 @@ pub enum Work {
     SetMcp {
         /// Servers.
         servers: BTreeMap<String, McpServerConfig>,
+    },
+    /// Stop one outbound MCP server and start it again, listing its tools
+    /// afresh. Its state comes as `McpStatus` events.
+    ReconnectMcp {
+        /// The server's name in `mcp.toml`.
+        name: String,
     },
     /// Replace the hook set.
     SetHooks {
@@ -127,6 +136,10 @@ pub enum Work {
     },
     /// Live settings knobs.
     SetSettings(LiveSettings),
+    /// The scout, check rounds, the map's size and each mode's reasoning
+    /// effort, as saved (`crate::sidecar_settings`): the next question,
+    /// check and request use them; the map, the next session's start.
+    SetSidecarSettings(crate::SidecarSettings),
     /// A search provider's key was saved: read `[search]` and its key again.
     ReloadSearch,
     /// `[search]` was chosen in the TUI: the worker's copy, and the
@@ -366,7 +379,6 @@ pub fn run(init: WorkerInit) {
         if let Err(e) = a.fire_session_start() {
             send_err(&ev_tx, e.to_string());
         }
-        emit_mcp_status(&a, &ev_tx);
         refresh_live(&a, &live_status, &live_spend, &live_transcript);
         let _ = ev_tx.send(a.checkpoint_event());
         let _ = ev_tx.send(a.todos_event());
@@ -538,25 +550,27 @@ pub fn run(init: WorkerInit) {
                 }
             }
             Ok(Work::SetMcp { servers }) => {
+                // The worker's copy too: an agent rebuilt later (a provider
+                // switch) and a reconnect start from it.
+                cfg.mcp_servers = servers.clone();
                 if let Some(a) = &mut agent {
                     if let Some(c) = &mut a.cfg {
                         c.mcp_servers = servers.clone();
                     }
-                    a.ctx.mcp = ryter_core::McpHub::connect(&servers)
-                        .ok()
-                        .map(|h| Arc::new(Mutex::new(h)));
-                    emit_mcp_status(a, &ev_tx);
+                    a.ctx.mcp = connect_mcp(&servers, &ev_tx);
                 } else {
                     // No agent yet: still report per-server status so `/mcp` is honest.
-                    if let Ok(h) = ryter_core::McpHub::connect(&servers) {
-                        let _ = ev_tx.send(AgentEvent::McpStatus {
-                            servers: h
-                                .status()
-                                .iter()
-                                .map(|(k, v)| (k.clone(), v.clone()))
-                                .collect(),
-                        });
+                    probe_mcp(&servers, &ev_tx);
+                }
+            }
+            Ok(Work::ReconnectMcp { name }) => {
+                let server = cfg.mcp_servers.get(&name).cloned();
+                match agent.as_mut().map(|a| &mut a.ctx.mcp) {
+                    Some(Some(hub)) => {
+                        ryter_core::McpHub::reconnect(hub, &name, server.as_ref());
                     }
+                    Some(none) => *none = connect_mcp(&cfg.mcp_servers, &ev_tx),
+                    None => probe_mcp(&cfg.mcp_servers, &ev_tx),
                 }
             }
             Ok(Work::SetHooks { hooks }) => {
@@ -680,6 +694,14 @@ pub fn run(init: WorkerInit) {
                 let _ = ev_tx.send(AgentEvent::Committed { summary, error });
             }
             Ok(Work::SetSettings(live)) => apply_settings(&mut cfg, agent.as_mut(), &live),
+            Ok(Work::SetSidecarSettings(saved)) => {
+                // The worker's copy too, which an agent rebuilt later
+                // starts from.
+                saved.apply(&mut cfg);
+                if let Some(c) = agent.as_mut().and_then(|a| a.cfg.as_mut()) {
+                    saved.apply(c);
+                }
+            }
             Ok(Work::ListAllModels) => {
                 let book = PriceBook::load(&cfg, &home);
                 let mut shown = Vec::new();
@@ -753,6 +775,16 @@ pub fn run(init: WorkerInit) {
             }
             Ok(Work::ReloadPrices) => {
                 if let Some(a) = &mut agent {
+                    a.book = book_for(&cfg, &home, &a.connection);
+                }
+            }
+            Ok(Work::SetModelOverrides(o)) => {
+                // The worker's copy too: an agent rebuilt later starts from it.
+                o.apply(&mut cfg);
+                if let Some(a) = &mut agent {
+                    if let Some(c) = &mut a.cfg {
+                        o.apply(c);
+                    }
                     a.book = book_for(&cfg, &home, &a.connection);
                 }
             }
@@ -845,7 +877,6 @@ pub fn run(init: WorkerInit) {
                     if let Err(e) = a.fire_session_start() {
                         send_err(&ev_tx, e.to_string());
                     }
-                    emit_mcp_status(&a, &ev_tx);
                     refresh_live(&a, &live_status, &live_spend, &live_transcript);
                     let _ = ev_tx.send(a.checkpoint_event());
                     let mut a = a;
@@ -946,6 +977,74 @@ pub fn run(init: WorkerInit) {
             }
         }
     }
+}
+
+/// Tries a model chosen for a seat in either screen, on a thread of its
+/// own, and answers with `AgentEvent::ModelChecked` on the session's event
+/// channel, so a model the account can't use fails when it's chosen, not on
+/// the first real message. Not a `Work` message: the worker takes those
+/// only between turns, and a model chosen while a turn runs is answered
+/// now, not when the turn ends.
+#[derive(Clone)]
+pub struct ModelChecks {
+    tx: mpsc::Sender<AgentEvent>,
+}
+
+impl ModelChecks {
+    /// Checks that answer on `tx`.
+    pub fn new(tx: mpsc::Sender<AgentEvent>) -> Self {
+        Self { tx }
+    }
+
+    /// Try `model` on `connection` with the screen's own config. `seat` is
+    /// whose model it is: `all modes`, or a mode (`plan`, `build`).
+    pub fn check(&self, cfg: &Config, seat: &str, connection: &str, model: &str) {
+        let cfg = cfg.clone();
+        let tx = self.tx.clone();
+        let (seat, connection, model) =
+            (seat.to_string(), connection.to_string(), model.to_string());
+        std::thread::spawn(move || {
+            let error = check_model(&cfg, &connection, &model).err();
+            let _ = tx.send(AgentEvent::ModelChecked {
+                seat,
+                connection,
+                model,
+                error,
+            });
+        });
+    }
+}
+
+/// One tiny request with a tool to `model` on `connection`
+/// ([`ryter_core::probe_model`]): it catches a data policy, missing tool
+/// support, no credits or a retired model when the model is chosen. Its
+/// own runtime and client, made on the thread that uses them.
+pub fn check_model(cfg: &Config, connection: &str, model: &str) -> Result<(), String> {
+    check_model_with(cfg, connection, model, |c| {
+        resolve_secret(cfg, &ConnectionId::new(c)).ok()
+    })
+}
+
+/// [`check_model`] with the connection's key found by `key` (tests give
+/// one that reads no home, environment or keyring).
+fn check_model_with(
+    cfg: &Config,
+    connection: &str,
+    model: &str,
+    key: impl Fn(&str) -> Option<String>,
+) -> Result<(), String> {
+    let Some(conn) = cfg.connections.get(connection) else {
+        return Err(format!("unknown connection {connection}"));
+    };
+    let Some(key) = key(connection) else {
+        return Err(format!("no key for {connection}"));
+    };
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    let p = http_provider(conn, key);
+    rt.block_on(ryter_core::probe_model(&p, model))
 }
 
 fn send_err(tx: &mpsc::Sender<AgentEvent>, message: String) {
@@ -1057,20 +1156,53 @@ fn enrich(m: &mut ryter_core::ModelInfo, book: &PriceBook) {
     }
 }
 
-fn emit_mcp_status(a: &Agent, tx: &mpsc::Sender<AgentEvent>) {
-    let servers = a
-        .ctx
-        .mcp
-        .as_ref()
-        .and_then(|m| m.lock().ok())
-        .map(|h| {
-            h.status()
-                .iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect()
+/// Start the outbound servers, each state told as an `McpStatus` event as
+/// it changes, for as long as the hub lives.
+fn connect_mcp(
+    servers: &BTreeMap<String, McpServerConfig>,
+    tx: &mpsc::Sender<AgentEvent>,
+) -> Option<Arc<Mutex<ryter_core::McpHub>>> {
+    let tx = tx.clone();
+    let sink: ryter_core::mcp::StatusSink = Arc::new(move |servers| {
+        let _ = tx.send(AgentEvent::McpStatus { servers });
+    });
+    ryter_core::McpHub::connect_watched(servers, Some(sink))
+        .ok()
+        .map(|h| Arc::new(Mutex::new(h)))
+}
+
+/// With no agent to hold them, start the servers only to learn whether
+/// they work, stop them, and say so last: a server that came up is told
+/// down, since nothing is running once the probe ends.
+fn probe_mcp(servers: &BTreeMap<String, McpServerConfig>, tx: &mpsc::Sender<AgentEvent>) {
+    let Some(hub) = connect_mcp(servers, tx) else {
+        return;
+    };
+    let status = hub.lock().map(|h| h.status()).unwrap_or_default();
+    drop(hub);
+    let _ = tx.send(AgentEvent::McpStatus {
+        servers: probed(status),
+    });
+}
+
+/// The states a probe leaves: up becomes down, with what it found.
+fn probed(status: Vec<ryter_core::mcp::McpServerStatus>) -> Vec<ryter_core::mcp::McpServerStatus> {
+    use ryter_core::mcp::McpServerState;
+    status
+        .into_iter()
+        .map(|s| match s.state {
+            McpServerState::Up { tools } => ryter_core::mcp::McpServerStatus::new(
+                &s.name,
+                McpServerState::Down {
+                    reason: format!(
+                        "not running until a provider is set (it started with {tools} tool{})",
+                        if tools == 1 { "" } else { "s" }
+                    ),
+                },
+            ),
+            _ => s,
         })
-        .unwrap_or_default();
-    let _ = tx.send(AgentEvent::McpStatus { servers });
+        .collect()
 }
 
 fn refresh_live(
@@ -1135,9 +1267,7 @@ fn build_agent(b: BuildAgent<'_>) -> Agent {
             always_approve: b.always_approve,
             yolo: b.yolo,
             permissions: Arc::new(b.cfg.permissions.clone()),
-            mcp: ryter_core::McpHub::connect(&b.cfg.mcp_servers)
-                .ok()
-                .map(|h| Arc::new(Mutex::new(h))),
+            mcp: connect_mcp(&b.cfg.mcp_servers, &b.ev_tx),
             hooks: if b.cfg.hooks.is_empty() {
                 None
             } else {
@@ -1179,6 +1309,7 @@ fn build_agent(b: BuildAgent<'_>) -> Agent {
         last_command_took: std::time::Duration::ZERO,
         last_check: None,
         session_turns: 0,
+        skills: Default::default(),
     }
 }
 
@@ -1291,6 +1422,237 @@ mod tests {
         ));
         assert_eq!(cfg.connections["ghost"].routing, None);
         assert_eq!(a.cfg.as_ref().unwrap().connections["ghost"].routing, None);
+    }
+
+    /// A model on a connection Ryter doesn't have, or one with no key,
+    /// fails the check with the words both screens show, without a
+    /// request leaving the machine. The key is looked for nowhere real: no
+    /// home, environment or keyring.
+    #[test]
+    fn a_check_without_a_connection_or_a_key_says_why() {
+        let mut cfg = Config::default();
+        let ghost = cfg.connections["openrouter"].clone();
+        cfg.connections.insert("ghost".into(), ghost);
+        let nowhere = |_: &str| None;
+        assert_eq!(
+            check_model_with(&cfg, "nowhere", "m", |_| panic!("no key is looked for")),
+            Err("unknown connection nowhere".into())
+        );
+        assert_eq!(
+            check_model_with(&cfg, "ghost", "m", nowhere),
+            Err("no key for ghost".into())
+        );
+    }
+
+    /// A chosen model is answered on the event channel by a thread of its
+    /// own: no worker takes the check, so a turn running can't hold it.
+    #[test]
+    fn a_model_check_answers_without_the_worker() {
+        let (tx, rx) = mpsc::channel();
+        let checks = ModelChecks::new(tx);
+        checks.check(&Config::default(), "plan", "nowhere", "m");
+        let got = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the check answered");
+        match got {
+            AgentEvent::ModelChecked {
+                seat,
+                connection,
+                model,
+                error,
+            } => {
+                assert_eq!(seat, "plan");
+                assert_eq!(connection, "nowhere");
+                assert_eq!(model, "m");
+                assert_eq!(error.as_deref(), Some("unknown connection nowhere"));
+            }
+            other => panic!("expected ModelChecked, got {other:?}"),
+        }
+    }
+
+    /// A fake stdio MCP server in `sh`: it writes its pid to `pid`, then
+    /// answers `initialize` and `tools/list` with one tool, whatever it is
+    /// sent, and waits. A builtin-only loop, so killing it ends it.
+    fn fake_server(pid: &Path) -> McpServerConfig {
+        let init = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{}}}"#;
+        let list = r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"echo","description":"says it back"}]}}"#;
+        McpServerConfig {
+            command: "sh".into(),
+            args: vec![
+                "-c".into(),
+                format!(
+                    "echo $$ > '{}'; printf '%s\\n%s\\n' '{init}' '{list}'; while read -r _; do :; done",
+                    pid.display()
+                ),
+            ],
+            enabled: true,
+            env: BTreeMap::new(),
+            timeout_secs: None,
+        }
+    }
+
+    /// The next `McpStatus` in which `fake` is as `want` says.
+    fn status_of(
+        events: &mpsc::Receiver<AgentEvent>,
+        want: impl Fn(&ryter_core::McpServerState) -> bool,
+    ) -> ryter_core::McpServerState {
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            match events.recv_timeout(left).expect("an MCP status in time") {
+                AgentEvent::McpStatus { servers } => {
+                    if let Some(s) = servers.iter().find(|s| s.name == "fake") {
+                        if want(&s.state) {
+                            return s.state.clone();
+                        }
+                    }
+                }
+                _ => continue,
+            }
+        }
+    }
+
+    /// The acceptance for #217 through the engine both screens share: kill
+    /// a server, the session says it is down; `Work::ReconnectMcp` brings
+    /// it back with its tools.
+    #[test]
+    fn a_killed_server_is_down_and_reconnect_brings_it_back() {
+        use ryter_core::McpServerState as St;
+        let home = tempfile::TempDir::new().unwrap();
+        let cwd = tempfile::TempDir::new().unwrap();
+        let pid_file = home.path().join("fake.pid");
+        let mut cfg = Config::default();
+        cfg.mcp_servers
+            .insert("fake".into(), fake_server(&pid_file));
+        let conn = cfg.connections["openrouter"].clone();
+        let session =
+            Session::create(home.path(), cwd.path(), "openrouter".into(), "m".into()).unwrap();
+        let (work_tx, work_rx) = mpsc::channel();
+        let (ev_tx, events) = mpsc::channel();
+        let (user_io, _asks) = UserIo::pair();
+        let worker = std::thread::spawn({
+            let home = home.path().to_path_buf();
+            let cwd = cwd.path().to_path_buf();
+            move || {
+                run(WorkerInit {
+                    cfg,
+                    conn,
+                    key: Some("a-key-never-used".into()),
+                    session,
+                    cwd,
+                    home,
+                    trusted: false,
+                    conn_name: "openrouter".into(),
+                    model: "m".into(),
+                    always_approve: false,
+                    yolo: false,
+                    profile: SandboxProfile::Off,
+                    work_rx,
+                    ev_tx,
+                    cancel: Cancel::new(),
+                    steer: Default::default(),
+                    live_status: Default::default(),
+                    live_spend: Default::default(),
+                    live_transcript: Default::default(),
+                    user_io,
+                })
+            }
+        });
+        status_of(&events, |s| *s == St::Up { tools: 1 });
+        let pid = std::fs::read_to_string(&pid_file).unwrap();
+        let killed = std::process::Command::new("sh")
+            .args(["-c", &format!("kill -9 {}", pid.trim())])
+            .status()
+            .unwrap();
+        assert!(killed.success());
+        let down = status_of(&events, |s| matches!(s, St::Down { .. }));
+        assert!(down.text().starts_with("down: exited"), "{}", down.text());
+
+        work_tx
+            .send(Work::ReconnectMcp {
+                name: "fake".into(),
+            })
+            .unwrap();
+        status_of(&events, |s| *s == St::Connecting);
+        status_of(&events, |s| *s == St::Up { tools: 1 });
+        let again = std::fs::read_to_string(&pid_file).unwrap();
+        assert_ne!(again.trim(), pid.trim(), "a new process");
+        work_tx.send(Work::Shutdown).unwrap();
+        worker.join().unwrap();
+    }
+
+    /// With no key there is no agent to hold the servers: `SetMcp` and
+    /// `ReconnectMcp` start them only to check them, and the last word is
+    /// that they aren't running, not "up".
+    #[test]
+    fn without_an_agent_a_checked_server_is_not_left_up() {
+        use ryter_core::McpServerState as St;
+        let home = tempfile::TempDir::new().unwrap();
+        let cwd = tempfile::TempDir::new().unwrap();
+        let pid_file = home.path().join("fake.pid");
+        let cfg = Config::default();
+        let conn = cfg.connections["openrouter"].clone();
+        let session =
+            Session::create(home.path(), cwd.path(), "openrouter".into(), "m".into()).unwrap();
+        let (work_tx, work_rx) = mpsc::channel();
+        let (ev_tx, events) = mpsc::channel();
+        let (user_io, _asks) = UserIo::pair();
+        let worker = std::thread::spawn({
+            let home = home.path().to_path_buf();
+            let cwd = cwd.path().to_path_buf();
+            move || {
+                run(WorkerInit {
+                    cfg,
+                    conn,
+                    key: None,
+                    session,
+                    cwd,
+                    home,
+                    trusted: false,
+                    conn_name: "openrouter".into(),
+                    model: "m".into(),
+                    always_approve: false,
+                    yolo: false,
+                    profile: SandboxProfile::Off,
+                    work_rx,
+                    ev_tx,
+                    cancel: Cancel::new(),
+                    steer: Default::default(),
+                    live_status: Default::default(),
+                    live_spend: Default::default(),
+                    live_transcript: Default::default(),
+                    user_io,
+                })
+            }
+        });
+        let mut servers = BTreeMap::new();
+        servers.insert("fake".to_string(), fake_server(&pid_file));
+        work_tx.send(Work::SetMcp { servers }).unwrap();
+        for nudge in [
+            None,
+            Some(Work::ReconnectMcp {
+                name: "fake".into(),
+            }),
+        ] {
+            if let Some(w) = nudge {
+                work_tx.send(w).unwrap();
+            }
+            status_of(&events, |s| *s == St::Up { tools: 1 });
+            let last = status_of(&events, |s| matches!(s, St::Down { .. }));
+            assert!(
+                last.text().contains("not running until a provider is set"),
+                "{}",
+                last.text()
+            );
+            let pid = std::fs::read_to_string(&pid_file).unwrap();
+            let alive = std::process::Command::new("sh")
+                .args(["-c", &format!("kill -0 {} 2>/dev/null", pid.trim())])
+                .status()
+                .unwrap();
+            assert!(!alive.success(), "the checked server was stopped");
+        }
+        work_tx.send(Work::Shutdown).unwrap();
+        worker.join().unwrap();
     }
 
     /// A note about a connection that didn't answer stands until that
