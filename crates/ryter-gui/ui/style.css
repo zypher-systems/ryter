@@ -304,6 +304,10 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .card .diff { max-height: 320px; overflow-y: auto; }
 .card .run-rows { max-height: 260px; overflow-y: auto; }
 .card-nudge { color: var(--warn); }
+/* A form's fields (0.79.0): a field per row, its words under it. */
+.form-card .form-field { max-width: 460px; }
+.form-card .form-field input[type=number], .form-card .form-field select { width: 100%; }
+.card-warn { color: var(--warn); }
 .card.strict { border-color: var(--warn); box-shadow: 0 0 0 4px rgba(226,181,109,.12); }
 .card-title { display: flex; align-items: baseline; gap: 10px; font-weight: 600; }
 .card-tag { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--mode); }
@@ -376,6 +380,7 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
    text, in the box, not floating over the conversation. */
 .menu.mention-menu { position: static; width: auto; max-height: 260px; box-shadow: none; background: var(--code); border-color: var(--rule); }
 .mention-menu .menu-item.cur { background: var(--sel); box-shadow: inset 2px 0 0 var(--mode); }
+.mention-res { color: var(--mode); }
 .mention-empty { font-size: 12.5px; color: var(--faint); padding: 5px 8px; }
 .mention-hint { font-size: 11.5px; color: var(--faint); padding: 4px 8px 2px; border-top: 1px solid var(--rule); margin-top: 4px; }
 .mention-chip {

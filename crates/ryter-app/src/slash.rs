@@ -529,6 +529,16 @@ mod tests {
         }
     }
 
+    /// An MCP prompt sent during a turn is refused in words both screens
+    /// show.
+    #[test]
+    fn an_mcp_prompt_waits_for_the_turn() {
+        assert_eq!(
+            mcp_prompt_waits("mcp__github__review"),
+            "/mcp__github__review runs between turns: send it again when this one ends"
+        );
+    }
+
     /// `/mcp__github__review 42 be brief` reads as the server's prompt, and
     /// its words bind to the prompt's arguments.
     #[test]

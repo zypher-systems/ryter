@@ -723,10 +723,12 @@ const ALIASES = { "?": "help", budget: "spend", resume: "sessions", cleanup: "st
 
 // Your commands and user-invocable skills, as the palette lists them: the
 // rows the TUI's palette has (ryter-app's slash::entries), each sent to the
-// session as "/name args".
+// session as "/name args". Then the prompts of the MCP servers that are up
+// (slash::mcp_entries, 0.79.0): `/mcp__github__review 12` is sent the same
+// way, and the session gets its text from the server.
 function userCommands() {
   return (S.slash || []).map((e) => ({
-    group: e.kind === "skill" ? "Skills" : "Your commands",
+    group: e.kind === "skill" ? "Skills" : e.kind === "mcp prompt" ? "MCP prompts" : "Your commands",
     name: e.name,
     desc: (e.description || "") + (e.arguments ? (e.description ? " · " : "") + e.arguments : "") + (e.shadowed ? " (shadowed)" : ""),
     key: null,
@@ -839,7 +841,7 @@ function openPalette() {
   };
   const draw = () => {
     const { q, args } = typed();
-    shown = all.filter((c) => !q || c.name.includes(q) || (!args && c.desc.toLowerCase().includes(q)));
+    shown = all.filter((c) => !q || c.name.toLowerCase().includes(q) || (!args && c.desc.toLowerCase().includes(q)));
     if (pick >= shown.length) pick = Math.max(0, shown.length - 1);
     list.replaceChildren();
     let group = null;
