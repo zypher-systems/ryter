@@ -36,6 +36,8 @@ enum Mode {
     ConfirmDelete,
     /// `x`: md or json?
     Export,
+    /// `f`: fork this one and go on in the fork?
+    ConfirmFork,
 }
 
 /// Session browser.
@@ -96,6 +98,22 @@ impl Sessions {
             s.mode = Mode::Browse;
         }
         s
+    }
+
+    /// A key that answers neither `f`'s nor `x`'s question means the
+    /// letter was the start of a filter ("fix login", "xterm"): back to
+    /// the list with both typed into it. Any other key (an arrow, say)
+    /// only drops the question.
+    fn filter_after(&mut self, lead: char, key: KeyEvent, view: &mut View) -> Outcome {
+        self.mode = Mode::Browse;
+        let mut probe = view.composer.clone();
+        if super::edit_field(&mut probe, key) && !probe.is_empty() {
+            view.composer.clear();
+            view.composer.insert_char(lead);
+            super::edit_field(&mut view.composer, key);
+            self.selected = 0;
+        }
+        Outcome::Stay
     }
 
     fn reload(&mut self, view: &View) {
@@ -160,6 +178,7 @@ impl Panel for Sessions {
             Mode::Rename => "rename session".into(),
             Mode::ConfirmDelete => "delete session".into(),
             Mode::Export => "export session".into(),
+            Mode::ConfirmFork => "fork session".into(),
         }
     }
 
@@ -175,15 +194,18 @@ impl Panel for Sessions {
             }
             Mode::Rename => "type the new title · enter save · esc cancel".into(),
             Mode::ConfirmDelete => "⏎ delete · n keep · esc".into(),
-            Mode::Export => "m markdown · j json · esc".into(),
+            Mode::Export => "m markdown · j json · esc · or type to filter".into(),
+            Mode::ConfirmFork => "⏎ fork · n keep · esc · or type to filter".into(),
         }
     }
 
     fn input(&self, _view: &View) -> Option<String> {
         match self.mode {
-            Mode::Browse => Some("filter".into()),
+            // `f`'s and `x`'s questions keep the filter field: a key that
+            // answers neither goes on into it.
+            Mode::Browse | Mode::Export | Mode::ConfirmFork => Some("filter".into()),
             Mode::Rename => Some("title".into()),
-            Mode::ConfirmDelete | Mode::Export => None,
+            Mode::ConfirmDelete => None,
         }
     }
 
@@ -204,7 +226,10 @@ impl Panel for Sessions {
         let sel = self.selected.min(n.saturating_sub(1));
         // The delete question takes three rows under the list, so the list
         // gives them up: the sentence is on screen however long the list.
-        let asking = matches!(self.mode, Mode::ConfirmDelete | Mode::Export);
+        let asking = matches!(
+            self.mode,
+            Mode::ConfirmDelete | Mode::Export | Mode::ConfirmFork
+        );
         let rows_h = h.saturating_sub(1 + if asking { 3 } else { 0 }).max(1);
         let first = super::window(sel, n, rows_h);
         let now = wall_ms();
@@ -268,6 +293,28 @@ impl Panel for Sessions {
                 ));
                 lines.push(widgets::note(
                     &wrap::truncate(ryter_app::wording::EXPORT_WARNING, w.saturating_sub(2)),
+                    theme,
+                ));
+            }
+        } else if self.mode == Mode::ConfirmFork {
+            if let Some(r) = list.get(sel) {
+                lines.push(widgets::blank(theme));
+                lines.push(widgets::colored(
+                    &wrap::truncate(
+                        &format!(
+                            "fork \u{201c}{}\u{201d} ({}) into a new session and go on there?",
+                            r.title, r.short
+                        ),
+                        w.saturating_sub(2),
+                    ),
+                    theme.warn,
+                    theme,
+                ));
+                lines.push(widgets::note(
+                    &wrap::truncate(
+                        "the original stays as it is · keep typing to filter instead",
+                        w.saturating_sub(2),
+                    ),
                     theme,
                 ));
             }
@@ -357,7 +404,7 @@ impl Panel for Sessions {
                         self.mode = Mode::Browse;
                         return Outcome::Stay;
                     }
-                    _ => return Outcome::Stay,
+                    _ => return self.filter_after('x', key, view),
                 };
                 let Some(r) = self.filtered(view).get(sel).cloned().cloned() else {
                     return Outcome::Stay;
@@ -367,6 +414,26 @@ impl Panel for Sessions {
                     id: Some(r.id),
                     format,
                 });
+            }
+            Mode::ConfirmFork => {
+                return match key.code {
+                    KeyCode::Esc | KeyCode::Char('n' | 'N') => {
+                        self.mode = Mode::Browse;
+                        Outcome::Stay
+                    }
+                    KeyCode::Enter | KeyCode::Char('y' | 'Y') => {
+                        let Some(r) = self.filtered(view).get(sel).cloned().cloned() else {
+                            self.mode = Mode::Browse;
+                            return Outcome::Stay;
+                        };
+                        self.mode = Mode::Browse;
+                        Outcome::CloseAct(Action::Fork {
+                            id: Some(r.id),
+                            upto: None,
+                        })
+                    }
+                    _ => self.filter_after('f', key, view),
+                };
             }
             Mode::Browse => {}
         }
@@ -407,16 +474,13 @@ impl Panel for Sessions {
                 Outcome::Stay
             }
             // The whole session, into a new one that is open from then on.
-            KeyCode::Char('f') if view.composer.is_empty() => match self.filtered(view).get(sel) {
-                Some(r) => {
-                    let id = r.id.clone();
-                    Outcome::CloseAct(Action::Fork {
-                        id: Some(id),
-                        upto: None,
-                    })
+            // It asks first: `f` also starts filter words ("fix login").
+            KeyCode::Char('f') if view.composer.is_empty() => {
+                if n > 0 {
+                    self.mode = Mode::ConfirmFork;
                 }
-                None => Outcome::Stay,
-            },
+                Outcome::Stay
+            }
             KeyCode::Char('x') if view.composer.is_empty() => {
                 if n > 0 {
                     self.mode = Mode::Export;

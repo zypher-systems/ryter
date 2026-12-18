@@ -464,6 +464,14 @@ fn f_in_sessions_forks_and_leaves_the_original() {
     let _ = panel::open(&mut r.view, PanelId::Sessions(SessionsMode::Browse), &env);
     panel::sync_composer(&mut r.view);
     r.press(KeyCode::Char('f'));
+    // It asks first: nothing is forked until Enter.
+    let shown = crate::render_to_string(&r.view, 140, 40);
+    assert!(
+        shown.contains("into a new session and go on there?"),
+        "{shown}"
+    );
+    assert_eq!(top(&r.view), Some("sessions"));
+    r.press(KeyCode::Enter);
     let AgentEvent::Forked { id, from, .. } = r.until(|e| matches!(e, AgentEvent::Forked { .. }))
     else {
         unreachable!()
@@ -484,6 +492,74 @@ fn f_in_sessions_forks_and_leaves_the_original() {
         std::fs::read(src.dir.join("transcript.jsonl")).unwrap(),
         before
     );
+}
+
+/// `f` and `x` start filter words too: a key that answers neither
+/// question puts the letter and the key into the filter, and `n` or Esc
+/// drops the question with nothing forked or exported.
+#[test]
+fn f_and_x_in_sessions_still_start_a_filter() {
+    let home = tempfile::TempDir::new().unwrap();
+    let cwd = tempfile::TempDir::new().unwrap();
+    for t in ["fix login", "xterm colours", "other"] {
+        let mut s = Session::create(home.path(), cwd.path(), "c".into(), "m".into()).unwrap();
+        s.set_title(t).unwrap();
+    }
+    let mut env = env(home.path());
+    env.cwd = cwd.path().to_path_buf();
+    let mut v = view();
+    v.session_id = "another".into();
+    let open = |v: &mut View| {
+        v.panels = Default::default();
+        v.composer.clear();
+        let _ = panel::open(v, PanelId::Sessions(SessionsMode::Browse), &env);
+        panel::sync_composer(v);
+    };
+    let typed = |v: &mut View, text: &str| -> Vec<Action> {
+        text.chars()
+            .map(|c| handle(v, key(KeyCode::Char(c))))
+            .collect()
+    };
+    let shown = |v: &View| crate::render_to_string(v, 140, 40);
+
+    open(&mut v);
+    let acts = typed(&mut v, "fix");
+    assert!(acts.iter().all(|a| *a == Action::None), "{acts:?}");
+    assert_eq!(v.composer.text(), "fix");
+    assert_eq!(top(&v), Some("sessions"));
+    let s = shown(&v);
+    assert!(
+        s.contains("fix login") && !s.contains("xterm colours"),
+        "{s}"
+    );
+
+    open(&mut v);
+    let acts = typed(&mut v, "xterm");
+    assert!(acts.iter().all(|a| *a == Action::None), "{acts:?}");
+    assert_eq!(v.composer.text(), "xterm");
+    let s = shown(&v);
+    assert!(
+        s.contains("xterm colours") && !s.contains("fix login"),
+        "{s}"
+    );
+
+    // `n` and Esc keep: back to the list, nothing sent, panel open.
+    open(&mut v);
+    for answer in [KeyCode::Char('n'), KeyCode::Esc] {
+        for lead in ['f', 'x'] {
+            assert_eq!(handle(&mut v, key(KeyCode::Char(lead))), Action::None);
+            assert_eq!(handle(&mut v, key(answer)), Action::None);
+            assert_eq!(top(&v), Some("sessions"));
+            assert!(v.composer.is_empty());
+            let legend = v.panels.top().unwrap().legend(&v);
+            assert!(legend.contains("f fork"), "{legend}");
+        }
+    }
+    // An arrow drops the question and moves nothing into the filter.
+    handle(&mut v, key(KeyCode::Char('f')));
+    handle(&mut v, key(KeyCode::Down));
+    assert!(v.composer.is_empty());
+    assert!(v.panels.top().unwrap().legend(&v).contains("f fork"));
 }
 
 /// `/fork 2` forks from before turn 2.
