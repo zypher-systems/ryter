@@ -11,6 +11,7 @@
 pub mod host;
 pub mod launch;
 pub mod queue;
+pub mod saved;
 pub mod tests_seen;
 pub mod worker;
 

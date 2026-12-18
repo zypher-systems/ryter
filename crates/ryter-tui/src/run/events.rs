@@ -130,7 +130,8 @@ fn apply_inner(view: &mut View, ev: &AgentEvent) {
         AgentEvent::TurnStarted { .. } => {
             view.tally = Default::default();
             view.lookups = None;
-            view.turn_spend_from = view.spend;
+            // Set even before anything was priced: `None` is no turn yet.
+            view.turn_spend_from = Some(view.spend.unwrap_or(0.0));
             // `R-EVT-03`: authoritative busy signal. `submit_user` already
             // started the strip for keyboard turns; MCP-driven turns land here.
             view.busy = true;

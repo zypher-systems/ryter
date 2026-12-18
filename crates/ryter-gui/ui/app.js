@@ -265,6 +265,13 @@ function drawModel() {
   chip.title = `${seat.connection} · ${seat.model} (choose another: every mode follows it)`;
 }
 
+// What the session had cost when it was shown: its saved total on resume
+// and at startup, nothing for a new one. Spend events add to it.
+function setSpend(sp) {
+  S.spend = (sp && sp.usd) || 0;
+  S.spendUnknown = !!(sp && sp.unknown);
+}
+
 function drawSpend() {
   $("spend").textContent = usd(S.spend) + (S.spendUnknown ? "+" : "");
   $("spend").title = S.spendUnknown
@@ -711,7 +718,7 @@ function onInit(init) {
   S.modeModels = init.models || null;
   S.agentMode = S.mode;
   S.sessionId = init.session.id;
-  S.spend = 0; S.spendUnknown = false;
+  setSpend(init.spend);
   $("project").textContent = init.project;
   $("project").title = init.cwd;
   if (init.branch) { $("branch").hidden = false; $("branch-name").textContent = init.branch; }
@@ -734,8 +741,18 @@ function showHistory(items) {
     else if (it.kind === "system") sys(it.text);
     else if (it.kind === "tool") {
       const t = toolRow(it.id, it.name, it.summary, true);
-      t.stat.className = "tool-stat ok";
-      t.stat.textContent = "✓";
+      if (it.outcome === "ok" || it.outcome === "failed") {
+        // Drawn as a live result is: ✓ or ✗, with what it returned. A
+        // failure stays folded to its row, or a long session read back
+        // would open every one; a click opens it.
+        toolResult({ id: it.id, is_error: it.outcome === "failed", output: it.output });
+        t.node.open = false;
+      } else {
+        // No result was saved: the turn stopped before it came.
+        t.stat.className = "tool-stat";
+        t.stat.textContent = "◌ no result";
+        t.stat.title = "The session stopped before this call returned";
+      }
     }
   }
   if (items.length) sys("— resumed —");
@@ -888,7 +905,7 @@ async function main() {
     clearConvo();
     S.mode = e.payload.mode === "plan" ? "plan" : "build";
     S.auto = !!e.payload.auto;
-    S.spend = 0; S.spendUnknown = false; drawSpend();
+    setSpend(e.payload.spend); drawSpend();
     drawMode();
     showHistory(e.payload.items || []);
   });
