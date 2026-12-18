@@ -607,24 +607,22 @@ pub fn run(init: WorkerInit) {
                 }
             }
             Ok(Work::Undo { force }) => {
-                let message = match &mut agent {
-                    Some(a) => {
-                        let r = if force { a.undo_force() } else { a.undo() };
-                        r.unwrap_or_else(|e| format!("undo failed: {e}"))
-                    }
-                    None => "nothing to undo yet".into(),
+                let out = match &mut agent {
+                    Some(a) => a
+                        .undo_checked(force)
+                        .unwrap_or_else(|e| format!("undo failed: {e}").into()),
+                    None => String::from("nothing to undo yet").into(),
                 };
-                let _ = ev_tx.send(AgentEvent::Notice { message });
+                let _ = ev_tx.send(undo_event(false, out));
             }
             Ok(Work::Redo { force }) => {
-                let message = match &mut agent {
-                    Some(a) => {
-                        let r = if force { a.redo_force() } else { a.redo() };
-                        r.unwrap_or_else(|e| format!("redo failed: {e}"))
-                    }
-                    None => "nothing to redo".into(),
+                let out = match &mut agent {
+                    Some(a) => a
+                        .redo_checked(force)
+                        .unwrap_or_else(|e| format!("redo failed: {e}").into()),
+                    None => String::from("nothing to redo").into(),
                 };
-                let _ = ev_tx.send(AgentEvent::Notice { message });
+                let _ = ev_tx.send(undo_event(true, out));
             }
             Ok(Work::Revert { base, path }) => {
                 let result = match &mut agent {
@@ -1181,6 +1179,22 @@ fn build_agent(b: BuildAgent<'_>) -> Agent {
         last_command_took: std::time::Duration::ZERO,
         last_check: None,
         session_turns: 0,
+    }
+}
+
+/// What an `/undo` or `/redo` tells the screens: a plain notice, or a
+/// refusal over the user's edits that they can force.
+fn undo_event(redo: bool, out: ryter_core::UndoOutcome) -> AgentEvent {
+    if out.clash.is_empty() {
+        AgentEvent::Notice {
+            message: out.message,
+        }
+    } else {
+        AgentEvent::UndoRefused {
+            redo,
+            message: out.message,
+            paths: out.clash,
+        }
     }
 }
 

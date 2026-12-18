@@ -134,7 +134,13 @@ impl Panel for Context {
                 theme,
             ));
         } else {
-            lines.push(widgets::note("c compact · summarizes older turns", theme));
+            lines.push(widgets::note(
+                &format!(
+                    "c compact · {}",
+                    ryter_app::wording::COMPACT_SUMMARY.to_lowercase()
+                ),
+                theme,
+            ));
         }
         Body {
             lines,

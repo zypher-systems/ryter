@@ -56,7 +56,7 @@ function confirmDialog(title, text, okLabel, danger, ok) {
 function promptDialog(title, label, value, okLabel, ok) {
   const input = el("input", { type: "text", value: value || "", "aria-label": label });
   const go = () => { const v = input.value.trim(); if (!v) return; closeSheet(); ok(v); };
-  input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); go(); } });
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !composing(e)) { e.preventDefault(); go(); } });
   showSheet("dialog", el("div", { class: "sheet narrow", role: "dialog", "aria-label": title },
     sheetHead(title),
     el("div", { class: "dialog-body" }, el("span", { class: "sheet-sub" }, label), input),
@@ -104,22 +104,27 @@ function renameSession() {
 
 // ── tools mode ────────────────────────────────────────────────────────────
 
-const TOOLS = {
-  ask: ["asks when risky", "Ask when risky: the gate's questions come as cards"],
-  always: ["approves every call", "Always: every call that would ask runs; refusals still hold"],
-  yolo: ["every ask is yes", "Yolo: every question is answered yes, sudo included; refusals still hold"],
-};
+// The words are ryter-app's (init.wording.tools), the same the TUI's /tools
+// shows: what each mode answers, and what still asks or stays refused.
+function toolsWords(mode) {
+  const all = (S.wording && S.wording.tools) || [];
+  return all.find((t) => t.value === mode) || all[0] || { value: mode, short: mode, prose: "" };
+}
 
 function toolsMenu(anchor) {
+  const all = (S.wording && S.wording.tools) || [];
   popMenu(anchor, [
     { note: "How build mode asks, this session (/tools)" },
-    ...Object.entries(TOOLS).map(([k, [, d]]) => ({ label: (S.toolsMode === k ? "● " : "○ ") + d, run: () => setTools(k) })),
+    ...all.map((t) => ({
+      label: (S.toolsMode === t.value ? "● " : "○ ") + t.value[0].toUpperCase() + t.value.slice(1) + ": " + t.prose,
+      run: () => setTools(t.value),
+    })),
   ]);
 }
 
 function setTools(mode) {
   S.toolsMode = mode;
-  $("tools-mode").textContent = TOOLS[mode][0];
+  $("tools-mode").textContent = toolsWords(mode).short;
   call("set_tools", { mode });
 }
 
@@ -296,7 +301,7 @@ function commands() {
     ["Model", "provider", "Switch or add a connection, set API keys", null, () => openSettings("connections")],
     ["Model", "benchmark", "Tasks solved per dollar on the models you pick", null, () => openSettings("benchmark")],
     ["Context", "context", "Window use and what fills it", null, openContext],
-    ["Context", "compact", "Summarize and shrink the transcript", null, () => call("compact")],
+    ["Context", "compact", (S.wording && S.wording.compact) || "Keep recent turns, extract the rest", null, () => call("compact")],
     ["Config", "tools", "How build mode asks this session: ask, always, yolo", null, () => toolsMenu($("tools-mode"))],
     ["Config", "settings", "Rounds, sandbox, inbound MCP, web, updates", null, () => openSettings("session")],
     ["Config", "theme", "The window's theme: dark, light, or the system's", null, () => openSettings("appearance")],
@@ -306,6 +311,7 @@ function commands() {
     ["Extensions", "rules", "Your rules for every project and this one", null, () => openSettings("rules")],
     ["Extensions", "hooks", "Lifecycle hooks", null, () => openSettings("hooks")],
     ["Help", "doctor", "Environment, keys, sandbox and provider checks", null, () => { openSettings("doctor"); act({ do: "doctor" }); }],
+    ["Help", "update", "Install a newer release of Ryter now, as ryter update does", null, () => { if (updateNow()) toast("Checking for a newer release…"); }],
     ["Help", "help", "Keys and commands", null, showHelp],
   ].map(([group, name, desc, key, run]) => ({ group, name, desc, key, run, tui: !!run.tui }));
 }
@@ -314,7 +320,7 @@ function showHelp() {
   const keys = [
     ["Enter", "send (Shift+Enter: a new line)"], ["Tab", "plan → build → auto, with the box empty"],
     ["Esc", "stop the turn, or close a panel"], ["Ctrl+K", "every command"], ["Ctrl+N", "a new session"],
-    ["Enter / Shift+Enter / N", "answer a permission card: yes / yes for the session / no"],
+    ["Enter / Shift+Enter / N", "answer a permission, plan or run card: yes / yes for the session / no"],
   ];
   showSheet("dialog", el("div", { class: "sheet narrow", role: "dialog", "aria-label": "Help" },
     sheetHead("Keys"),
@@ -344,6 +350,8 @@ function openPalette() {
   const run = (c) => { closeSheet(); c.run(); };
   input.addEventListener("input", () => { pick = 0; draw(); });
   input.addEventListener("keydown", (e) => {
+    // The IME's own keys (its candidates, its Enter) are not the list's.
+    if (composing(e)) return;
     if (e.key === "ArrowDown") { e.preventDefault(); pick = Math.min(shown.length - 1, pick + 1); draw(); }
     else if (e.key === "ArrowUp") { e.preventDefault(); pick = Math.max(0, pick - 1); draw(); }
     else if (e.key === "Enter") { e.preventDefault(); if (shown[pick]) run(shown[pick]); }

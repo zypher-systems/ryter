@@ -34,6 +34,11 @@ function el(tag, attrs, ...kids) {
 }
 const $ = (id) => document.getElementById(id);
 
+// An Enter that ends an IME composition picks the composed text: it sends
+// and answers nothing. WebKitGTK reports such a key as keyCode 229 and does
+// not always set isComposing.
+const composing = (e) => e.isComposing || e.keyCode === 229;
+
 function call(cmd, args) {
   return invoke(cmd, args || {}).catch((e) => toast(String(e)));
 }
@@ -265,6 +270,13 @@ function drawModel() {
   chip.title = `${seat.connection} · ${seat.model} (choose another: every mode follows it)`;
 }
 
+// What the session had cost when it was shown: its saved total on resume
+// and at startup, nothing for a new one. Spend events add to it.
+function setSpend(sp) {
+  S.spend = (sp && sp.usd) || 0;
+  S.spendUnknown = !!(sp && sp.unknown);
+}
+
 function drawSpend() {
   $("spend").textContent = usd(S.spend) + (S.spendUnknown ? "+" : "");
   $("spend").title = S.spendUnknown
@@ -285,12 +297,22 @@ function drawSessions(rows) {
     more.addEventListener("click", (e) => { e.stopPropagation(); sessionMenu(r, more); });
     list.append(el("div", { class: "sess-row" },
       el("button", {
-        type: "button", class: "sess", "aria-current": r.id === S.sessionId ? "true" : null,
+        type: "button", class: "sess", "data-id": r.id, "aria-current": r.id === S.sessionId ? "true" : null,
         title: r.title, onclick: () => resume(r.id),
       },
       el("span", { class: "sess-title" }, r.title || "untitled"),
       el("span", { class: "sess-meta" }, `${ago(r.updated_ms)} · ${r.messages} message${r.messages === 1 ? "" : "s"}`)),
       more));
+  }
+}
+
+// The row of the session on now. The list and the session event come in
+// either order (the bridge sends the list first), so the session event
+// marks the rows again rather than wait for a list drawn after it.
+function markSession() {
+  for (const b of document.querySelectorAll("#session-list .sess")) {
+    if (b.dataset.id === S.sessionId) b.setAttribute("aria-current", "true");
+    else b.removeAttribute("aria-current");
   }
 }
 
@@ -507,6 +529,37 @@ function sys(text, level) {
   push(el("div", { class: "sys" + (level ? " " + level : "") }, text));
 }
 
+// An /undo or /redo refused over the user's own edits: the message, and a
+// Force button that does what the TUI's `/undo force` does. Only the newest
+// refusal can be forced: anything that changes the files or the checkpoints
+// after it turns its button off.
+function forceOffer(ev) {
+  staleForce();
+  const verb = ev.redo ? "redo" : "undo";
+  // A forced undo keeps the user's version for Redo; a forced redo keeps
+  // nothing of it, so its button promises nothing back.
+  const btn = el("button", { class: "btn force", title: ev.redo ? "Redo anyway, over your edits: they aren't kept" : "Undo anyway, over your edits; Redo brings your version back" }, ev.redo ? "Force redo" : "Force undo");
+  btn.addEventListener("click", () => {
+    if (btn.disabled) return;
+    btn.disabled = true;
+    S.force = null;
+    call(verb, { force: true });
+  });
+  S.force = btn;
+  // The message is the TUI's, which names a typed `/undo force`; the window
+  // has the button instead. The same files, in the TUI's short list.
+  const p = ev.paths || [];
+  const files = p.length === 1 ? p[0] : p.length === 2 ? `${p[0]} and ${p[1]}` : `${p[0]}, ${p[1]} and ${p.length - 2} more files`;
+  const text = ev.redo
+    ? `not redone: you changed ${files} since the undo. Force redoes it anyway, and your edits to them are lost.`
+    : `not undone: you changed ${files} since that turn, and undoing it would lose your edits. Force undoes it anyway (Redo brings your version back); Changes shows the diff.`;
+  push(el("div", { class: "sys warn" }, el("span", {}, p.length ? text : ev.message), " ", btn));
+}
+
+function staleForce() {
+  if (S.force) { S.force.disabled = true; S.force = null; }
+}
+
 function receipt(ev) {
   const parts = [`${ev.tools} tool${ev.tools === 1 ? "" : "s"}`, secs(ev.duration_ms)];
   // A stopped turn still ends with its count, but no tick: it didn't finish.
@@ -524,8 +577,11 @@ function answer(id, value) {
 function card(c) {
   if (S.cards.has(c.id)) return;
   let node;
+  // A yes waits for the card's end to have been on screen, where the TUI's
+  // does (`readFirst`); a no never does.
+  const yes = (value) => () => { const e = S.cards.get(c.id); if (e && readFirst(e)) return; answer(c.id, value); };
   const btn = (label, cls, value, key) =>
-    el("button", { type: "button", class: "btn " + cls, onclick: () => answer(c.id, value) }, label, key ? el("span", { class: "kbd" }, key) : null);
+    el("button", { type: "button", class: "btn " + cls, onclick: cls === "btn-yes" ? yes(value) : () => answer(c.id, value) }, label, key ? el("span", { class: "kbd" }, key) : null);
   if (c.kind === "permission") {
     const title = c.tool + (c.reads_only ? " · only reads" : "");
     const risk = c.strict
@@ -541,7 +597,7 @@ function card(c) {
         btn("Yes", "btn-yes", "allow", "Enter"),
         btn("No", "btn-no", "deny", "N"),
         c.scope && !c.strict
-          ? el("button", { type: "button", class: "linkish card-always", onclick: () => answer(c.id, "always") },
+          ? el("button", { type: "button", class: "linkish card-always", onclick: yes("always") },
             "Yes, " + c.scope + " this session", el("span", { class: "kbd" }, "⇧Enter"))
           : null));
   } else if (c.kind === "plan" || c.kind === "run") {
@@ -550,15 +606,17 @@ function card(c) {
     const body = c.kind === "plan"
       ? el("div", { class: "plan-body" }, markdown(c.plan))
       : el("div", { class: "run-rows" }, (c.rows || []).flatMap(([k, v]) => [el("span", { class: "k" }, k), el("span", {}, v)]));
+    // An empty change would reach the session as a rejection: the TUI asks
+    // for the change instead, and so does this.
     const change = el("button", { type: "button", class: "btn", onclick: () => {
-      if (adjust.hidden) { adjust.hidden = false; adjust.focus(); return; }
+      if (adjust.hidden || !adjust.value.trim()) { adjust.hidden = false; adjust.focus(); return; }
       answer(c.id, { adjust: adjust.value });
     } }, "Change it");
     node = el("div", { class: "card" },
       el("div", { class: "card-title" }, el("span", { class: "card-tag" }, c.kind === "plan" ? "plan" : "how it runs"), el("span", {}, c.title || "Run this project like this?")),
       c.note ? el("div", { class: "card-note" }, c.note) : null,
       body, adjust,
-      el("div", { class: "card-actions" }, btn(c.kind === "plan" ? "Approve" : "Allow", "btn-yes", "approve", "Enter"), c.kind === "plan" ? change : null, btn("Reject", "btn-no", "reject", "N")));
+      el("div", { class: "card-actions" }, btn(c.kind === "plan" ? "Approve" : "Allow", "btn-yes", "approve", "Enter"), change, btn("Reject", "btn-no", "reject", "N")));
   } else if (c.kind === "question") {
     const input = el("input", { type: "text", placeholder: "Your answer" });
     const opts = (c.options || []).map((o) => btn(o, "", o));
@@ -567,10 +625,12 @@ function card(c) {
       el("div", { class: "md" }, markdown(c.question)),
       opts.length ? el("div", { class: "card-actions" }, opts) : null,
       el("div", { class: "card-actions" }, input, el("button", { type: "button", class: "btn btn-yes", onclick: () => answer(c.id, input.value) }, "Answer")));
-    input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); answer(c.id, input.value); } });
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !composing(e)) { e.preventDefault(); answer(c.id, input.value); } });
   } else if (c.kind === "password") {
     const pw = el("input", { type: "password", placeholder: "Password", autocomplete: "off" });
+    // Kept for 5 minutes unless unticked, as the TUI's card does.
     const keep = el("input", { type: "checkbox" });
+    keep.checked = !S.wording || S.wording.sudo_remember !== false;
     const send = () => { const v = pw.value; pw.value = ""; answer(c.id, { secret: v, remember: keep.checked }); };
     node = el("div", { class: "card strict" },
       el("div", { class: "card-title" }, el("span", { class: "card-tag" }, "sudo asks · your password"), el("span", {}, "as root · /undo can't reach it")),
@@ -579,14 +639,103 @@ function card(c) {
       el("label", { class: "check" }, keep, "Keep it for 5 minutes"),
       el("div", { class: "card-note" }, "It goes to sudo only. The model never sees it, and it isn't saved."),
       el("div", { class: "card-actions" }, el("button", { type: "button", class: "btn btn-yes", onclick: send }, "Send"), btn("Cancel", "btn-no", null)));
-    pw.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); send(); } });
-    setTimeout(() => pw.focus(), 50);
+    pw.addEventListener("keydown", (e) => { if (e.key === "Enter" && !composing(e)) { e.preventDefault(); send(); } });
   }
   if (!node) return;
-  S.cards.set(c.id, { card: c, node, row: waitingRow(c) });
+  node.setAttribute("role", "alertdialog");
+  node.setAttribute("aria-label", cardLabel(c));
+  node.tabIndex = -1;
+  // What has to be read to its end before a yes: a run file's rows, or a
+  // change this card is the only view of. `read` stays once it was.
+  const scroller = c.kind === "run" ? node.querySelector(".run-rows")
+    : c.kind === "permission" && c.whole ? node.querySelector(".diff") : null;
+  const entry = { card: c, node, row: waitingRow(c), shown: performance.now(), scroller, read: false, from: null };
+  if (scroller) {
+    scroller.addEventListener("scroll", () => { if (atEnd(scroller)) entry.read = true; });
+    // ↓ PgDn and the rest move through it while the card has the keys,
+    // as the TUI's do; the hint names them.
+    node.addEventListener("keydown", (e) => {
+      if (e.target !== node) return;
+      const page = Math.max(40, scroller.clientHeight - 24);
+      const by = { ArrowDown: 40, ArrowUp: -40, PageDown: page, PageUp: -page, End: scroller.scrollHeight, Home: -scroller.scrollHeight }[e.key];
+      if (by == null) return;
+      e.preventDefault();
+      scroller.scrollBy({ top: by });
+    });
+  }
+  S.cards.set(c.id, entry);
   push(node);
   scrollDown();
   drawBusy();
+  // The card takes the keys, as the TUI's does, when nothing else has them:
+  // not from a sheet, a menu or the chooser over it (Enter and N would
+  // answer a card that can't be seen), and not from a field with something
+  // typed in it. sudo's password card takes them from a typed field too, as
+  // it did before cards took focus.
+  if (covered()) return;
+  const a = document.activeElement;
+  const under = a && a.closest ? a.closest(".card") : null;
+  const free = !a || a === document.body || (a.id === "input" && !a.value) || !!under;
+  if (!free && c.kind !== "password") return;
+  // Where the keys go back to once it's answered: where they were, or,
+  // taken from another card, where that one took them from.
+  const prev = under ? [...S.cards.values()].find((e) => e.node === under) : null;
+  entry.from = prev ? prev.from : a && a !== document.body ? a : null;
+  focusCard(node);
+}
+
+// Something is open over the conversation: a sheet (the palette, Settings,
+// a dialog), the model menu, a small menu, or the project chooser. A card
+// under it neither takes the keys nor answers them.
+function covered() {
+  return !$("overlay").hidden || !$("model-menu").hidden || !!document.querySelector(".pop")
+    || $("app").classList.contains("choosing");
+}
+
+function atEnd(sc) {
+  return sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 2;
+}
+
+// The TUI's words when a yes comes before the end was on screen: a run
+// file's commands run without another question (panel/plan.rs), and a
+// change the card is the only view of is agreed to whole (panel/modal.rs).
+const READ_FIRST = {
+  run: "there is more below: scroll to the end (↓) first",
+  permission: "There's more of this change below: read to its end (↓ PgDn), then ⏎",
+};
+
+// Whether a yes to this card has to wait: if its end hasn't been on screen,
+// move it a page on and say why, instead of answering.
+function readFirst(entry) {
+  const sc = entry.scroller;
+  if (!sc || entry.read) return false;
+  if (atEnd(sc)) { entry.read = true; return false; }
+  sc.scrollBy({ top: Math.max(40, sc.clientHeight - 24) });
+  let note = entry.node.querySelector(".card-nudge");
+  if (!note) {
+    note = el("div", { class: "card-note card-nudge", role: "status" });
+    entry.node.querySelector(".card-actions").before(note);
+  }
+  note.textContent = READ_FIRST[entry.card.kind];
+  return true;
+}
+
+// A card's own field takes the keys where it has one (an answer, sudo's
+// password); otherwise the card does, for Enter and N.
+function focusCard(node) {
+  const field = node.querySelector("input:not([type=checkbox])");
+  (field || node).focus({ preventScroll: true });
+}
+
+function cardLabel(c) {
+  switch (c.kind) {
+    case "permission": return "Allow " + c.tool + "?";
+    case "plan": return "Plan: " + (c.title || "approve it?");
+    case "run": return c.title || "Run this project like this?";
+    case "question": return c.title || "Question";
+    case "password": return "sudo asks for your password";
+    default: return "Ryter asks";
+  }
 }
 
 // The tool row a card is about: the newest unfinished call of its tool. It
@@ -602,19 +751,104 @@ function waitingRow(c) {
 
 function cardDone(id) {
   const c = S.cards.get(id);
-  if (c) { c.node.remove(); if (c.row) c.row.classList.remove("waiting"); S.cards.delete(id); drawBusy(); }
+  if (!c) return;
+  const had = c.node.contains(document.activeElement);
+  c.node.remove(); if (c.row) c.row.classList.remove("waiting"); S.cards.delete(id); drawBusy();
+  // The keys go back where they were before the card took them: to the
+  // card still open under it, else to where they came from (the message
+  // box when that's gone).
+  if (had) {
+    const next = [...S.cards.values()].pop();
+    if (next) focusCard(next.node);
+    else if (c.from && c.from.isConnected) c.from.focus();
+    else $("input").focus();
+  }
 }
 
-// Enter, Shift+Enter and N answer the newest permission card, when the
-// message box is empty: the TUI's keys.
+// The cards Enter and N answer, and what each key says to them.
+const CARD_KEYS = {
+  permission: { yes: "allow", no: "deny" },
+  plan: { yes: "approve", no: "reject" },
+  run: { yes: "approve", no: "reject" },
+};
+
+// The TUI's ENTER_GUARD_MS: a key in the first half second of a card was
+// meant for something else (sending a message, say), not the card.
+const CARD_GUARD_MS = 500;
+
+// The TUI's ENTER_REPEAT_MS: an Enter this soon after the one before is the
+// same key still held, where the browser doesn't say so (a key held from
+// before the window had focus, or a system that sends no repeat flag).
+const ENTER_REPEAT_MS = 200;
+
+// When the last Enter went down, anywhere in the window: the message box's
+// send included, since this capture handler sees every key before the box
+// does.
+let lastEnter = -Infinity;
+
+// Esc on a focused card answers no to it, as the TUI's Esc does on a
+// permission card (deny) and a plan or run (reject); Esc in a plan's change
+// field closes the field, as the TUI's leaves its adjust pane. Anywhere
+// else Esc keeps its meaning (stop the turn). Returns whether it took Esc.
+function cardEscape(e) {
+  // An open rail takes Esc first, as it does from everything else.
+  if ($("app").classList.contains("rail-open")) return false;
+  const a = document.activeElement;
+  const node = a && a.closest ? a.closest(".card") : null;
+  if (!node) return false;
+  const entry = [...S.cards.values()].find((c) => c.node === node);
+  if (!entry || !CARD_KEYS[entry.card.kind]) return false;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  // A held Esc is the one that was stopping the turn, not an answer.
+  if (e.repeat) return true;
+  if (a.tagName === "TEXTAREA") {
+    a.value = "";
+    a.hidden = true;
+    node.focus({ preventScroll: true });
+    return true;
+  }
+  answer(entry.card.id, CARD_KEYS[entry.card.kind].no);
+  return true;
+}
+
+// Enter, Shift+Enter and N answer the newest permission, plan or run card,
+// when the message box is empty: the TUI's keys. A card's own field (the
+// change to a plan) takes its keys as typing, and a focused button its
+// Enter as a click.
 document.addEventListener("keydown", (e) => {
-  if (e.target && (e.target.tagName === "INPUT" || (e.target.tagName === "TEXTAREA" && e.target.value))) return;
-  const open = [...S.cards.values()].filter((c) => c.card.kind === "permission");
+  // Every Enter is noted before anything can turn it away, so the next one
+  // is measured from it.
+  const now = performance.now();
+  let held = false;
+  if (e.key === "Enter") {
+    held = e.repeat || now - lastEnter < ENTER_REPEAT_MS;
+    lastEnter = now;
+  }
+  if (composing(e)) return;
+  // A sheet or menu over the conversation has the keys: its Enter and N
+  // are not answers to a card it hides.
+  if (covered()) return;
+  if (e.key === "Escape" && cardEscape(e)) return;
+  const t = e.target;
+  if (t && (t.tagName === "INPUT" || (t.tagName === "TEXTAREA" && (t.id !== "input" || t.value)))) return;
+  if (e.key === "Enter" && t && t.tagName === "BUTTON" && t.closest(".card")) return;
+  const open = [...S.cards.values()].filter((c) => CARD_KEYS[c.card.kind]);
   const top = open[open.length - 1];
   if (!top) return;
-  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); answer(top.card.id, "allow"); }
-  else if (e.key === "Enter" && e.shiftKey && top.card.scope && !top.card.strict) { e.preventDefault(); answer(top.card.id, "always"); }
-  else if (e.key === "n" || e.key === "N") { e.preventDefault(); answer(top.card.id, "deny"); }
+  const keys = CARD_KEYS[top.card.kind];
+  const yes = e.key === "Enter" && !e.shiftKey;
+  const always = e.key === "Enter" && e.shiftKey && top.card.kind === "permission" && top.card.scope && !top.card.strict;
+  // Ctrl+N is a new session, not a no.
+  const no = (e.key === "n" || e.key === "N") && !e.ctrlKey && !e.metaKey && !e.altKey;
+  if (!yes && !always && !no) return;
+  e.preventDefault();
+  // A held key, or one pressed as the card appeared, is no answer: the
+  // TUI's guards, where a browser says a held key outright and where it
+  // doesn't (an Enter hard on the heels of the last).
+  if (e.repeat || held || now - top.shown < CARD_GUARD_MS) return;
+  if (!no && readFirst(top)) return;
+  answer(top.card.id, always ? "always" : yes ? keys.yes : keys.no);
 }, true);
 
 // ── events from the session ───────────────────────────────────────────────
@@ -635,7 +869,7 @@ function onAgent(ev) {
       break;
     }
     case "tool_result": toolResult(ev); break;
-    case "turn_started":
+    case "turn_started": staleForce();
       S.busy = true; S.turnTools = 0; S.turnStart = Date.now();
       S.agentMode = ev.role === "plan" ? "plan" : "build";
       drawBusy();
@@ -659,7 +893,8 @@ function onAgent(ev) {
       sys(ev.message, "err");
       S.busy = false; drawBusy();
       break;
-    case "notice": sys(ev.message); break;
+    case "notice": staleForce(); sys(ev.message); break;
+    case "undo_refused": forceOffer(ev); break;
     case "spend":
       if (ev.total_usd == null) S.spendUnknown = true; else S.spend += ev.total_usd;
       if (ev.incomplete) S.spendUnknown = true;
@@ -675,11 +910,12 @@ function onAgent(ev) {
       if (ev.kind === "mode_changed") sys(`now in ${S.mode} mode`);
       break;
     case "steered": break;
-    case "checkpoint": S.checkpoint = !!ev.sha; drawBusy(); break;
-    case "session":
+    case "checkpoint": staleForce(); S.checkpoint = !!ev.sha; drawBusy(); break;
+    case "session": staleForce();
       if (S.sessionId && ev.id !== S.sessionId && !S.resuming) clearConvo();
       S.resuming = false;
       S.sessionId = ev.id;
+      markSession();
       $("session-title").textContent = ev.title || "";
       break;
     case "models_listed": {
@@ -688,7 +924,7 @@ function onAgent(ev) {
       break;
     }
     case "planned": sys(ev.approved ? "plan approved" : "plan rejected"); break;
-    case "reverted": sys(ev.error ? `couldn't put back ${ev.path}: ${ev.error}` : `put back ${ev.path}`, ev.error ? "err" : null); break;
+    case "reverted": staleForce(); sys(ev.error ? `couldn't put back ${ev.path}: ${ev.error}` : `put back ${ev.path}`, ev.error ? "err" : null); break;
     case "product":
       if (ev.running) sys(`running${ev.address ? " at " + ev.address : ""}`);
       break;
@@ -711,14 +947,15 @@ function onInit(init) {
   S.modeModels = init.models || null;
   S.agentMode = S.mode;
   S.sessionId = init.session.id;
-  S.spend = 0; S.spendUnknown = false;
+  setSpend(init.spend);
   $("project").textContent = init.project;
   $("project").title = init.cwd;
   if (init.branch) { $("branch").hidden = false; $("branch-name").textContent = init.branch; }
   $("session-title").textContent = init.session.title || "";
   S.toolsMode = init.tools_mode || "ask";
   S.checkpoint = !!init.checkpoint;
-  $("tools-mode").textContent = init.tools_mode === "yolo" ? "every ask is yes" : init.tools_mode === "always" ? "approves every call" : "asks when risky";
+  S.wording = init.wording || S.wording;
+  $("tools-mode").textContent = toolsWords(S.toolsMode).short;
   drawBanner(init);
   drawModel(); drawSpend(); drawBusy();
   drawSessions(init.sessions);
@@ -734,8 +971,19 @@ function showHistory(items) {
     else if (it.kind === "system") sys(it.text);
     else if (it.kind === "tool") {
       const t = toolRow(it.id, it.name, it.summary, true);
-      t.stat.className = "tool-stat ok";
-      t.stat.textContent = "✓";
+      if (it.outcome === "ok" || it.outcome === "failed") {
+        // Drawn as a live result is: ✓ or ✗, with what it returned. A
+        // failure stays folded to its row, or a long session read back
+        // would open every one; a click opens it.
+        toolResult({ id: it.id, is_error: it.outcome === "failed", output: it.output });
+        t.node.open = false;
+      } else {
+        // It never ran, or never came back: the turn stopped first. Not
+        // running and not failed, as the TUI's resumed row says it.
+        t.stat.className = "tool-stat";
+        t.stat.textContent = "– not run";
+        t.stat.title = it.output || "The session stopped before this call returned";
+      }
     }
   }
   if (items.length) sys("— resumed —");
@@ -839,7 +1087,7 @@ function wire() {
   const input = $("input");
   input.addEventListener("input", grow);
   input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
+    if (e.key === "Enter" && !e.shiftKey && !composing(e)) { e.preventDefault(); send(); }
   });
   $("stop-btn").addEventListener("click", () => call("stop"));
   $("new-session").addEventListener("click", () => {
@@ -888,7 +1136,7 @@ async function main() {
     clearConvo();
     S.mode = e.payload.mode === "plan" ? "plan" : "build";
     S.auto = !!e.payload.auto;
-    S.spend = 0; S.spendUnknown = false; drawSpend();
+    setSpend(e.payload.spend); drawSpend();
     drawMode();
     showHistory(e.payload.items || []);
   });

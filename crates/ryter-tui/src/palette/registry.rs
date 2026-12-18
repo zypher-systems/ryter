@@ -328,7 +328,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         "compact",
         &[],
         Category::Context,
-        "Summarize and shrink the transcript",
+        ryter_app::wording::COMPACT_SUMMARY,
         None,
         false,
         None,
@@ -499,6 +499,17 @@ pub const COMMANDS: &[CommandSpec] = &[
         None,
         false,
         |_, _| Action::OpenPanel(PanelId::Doctor),
+    ),
+    spec(
+        "update",
+        &[],
+        Category::Help,
+        "Install a newer release of Ryter now, as `ryter update` does",
+        None,
+        false,
+        None,
+        false,
+        |_, _| Action::UpdateNow,
     ),
 ];
 

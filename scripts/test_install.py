@@ -224,6 +224,42 @@ class Window(Installer):
         self.assertFalse((self.install / 'ryter-gui').exists())
         self.assertFalse((self.share / 'applications' / DESKTOP).exists())
 
+    def test_the_choice_is_remembered_for_updates(self):
+        settings = self.root / '.ryter/settings.toml'
+        # No settings yet: the file holds just the key.
+        self.assertEqual(self.install_fixture(RYTER_GUI='0').returncode, 0)
+        self.assertEqual(settings.read_text(), 'update_window = "never"\n')
+        # Turned down, auto doesn't add it either.
+        result = self.install_fixture()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('the window is turned down', result.stdout)
+        self.assertFalse((self.install / 'ryter-gui').exists())
+        # A saved file: the key replaced where it is, the rest kept.
+        settings.write_text('schema = 1\nupdate_window = "never"\nupdate = "notify"\n\n[ui]\ntheme = "dark"\n')
+        self.assertEqual(self.install_fixture(RYTER_GUI='1').returncode, 0)
+        self.assertEqual(settings.read_text(),
+                         'schema = 1\nupdate_window = "auto"\nupdate = "notify"\n\n[ui]\ntheme = "dark"\n')
+        self.assertTrue((self.install / 'ryter-gui').exists())
+        # No key yet: it goes before the first table, never after it.
+        settings.write_text('schema = 1\n\n[ui]\nupdate_window = "x"\n')
+        self.assertEqual(self.install_fixture(RYTER_GUI='0').returncode, 0)
+        self.assertEqual(settings.read_text(),
+                         'schema = 1\n\nupdate_window = "never"\n[ui]\nupdate_window = "x"\n')
+        self.assertEqual(list(settings.parent.glob('.settings.*')), [])
+        # A linked settings file stays a link, and what it points at changes.
+        kept = self.root / 'dotfiles-settings.toml'
+        kept.write_text('schema = 1\n')
+        settings.unlink()
+        settings.symlink_to(kept)
+        self.assertEqual(self.install_fixture(RYTER_GUI='1').returncode, 0)
+        self.assertTrue(settings.is_symlink())
+        self.assertEqual(kept.read_text(), 'schema = 1\nupdate_window = "auto"\n')
+        self.assertEqual(list(settings.parent.glob('.settings.*')), [])
+        # Where RYTER_HOME says.
+        home = self.root / 'elsewhere'
+        self.assertEqual(self.install_fixture(RYTER_GUI='0', RYTER_HOME=str(home)).returncode, 0)
+        self.assertEqual((home / 'settings.toml').read_text(), 'update_window = "never"\n')
+
     def test_a_release_without_the_window(self):
         self.gui.unlink()
         self.sign()

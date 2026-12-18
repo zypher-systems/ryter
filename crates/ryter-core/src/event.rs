@@ -178,6 +178,19 @@ pub enum AgentEvent {
         /// Human-readable message.
         message: String,
     },
+    /// `/undo` or `/redo` was refused because the user changed some of its
+    /// files since: the same request with force goes ahead. The message
+    /// says so in words; the screens offer the force.
+    UndoRefused {
+        /// It was `/redo`, not `/undo`.
+        #[serde(default)]
+        redo: bool,
+        /// What to tell the user.
+        message: String,
+        /// The files changed since.
+        #[serde(default)]
+        paths: Vec<String>,
+    },
     /// The newest undo checkpoint changed (a build turn took one, `/undo`
     /// or a file revert used one, a session loaded). `/changes` compares the
     /// last turn against it.

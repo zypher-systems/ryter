@@ -24,8 +24,8 @@ A release installed with `install.sh` keeps itself up to date:
 
 - **At launch,** at most once a day, Ryter asks codevault, where its releases are, for the latest published release. Drafts are never offered. Releases after 0.44.3 are built for Linux on x86_64; on arm64 Linux and macOS, an update says the release has no build for that machine and how to build it from source. The check runs off the screen's thread, so startup doesn't wait for it.
 - **If a newer release is out,** Ryter installs it in the background and says so in the chat: "Ryter 0.9.1 is installed. Restart Ryter to use it." The Ryter you're running keeps working until you quit it.
-- **`ryter update`** checks and installs now, and `ryter update --check` only says whether a newer release is out.
-- **`[update] mode`** (or `/settings` → *updates* → *on launch*) sets what happens at launch:
+- **`ryter update`** checks and installs now, and `ryter update --check` only says whether a newer release is out. `/update` in the TUI, and *Update now* in the window's Settings → Session → *Updates*, do what `ryter update` does without leaving Ryter: the check runs off the screen's thread, a turn can keep running, and the chat (or a notice in the window) says what happened. Restart Ryter to use the new release.
+- **`[update] mode`** (or `/settings` → *updates* → *on launch*, or the window's Settings → Session → *Updates* → *At launch*) sets what happens at launch:
   - `install`, the default;
   - `notify`, which says a newer release is out and leaves installing to `ryter update`;
   - `off`, which doesn't check.
@@ -38,7 +38,7 @@ Before it installs anything, Ryter checks:
 2. **The checksum.** The download must match its line in `SHA256SUMS`.
 3. **The binary itself.** It must run and report the version the release says, within 10 seconds. A binary that hangs is stopped, along with anything it started, and nothing is installed.
 
-Only then does it replace the installed binary, the way `install.sh` does. The window, where it is installed beside `ryter`, goes through the same checks from its own archive and is replaced with it (a link there is left alone). Ryter writes the new one next to the old one and renames it into place.
+Only then does it replace the installed binary, the way `install.sh` does. The window, where it is installed beside `ryter`, goes through the same checks from its own archive and is replaced with it (a link there is left alone), and its menu entry and icon are written again. Ryter writes the new one next to the old one and renames it into place.
 
 Ryter won't replace itself in these cases, and says what to do instead:
 
@@ -50,6 +50,10 @@ Ryter won't replace itself in these cases, and says what to do instead:
 ### The window
 
 Ryter also runs in a desktop window, `ryter-gui`: the same sessions, modes, gate and config as the TUI, drawn by a web view. `install.sh` installs it beside `ryter` on Linux on x86_64, with Ryter in your applications menu (the entry and icon go under `~/.local/share`), and the updater keeps the two at the same version: updating either updates the other one beside it. `RYTER_GUI=0` installs the TUI alone, as the script does by itself with no desktop session (no `DISPLAY`, `WAYLAND_DISPLAY` or `XDG_CURRENT_DESKTOP`) unless a window is already installed there; `RYTER_GUI=1` installs the window anyway, and refuses a release without it. A window that can't start where it is (WebKitGTK missing) is left out of updates.
+
+An update of the TUI also adds the window when it isn't there yet, so one command brings both programs: at launch, from `ryter update`, or from `/update`. The Ryter doing the update must be 0.62.0 or newer; an older one updates the TUI alone, and the update after that adds the window. It does so only on Linux on x86_64, in a desktop session, from a release that has the window, and only once the downloaded window has run and reported its version. If it can't start (WebKitGTK 4.1 missing, most often), nothing is left behind and the update says why and how to add it later. The added window gets its applications-menu entry and icon under `$XDG_DATA_HOME` (`~/.local/share` by default), as `install.sh` writes them; a folder whose name a menu entry can't carry gets the window without an entry, and the update says so. An update started from the window never adds a missing TUI.
+
+**`[update] window`** decides this: `auto` (the default) adds the window as above, `never` doesn't. A window already installed beside `ryter` is updated either way. Change it in `/settings` → *updates* → *add the window*, or in the window's Settings → Session → *Updates* → *Add the window*; both save it to `~/.ryter/settings.toml` as `update_window`. `install.sh` writes the same key: `RYTER_GUI=0` records `never`, so an update doesn't add a window you turned down (and a later run of the script without `RYTER_GUI` leaves it out too), and `RYTER_GUI=1` records `auto`.
 
 It needs glibc 2.35 or newer and WebKitGTK 4.1, which most desktops already have. When it's missing, the installer says which package to add: `webkit2gtk4.1` on Fedora, `libwebkit2gtk-4.1-0` on Debian and Ubuntu, `webkit2gtk-4.1` on Arch, `libwebkit2gtk-4_1-0` on openSUSE.
 
@@ -67,7 +71,7 @@ What it has:
 - the conversation as it streams, with each tool call in a row and an edit's changes open;
 - plan, build and auto: the switch under the message box, or `Tab` with the box empty;
 - the model chip, which names the model the mode you are in runs on and lists the models of your connections; one chosen there is every mode's, as `/model` in the TUI, and a mode that had its own follows it;
-- a question from the gate as a card in the conversation, answered with its buttons, or `Enter` (yes), `Shift+Enter` (yes for the session) and `N` (no) with the box empty;
+- a question from the gate as a card in the conversation, answered with its buttons, or `Enter` (yes), `Shift+Enter` (yes for the session) and `N` (no) with the box empty, and `Esc` (no) while the card itself has the keys (in a plan's change field, `Esc` closes the field); an `Enter` within 200 ms of the last one is the key still held, and answers nothing;
 - sudo's password prompt;
 - the project's sessions on the left;
 - the rail on the right: the modes, the context gauge, the todo list and the uncommitted files.
@@ -195,7 +199,7 @@ Every message is a left-aligned block under a speaker header — your name (from
 
 **A rewrite needs a read.** `write` over an existing file is refused unless the model has read the file as it is now: never read this session, or changed since the model last read or edited it (by you in your editor, by a formatter, by a command), and the tool says which and tells it to read the file first or use `search_replace`. A `search_replace` whose quoted lines are not found says plainly when the file changed since the model read it, instead of "may have changed". What the model has seen is remembered by the file's size and modification time, per session, and only once a read has returned some of the file (an offset past the end is an error, not a read); a new session (`/new` too) starts with nothing seen, and what the scout read for a mode does not count as the mode having read it. Your edits between turns are therefore never overwritten unread.
 
-Type a message and press `Enter`. `Shift+Enter` (or `Alt+Enter`) inserts a newline; paste is bracketed so multi-line text lands in one message. While a turn runs, `Enter` steers it: the model gets the message at its next round, after the tools it is running, and goes on with it in mind, without the turn ending (the prompt's edge says `steering` until then, and the message shows in the chat where the model took it). A message the model had no round left to take is sent as the next message when the turn ends. `Ctrl+N` instead holds the message until the turn is done and sends it then (`queued`). `Esc` drops a message not yet taken before it stops the turn. `↑`/`↓` on an empty composer walk prompt history.
+Type a message and press `Enter`. `Shift+Enter` (or `Alt+Enter`) inserts a newline; paste is bracketed so multi-line text lands in one message. While a turn runs, `Enter` steers it: the model gets the message at its next round, after the tools it is running, and goes on with it in mind, without the turn ending (the prompt's edge says `steering` until then, and the message shows in the chat where the model took it). A message the model had no round left to take is sent as the next message when the turn ends. `Ctrl+N` instead holds the message until the turn is done and sends it then (`queued`). Press it again for more: each held message is sent in order as a turn of its own, the next when the one before it ends, and the edge says how many wait (`3 queued`). `Esc` drops the messages not yet taken before it stops the turn. `↑`/`↓` on an empty composer walk prompt history.
 
 `/` opens the **command palette**: fuzzy-matched, grouped by category, with a description and keybinding column. `Enter` runs the command, `→` opens its panel, `Tab` completes. Every configuration command opens a **panel** — a bordered popout with a title, status, and legend line — and panels stack: one opened from another sits on top, and `Esc` closes one level.
 
@@ -578,7 +582,7 @@ Cancelled or failed streams keep any reported usage and estimated cost as a lowe
 
 ## Slash commands
 
-Type `/` to open the palette; every built-in has a one-line description there. Configuration commands open panels: `/settings` `/provider` `/models` `/mcp` `/skills` `/rules` `/hooks` `/sessions` `/storage` `/spend` `/theme` `/tools` `/permissions` `/context` `/doctor` `/benchmark` `/help`. `/changes` and `/commit` open panels too (see [Review and commit](#review-and-commit)). Direct commands act immediately: `/undo [force]` `/redo [force]` `/new` `/rename <title>` `/compact` `/cancel` `/quit`. Near-duplicates are hidden aliases (`/resume` → `/sessions`, `/model` → `/models`, `/connections` → `/provider`); `/delete [id]` stays as a hidden direct command.
+Type `/` to open the palette; every built-in has a one-line description there. Configuration commands open panels: `/settings` `/provider` `/models` `/mcp` `/skills` `/rules` `/hooks` `/sessions` `/storage` `/spend` `/theme` `/tools` `/permissions` `/context` `/doctor` `/benchmark` `/help`. `/changes` and `/commit` open panels too (see [Review and commit](#review-and-commit)). Direct commands act immediately: `/undo [force]` `/redo [force]` `/new` `/rename <title>` `/compact` `/cancel` `/update` `/quit`. Near-duplicates are hidden aliases (`/resume` → `/sessions`, `/model` → `/models`, `/connections` → `/provider`); `/delete [id]` stays as a hidden direct command.
 
 User-invocable skills and `~/.ryter/commands/*.md` join the palette under **skills**. Built-ins win on a name clash.
 

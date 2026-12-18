@@ -11,7 +11,7 @@
                                                                         ┊ ◇ Auto  plans and builds
    no breakdown yet · r to refresh                                      ┊
                                                                         ┊
-   c compact · summarizes older turns                                   ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+   c compact · keep recent turns, extract the rest                      ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                                                                         ┊ Context
                                                                         ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
    c compact   r refresh   esc                                          ┊ 12k of 256k           5%

@@ -281,6 +281,7 @@ pub(crate) fn populate_view(
     view.model_reasoning = cfg.model_reasoning.clone();
     view.sandbox_profile = cfg.sandbox.profile.clone();
     view.update_mode = cfg.update.mode;
+    view.update_window = cfg.update.window;
     view.web = cfg.features.web;
     view.claude = cfg.features.claude;
     view.search = crate::view::SearchRow {
@@ -416,6 +417,13 @@ fn loop_ui(
                 // on a model the account can't use.
                 view.error(format!("{seat} · {model} · can't use: {why}"));
             }
+            if let Notice::Updated(said) = &n {
+                view.updating = false;
+                match said {
+                    Ok(text) => view.system(format!("update: {text}")),
+                    Err(why) => view.error(format!("update: {why}")),
+                }
+            }
             if let Notice::BenchDone(report) = &n {
                 // The run's headline reaches the chat whether or not the
                 // panel is still open.
@@ -435,8 +443,9 @@ fn loop_ui(
             dirty = true;
         }
         // What was typed to steer a turn that ended before its next round
-        // is the next message (#131).
-        if !view.busy {
+        // is the next message (#131), once that turn has closed: a failed
+        // turn drops `busy` before its close arrives (#203).
+        if !view.busy && !view.turn_open {
             let left = cx.steer.take();
             if !left.is_empty() {
                 let text = left.join("\n\n");
@@ -445,18 +454,15 @@ fn loop_ui(
                 } else {
                     view.steering.drain(..).collect::<Vec<_>>().join("\n\n")
                 };
-                let a = view.submit_user(shown, text);
+                let a = view.send_steer_leftover(shown, text);
                 actions::perform(view, cx, a);
                 dirty = true;
             }
             view.steering.clear();
         }
-        if !view.busy {
-            if let Some(q) = view.queued_prompt.take() {
-                let a = view.submit_user(q.clone(), q);
-                actions::perform(view, cx, a);
-                dirty = true;
-            }
+        if let Some(a) = view.send_queued() {
+            actions::perform(view, cx, a);
+            dirty = true;
         }
         if cx.quit_after_turn && !view.busy {
             cx.want_quit = true;

@@ -10,6 +10,7 @@
 //! before it replaces this one, the way `install.sh` replaces it, so a
 //! running Ryter keeps working until it restarts.
 
+use std::ffi::OsStr;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -18,7 +19,7 @@ use base64::Engine;
 use ed25519_dalek::{Signature, VerifyingKey};
 use sha2::{Digest, Sha256};
 
-use crate::config::UpdateMode;
+use crate::config::{UpdateMode, WindowChoice};
 use crate::error::{Error, Result};
 
 /// The latest published release. Drafts are never listed, so publishing a
@@ -95,9 +96,15 @@ const INSTALL: &str =
 fn install_into(dir: &Path) -> String {
     format!(
         "curl -fsSL https://codevault.sh/zypher-systems/Ryter/raw/main/install.sh | \
-         RYTER_INSTALL_DIR='{}' sh",
-        dir.display()
+         RYTER_INSTALL_DIR={} sh",
+        sh_quoted(dir)
     )
+}
+
+/// `path` as one shell word, to paste: in single quotes, each `'` in it
+/// closed, escaped and reopened (`'\''`).
+fn sh_quoted(path: &Path) -> String {
+    format!("'{}'", path.display().to_string().replace('\'', r"'\''"))
 }
 
 /// `MAJOR.MINOR.PATCH`.
@@ -316,11 +323,75 @@ impl Program {
     }
 }
 
+/// What an update needs to know about the machine it runs on, for the
+/// window: whether a TUI update may add it, whether there is a desktop to
+/// show it on, and where its menu entry goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Machine {
+    /// `[update] window`: whether a TUI update adds a missing window.
+    pub window: WindowChoice,
+    /// A desktop session is running here (`XDG_CURRENT_DESKTOP`,
+    /// `WAYLAND_DISPLAY` or `DISPLAY` is set).
+    pub desktop: bool,
+    /// Where the menu entry and icon go (`$XDG_DATA_HOME`, else
+    /// `~/.local/share`), as install.sh puts them. `None` writes no entry.
+    pub data: Option<PathBuf>,
+    /// Refresh the desktop's menu and icon caches after writing the entry,
+    /// where their tools are installed.
+    pub caches: bool,
+}
+
+impl Machine {
+    /// This machine, as its environment describes it.
+    pub fn here(window: WindowChoice) -> Self {
+        let set = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
+        let desktop = ["XDG_CURRENT_DESKTOP", "WAYLAND_DISPLAY", "DISPLAY"]
+            .into_iter()
+            .any(set);
+        let data = std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| dirs::home_dir().map(|h| h.join(".local").join("share")));
+        Self {
+            window,
+            desktop,
+            data,
+            caches: true,
+        }
+    }
+}
+
+/// The window's desktop id: its menu entry and icon are named for it.
+const APP_ID: &str = "systems.zypher.ryter";
+
 /// Download `avail`, check it, and put it in place of `exe`. The other
 /// program, where it is installed beside `exe` (as install.sh puts them),
-/// is updated with it. Returns what to add about that one, if anything.
-pub fn install(src: &Source, avail: &Available, exe: &Path) -> Result<Option<String>> {
-    install_within(src, avail, exe, PROBE_LIMIT)
+/// is updated with it; the TUI also adds the window where it is missing and
+/// `machine` says it can run. Returns what to add about that, if anything.
+pub fn install(
+    src: &Source,
+    avail: &Available,
+    exe: &Path,
+    machine: &Machine,
+) -> Result<Option<String>> {
+    install_within(src, avail, exe, machine, PROBE_LIMIT)
+}
+
+/// One install at a time in this process: the launch check's install and
+/// `/update` or Update now run on threads of the same Ryter, and would
+/// otherwise put the same programs and menu files in place at once.
+static INSTALLING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// A staging file's name, `.ryter.update-<pid>-<n>-<name>`: no other call,
+/// in this process or another, uses it.
+fn staging_name(name: &str) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    format!(
+        ".ryter.update-{}-{}-{name}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
 }
 
 /// [`install`], giving each new binary `limit` to report its version.
@@ -328,8 +399,13 @@ fn install_within(
     src: &Source,
     avail: &Available,
     exe: &Path,
+    machine: &Machine,
     limit: Duration,
 ) -> Result<Option<String>> {
+    // A panic in another install leaves nothing this one relies on.
+    let _one = INSTALLING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let program = Program::of(exe);
     let (asset, path) = program.asset().ok_or_else(|| {
         Error::Config(format!(
@@ -366,7 +442,8 @@ fn install_within(
             ),
         }));
     }
-    let fetch = |asset: &str, path: &str, exe: &Path| -> Result<()> {
+    // The archive, once it matches the signed sums.
+    let download = |asset: &str| -> Result<Vec<u8>> {
         let want = sum_for(&sums, asset)?;
         let tarball = get(&client, &format!("{base}/{asset}"), 200 << 20)?;
         if hex(&Sha256::digest(&tarball)) != want {
@@ -374,39 +451,294 @@ fn install_within(
                 "{asset} doesn't match its checksum; nothing was installed"
             )));
         }
-        let binary = unpack(&tarball, path)?;
-        replace_within(exe, &binary, avail.version, limit)
+        Ok(tarball)
     };
-    fetch(&asset, &path, exe)?;
+    let tarball = download(&asset)?;
+    replace_within(exe, &unpack(&tarball, &path)?, avail.version, limit)?;
+    let mut notes = Vec::new();
+    // The window updating itself keeps its menu entry in step with it.
+    if program == Program::Gui {
+        if let Err(note) = menu_entry(&tarball, exe, machine) {
+            notes.push(note);
+        }
+    }
     let other = program.other();
     let Some(beside) = exe.parent().map(|d| d.join(other.file())) else {
-        return Ok(None);
+        return Ok(joined(notes));
     };
-    // Only a plain file: a link points at a copy installed some other way.
-    if !std::fs::symlink_metadata(&beside).is_ok_and(|m| m.file_type().is_file()) {
-        return Ok(None);
-    }
     let Some((asset, path)) = other.asset() else {
-        return Ok(None);
+        return Ok(joined(notes));
     };
-    // A companion that can't run here (the window on a machine without
-    // WebKitGTK: a server, a container) is left alone, quietly: its update
-    // would fail the same way, every time.
-    if probe(&beside, limit).is_err() {
-        return Ok(None);
+    match std::fs::symlink_metadata(&beside) {
+        // Only a plain file: a link points at a copy installed some other way.
+        Ok(meta) if meta.file_type().is_file() => {
+            // A companion that can't run here (the window on a machine
+            // without WebKitGTK: a server, a container) is left alone,
+            // quietly: its update would fail the same way, every time.
+            if probe(&beside, limit).is_err() {
+                return Ok(joined(notes));
+            }
+            if sum_for(&sums, &asset).is_err() {
+                notes.push(format!(
+                    "{} has no {} for this machine, so {} stays as it was",
+                    avail.tag,
+                    other.file(),
+                    beside.display()
+                ));
+                return Ok(joined(notes));
+            }
+            let updated = download(&asset).and_then(|tarball| {
+                replace_within(&beside, &unpack(&tarball, &path)?, avail.version, limit)?;
+                Ok(tarball)
+            });
+            match updated {
+                Ok(tarball) => {
+                    notes.push(format!(
+                        "{} {} is installed beside it",
+                        other.file(),
+                        avail.version
+                    ));
+                    if other == Program::Gui {
+                        if let Err(note) = menu_entry(&tarball, &beside, machine) {
+                            notes.push(note);
+                        }
+                    }
+                }
+                Err(e) => notes.push(format!("{} couldn't be updated: {e}", beside.display())),
+            }
+        }
+        // Only the TUI adds the window; the window never adds the TUI.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && program == Program::Tui => {
+            let wanted = machine.window == WindowChoice::Auto
+                && machine.desktop
+                && sum_for(&sums, &asset).is_ok();
+            if wanted {
+                notes.extend(add_window(
+                    &beside,
+                    &asset,
+                    &path,
+                    avail.version,
+                    machine,
+                    limit,
+                    &download,
+                ));
+            }
+        }
+        _ => {}
     }
-    if sum_for(&sums, &asset).is_err() {
-        return Ok(Some(format!(
-            "{} has no {} for this machine, so {} stays as it was",
-            avail.tag,
-            other.file(),
-            beside.display()
-        )));
+    Ok(joined(notes))
+}
+
+fn joined(notes: Vec<String>) -> Option<String> {
+    (!notes.is_empty()).then(|| notes.join("; "))
+}
+
+/// Add the window at `gui`, where nothing is: downloaded, checked, and
+/// run once (it links WebKitGTK, which a desktop may lack) before it is put
+/// in place. What happened, to tell the user.
+fn add_window(
+    gui: &Path,
+    asset: &str,
+    path: &str,
+    version: Version,
+    machine: &Machine,
+    limit: Duration,
+    download: &dyn Fn(&str) -> Result<Vec<u8>>,
+) -> Option<String> {
+    let dir = gui.parent()?;
+    let tarball = match download(asset) {
+        Ok(t) => t,
+        Err(e) => return Some(format!("the window wasn't added: {e}")),
+    };
+    let binary = match unpack(&tarball, path) {
+        Ok(b) => b,
+        Err(e) => return Some(format!("the window wasn't added: {e}")),
+    };
+    let tmp = match stage_checked(dir, &binary, version, limit, gui) {
+        Ok(tmp) => tmp,
+        // Only a window that wouldn't run points at WebKitGTK.
+        Err(Staging::DidntRun(e)) => {
+            return Some(format!(
+                "the window wasn't added: it didn't start here ({e}). It needs WebKitGTK 4.1, \
+                 which most desktops have; once that is installed, add it with: {}",
+                install_with_window(dir)
+            ));
+        }
+        Err(Staging::Other(e)) => return Some(format!("the window wasn't added: {e}")),
+    };
+    // A link never replaces anything: if something appeared at `gui`
+    // meanwhile, it stays and the window isn't added.
+    let placed = match std::fs::hard_link(&tmp, gui) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
+        // A file system without links: rename, if the place is still free.
+        Err(e) => match std::fs::symlink_metadata(gui) {
+            Err(gone) if gone.kind() == std::io::ErrorKind::NotFound => std::fs::rename(&tmp, gui),
+            _ => Err(e),
+        },
+    };
+    let _ = std::fs::remove_file(&tmp);
+    if let Err(e) = placed {
+        return Some(format!(
+            "the window wasn't added: couldn't put it at {}: {e}",
+            gui.display()
+        ));
     }
-    Ok(Some(match fetch(&asset, &path, &beside) {
-        Ok(()) => format!("{} {} is installed beside it", other.file(), avail.version),
-        Err(e) => format!("{} couldn't be updated: {e}", beside.display()),
-    }))
+    Some(match menu_entry(&tarball, gui, machine) {
+        Ok(true) => {
+            format!("ryter-gui {version} is added beside it, with Ryter in your applications menu")
+        }
+        Ok(false) => format!("ryter-gui {version} is added beside it"),
+        Err(note) => format!("ryter-gui {version} is added beside it; {note}"),
+    })
+}
+
+/// The install script, adding the window beside Ryter in `dir`.
+fn install_with_window(dir: &Path) -> String {
+    format!(
+        "curl -fsSL https://codevault.sh/zypher-systems/Ryter/raw/main/install.sh | \
+         RYTER_GUI=1 RYTER_INSTALL_DIR={} sh",
+        sh_quoted(dir)
+    )
+}
+
+/// Write the window's menu entry and icon from its release archive, as
+/// install.sh does: the entry runs `gui` by its full path. `Ok(false)`:
+/// there is nowhere to write it. `Err`: why there is no entry, to say.
+fn menu_entry(tarball: &[u8], gui: &Path, machine: &Machine) -> std::result::Result<bool, String> {
+    let (Some(data), Some(target)) = (&machine.data, gui_target()) else {
+        return Ok(false);
+    };
+    let dir = gui.parent().unwrap_or(Path::new("/"));
+    // What the entry's quoting can't carry plainly gets no entry; install.sh
+    // refuses the same characters.
+    let Some(dir_text) = dir
+        .to_str()
+        .filter(|d| !d.contains(['"', '`', '$', '\\', '|', '&', '%', '\n']))
+    else {
+        return Err(format!(
+            "no menu entry: the install folder's name has a character a menu entry can't \
+             hold ({}); run {}",
+            dir.display(),
+            gui.display()
+        ));
+    };
+    let failed = |e: String| format!("the menu entry wasn't written: {e}");
+    let folder = format!("ryter-gui-{target}");
+    let entry = unpack(tarball, &format!("{folder}/{APP_ID}.desktop"))
+        .map_err(|e| failed(e.to_string()))?;
+    let icon =
+        unpack(tarball, &format!("{folder}/{APP_ID}.png")).map_err(|e| failed(e.to_string()))?;
+    let entry = String::from_utf8(entry).map_err(|e| failed(e.to_string()))?;
+    let entry: String = entry
+        .split_inclusive('\n')
+        .map(|line| match line.strip_prefix("Exec=ryter-gui") {
+            Some(rest) => format!("Exec=\"{dir_text}/ryter-gui\"{rest}"),
+            None => line.to_string(),
+        })
+        .collect();
+    let apps = data.join("applications");
+    let icons = data.join("icons").join("hicolor");
+    let icon_dir = icons.join("256x256").join("apps");
+    for d in [&apps, &icon_dir] {
+        std::fs::create_dir_all(d).map_err(|e| failed(format!("{}: {e}", d.display())))?;
+    }
+    put_file(&apps.join(format!("{APP_ID}.desktop")), entry.as_bytes()).map_err(failed)?;
+    put_file(&icon_dir.join(format!("{APP_ID}.png")), &icon).map_err(failed)?;
+    if machine.caches {
+        quietly(
+            "update-desktop-database",
+            &[OsStr::new("-q"), apps.as_os_str()],
+        );
+        quietly(
+            "gtk-update-icon-cache",
+            &[OsStr::new("-q"), OsStr::new("-t"), icons.as_os_str()],
+        );
+    }
+    Ok(true)
+}
+
+/// `bytes` at `dest`, readable by everyone (0644), through a new file
+/// beside it and a rename, so no link at the staging name is followed.
+fn put_file(dest: &Path, bytes: &[u8]) -> std::result::Result<(), String> {
+    use std::io::Write;
+    let dir = dest.parent().unwrap_or(Path::new("."));
+    let name = dest
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let tmp = dir.join(staging_name(&name));
+    let written = (|| {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        f.write_all(bytes)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            f.set_permissions(std::fs::Permissions::from_mode(0o644))?;
+        }
+        drop(f);
+        std::fs::rename(&tmp, dest)
+    })();
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("{}: {e}", dest.display()));
+    }
+    Ok(())
+}
+
+/// Run `program` with `args` where it is installed, and ignore how it went.
+fn quietly(program: &str, args: &[&OsStr]) {
+    use std::process::Stdio;
+    let _ = std::process::Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// What `ryter update`, `/update` and the window's Update now do: check for
+/// a newer release and install it (the window too, by `window`). Returns
+/// what to tell the user. A cargo build is refused with how to update it.
+pub fn run_now(window: WindowChoice) -> Result<String> {
+    now_with(
+        &Source::new(),
+        Version::current(),
+        installed_binary,
+        RELEASE_BUILD,
+        &Machine::here(window),
+    )
+}
+
+/// [`run_now`], with what it depends on passed in.
+fn now_with(
+    src: &Source,
+    current: Version,
+    exe: impl FnOnce() -> Result<PathBuf>,
+    release_build: bool,
+    machine: &Machine,
+) -> Result<String> {
+    let Some(avail) = check(src, current)? else {
+        return Ok(format!("Ryter {current} is the latest release"));
+    };
+    if !release_build {
+        return Err(Error::Config(built_with_cargo(&avail, current)));
+    }
+    let also = install_within(src, &avail, &exe()?, machine, PROBE_LIMIT)?;
+    Ok(installed(&avail, also))
+}
+
+/// What to say once `avail` is installed.
+fn installed(avail: &Available, also: Option<String>) -> String {
+    format!(
+        "Ryter {} is installed{}. Restart Ryter to use it. What's new: {}",
+        avail.version,
+        also.map(|a| format!(" ({a})")).unwrap_or_default(),
+        avail.notes
+    )
 }
 
 /// When it last checked, and whether the launch check is due.
@@ -437,7 +769,7 @@ fn now() -> u64 {
 /// The launch check: at most once a day, by `mode`. Returns what to tell the
 /// user, if anything. A check that fails (offline, say) says nothing and is
 /// tried again next launch. A development build never checks.
-pub fn on_launch(home: &Path, mode: UpdateMode) -> Option<String> {
+pub fn on_launch(home: &Path, mode: UpdateMode, window: WindowChoice) -> Option<String> {
     if std::env::current_exe().is_ok_and(|exe| is_dev_build(&exe)) {
         return None;
     }
@@ -446,6 +778,7 @@ pub fn on_launch(home: &Path, mode: UpdateMode) -> Option<String> {
     launch(
         home,
         mode,
+        &Machine::here(window),
         &src,
         current,
         installed_binary,
@@ -455,9 +788,11 @@ pub fn on_launch(home: &Path, mode: UpdateMode) -> Option<String> {
 }
 
 /// [`on_launch`], with what it depends on passed in.
+#[allow(clippy::too_many_arguments)]
 fn launch(
     home: &Path,
     mode: UpdateMode,
+    machine: &Machine,
     src: &Source,
     current: Version,
     exe: impl FnOnce() -> Result<PathBuf>,
@@ -473,13 +808,8 @@ fn launch(
     Some(match mode {
         // A cargo build is told it's out, and how to update it.
         _ if !release_build => built_with_cargo(&avail, current),
-        UpdateMode::Install => match exe().and_then(|exe| install(src, &avail, &exe)) {
-            Ok(also) => format!(
-                "Ryter {} is installed{}. Restart Ryter to use it. What's new: {}",
-                avail.version,
-                also.map(|a| format!(" ({a})")).unwrap_or_default(),
-                avail.notes
-            ),
+        UpdateMode::Install => match exe().and_then(|exe| install(src, &avail, &exe, machine)) {
+            Ok(also) => installed(&avail, also),
             Err(e) => format!(
                 "Ryter {} is out (you have {current}), but it couldn't be installed: {e}",
                 avail.version
@@ -618,44 +948,96 @@ fn replace_within(exe: &Path, binary: &[u8], version: Version, limit: Duration) 
     let dir = exe
         .parent()
         .ok_or_else(|| Error::Config(format!("{} has no folder", exe.display())))?;
-    clear_leftovers(dir);
-    let tmp = dir.join(format!(
-        ".ryter.update-{}-{}",
-        std::process::id(),
-        Program::of(exe).file()
-    ));
-    if let Err(e) = std::fs::write(&tmp, binary) {
+    let tmp = stage(dir, binary, version, limit, exe)?;
+    std::fs::rename(&tmp, exe).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
-        return Err(Error::Config(match e.kind() {
+        Error::Io(format!("couldn't put the update in place: {e}"))
+    })
+}
+
+/// `binary`, written to a new file in `dir` and run once: it must report
+/// `version` within `limit`. Returns that file, ready to go in place of
+/// `exe`; on any failure nothing is left behind.
+fn stage(
+    dir: &Path,
+    binary: &[u8],
+    version: Version,
+    limit: Duration,
+    exe: &Path,
+) -> Result<PathBuf> {
+    stage_checked(dir, binary, version, limit, exe).map_err(Staging::into_error)
+}
+
+/// Why [`stage`] failed: the new binary didn't run here (a library it
+/// needs is missing, say), or something else did (the write, its version).
+enum Staging {
+    DidntRun(Error),
+    Other(Error),
+}
+
+impl Staging {
+    fn into_error(self) -> Error {
+        match self {
+            Staging::DidntRun(e) | Staging::Other(e) => e,
+        }
+    }
+}
+
+/// [`stage`], saying whether the new binary failed to run.
+fn stage_checked(
+    dir: &Path,
+    binary: &[u8],
+    version: Version,
+    limit: Duration,
+    exe: &Path,
+) -> std::result::Result<PathBuf, Staging> {
+    clear_leftovers(dir);
+    let tmp = dir.join(staging_name(Program::of(exe).file()));
+    // A new name every call: create it, and refuse whatever is there.
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .and_then(|mut f| {
+            use std::io::Write;
+            f.write_all(binary)
+        });
+    if let Err(e) = written {
+        if e.kind() != std::io::ErrorKind::AlreadyExists {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        return Err(Staging::Other(Error::Config(match e.kind() {
             std::io::ErrorKind::PermissionDenied => format!(
                 "Ryter can't write to {}. Update it as the account that installed it: {}",
                 dir.display(),
                 install_into(dir)
             ),
             _ => format!("couldn't write the update to {}: {e}", dir.display()),
-        }));
+        })));
     }
     let checked = (|| {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))
-                .map_err(|e| Error::Io(e.to_string()))?;
+                .map_err(|e| Staging::Other(Error::Io(e.to_string())))?;
         }
-        let said = probe(&tmp, limit)?;
+        let said = probe(&tmp, limit).map_err(Staging::DidntRun)?;
         if said.split_whitespace().nth(1) != Some(&version.to_string()) {
-            return Err(Error::Config(format!(
+            return Err(Staging::Other(Error::Config(format!(
                 "the new binary reported {:?}, not version {version}; nothing was installed",
                 said.trim()
-            )));
+            ))));
         }
-        std::fs::rename(&tmp, exe)
-            .map_err(|e| Error::Io(format!("couldn't put the update in place: {e}")))
+        Ok(())
     })();
-    if checked.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+    match checked {
+        Ok(()) => Ok(tmp),
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(e)
+        }
     }
-    checked
 }
 
 /// What `binary --version` prints, within `limit`.
@@ -788,6 +1170,17 @@ mod tests {
     use ed25519_dalek::{Signer, SigningKey};
     use std::io::Write;
     use tempfile::TempDir;
+
+    /// A machine with no desktop and nowhere for a menu entry: no update
+    /// adds the window, and nothing is written outside the install folder.
+    fn quiet() -> Machine {
+        Machine {
+            window: WindowChoice::Auto,
+            desktop: false,
+            data: None,
+            caches: false,
+        }
+    }
 
     fn signing_key() -> SigningKey {
         SigningKey::from_bytes(&[7u8; 32])
@@ -1002,7 +1395,7 @@ mod tests {
         assert_eq!(avail.notes, "https://example.test/releases/v9.9.9");
         assert_eq!(check(&src, Version(9, 9, 9)).unwrap(), None);
         let (dir, exe) = installed();
-        install(&src, &avail, &exe).unwrap();
+        install(&src, &avail, &exe, &quiet()).unwrap();
         let out = std::process::Command::new(&exe)
             .arg("--version")
             .output()
@@ -1114,7 +1507,9 @@ mod tests {
             let src = release("9.9.9", tamper);
             let avail = check(&src, Version(0, 1, 0)).unwrap().unwrap();
             let (dir, exe) = installed();
-            let err = install(&src, &avail, &exe).unwrap_err().to_string();
+            let err = install(&src, &avail, &exe, &quiet())
+                .unwrap_err()
+                .to_string();
             assert!(err.contains(why), "{why}: {err}");
             assert_eq!(
                 std::fs::read_to_string(&exe).unwrap(),
@@ -1129,7 +1524,7 @@ mod tests {
         let avail = check(&src, Version(0, 1, 0)).unwrap().unwrap();
         let (_dir, exe) = installed();
         assert!(
-            install(&src, &avail, &exe)
+            install(&src, &avail, &exe, &quiet())
                 .unwrap_err()
                 .to_string()
                 .contains("no release key")
@@ -1139,22 +1534,53 @@ mod tests {
     /// A signed release with both programs' archives (the window's only
     /// where this machine has one), served locally.
     fn release_both(version: &str, with_gui: bool) -> Source {
+        let gui = format!("#!/bin/sh\necho 'ryter-gui {version}'\n");
+        release_with(version, with_gui.then_some(gui.as_str()))
+    }
+
+    /// The window's archive, as the release workflow packs it: the program
+    /// as `script`, its menu entry and its icon.
+    fn gui_tarball(target: &str, script: &str) -> Vec<u8> {
+        let dir = format!("ryter-gui-{target}");
+        let entry = include_str!("../../ryter-gui/desktop/systems.zypher.ryter.desktop");
+        let mut tar = tar::Builder::new(Vec::new());
+        for (name, body, mode) in [
+            ("ryter-gui", script.as_bytes(), 0o755),
+            ("systems.zypher.ryter.desktop", entry.as_bytes(), 0o644),
+            ("systems.zypher.ryter.png", &b"png"[..], 0o644),
+        ] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(body.len() as u64);
+            header.set_mode(mode);
+            header.set_cksum();
+            tar.append_data(&mut header, format!("{dir}/{name}"), body)
+                .unwrap();
+        }
+        let tar = tar.into_inner().unwrap();
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gz.write_all(&tar).unwrap();
+        gz.finish().unwrap()
+    }
+
+    /// A signed release of the TUI and, given its script, the window.
+    fn release_with(version: &str, gui: Option<&str>) -> Source {
         let tag = format!("v{version}");
         let mut archives = Vec::new();
         for (program, name) in [(Program::Tui, "ryter"), (Program::Gui, "ryter-gui")] {
-            if program == Program::Gui && !with_gui {
-                continue;
-            }
             let Some((asset, _)) = program.asset() else {
                 continue;
             };
-            let target = match program {
-                Program::Tui => target(),
-                Program::Gui => gui_target(),
+            match program {
+                Program::Tui => {
+                    let script = format!("#!/bin/sh\necho '{name} {version}'\n");
+                    archives.push((asset, tarball_named(name, target().unwrap(), &script)));
+                }
+                Program::Gui => {
+                    if let Some(script) = gui {
+                        archives.push((asset, gui_tarball(gui_target().unwrap(), script)));
+                    }
+                }
             }
-            .unwrap();
-            let script = format!("#!/bin/sh\necho '{name} {version}'\n");
-            archives.push((asset, tarball_named(name, target, &script)));
         }
         let sums: String = archives
             .iter()
@@ -1201,7 +1627,7 @@ mod tests {
                 std::fs::write(&p, format!("#!/bin/sh\necho '{name} 0.1.0'\n")).unwrap();
                 std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
             }
-            let also = install(&src, &avail, &dir.path().join(start)).unwrap();
+            let also = install(&src, &avail, &dir.path().join(start), &quiet()).unwrap();
             assert!(
                 also.unwrap().contains("9.9.9 is installed beside it"),
                 "{start}"
@@ -1229,7 +1655,7 @@ mod tests {
         let src = release_both("9.9.9", true);
         let avail = check(&src, Version(0, 1, 0)).unwrap().unwrap();
         let (_dir, exe) = installed();
-        assert_eq!(install(&src, &avail, &exe).unwrap(), None);
+        assert_eq!(install(&src, &avail, &exe, &quiet()).unwrap(), None);
         assert_eq!(version_of(&exe), "ryter 9.9.9");
 
         let src = release_both("9.9.9", false);
@@ -1240,12 +1666,12 @@ mod tests {
             std::fs::write(&p, format!("#!/bin/sh\necho '{name} 0.1.0'\n")).unwrap();
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let also = install(&src, &avail, &dir.path().join("ryter")).unwrap();
+        let also = install(&src, &avail, &dir.path().join("ryter"), &quiet()).unwrap();
         assert!(also.unwrap().contains("stays as it was"));
         assert_eq!(version_of(&dir.path().join("ryter")), "ryter 9.9.9");
         assert_eq!(version_of(&dir.path().join("ryter-gui")), "ryter-gui 0.1.0");
         // Started from the window, with no archive for it: nothing changes.
-        let err = install(&src, &avail, &dir.path().join("ryter-gui"))
+        let err = install(&src, &avail, &dir.path().join("ryter-gui"), &quiet())
             .unwrap_err()
             .to_string();
         assert!(err.contains("no prebuilt window"), "{err}");
@@ -1270,7 +1696,7 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&gui, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(install(&src, &avail, &exe).unwrap(), None);
+        assert_eq!(install(&src, &avail, &exe, &quiet()).unwrap(), None);
         assert_eq!(version_of(&exe), "ryter 9.9.9");
         assert_eq!(
             std::fs::read_to_string(&gui).unwrap(),
@@ -1289,7 +1715,7 @@ mod tests {
         let real = elsewhere.path().join("ryter-gui");
         std::fs::write(&real, "keep").unwrap();
         std::os::unix::fs::symlink(&real, dir.path().join("ryter-gui")).unwrap();
-        assert_eq!(install(&src, &avail, &exe).unwrap(), None);
+        assert_eq!(install(&src, &avail, &exe, &quiet()).unwrap(), None);
         assert_eq!(std::fs::read_to_string(&real).unwrap(), "keep");
     }
 
@@ -1332,7 +1758,7 @@ mod tests {
             "https://codevault.sh/zypher-systems/Ryter/releases/tag/v9.9.9"
         );
         let (_dir, exe) = installed();
-        install(&src, &avail, &exe).unwrap();
+        install(&src, &avail, &exe, &quiet()).unwrap();
     }
 
     /// A development build and a cargo install aren't Ryter's to replace.
@@ -1429,7 +1855,7 @@ mod tests {
             let avail = check(&src, Version(0, 1, 0)).unwrap().unwrap();
             let (dir, exe) = installed();
             let started = Instant::now();
-            let err = install_within(&src, &avail, &exe, limit)
+            let err = install_within(&src, &avail, &exe, &quiet(), limit)
                 .unwrap_err()
                 .to_string();
             assert!(
@@ -1454,7 +1880,7 @@ mod tests {
         let avail = check(&src, Version(0, 1, 0)).unwrap().unwrap();
         let (_dir, exe) = installed();
         let started = Instant::now();
-        install_within(&src, &avail, &exe, limit).unwrap();
+        install_within(&src, &avail, &exe, &quiet(), limit).unwrap();
         assert!(
             started.elapsed() < Duration::from_secs(2),
             "took {:?}",
@@ -1499,6 +1925,7 @@ mod tests {
         let said = launch(
             home.path(),
             UpdateMode::Notify,
+            &quiet(),
             &src,
             old,
             at(&exe),
@@ -1518,6 +1945,7 @@ mod tests {
             launch(
                 home.path(),
                 UpdateMode::Install,
+                &quiet(),
                 &src,
                 old,
                 at(&exe),
@@ -1531,6 +1959,7 @@ mod tests {
         let said = launch(
             home.path(),
             UpdateMode::Install,
+            &quiet(),
             &src,
             old,
             at(&exe),
@@ -1553,6 +1982,7 @@ mod tests {
         let said = launch(
             home.path(),
             UpdateMode::Install,
+            &quiet(),
             &src,
             old,
             refused,
@@ -1572,6 +2002,7 @@ mod tests {
         let said = launch(
             home.path(),
             UpdateMode::Install,
+            &quiet(),
             &src,
             old,
             at(&exe),
@@ -1592,6 +2023,7 @@ mod tests {
             launch(
                 home.path(),
                 UpdateMode::Install,
+                &quiet(),
                 &offline,
                 old,
                 at(&exe),
@@ -1611,6 +2043,382 @@ mod tests {
         record(home.path(), 1_000_000);
         assert!(!due(home.path(), 1_000_000 + 3600));
         assert!(due(home.path(), 1_000_000 + CHECK_EVERY_SECS));
-        assert_eq!(on_launch(home.path(), UpdateMode::Off), None);
+        assert_eq!(
+            on_launch(home.path(), UpdateMode::Off, WindowChoice::Auto),
+            None
+        );
+    }
+
+    /// A machine with a desktop, writing the menu entry under `data`.
+    fn desktop(data: &Path, window: WindowChoice) -> Machine {
+        Machine {
+            window,
+            desktop: true,
+            data: Some(data.to_path_buf()),
+            caches: false,
+        }
+    }
+
+    fn entry_in(data: &Path) -> PathBuf {
+        data.join("applications/systems.zypher.ryter.desktop")
+    }
+
+    fn icon_in(data: &Path) -> PathBuf {
+        data.join("icons/hicolor/256x256/apps/systems.zypher.ryter.png")
+    }
+
+    #[cfg(unix)]
+    fn mode_of(p: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(p).unwrap().permissions().mode() & 0o777
+    }
+
+    /// The TUI updating with no window beside it, on a desktop, adds the
+    /// window: run once first, then put in place, with its menu entry
+    /// running it by its full path and its icon. The window never adds a
+    /// missing TUI.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn a_tui_update_adds_the_window_on_a_desktop() {
+        let src = release_both("9.9.9", true);
+        let avail = check(&src, Version(0, 1, 0)).unwrap().unwrap();
+        let (dir, exe) = installed();
+        let data = TempDir::new().unwrap();
+        let machine = desktop(data.path(), WindowChoice::Auto);
+        let also = install(&src, &avail, &exe, &machine).unwrap().unwrap();
+        assert_eq!(
+            also,
+            "ryter-gui 9.9.9 is added beside it, with Ryter in your applications menu"
+        );
+        assert_eq!(version_of(&exe), "ryter 9.9.9");
+        let gui = dir.path().join("ryter-gui");
+        assert_eq!(version_of(&gui), "ryter-gui 9.9.9");
+        assert_eq!(mode_of(&gui), 0o755);
+        let entry = std::fs::read_to_string(entry_in(data.path())).unwrap();
+        assert!(
+            entry.contains(&format!("\nExec=\"{}\" %f\n", gui.display())),
+            "{entry}"
+        );
+        assert!(entry.contains("\nIcon=systems.zypher.ryter\n"), "{entry}");
+        assert_eq!(std::fs::read(icon_in(data.path())).unwrap(), b"png");
+        assert_eq!(mode_of(&entry_in(data.path())), 0o644);
+        assert_eq!(mode_of(&icon_in(data.path())), 0o644);
+        let mut left: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["ryter", "ryter-gui"], "no update file left behind");
+        let apps: Vec<_> = std::fs::read_dir(data.path().join("applications"))
+            .unwrap()
+            .flatten()
+            .collect();
+        assert_eq!(apps.len(), 1, "no staging file left behind");
+
+        // The window updating itself, with no TUI beside it, adds no TUI.
+        let src = release_both("9.9.10", true);
+        let avail = check(&src, Version(0, 1, 0)).unwrap().unwrap();
+        std::fs::remove_file(&exe).unwrap();
+        assert_eq!(install(&src, &avail, &gui, &machine).unwrap(), None);
+        assert_eq!(version_of(&gui), "ryter-gui 9.9.10");
+        assert!(!exe.exists());
+    }
+
+    /// `never`, no desktop, or a release without the window: the TUI
+    /// updates alone and nothing is written for a window.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn the_window_is_added_only_when_it_should_be() {
+        for (case, with_gui, mut machine) in [
+            ("never", true, WindowChoice::Never),
+            ("no desktop", true, WindowChoice::Auto),
+            ("no window in the release", false, WindowChoice::Auto),
+        ]
+        .map(|(case, with_gui, window)| (case, with_gui, quiet_with(window)))
+        {
+            let data = TempDir::new().unwrap();
+            machine.data = Some(data.path().to_path_buf());
+            machine.desktop = case != "no desktop";
+            let src = release_both("9.9.9", with_gui);
+            let avail = check(&src, Version(0, 1, 0)).unwrap().unwrap();
+            let (dir, exe) = installed();
+            assert_eq!(
+                install(&src, &avail, &exe, &machine).unwrap(),
+                None,
+                "{case}"
+            );
+            assert_eq!(version_of(&exe), "ryter 9.9.9", "{case}");
+            assert!(!dir.path().join("ryter-gui").exists(), "{case}");
+            assert_eq!(std::fs::read_dir(data.path()).unwrap().count(), 0, "{case}");
+        }
+    }
+
+    fn quiet_with(window: WindowChoice) -> Machine {
+        Machine { window, ..quiet() }
+    }
+
+    /// A window that can't start here (WebKitGTK missing) isn't added:
+    /// nothing is left behind, the TUI is still updated, and it says why.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn a_window_that_cannot_start_is_not_added() {
+        let src = release_with("9.9.9", Some("#!/nonexistent/loader\n"));
+        let avail = check(&src, Version(0, 1, 0)).unwrap().unwrap();
+        let (dir, exe) = installed();
+        let data = TempDir::new().unwrap();
+        let also = install(
+            &src,
+            &avail,
+            &exe,
+            &desktop(data.path(), WindowChoice::Auto),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(
+            also.starts_with("the window wasn't added: it didn't start here"),
+            "{also}"
+        );
+        assert!(also.contains("WebKitGTK 4.1"), "{also}");
+        assert!(also.contains("RYTER_GUI=1"), "{also}");
+        assert_eq!(version_of(&exe), "ryter 9.9.9");
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            1,
+            "only ryter"
+        );
+        assert_eq!(
+            std::fs::read_dir(data.path()).unwrap().count(),
+            0,
+            "no entry"
+        );
+    }
+
+    /// A window that runs but isn't the release it says (a packaging slip)
+    /// isn't added either, and the reason given is that, not WebKitGTK.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn a_window_that_isnt_its_release_is_not_blamed_on_webkit() {
+        let src = release_with("9.9.9", Some("#!/bin/sh\necho 'ryter-gui 9.9.8'\n"));
+        let avail = check(&src, Version(0, 1, 0)).unwrap().unwrap();
+        let (dir, exe) = installed();
+        let data = TempDir::new().unwrap();
+        let also = install(
+            &src,
+            &avail,
+            &exe,
+            &desktop(data.path(), WindowChoice::Auto),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(also.starts_with("the window wasn't added: "), "{also}");
+        assert!(also.contains("not version 9.9.9"), "{also}");
+        assert!(!also.contains("WebKitGTK"), "{also}");
+        assert!(!also.contains("didn't start here"), "{also}");
+        assert_eq!(version_of(&exe), "ryter 9.9.9");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    /// Only a binary that didn't run is told apart: a failed write, or a
+    /// wrong version, is something else.
+    #[test]
+    fn staging_says_whether_the_binary_ran() {
+        let (dir, exe) = installed();
+        let limit = Duration::from_secs(5);
+        let ran = |binary: &[u8]| {
+            stage_checked(dir.path(), binary, Version(9, 9, 9), limit, &exe).map(|tmp| {
+                let _ = std::fs::remove_file(tmp);
+            })
+        };
+        assert!(ran(b"#!/bin/sh\necho 'ryter 9.9.9'\n").is_ok());
+        assert!(matches!(
+            ran(b"#!/nonexistent/loader\n"),
+            Err(Staging::DidntRun(_))
+        ));
+        assert!(matches!(
+            ran(b"#!/bin/sh\nexit 3\n"),
+            Err(Staging::DidntRun(_))
+        ));
+        assert!(matches!(
+            ran(b"#!/bin/sh\necho 'ryter 1.0.0'\n"),
+            Err(Staging::Other(_))
+        ));
+        let gone = dir.path().join("gone");
+        assert!(matches!(
+            stage_checked(&gone, b"x", Version(9, 9, 9), limit, &exe),
+            Err(Staging::Other(_))
+        ));
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            1,
+            "nothing left"
+        );
+    }
+
+    /// Each staging file has its own name, even within one process.
+    #[test]
+    fn every_staging_name_is_new() {
+        let a = staging_name("ryter");
+        let b = staging_name("ryter");
+        assert_ne!(a, b);
+        assert!(a.starts_with(&format!(".ryter.update-{}-", std::process::id())));
+        assert!(a.ends_with("-ryter"), "{a}");
+    }
+
+    /// The launch check's install and `/update` run in one process: two
+    /// installs at once each stage their own file, one after the other,
+    /// and both succeed with the new binary in place and nothing left over.
+    #[test]
+    fn two_installs_at_once_dont_collide() {
+        let src = signed_script("#!/bin/sh\nsleep 0.2\necho 'ryter 9.9.9'\n");
+        let avail = check(&src, Version(0, 1, 0)).unwrap().unwrap();
+        let (dir, exe) = installed();
+        let results: Vec<_> = std::thread::scope(|s| {
+            let runs: Vec<_> = (0..2)
+                .map(|_| s.spawn(|| install(&src, &avail, &exe, &quiet())))
+                .collect();
+            runs.into_iter().map(|r| r.join().unwrap()).collect()
+        });
+        for r in &results {
+            assert!(r.is_ok(), "{r:?}");
+        }
+        assert_eq!(version_of(&exe), "ryter 9.9.9");
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            1,
+            "only ryter"
+        );
+    }
+
+    /// A folder with a `'` in it is still one word in the command to paste.
+    #[test]
+    fn the_install_command_quotes_its_folder() {
+        let dir = Path::new("/home/o'neil/.local/bin");
+        assert_eq!(sh_quoted(dir), r"'/home/o'\''neil/.local/bin'");
+        assert!(install_into(dir).contains(r"RYTER_INSTALL_DIR='/home/o'\''neil/.local/bin' sh"));
+        assert!(
+            install_with_window(dir)
+                .contains(r"RYTER_GUI=1 RYTER_INSTALL_DIR='/home/o'\''neil/.local/bin' sh")
+        );
+        // What a shell makes of it.
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("printf %s {}", sh_quoted(dir)))
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "/home/o'neil/.local/bin"
+        );
+    }
+
+    /// A window already beside the TUI is updated whatever the setting,
+    /// and its menu entry is written again; the window updating itself
+    /// writes it too. A link beside the TUI is left alone, and gets no entry.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn an_installed_window_is_updated_with_its_entry() {
+        use std::os::unix::fs::PermissionsExt;
+        for start in ["ryter", "ryter-gui"] {
+            let src = release_both("9.9.9", true);
+            let avail = check(&src, Version(0, 1, 0)).unwrap().unwrap();
+            let dir = TempDir::new().unwrap();
+            for name in ["ryter", "ryter-gui"] {
+                let p = dir.path().join(name);
+                std::fs::write(&p, format!("#!/bin/sh\necho '{name} 0.1.0'\n")).unwrap();
+                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let data = TempDir::new().unwrap();
+            std::fs::create_dir_all(data.path().join("applications")).unwrap();
+            std::fs::write(entry_in(data.path()), "Exec=old\n").unwrap();
+            let machine = desktop(data.path(), WindowChoice::Never);
+            let also = install(&src, &avail, &dir.path().join(start), &machine)
+                .unwrap()
+                .unwrap();
+            assert!(
+                also.contains("9.9.9 is installed beside it"),
+                "{start}: {also}"
+            );
+            assert_eq!(version_of(&dir.path().join("ryter-gui")), "ryter-gui 9.9.9");
+            let entry = std::fs::read_to_string(entry_in(data.path())).unwrap();
+            assert!(
+                entry.contains(&format!(
+                    "Exec=\"{}\" %f",
+                    dir.path().join("ryter-gui").display()
+                )),
+                "{start}: {entry}"
+            );
+            assert!(icon_in(data.path()).is_file(), "{start}");
+        }
+
+        let src = release_both("9.9.9", true);
+        let avail = check(&src, Version(0, 1, 0)).unwrap().unwrap();
+        let (dir, exe) = installed();
+        let elsewhere = TempDir::new().unwrap();
+        let real = elsewhere.path().join("ryter-gui");
+        std::fs::write(&real, "keep").unwrap();
+        std::os::unix::fs::symlink(&real, dir.path().join("ryter-gui")).unwrap();
+        let data = TempDir::new().unwrap();
+        let machine = desktop(data.path(), WindowChoice::Auto);
+        assert_eq!(install(&src, &avail, &exe, &machine).unwrap(), None);
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "keep");
+        assert!(dir.path().join("ryter-gui").is_symlink());
+        assert_eq!(std::fs::read_dir(data.path()).unwrap().count(), 0);
+    }
+
+    /// A folder whose name a menu entry can't carry gets the window but no
+    /// entry, and says so.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn an_odd_folder_gets_no_menu_entry() {
+        let src = release_both("9.9.9", true);
+        let avail = check(&src, Version(0, 1, 0)).unwrap().unwrap();
+        let root = TempDir::new().unwrap();
+        let dir = root.path().join("a$b");
+        std::fs::create_dir(&dir).unwrap();
+        let exe = dir.join("ryter");
+        std::fs::write(&exe, "#!/bin/sh\necho 'ryter 0.1.0'\n").unwrap();
+        let data = TempDir::new().unwrap();
+        let also = install(
+            &src,
+            &avail,
+            &exe,
+            &desktop(data.path(), WindowChoice::Auto),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(
+            also.contains("ryter-gui 9.9.9 is added beside it; no menu entry"),
+            "{also}"
+        );
+        assert_eq!(version_of(&dir.join("ryter-gui")), "ryter-gui 9.9.9");
+        assert!(!entry_in(data.path()).exists());
+    }
+
+    /// Update now: the latest release says so, a cargo build is told how to
+    /// update, and a release build installs and says to restart.
+    #[test]
+    fn update_now_says_what_it_did() {
+        let src = release("9.9.9", |_| {});
+        let (_dir, exe) = installed();
+        let at = |p: &Path| {
+            let p = p.to_path_buf();
+            move || Ok(p)
+        };
+        assert_eq!(
+            now_with(&src, Version(9, 9, 9), at(&exe), true, &quiet()).unwrap(),
+            "Ryter 9.9.9 is the latest release"
+        );
+        let err = now_with(&src, Version(0, 1, 0), at(&exe), false, &quiet())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("built with cargo"), "{err}");
+        assert!(std::fs::read_to_string(&exe).unwrap().contains("0.1.0"));
+        let said = now_with(&src, Version(0, 1, 0), at(&exe), true, &quiet()).unwrap();
+        assert!(
+            said.starts_with("Ryter 9.9.9 is installed. Restart Ryter to use it."),
+            "{said}"
+        );
+        assert_eq!(version_of(&exe), "ryter 9.9.9");
     }
 }

@@ -15,7 +15,7 @@
                                                                                         ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
        no breakdown yet · r to refresh                                                  ┊ Context
                                                                                         ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-       c compact · summarizes older turns                                               ┊ 12k of 256k               5%
+       c compact · keep recent turns, extract the rest                                  ┊ 12k of 256k               5%
                                                                                         ┊
                                                                                         ┊
        c compact   r refresh   esc                                                      ┊

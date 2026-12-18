@@ -181,6 +181,8 @@ pub enum Notice {
     Bench(ryter_bench::Progress),
     /// A benchmark run finished: one model's report, or several compared.
     BenchDone(Box<ryter_bench::Comparison>),
+    /// `/update` finished: what it did, or why it didn't.
+    Updated(Result<String, String>),
 }
 
 /// A popout.

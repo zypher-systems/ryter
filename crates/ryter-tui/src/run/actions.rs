@@ -255,6 +255,7 @@ pub fn perform(view: &mut View, cx: &mut Ctx, action: Action) {
             }
             None => view.error("no benchmark run is going"),
         },
+        Action::UpdateNow => update_now(view, cx),
 
         Action::DraftCommit(paths) => cx.send(Work::DraftCommit(paths)),
         Action::Commit { paths, message } => cx.send(Work::Commit { paths, message }),
@@ -522,9 +523,10 @@ fn run_doctor(cx: &mut Ctx) {
 fn new_session(view: &mut View, cx: &mut Ctx) {
     view.panels.clear();
     panel::sync_composer(view);
-    view.reset_transcript();
+    let dropped = view.reset_transcript();
     view.spend = None;
     view.spend_unknown = false;
+    view.turn_spend_from = None;
     view.unpriced_calls = 0;
     view.spend_by_role.clear();
     view.spend_by_conn.clear();
@@ -537,6 +539,7 @@ fn new_session(view: &mut View, cx: &mut Ctx) {
     view.session_title.clear();
     cx.send(Work::New);
     view.system("new session");
+    view.say_queue_dropped(dropped);
 }
 
 fn resume(view: &mut View, cx: &mut Ctx, id: &str) {
@@ -548,7 +551,7 @@ fn resume(view: &mut View, cx: &mut Ctx, id: &str) {
         Ok(s) => {
             view.panels.clear();
             panel::sync_composer(view);
-            fill_view_from_session(view, &s);
+            let dropped = fill_view_from_session(view, &s);
             cx.send(Work::Resume(view.session_id.clone()));
             view.system(format!(
                 "resumed {} · {}",
@@ -559,6 +562,7 @@ fn resume(view: &mut View, cx: &mut Ctx, id: &str) {
                     s.meta.title.as_str()
                 }
             ));
+            view.say_queue_dropped(dropped);
         }
         Err(e) => view.error(e.to_string()),
     }
@@ -627,8 +631,10 @@ fn hat_of_note(content: &str) -> Option<ryter_core::Role> {
         .ok()
 }
 
-pub fn fill_view_from_session(view: &mut View, session: &Session) {
-    view.reset_transcript();
+/// Returns how many queued messages the reset dropped, for the caller to
+/// say once its own lines are in.
+pub fn fill_view_from_session(view: &mut View, session: &Session) -> usize {
+    let dropped = view.reset_transcript();
     view.auto = session.meta.auto;
     view.session_id = session.meta.id.to_string();
     view.session_title = session.meta.title.clone();
@@ -640,8 +646,12 @@ pub fn fill_view_from_session(view: &mut View, session: &Session) {
             .map_or(ryter_core::Role::Build, ryter_core::Role::hat),
     );
     view.agent_hat = view.mode;
-    view.spend = session.meta.spend_usd_total;
-    view.spend_unknown = session.meta.spend_unknown;
+    let spend = ryter_app::saved::spend(&session.meta);
+    view.spend = spend.usd;
+    view.spend_unknown = spend.unknown;
+    // No turn of this session has run here yet: the drawer's "this turn"
+    // must not count from the session shown before it.
+    view.turn_spend_from = None;
     // A session saved under a connection's old name (`spacexai`) keeps it
     // on disk and runs on the new one: the worker fetches, tags and prices
     // by the new name, and the view must ask by the same.
@@ -650,7 +660,8 @@ pub fn fill_view_from_session(view: &mut View, session: &Session) {
     // The saved messages don't say which hat's model wrote each, so they
     // carry the one every hat uses.
     let model = view.model.clone();
-    fill_chat(view, &session.transcript, &model);
+    let log = ryter_app::saved::logged(&session.dir);
+    fill_chat(view, &session.transcript, &model, &log);
     view.turn = view.turn.max(1);
     view.scroll.to_bottom();
     view.agent_hat = view.mode;
@@ -695,12 +706,27 @@ pub fn fill_view_from_session(view: &mut View, session: &Session) {
             }
         }
     }
+    dropped
 }
 
 /// Rebuild one conversation's chat from its saved messages, through the
 /// same path a live turn takes, so a resumed session reads as it did.
-fn fill_chat(view: &mut View, messages: &[ryter_core::Message], model: &str) {
-    for m in messages {
+/// How each tool call ended is read as the window reads it
+/// ([`ryter_app::saved::calls`], with the session's event log), so a
+/// resumed call failed, worked or never ran on both screens alike.
+fn fill_chat(
+    view: &mut View,
+    messages: &[ryter_core::Message],
+    model: &str,
+    log: &[ryter_app::saved::Logged],
+) {
+    use ryter_app::saved::Outcome;
+    let saved = ryter_app::saved::calls(messages, log);
+    let ended: std::collections::HashMap<usize, Outcome> = saved
+        .iter()
+        .filter_map(|c| c.result.map(|r| (r, c.outcome)))
+        .collect();
+    for (i, m) in messages.iter().enumerate() {
         match m.role.as_str() {
             // What Ryter asked of the model (a review, the fixes):
             // said in a line, as it was when it happened. The brief itself
@@ -776,20 +802,31 @@ fn fill_chat(view: &mut View, messages: &[ryter_core::Message], model: &str) {
                         );
                     }
                 }
+                // No result was saved for these: Ryter stopped before they
+                // ran or came back, so they aren't left looking in flight.
+                for c in saved
+                    .iter()
+                    .filter(|c| c.message == i && c.result.is_none())
+                {
+                    view.stop_tool(&c.id);
+                }
             }
             "tool" => {
                 if let Some(id) = &m.tool_call_id {
-                    let c = m.content.trim_start();
-                    let is_err = c.starts_with("error")
-                        || c.starts_with("denied")
-                        || m.content.contains("[exit ")
-                        || m.content.contains("\"error\"");
+                    let outcome = ended
+                        .get(&i)
+                        .copied()
+                        .unwrap_or_else(|| ryter_app::saved::outcome(&m.content, None));
+                    if outcome == Outcome::Interrupted {
+                        view.stop_tool(id);
+                        continue;
+                    }
                     crate::run::events::apply(
                         view,
                         AgentEvent::ToolResult {
                             id: id.clone(),
                             output: m.content.clone(),
-                            is_error: is_err,
+                            is_error: outcome == Outcome::Failed,
                             duration_ms: None,
                             diff: None,
                         },
@@ -1062,6 +1099,24 @@ fn start_bench(
         });
         let _ = tx.send(Notice::BenchDone(Box::new(comparison)));
     }));
+}
+
+/// `/update`: what `ryter update` does, on a thread of its own. A turn can
+/// run meanwhile: only the files on disk change, and this Ryter keeps
+/// running the program it started with until it restarts.
+fn update_now(view: &mut View, cx: &mut Ctx) {
+    if view.updating {
+        view.system("update: already checking");
+        return;
+    }
+    view.updating = true;
+    view.system("update: checking for a newer release");
+    let tx = cx.notice_tx.clone();
+    let window = cx.cfg.update.window;
+    std::thread::spawn(move || {
+        let said = ryter_core::update::run_now(window).map_err(|e| e.to_string());
+        let _ = tx.send(Notice::Updated(said));
+    });
 }
 
 /// One tiny request with a tool: catch a data policy, missing tools, or no
@@ -1340,6 +1395,7 @@ fn save_settings(view: &mut View, cx: &mut Ctx) {
     cx.cfg.features.claude = view.claude;
     cx.cfg.ui = view.ui.clone();
     cx.cfg.update.mode = view.update_mode;
+    cx.cfg.update.window = view.update_window;
     cx.cfg.tools_mode = view.perm_mode.clone();
     match config::save_settings(&cx.home, &cx.cfg) {
         Ok(()) => view.system("settings saved"),
@@ -1513,6 +1569,109 @@ pub fn display_home_path(cwd: &Path) -> String {
 mod tests {
     use super::*;
 
+    /// #205: a resumed call reads as the log says it ended, as the window
+    /// shows it: a tool's own failure (`read_file failed: …`, which reads
+    /// as done by its text) failed, a call Ryter answered with a stand-in
+    /// and one with no result saved stopped, never running.
+    #[test]
+    fn a_resumed_call_ends_as_it_did() {
+        use crate::chat::ToolStatus;
+        use ryter_app::saved::Logged;
+        use ryter_core::AgentEvent;
+        let looks_bad = "error: none found\n";
+        let looks_fine = "all good";
+        let missing = "read_file failed: No such file or directory (os error 2)";
+        let tool = |id: &str, content: &str| ryter_core::Message {
+            role: "tool".into(),
+            content: content.into(),
+            tool_call_id: Some(id.into()),
+            tool_calls: None,
+            messages_blocks: None,
+            reasoning_details: None,
+        };
+        let call = |id: &str, name: &str, args: &str| ryter_core::AssistantToolCall {
+            id: id.into(),
+            name: name.into(),
+            arguments: args.into(),
+        };
+        let messages = [
+            ryter_core::Message {
+                role: "user".into(),
+                content: "go".into(),
+                tool_call_id: None,
+                tool_calls: None,
+                messages_blocks: None,
+                reasoning_details: None,
+            },
+            ryter_core::Message {
+                role: "assistant".into(),
+                content: String::new(),
+                tool_call_id: None,
+                tool_calls: Some(vec![
+                    call("a", "write", r#"{"path":"a.rs","content":"x"}"#),
+                    call("b", "bash", r#"{"command":"ls"}"#),
+                    call("c", "bash", r#"{"command":"pwd"}"#),
+                    call("d", "bash", r#"{"command":"true"}"#),
+                    call("e", "bash", r#"{"command":"grep x"}"#),
+                    call("f", "bash", r#"{"command":"make"}"#),
+                ]),
+                messages_blocks: None,
+                reasoning_details: None,
+            },
+            tool("a", missing),
+            tool("b", ryter_core::session::CANCELLED),
+            tool("c", ryter_core::session::UNANSWERED),
+            tool("e", looks_bad),
+            tool("f", looks_fine),
+        ];
+        // The log as the session writes it, read the way resume reads it.
+        let dir = tempfile::TempDir::new().unwrap();
+        let events: String = [
+            ("a", missing, true),
+            ("b", ryter_core::session::CANCELLED, true),
+            ("e", looks_bad, false),
+            ("f", looks_fine, true),
+        ]
+        .iter()
+        .map(|(id, output, is_error)| {
+            let line = serde_json::to_string(&AgentEvent::ToolResult {
+                id: (*id).into(),
+                output: (*output).into(),
+                is_error: *is_error,
+                duration_ms: Some(1),
+                diff: None,
+            })
+            .unwrap();
+            format!("{line}\n")
+        })
+        .collect();
+        std::fs::write(dir.path().join(ryter_core::session::EVENTS_FILE), events).unwrap();
+        let log = ryter_app::saved::logged(dir.path());
+        assert_eq!(log.len(), 4);
+        let status = |log: &[Logged]| {
+            let mut v = View::new("c".into(), "m".into(), "/tmp".into());
+            fill_chat(&mut v, &messages, "m", log);
+            v.messages
+                .iter()
+                .filter_map(|m| match m.kind {
+                    MessageKind::Tool { status, .. } => Some(status),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let stops = [ToolStatus::Error, ToolStatus::Stopped, ToolStatus::Stopped];
+        // Where the log and the text disagree, the log wins: `error: …`
+        // logged as done is done, plain text logged as an error failed.
+        let mut want = stops.to_vec();
+        want.extend([ToolStatus::Stopped, ToolStatus::Ok, ToolStatus::Error]);
+        assert_eq!(status(&log), want);
+        // Without the log, the stand-ins and the tool's failure read the
+        // same from the text, and the disagreeing two the other way.
+        let mut want = stops.to_vec();
+        want.extend([ToolStatus::Stopped, ToolStatus::Error, ToolStatus::Ok]);
+        assert_eq!(status(&[]), want);
+    }
+
     /// A resumed session shows a message sent mid-turn as it was typed,
     /// inside the turn it steered (#131).
     #[test]
@@ -1535,6 +1694,7 @@ mod tests {
                 msg("assistant", "Using v2.".into()),
             ],
             "m",
+            &[],
         );
         let users: Vec<&str> = v
             .messages

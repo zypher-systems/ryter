@@ -63,8 +63,9 @@ pub enum Cmd {
     SetMode { mode: String, auto: bool },
     /// Answer card `id`. What the answer holds depends on the card.
     Answer { id: u64, answer: Value },
-    /// Put back the last build turn's files.
-    Undo,
+    /// Put back the last build turn's files; `force` goes over the
+    /// user's later edits to them.
+    Undo { force: bool },
     /// Run on another model.
     Model { connection: String, model: String },
     /// Trust this project's `.ryter/` settings.
@@ -73,8 +74,8 @@ pub enum Cmd {
     Rename(String),
     /// Delete a saved session.
     DeleteSession(String),
-    /// Reverse the last undo.
-    Redo,
+    /// Reverse the last undo; `force` as for `Undo`.
+    Redo { force: bool },
     /// Shrink the transcript now.
     Compact,
     /// Ask for the context gauge, with what fills it.
@@ -134,6 +135,10 @@ struct Session {
     trust_needed: bool,
     warnings: Vec<String>,
     history: Vec<Value>,
+    /// What the session had cost when `log` began: its saved total on
+    /// resume and at startup, nothing for a new one. A reloaded page adds
+    /// the log's spend events to it.
+    spend: ryter_app::saved::Spend,
     /// Every event since the session (or the window) started: what a
     /// reloaded page is sent again.
     log: Vec<Value>,
@@ -253,6 +258,7 @@ fn start(p: Prepared, opts: StartOpts) -> Session {
     } else {
         Vec::new()
     };
+    let spend = ryter_app::saved::spend(&session.meta);
     let session_id = session.meta.id.to_string();
     let session_title = session.meta.title.clone();
     let trust_needed = config::asks_for_trust(&cwd, cfg.features.claude) && !trusted;
@@ -295,6 +301,7 @@ fn start(p: Prepared, opts: StartOpts) -> Session {
         trust_needed,
         warnings,
         history,
+        spend,
         log: Vec::new(),
         pending: HashMap::new(),
         open: Vec::new(),
@@ -363,10 +370,13 @@ fn send_init(s: &Session, app: &AppHandle) {
         "session": { "id": s.session_id, "title": s.session_title },
         "sessions": sessions(&s.home, &s.cwd),
         "history": s.history,
+        "spend": spend_json(s.spend),
         "changes": changes(&s.cwd),
         "warnings": s.warnings,
         "trust_needed": s.trust_needed,
         "tools_mode": s.tools_mode,
+        // The words the TUI shows for the same things, from one source.
+        "wording": ryter_app::wording::all(),
         "receipts": s.cfg.ui.receipts,
         "checkpoint": s.checkpoint.is_some(),
         "connections": s.cfg.connections.keys().collect::<Vec<_>>(),
@@ -531,6 +541,37 @@ fn on_prompt(s: &mut Session, app: &AppHandle, req: UserRequest) {
     let _ = app.emit(ASK_EVENT, &card);
 }
 
+/// Start a new session in place of this one. The page is told now, with
+/// nothing spent, rather than left to clear on the worker's session event,
+/// which would keep the old session's cost.
+fn new_session(s: &mut Session, app: &AppHandle) {
+    s.log.clear();
+    s.history.clear();
+    s.spend = ryter_app::saved::Spend::default();
+    emit_history(s, app);
+    let _ = s.engine.work.send(Work::New);
+}
+
+/// The conversation the page shows now, with the mode, auto and what the
+/// session had cost: on resume and on a new session.
+fn emit_history(s: &Session, app: &AppHandle) {
+    let _ = app.emit(
+        HISTORY_EVENT,
+        &json!({
+            "items": s.history,
+            "mode": s.mode,
+            "auto": s.auto,
+            "spend": spend_json(s.spend),
+        }),
+    );
+}
+
+/// A session's spend as the page keeps it: a number, and whether some
+/// call had no price.
+fn spend_json(sp: ryter_app::saved::Spend) -> Value {
+    json!({ "usd": sp.usd.unwrap_or(0.0), "unknown": sp.unknown })
+}
+
 /// Drop every open card. Their senders go with them: the agent reads a
 /// dropped permission as no, a dropped plan as rejected.
 fn close_all(s: &mut Session, app: &AppHandle) {
@@ -569,9 +610,7 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
             if s.busy {
                 return notice(app, "A turn is running: stop it first.");
             }
-            s.log.clear();
-            s.history.clear();
-            let _ = s.engine.work.send(Work::New);
+            new_session(s, app);
         }
         Cmd::Resume(id) => {
             if s.busy {
@@ -585,14 +624,12 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
             };
             s.log.clear();
             s.history = history_of(&info.dir.join("transcript.jsonl"));
+            s.spend = ryter_app::saved::spend(&info.meta);
             if let Some(m) = info.meta.mode {
                 s.mode = m.hat();
             }
             s.auto = info.meta.auto;
-            let _ = app.emit(
-                HISTORY_EVENT,
-                &json!({ "items": s.history, "mode": s.mode, "auto": s.auto }),
-            );
+            emit_history(s, app);
             let _ = s.engine.work.send(Work::Resume(id));
         }
         Cmd::SetMode { mode, auto } => {
@@ -605,11 +642,11 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
             let _ = s.engine.work.send(Work::SetRole(role, auto));
         }
         Cmd::Answer { id, answer } => answer_card(s, app, id, &answer),
-        Cmd::Undo => {
+        Cmd::Undo { force } => {
             if s.busy {
                 return notice(app, "A turn is running: stop it first.");
             }
-            let _ = s.engine.work.send(Work::Undo { force: false });
+            let _ = s.engine.work.send(Work::Undo { force });
         }
         Cmd::Model { connection, model } => {
             if s.busy {
@@ -651,9 +688,7 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
                 Ok(found) => match ryter_core::session::Session::remove(&found.dir) {
                     Ok(()) => {
                         if id == s.session_id {
-                            s.log.clear();
-                            s.history.clear();
-                            let _ = s.engine.work.send(Work::New);
+                            new_session(s, app);
                         }
                         let _ = app.emit(SESSIONS_EVENT, &sessions(&s.home, &s.cwd));
                         notice(app, "Session deleted.");
@@ -663,11 +698,11 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
                 Err(e) => notice(app, &format!("Couldn't find it: {e}")),
             }
         }
-        Cmd::Redo => {
+        Cmd::Redo { force } => {
             if s.busy {
                 return notice(app, "A turn is running: stop it first.");
             }
-            let _ = s.engine.work.send(Work::Redo { force: false });
+            let _ = s.engine.work.send(Work::Redo { force });
         }
         Cmd::Compact => {
             if s.busy {
@@ -967,17 +1002,28 @@ fn changes(cwd: &Path) -> Value {
 }
 
 /// What a saved conversation shows: what was typed, what was answered, and
-/// each tool call in a line. Read straight from the transcript file, so
-/// the worker's copy of the session is never opened twice.
+/// each tool call in a line with how it ended (`ok`, `failed`, or
+/// `interrupted` when it never ran) and what it returned. Read straight
+/// from the transcript file, so the worker's copy of the session is never
+/// opened twice; how each call ended comes from the event log beside it,
+/// as the TUI reads it.
 pub fn history_of(path: &Path) -> Vec<Value> {
     let Ok(text) = std::fs::read_to_string(path) else {
         return Vec::new();
     };
+    let messages: Vec<ryter_core::Message> = text
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    let log = path
+        .parent()
+        .map(ryter_app::saved::logged)
+        .unwrap_or_default();
+    let mut calls = ryter_app::saved::calls(&messages, &log)
+        .into_iter()
+        .peekable();
     let mut items = Vec::new();
-    for line in text.lines() {
-        let Ok(m) = serde_json::from_str::<ryter_core::Message>(line) else {
-            continue;
-        };
+    for (i, m) in messages.iter().enumerate() {
         match m.role.as_str() {
             "user" => {
                 let typed = strip_note(&m.content);
@@ -997,13 +1043,15 @@ pub fn history_of(path: &Path) -> Vec<Value> {
                 if !m.content.trim().is_empty() {
                     items.push(json!({ "kind": "assistant", "text": m.content }));
                 }
-                for c in m.tool_calls.iter().flatten() {
+                while let Some(c) = calls.next_if(|c| c.message == i) {
                     let args: Value = serde_json::from_str(&c.arguments).unwrap_or(Value::Null);
                     items.push(json!({
                         "kind": "tool",
                         "id": c.id,
                         "name": c.name,
                         "summary": ryter_core::tool_summary(&c.name, &args),
+                        "outcome": c.outcome.as_str(),
+                        "output": clip(&c.output, HISTORY_OUTPUT),
                     }));
                 }
             }
@@ -1011,6 +1059,22 @@ pub fn history_of(path: &Path) -> Vec<Value> {
         }
     }
     items
+}
+
+/// How much of a saved call's output the page is sent: enough to read
+/// what failed, without a long session's every file read in the payload.
+const HISTORY_OUTPUT: usize = 4000;
+
+/// `text` cut to at most `max` bytes on a character boundary, saying so.
+fn clip(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_string();
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}\n… cut", &text[..end])
 }
 
 /// A saved user message without the mode note Ryter puts in front of it.
@@ -1090,7 +1154,112 @@ mod tests {
         assert_eq!(items[2]["kind"], "tool");
         assert_eq!(items[2]["name"], "read_file");
         assert_eq!(items[2]["summary"], "read src/lib.rs");
+        assert_eq!(items[2]["outcome"], "ok");
+        assert_eq!(items[2]["output"], "fn main() {}");
         assert_eq!(items[3]["text"], "Fixed.");
+    }
+
+    /// #205: a resumed call that failed reads as failed, and one whose
+    /// result was never saved as interrupted, never as done.
+    #[test]
+    fn history_says_how_each_call_ended() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("transcript.jsonl");
+        let lines = [
+            json!({"role": "user", "content": "run the tests"}),
+            json!({"role": "assistant", "content": "", "tool_calls": [
+                {"id": "a", "name": "read_file", "arguments": "{\"path\":\"a.rs\"}"},
+                {"id": "b", "name": "bash", "arguments": "{\"command\":\"cargo test\"}"},
+            ]}),
+            json!({"role": "tool", "content": "fn a() {}", "tool_call_id": "a"}),
+            json!({"role": "tool", "content": "1 failed\n[exit 101]", "tool_call_id": "b"}),
+            json!({"role": "assistant", "content": "Again.", "tool_calls": [
+                {"id": "c", "name": "bash", "arguments": "{\"command\":\"cargo test\"}"},
+            ]}),
+        ];
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        std::fs::write(&path, text).unwrap();
+        let items = history_of(&path);
+        let tools: Vec<(&str, &str)> = items
+            .iter()
+            .filter(|i| i["kind"] == "tool")
+            .map(|i| (i["id"].as_str().unwrap(), i["outcome"].as_str().unwrap()))
+            .collect();
+        assert_eq!(tools, [("a", "ok"), ("b", "failed"), ("c", "interrupted")]);
+        // Each call stays under the reply that made it.
+        let kinds: Vec<&str> = items.iter().map(|i| i["kind"].as_str().unwrap()).collect();
+        assert_eq!(kinds, ["user", "tool", "tool", "assistant", "tool"]);
+        assert_eq!(items[2]["output"], "1 failed\n[exit 101]");
+        assert_eq!(items[4]["output"], "");
+    }
+
+    /// A cut that lands inside a character backs up to its start: the
+    /// limit falls one byte into a three-byte `€`.
+    #[test]
+    fn a_long_output_is_clipped_on_a_character() {
+        let long = format!("{}{}", "a".repeat(HISTORY_OUTPUT - 1), "€".repeat(10));
+        assert!(!long.is_char_boundary(HISTORY_OUTPUT));
+        let cut = clip(&long, HISTORY_OUTPUT);
+        assert_eq!(cut, format!("{}\n… cut", "a".repeat(HISTORY_OUTPUT - 1)));
+        assert_eq!(clip("short", HISTORY_OUTPUT), "short");
+    }
+
+    /// #205: a call whose tool failed reads as failed from the event log
+    /// beside the transcript, and one Ryter answered with a stand-in when
+    /// the turn stopped as interrupted. The log is written as the session
+    /// writes it, and where its flag and the text disagree the flag wins:
+    /// `error: …` logged as done reads ok, plain text logged as an error
+    /// reads failed.
+    #[test]
+    fn history_takes_each_calls_ending_from_the_log() {
+        use ryter_core::AgentEvent;
+        let dir = tempfile::TempDir::new().unwrap();
+        let missing = "read_file failed: No such file or directory (os error 2)";
+        let looks_bad = "error: none found\n";
+        let looks_fine = "all good";
+        let cancelled = ryter_core::session::CANCELLED;
+        let lines = [
+            json!({"role": "user", "content": "read it"}),
+            json!({"role": "assistant", "content": "", "tool_calls": [
+                {"id": "a", "name": "read_file", "arguments": "{\"path\":\"a.rs\"}"},
+                {"id": "b", "name": "bash", "arguments": "{\"command\":\"ls\"}"},
+                {"id": "c", "name": "bash", "arguments": "{\"command\":\"grep x\"}"},
+                {"id": "d", "name": "bash", "arguments": "{\"command\":\"make\"}"},
+            ]}),
+            json!({"role": "tool", "content": missing, "tool_call_id": "a"}),
+            json!({"role": "tool", "content": cancelled, "tool_call_id": "b"}),
+            json!({"role": "tool", "content": looks_bad, "tool_call_id": "c"}),
+            json!({"role": "tool", "content": looks_fine, "tool_call_id": "d"}),
+        ];
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        std::fs::write(dir.path().join("transcript.jsonl"), text).unwrap();
+        let events: String = [
+            ("a", missing, true),
+            ("b", cancelled, true),
+            ("c", looks_bad, false),
+            ("d", looks_fine, true),
+        ]
+        .iter()
+        .map(|(id, output, is_error)| {
+            let line = serde_json::to_string(&AgentEvent::ToolResult {
+                id: (*id).into(),
+                output: (*output).into(),
+                is_error: *is_error,
+                duration_ms: Some(1),
+                diff: None,
+            })
+            .unwrap();
+            format!("{line}\n")
+        })
+        .collect();
+        std::fs::write(dir.path().join(ryter_core::session::EVENTS_FILE), events).unwrap();
+        let items = history_of(&dir.path().join("transcript.jsonl"));
+        let tools: Vec<&str> = items
+            .iter()
+            .filter(|i| i["kind"] == "tool")
+            .map(|i| i["outcome"].as_str().unwrap())
+            .collect();
+        assert_eq!(tools, ["failed", "interrupted", "ok", "failed"]);
     }
 
     #[test]

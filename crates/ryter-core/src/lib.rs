@@ -53,7 +53,7 @@ pub mod update;
 pub mod user_io;
 pub mod verbs;
 
-pub use agent::{Agent, StopReason, TurnResult, tool_summary};
+pub use agent::{Agent, StopReason, TurnResult, UndoOutcome, tool_summary};
 pub use cancel::Cancel;
 pub use compact::{ContextReport, format_context_used, format_tokens, window_for};
 pub use config::{

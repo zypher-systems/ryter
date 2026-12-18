@@ -117,8 +117,14 @@ pub struct Activity {
     pub cost: Option<f64>,
     /// Some turn was unpriced.
     pub cost_unknown: bool,
-    /// Reasoning pane scroll; `None` follows the tail (`R-ACT-11`).
+    /// Reasoning pane scroll: the first row shown; `None` follows the tail
+    /// (`R-ACT-11`).
     pub scroll: Option<usize>,
+    /// The first row of the reasoning pane's last page, as last drawn. How
+    /// far down a row can be depends on the pane's width and height, which
+    /// only drawing knows, so drawing leaves it here for `Alt+PgUp` to
+    /// start from and `Alt+PgDn` to stop at (#202).
+    pub tail_start: std::cell::Cell<usize>,
     /// Turn whose reasoning the pane shows.
     pub turn: u64,
     /// Whether any turn has ever run (height 0 otherwise, `R-ACT-01`).
@@ -160,6 +166,7 @@ impl Activity {
             cost: None,
             cost_unknown: false,
             scroll: None,
+            tail_start: std::cell::Cell::new(0),
             turn: 0,
             has_history: false,
             last_delta_ms: None,

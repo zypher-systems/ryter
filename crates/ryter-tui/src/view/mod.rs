@@ -165,9 +165,9 @@ pub struct View {
     pub history: History,
     /// Info panel visible (session state).
     pub panel_visible: bool,
-    /// Message queued while busy (`R-COMP-16`), sent when the turn ends:
-    /// `Ctrl+N`.
-    pub queued_prompt: Option<String>,
+    /// Messages queued while busy (`R-COMP-16`) with `Ctrl+N`, each sent
+    /// as a turn of its own, in order, as the one before it ends (#203).
+    pub queued: ryter_app::MessageQueue,
     /// Messages sent while busy, as typed, until the model takes them at
     /// its next round (#131).
     pub steering: Vec<String>,
@@ -216,7 +216,8 @@ pub struct View {
     pub lookups: Option<(u64, crate::chat::toolview::Lookups)>,
     /// What this turn has done, for its closing line.
     pub tally: crate::chat::toolview::TurnTally,
-    /// Session spend when the running turn started, for its closing line.
+    /// Session spend when the latest turn started, for the drawer's "this
+    /// turn". `None` until a turn starts in this session here.
     pub turn_spend_from: Option<f64>,
     /// Tool call id → (tool, target), for its result.
     pub tool_calls: BTreeMap<String, (String, String)>,
@@ -310,6 +311,10 @@ pub struct View {
     pub sandbox_profile: String,
     /// `[update] mode`: what Ryter does about a newer release at launch.
     pub update_mode: ryter_core::config::UpdateMode,
+    /// `[update] window`: whether an update adds the window beside Ryter.
+    pub update_window: ryter_core::config::WindowChoice,
+    /// `/update` is running.
+    pub updating: bool,
     /// `[features] web`.
     pub web: bool,
     /// Claude Code's rules and skills are read (`[features] claude`).
@@ -506,7 +511,7 @@ impl View {
             panels: PanelStack::default(),
             history: History::default(),
             panel_visible: true,
-            queued_prompt: None,
+            queued: ryter_app::MessageQueue::new(),
             steering: Vec::new(),
             username: "you".into(),
             tz_offset: 0,
@@ -571,6 +576,8 @@ impl View {
             rounds_from_flag: false,
             sandbox_profile: "off".into(),
             update_mode: ryter_core::config::UpdateMode::default(),
+            update_window: ryter_core::config::WindowChoice::default(),
+            updating: false,
             web: false,
             claude: true,
             search: SearchRow::default(),
@@ -745,9 +752,21 @@ impl View {
             self.steering.push(shown);
             return Action::Steer(expanded);
         }
+        // A failed turn is still open until it closes, and a message never
+        // goes ahead of those already waiting: it joins the queue (#203).
+        if self.turn_open || !self.queued.is_empty() {
+            return self.enqueue(shown, expanded);
+        }
+        self.history.push(&shown);
+        self.start_turn(shown, expanded)
+    }
+
+    /// Show `shown` as the user's message of a new turn and mark busy.
+    /// Recording it in the prompt history is the caller's: a queued message
+    /// was recorded when it was queued.
+    fn start_turn(&mut self, shown: String, expanded: String) -> Action {
         self.turn += 1;
         let turn = self.turn;
-        self.history.push(&shown);
         self.push(MessageKind::User, shown);
         self.scroll.on_submit(turn);
         self.busy = true;
@@ -759,13 +778,62 @@ impl View {
     /// Hold a message until the turn under way is done (`Ctrl+N`); with no
     /// turn under way it is sent now.
     pub fn queue_user(&mut self, shown: String, expanded: String) -> Action {
-        if !self.busy {
+        // A turn that failed is still under way until it closes, and what
+        // already waits goes first.
+        if !self.busy && !self.turn_open && self.queued.is_empty() {
             return self.submit_user(shown, expanded);
         }
+        self.enqueue(shown, expanded)
+    }
+
+    /// Put a message after those already waiting, recorded in the prompt
+    /// history now, and say where it stands.
+    fn enqueue(&mut self, shown: String, expanded: String) -> Action {
         self.history.push(&shown);
-        self.queued_prompt = Some(expanded);
-        self.system("queued · sent when the current turn completes");
+        self.queued.push(expanded);
+        let n = self.queued.len();
+        if n == 1 {
+            self.system("queued · sent when the current turn completes");
+        } else {
+            self.system(format!(
+                "{n} messages queued · sent one after another as each turn completes"
+            ));
+        }
         Action::None
+    }
+
+    /// Start the turn that carries what was typed to steer a turn that
+    /// ended before its next round (#131). It was said during that turn,
+    /// so it goes ahead of the queue, and it was recorded in the prompt
+    /// history when it was typed.
+    pub fn send_steer_leftover(&mut self, shown: String, expanded: String) -> Action {
+        self.start_turn(shown, expanded)
+    }
+
+    /// Say that `n` queued messages were dropped, as `Esc`, `/new` and a
+    /// resume do; nothing when none were.
+    pub fn say_queue_dropped(&mut self, n: usize) {
+        match n {
+            0 => {}
+            1 => self.system("queued message dropped"),
+            n => self.system(format!("{n} queued messages dropped")),
+        }
+    }
+
+    /// Send the oldest queued message once no turn is under way. One at a
+    /// time: sending it starts a turn, and the next waits for that one to
+    /// end.
+    ///
+    /// "Under way" lasts until the turn's close (`TurnFinished`), not until
+    /// `busy` drops: a failed or cancelled turn says so first, and sending
+    /// then would let the stale close release the next message while this
+    /// one runs, one turn ahead from there on (#203).
+    pub fn send_queued(&mut self) -> Option<Action> {
+        if self.busy || self.turn_open {
+            return None;
+        }
+        let q = self.queued.pop_front()?;
+        Some(self.start_turn(q.clone(), q))
     }
 
     /// What the model said last in this turn, before it asked: its last
@@ -831,7 +899,9 @@ impl View {
     }
 
     /// Reset transcript state for `/new` / `/resume` (`R-CHAT-04`).
-    pub fn reset_transcript(&mut self) {
+    /// Returns how many queued messages it dropped: the caller says so
+    /// once its own lines are in, since this clears the chat.
+    pub fn reset_transcript(&mut self) -> usize {
         self.rack = ryter_core::rack::Rack::default();
         self.messages.clear();
         self.reasoning.clear();
@@ -839,11 +909,13 @@ impl View {
         self.turn = 0;
         self.scroll = ChatScroll::new();
         self.activity = Activity::new(self.activity.mode);
-        self.queued_prompt = None;
+        let dropped = self.queued.clear();
         self.steering.clear();
         self.busy = false;
+        self.turn_open = false;
         self.cancelling = false;
         self.cache.borrow_mut().clear();
+        dropped
     }
 
     /// Read what is uncommitted again, for the instruments. Nothing is
@@ -861,6 +933,22 @@ impl View {
     /// gone opens in the one it maps to.
     pub fn set_mode(&mut self, role: ryter_core::Role) {
         self.mode = role.hat();
+    }
+
+    /// Mark a tool row whose call never ran, or never came back: a
+    /// resumed session's call the turn stopped before. Not running, and
+    /// not failed either.
+    pub fn stop_tool(&mut self, id: &str) {
+        self.tool_calls.remove(id);
+        if let Some(m) = self.messages.iter_mut().rev().find(|m| {
+            matches!(m.kind, MessageKind::Tool { .. }) && m.meta.tool_id.as_deref() == Some(id)
+        }) {
+            if let MessageKind::Tool { status, .. } = &mut m.kind {
+                *status = ToolStatus::Stopped;
+            }
+            m.meta.detail = Some("not run".into());
+            m.touch();
+        }
     }
 
     /// Mark the last running tool row with its result.
@@ -1155,7 +1243,7 @@ mod tests {
         assert_eq!(v.steering, ["next"]);
         let a = v.queue_user("later".into(), "later".into());
         assert_eq!(a, Action::None);
-        assert_eq!(v.queued_prompt.as_deref(), Some("later"));
+        assert_eq!(v.queued.iter().collect::<Vec<_>>(), ["later"]);
     }
 
     /// Without a model list from the server, each built-in has a shipped

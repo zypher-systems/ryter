@@ -250,6 +250,10 @@ impl Seen {
 /// The file the conversation is kept in.
 const TRANSCRIPT_FILE: &str = "transcript.jsonl";
 
+/// The file every event of the session is logged to, each tool result
+/// with the live flag that said whether it failed.
+pub const EVENTS_FILE: &str = "events.jsonl";
+
 impl Session {
     /// Create a new session under `home/sessions/<slug>/<id>/`.
     pub fn create(home: &Path, cwd: &Path, connection: String, model: String) -> Result<Self> {
@@ -540,7 +544,7 @@ impl Session {
 
     /// Append an event and flush.
     pub fn emit(&mut self, ev: &AgentEvent) -> Result<()> {
-        append_jsonl(&self.dir.join("events.jsonl"), ev)?;
+        append_jsonl(&self.dir.join(EVENTS_FILE), ev)?;
         self.touch()?;
         Ok(())
     }
@@ -929,8 +933,48 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
+/// How every stand-in for a call that never ran begins: the model is
+/// told so, and a saved session read back shows the call as stopped,
+/// not as failed.
+pub const NOT_RUN: &str = "not run:";
+
 /// What stands in for a result that never came.
 pub const UNANSWERED: &str = "not run: the turn was stopped before this call ran";
+
+/// What a call still waiting is answered with when the user stops the turn.
+pub const CANCELLED: &str = "cancelled by the user";
+
+/// How the refusal of a call whose arguments were not JSON begins. The
+/// model's own call failed, so it must not read as a stand-in: it is
+/// worded apart from [`NOT_RUN`].
+pub const BAD_ARGUMENTS: &str = "error: the arguments were not valid JSON";
+
+/// How that refusal began before it had its own wording, as older saved
+/// sessions still have it.
+const OLD_BAD_ARGUMENTS: &str = "not run: the arguments were not valid JSON";
+
+/// The refusal for a call whose arguments did not parse, with the parser's
+/// reason.
+pub fn bad_arguments(why: impl std::fmt::Display) -> String {
+    format!(
+        "{BAD_ARGUMENTS} ({why}), so the call did not run. Send it again with the \
+         arguments as one JSON object."
+    )
+}
+
+/// Whether a saved tool result refuses a call for arguments that were not
+/// JSON, in either wording: a failure of the model's call.
+pub fn bad_arguments_refusal(output: &str) -> bool {
+    output.starts_with(BAD_ARGUMENTS) || output.starts_with(OLD_BAD_ARGUMENTS)
+}
+
+/// Whether a saved tool result is one of the stand-ins for a call that
+/// never ran ([`NOT_RUN`], [`UNANSWERED`], [`CANCELLED`]). The refusal of
+/// arguments that were not JSON began with `not run:` too in older
+/// sessions; it is the model's failure, not a stand-in.
+pub fn never_ran(output: &str) -> bool {
+    output == CANCELLED || (output.starts_with(NOT_RUN) && !bad_arguments_refusal(output))
+}
 
 /// `messages` with a stand-in result after every tool call that has none.
 fn answer_unanswered(messages: &[Message]) -> (Vec<Message>, usize) {
@@ -1825,5 +1869,25 @@ mod tests {
         drop(s2);
         Session::remove(&dir).unwrap();
         assert!(Session::list(home.path(), cwd.path()).unwrap().is_empty());
+    }
+
+    /// #205: only the stand-ins read as calls that never ran. The refusal
+    /// of arguments that were not JSON is the model's call failing, in
+    /// its new wording and in the one older sessions saved.
+    #[test]
+    fn only_the_stand_ins_never_ran() {
+        let stopped = format!("{NOT_RUN} the turn was stopped");
+        let errored = format!("{NOT_RUN} provider error: 502");
+        for stand_in in [CANCELLED, UNANSWERED, &stopped, &errored] {
+            assert!(never_ran(stand_in), "{stand_in}");
+        }
+        let refused = bad_arguments("EOF while parsing an object at line 1 column 20");
+        let old = "not run: the arguments were not valid JSON (EOF while parsing). Send the \
+                   call again with the arguments as one JSON object.";
+        for failed in [refused.as_str(), old] {
+            assert!(!never_ran(failed), "{failed}");
+            assert!(bad_arguments_refusal(failed), "{failed}");
+        }
+        assert!(!never_ran("denied by user"));
     }
 }

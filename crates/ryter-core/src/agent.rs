@@ -239,10 +239,7 @@ async fn scout_rounds(
                 return Err(Error::Cancelled);
             }
             let out = match serde_json::from_str::<Value>(&tc.arguments) {
-                Err(e) => ToolOutput::err(format!(
-                    "not run: the arguments were not valid JSON ({e}). Send the call \
-                     again with the arguments as one JSON object."
-                )),
+                Err(e) => ToolOutput::err(crate::session::bad_arguments(e)),
                 Ok(_) if !crate::tools::SCOUT_TOOLS.contains(&tc.name.as_str()) => {
                     ToolOutput::err(format!(
                         "{} is not the scout's: it has read_file, list_dir, grep and glob \
@@ -643,6 +640,26 @@ pub(crate) fn next_turn() -> u64 {
 }
 
 /// `a.rs`, `a.rs and b.rs`, `a.rs, b.rs and 3 more files`.
+/// What `/undo` or `/redo` did, and whether it was refused over the user's
+/// own later edits: `clash` names those files, and the same call with
+/// force goes ahead.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UndoOutcome {
+    /// What to tell the user.
+    pub message: String,
+    /// The files the user changed since; empty unless it was refused.
+    pub clash: Vec<String>,
+}
+
+impl From<String> for UndoOutcome {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            clash: Vec::new(),
+        }
+    }
+}
+
 fn list(paths: &[String]) -> String {
     match paths {
         [] => "nothing".into(),
@@ -1391,10 +1408,9 @@ impl Agent {
                     ),
                     // Run with `null` arguments, the call was refused as
                     // "outside policy" and the model resent the same JSON.
-                    Err(e) => Ok(crate::tools::ToolOutput::err(format!(
-                        "not run: the arguments were not valid JSON ({e}). Send the call \
-                         again with the arguments as one JSON object."
-                    ))),
+                    Err(e) => Ok(crate::tools::ToolOutput::err(
+                        crate::session::bad_arguments(e),
+                    )),
                     // The scout streams its own rounds: not a closure for
                     // `with_hooks`. Its reads run through the hooks one by one.
                     Ok(_) if call.name == "scout" => self.scout(&call.id, &args).await,
@@ -1448,11 +1464,14 @@ impl Agent {
                     // Esc while a command ran. Every call still gets its
                     // answer, or the provider rejects the transcript.
                     Err(Error::Cancelled) => {
-                        self.answer_unrun(&call_list[i..], "cancelled by the user")?;
+                        self.answer_unrun(&call_list[i..], crate::session::CANCELLED)?;
                         return self.finish_cancelled(last_text).await;
                     }
                     Err(e) => {
-                        self.answer_unrun(&call_list[i..], &format!("not run: {e}"))?;
+                        self.answer_unrun(
+                            &call_list[i..],
+                            &format!("{} {e}", crate::session::NOT_RUN),
+                        )?;
                         return Err(e);
                     }
                 };
@@ -1527,7 +1546,10 @@ impl Agent {
                     reasoning_details: None,
                 })?;
                 if stuck {
-                    self.answer_unrun(&call_list[i + 1..], "not run: the turn was stopped")?;
+                    self.answer_unrun(
+                        &call_list[i + 1..],
+                        &format!("{} the turn was stopped", crate::session::NOT_RUN),
+                    )?;
                     self.emit(AgentEvent::Notice {
                         message: format!(
                             "stopped: the model made the same call ({}) {REPEAT_STOP} times and \
@@ -2748,8 +2770,8 @@ impl Agent {
             Ok(out) => out,
             Err(e) => {
                 let output = match &e {
-                    Error::Cancelled => "cancelled by the user".to_string(),
-                    e => format!("not run: {e}"),
+                    Error::Cancelled => crate::session::CANCELLED.to_string(),
+                    e => format!("{} {e}", crate::session::NOT_RUN),
                 };
                 self.emit(AgentEvent::ToolResult {
                     id,
@@ -3725,15 +3747,21 @@ impl Agent {
     /// Refuses when the user has since edited a file that turn changed;
     /// [`Self::undo_force`] goes ahead, and `/redo` reverses either.
     pub fn undo(&mut self) -> Result<String> {
-        self.undo_with(false)
+        self.undo_with(false).map(|o| o.message)
     }
 
     /// `/undo force`: undo even over the user's later edits to those files.
     pub fn undo_force(&mut self) -> Result<String> {
-        self.undo_with(true)
+        self.undo_with(true).map(|o| o.message)
     }
 
-    fn undo_with(&mut self, force: bool) -> Result<String> {
+    /// `/undo`, saying whether it was refused over the user's edits, so a
+    /// screen can offer to force it.
+    pub fn undo_checked(&mut self, force: bool) -> Result<UndoOutcome> {
+        self.undo_with(force)
+    }
+
+    fn undo_with(&mut self, force: bool) -> Result<UndoOutcome> {
         let dir = self.ctx.workspace.clone();
         let id = self.session.meta.id.to_string();
         let redo_name = format!("{id}-redo-{}", self.session.meta.redo.len() + 1);
@@ -3747,7 +3775,8 @@ impl Agent {
                     crate::git::NOT_INSTALLED
                 ),
                 _ => "nothing to undo: this folder has no repository to undo from".into(),
-            });
+            }
+            .into());
         };
         let now_tree = self
             .ctx
@@ -3800,12 +3829,15 @@ impl Agent {
                 }
             }
             if !clash.is_empty() && !force {
-                return Ok(format!(
-                    "not undone: you changed {} since that turn, and undoing it would \
-                     lose your edits. `/undo force` undoes it anyway (`/redo` brings \
-                     your version back); `/changes` shows the diff.",
-                    list(&clash)
-                ));
+                return Ok(UndoOutcome {
+                    message: format!(
+                        "not undone: you changed {} since that turn, and undoing it would \
+                         lose your edits. `/undo force` undoes it anyway (`/redo` brings \
+                         your version back); `/changes` shows the diff.",
+                        list(&clash)
+                    ),
+                    clash,
+                });
             }
             let mut saved = Vec::new();
             for f in &record.ignored {
@@ -3854,29 +3886,35 @@ impl Agent {
                 } else {
                     format!(", over your edits to {}", list(&clash))
                 }
-            ));
+            )
+            .into());
         }
-        Ok("nothing to undo: no build turn has changed files in this session".into())
+        Ok(String::from("nothing to undo: no build turn has changed files in this session").into())
     }
 
     /// `/redo`: reverse the last undo. Refuses when the user has since
     /// edited a file it put back; [`Self::redo_force`] goes ahead.
     pub fn redo(&mut self) -> Result<String> {
-        self.redo_with(false)
+        self.redo_with(false).map(|o| o.message)
     }
 
     /// `/redo force`.
     pub fn redo_force(&mut self) -> Result<String> {
-        self.redo_with(true)
+        self.redo_with(true).map(|o| o.message)
     }
 
-    fn redo_with(&mut self, force: bool) -> Result<String> {
+    /// `/redo`, saying whether it was refused over the user's edits.
+    pub fn redo_checked(&mut self, force: bool) -> Result<UndoOutcome> {
+        self.redo_with(force)
+    }
+
+    fn redo_with(&mut self, force: bool) -> Result<UndoOutcome> {
         let Some(r) = self.session.meta.redo.last().cloned() else {
-            return Ok("nothing to redo".into());
+            return Ok(String::from("nothing to redo").into());
         };
         let dir = self.ctx.workspace.clone();
         let Some(now) = self.ctx.sandboxed(|| crate::git::checkpoint(&dir, "now"))? else {
-            return Ok("nothing to redo".into());
+            return Ok(String::from("nothing to redo").into());
         };
         let since: std::collections::HashSet<String> = self
             .ctx
@@ -3899,10 +3937,14 @@ impl Agent {
             }
         }
         if !clash.is_empty() && !force {
-            return Ok(format!(
-                "not redone: you changed {} since the undo. `/redo force` redoes it anyway.",
-                list(&clash)
-            ));
+            return Ok(UndoOutcome {
+                message: format!(
+                    "not redone: you changed {} since the undo. `/redo force` redoes it \
+                     anyway, and your edits to them are lost.",
+                    list(&clash)
+                ),
+                clash,
+            });
         }
         self.ctx
             .sandboxed(|| crate::git::restore_paths(&dir, &r.files, &r.paths))?;
@@ -3925,7 +3967,8 @@ impl Agent {
             "redone: {} as {who} left {}.",
             list(&put),
             if put.len() == 1 { "it" } else { "them" }
-        ))
+        )
+        .into())
     }
 
     /// Put one file back as `base` had it, from `/changes`. Snapshots the
@@ -9109,6 +9152,32 @@ mod tests {
         assert_eq!(agent.redo().unwrap(), "nothing to redo");
     }
 
+    /// The refusal names the clashing files for a screen to offer Force; a
+    /// forced undo, and an undo with nothing in the way, name none. A redo
+    /// refused over a later edit does the same.
+    #[tokio::test]
+    async fn undo_checked_names_the_clash_for_force() {
+        let (_home, cwd, mut agent) =
+            build_agent(vec![write("README.md", "by the model\n"), say("done")]);
+        seen(&agent, "README.md");
+        agent.turn("rewrite the readme").await.unwrap();
+        let readme = cwd.path().join("README.md");
+        std::fs::write(&readme, "mine\n").unwrap();
+        let out = agent.undo_checked(false).unwrap();
+        assert_eq!(out.clash, vec!["README.md".to_string()]);
+        assert!(out.message.starts_with("not undone"), "{}", out.message);
+        let out = agent.undo_checked(true).unwrap();
+        assert!(out.clash.is_empty());
+        assert!(out.message.starts_with("undone"), "{}", out.message);
+        std::fs::write(&readme, "mine again\n").unwrap();
+        let out = agent.redo_checked(false).unwrap();
+        assert_eq!(out.clash, vec!["README.md".to_string()]);
+        assert!(out.message.starts_with("not redone"), "{}", out.message);
+        let out = agent.redo_checked(true).unwrap();
+        assert!(out.clash.is_empty());
+        assert!(out.message.starts_with("redone"), "{}", out.message);
+    }
+
     /// Undo, redo, undo again: each reverses the other, and a new build turn
     /// ends what `/redo` could reverse.
     #[tokio::test]
@@ -9340,6 +9409,14 @@ mod tests {
             .find(|m| m.role == "tool")
             .unwrap();
         assert!(tool.content.contains("not valid JSON"), "{}", tool.content);
+        // #205: the model's call failed; a saved session read back must
+        // not show it as a call the turn stopped before.
+        assert!(
+            !crate::session::never_ran(&tool.content),
+            "{}",
+            tool.content
+        );
+        assert!(crate::session::bad_arguments_refusal(&tool.content));
     }
 
     /// The project map is made when the session's first turn begins and

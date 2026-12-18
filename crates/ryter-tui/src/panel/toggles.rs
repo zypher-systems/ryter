@@ -10,29 +10,8 @@ use crate::chat::wrap;
 use crate::theme::Theme;
 use crate::view::View;
 
-struct Opt {
-    value: &'static str,
-    prose: &'static str,
-    warn: bool,
-}
-
-const TOOLS: [Opt; 3] = [
-    Opt {
-        value: "ask",
-        prose: "what the gate asks about (deleting, publishing, writing outside the project, the project's .env) pauses for a y/n.",
-        warn: false,
-    },
-    Opt {
-        value: "always",
-        prose: "a yes to everything inside the project; writes outside it and to the project's .env still ask.",
-        warn: true,
-    },
-    Opt {
-        value: "yolo",
-        prose: "a yes to every question, outside the project too. Root still asks; what is refused (secrets, the disk) stays refused.",
-        warn: true,
-    },
-];
+// The words are ryter-app's, shared with the window's tools menu.
+use ryter_app::wording::TOOLS_MODES as TOOLS;
 
 /// Two-row toggle panel.
 #[derive(Debug, Clone)]

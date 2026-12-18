@@ -18,7 +18,7 @@
                                                                                                                     ┊ 12k of 256k                           5%
                       no breakdown yet · r to refresh                                                               ┊
                                                                                                                     ┊
-                      c compact · summarizes older turns                                                            ┊
+                      c compact · keep recent turns, extract the rest                                               ┊
                                                                                                                     ┊
                                                                                                                     ┊
                       c compact   r refresh   esc                                                                   ┊

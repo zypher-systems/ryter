@@ -183,8 +183,9 @@ fn esc(view: &mut View) -> Action {
         view.system("steering message dropped");
         return Action::DropSteer;
     }
-    if view.queued_prompt.take().is_some() {
-        view.system("queued message dropped");
+    let dropped = view.queued.clear();
+    if dropped > 0 {
+        view.say_queue_dropped(dropped);
         return Action::None;
     }
     if view.busy && !view.cancelling {
@@ -220,15 +221,28 @@ fn secret_key(view: &mut View, key: KeyEvent) -> Action {
     }
 }
 
+/// `Alt+PgUp`/`Alt+PgDn` over the reasoning pane. Following the tail
+/// starts from the last page as last drawn, not from the end of all rows
+/// (#202): from there a step up was clamped back to the last page and the
+/// pane never moved.
 fn reasoning_scroll(view: &mut View, dir: i32) {
-    let cur = view.activity.scroll.unwrap_or(usize::MAX);
-    let next = if dir < 0 {
-        cur.saturating_sub(4)
+    let tail = view.activity.tail_start.get();
+    // All of it fits on one page: there is nothing above to scroll to, and
+    // a `Some(0)` would stop the pane following what streams next.
+    if tail == 0 {
+        view.activity.scroll = None;
+        return;
+    }
+    let cur = view.activity.scroll.unwrap_or(tail).min(tail);
+    // `None` follows the tail; any explicit value detaches. Reaching the
+    // last page going down follows it again, so new reasoning shows.
+    view.activity.scroll = if dir < 0 {
+        Some(cur.saturating_sub(4))
+    } else if cur + 4 >= tail {
+        None
     } else {
-        cur.saturating_add(4)
+        Some(cur + 4)
     };
-    // `None` means "follow the tail"; any explicit value detaches.
-    view.activity.scroll = Some(next);
 }
 
 /// What `Tab` moves to: plan, build, auto, plan.
@@ -378,13 +392,17 @@ fn submit(view: &mut View) -> Action {
 /// `Ctrl+N` in the composer: the message waits for the turn under way to
 /// end instead of steering it.
 fn queue(view: &mut View) -> Action {
-    let trimmed = view.composer.text().trim().to_string();
+    // Command or message is decided on what Enter would send: a large
+    // paste's full text, not the placeholder the composer shows for it,
+    // and that full text is what is queued (#201).
+    let expanded = view.composer.expanded();
+    let trimmed = expanded.trim();
     if view.palette.is_some() || trimmed.is_empty() || trimmed.starts_with('/') {
         return submit(view);
     }
-    view.composer.take();
+    let text = view.composer.take().trim().to_string();
     view.history.reset();
-    view.queue_user(trimmed.clone(), trimmed)
+    view.queue_user(text.clone(), text)
 }
 
 #[cfg(test)]

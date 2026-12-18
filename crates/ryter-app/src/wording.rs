@@ -1,0 +1,97 @@
+//! Words both screens show for the same thing, kept in one place so the
+//! TUI and the window can't drift apart (the window once said yolo answered
+//! sudo, which it never has).
+
+use serde::Serialize;
+
+/// One tools mode, as `/tools` and the window's tools menu describe it.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct ToolsWording {
+    /// The mode's name: `ask`, `always` or `yolo`.
+    pub value: &'static str,
+    /// A few words for the status line and the chip.
+    pub short: &'static str,
+    /// What it does, in a sentence: what still asks and what stays refused.
+    pub prose: &'static str,
+    /// It answers yes on the user's behalf: shown as a warning.
+    pub warn: bool,
+}
+
+/// The three tools modes, in the order both screens list them.
+pub const TOOLS_MODES: [ToolsWording; 3] = [
+    ToolsWording {
+        value: "ask",
+        short: "asks when risky",
+        prose: "what the gate asks about (deleting, publishing, writing outside the project, the project's .env) pauses for a y/n.",
+        warn: false,
+    },
+    ToolsWording {
+        value: "always",
+        short: "yes in the project",
+        prose: "a yes to everything inside the project; writes outside it and to the project's .env still ask.",
+        warn: true,
+    },
+    ToolsWording {
+        value: "yolo",
+        short: "yes to every ask",
+        prose: "a yes to every question, outside the project too. Root still asks; what is refused (secrets, the disk) stays refused.",
+        warn: true,
+    },
+];
+
+/// The wording for a tools mode by name; `ask` for anything else, as the
+/// gate reads an unknown name.
+pub fn tools_mode(value: &str) -> &'static ToolsWording {
+    TOOLS_MODES
+        .iter()
+        .find(|t| t.value == value)
+        .unwrap_or(&TOOLS_MODES[0])
+}
+
+/// Whether sudo's password is kept for five minutes unless the user says
+/// otherwise, on the card in either screen.
+pub const SUDO_REMEMBER_DEFAULT: bool = true;
+
+/// `/compact` in both palettes: it keeps the recent turns as they are and
+/// extracts the rest; it writes no summary.
+pub const COMPACT_SUMMARY: &str = "Keep recent turns, extract the rest";
+
+/// All of it, for a screen that takes its words as data (the window).
+pub fn all() -> serde_json::Value {
+    serde_json::json!({
+        "tools": TOOLS_MODES,
+        "sudo_remember": SUDO_REMEMBER_DEFAULT,
+        "compact": COMPACT_SUMMARY,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_tools_mode_has_words() {
+        for m in ["ask", "always", "yolo"] {
+            assert_eq!(ryter_core::ToolsMode::parse(m).unwrap().as_str(), m);
+            assert_eq!(tools_mode(m).value, m);
+        }
+        assert_eq!(tools_mode("nonsense").value, "ask");
+    }
+
+    #[test]
+    fn yolo_never_claims_sudo() {
+        // Root still asks in yolo: no screen may say it is answered.
+        let y = tools_mode("yolo");
+        assert!(!y.prose.contains("sudo included"));
+        assert!(y.prose.contains("Root still asks"));
+    }
+
+    #[test]
+    fn the_window_gets_the_same_words() {
+        let v = all();
+        assert_eq!(v["tools"][2]["prose"], TOOLS_MODES[2].prose);
+        assert_eq!(v["tools"][1]["short"], "yes in the project");
+        assert_eq!(v["sudo_remember"], true);
+        assert_eq!(v["compact"], COMPACT_SUMMARY);
+    }
+}

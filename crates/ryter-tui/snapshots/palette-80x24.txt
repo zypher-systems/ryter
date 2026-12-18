@@ -2,7 +2,7 @@
   New session                                          ● Idle · asks when risky
   0.2.0-patch
    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
-     Commands                                                       9 of 31
+     Commands                                                       9 of 32
      mo
      MODEL & PROVIDERS
     ›/models         Choose models: one for every mode, or one each for… ▸

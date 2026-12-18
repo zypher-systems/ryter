@@ -76,6 +76,7 @@ fn apply_to_shown(view: &mut View, ev: AgentEvent) {
             | AgentEvent::TurnFinished { .. }
             | AgentEvent::Checkpoint { .. }
             | AgentEvent::Notice { .. }
+            | AgentEvent::UndoRefused { .. }
     ) {
         apply_inner(view, &ev);
         // So do the instruments, of what is uncommitted.
@@ -130,7 +131,8 @@ fn apply_inner(view: &mut View, ev: &AgentEvent) {
         AgentEvent::TurnStarted { .. } => {
             view.tally = Default::default();
             view.lookups = None;
-            view.turn_spend_from = view.spend;
+            // Set even before anything was priced: `None` is no turn yet.
+            view.turn_spend_from = Some(view.spend.unwrap_or(0.0));
             // `R-EVT-03`: authoritative busy signal. `submit_user` already
             // started the strip for keyboard turns; MCP-driven turns land here.
             view.busy = true;
@@ -217,6 +219,9 @@ fn apply_inner(view: &mut View, ev: &AgentEvent) {
             view.refresh_sessions_count();
         }
         AgentEvent::Notice { message } => view.system(message.clone()),
+        // The terminal's force is typed: the message names `/undo force`
+        // or `/redo force`, as the window's Force button does.
+        AgentEvent::UndoRefused { message, .. } => view.system(message.clone()),
         AgentEvent::Product {
             running,
             at,

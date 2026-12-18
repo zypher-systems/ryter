@@ -262,8 +262,9 @@ pub fn spawn(s: Spawn<'_>) -> Engine {
         let tx = ev_tx.clone();
         let home = s.home.clone();
         let mode = s.cfg.update.mode;
+        let window = s.cfg.update.window;
         std::thread::spawn(move || {
-            if let Some(message) = ryter_core::update::on_launch(&home, mode) {
+            if let Some(message) = ryter_core::update::on_launch(&home, mode, window) {
                 let _ = tx.send(AgentEvent::Notice { message });
             }
         });
