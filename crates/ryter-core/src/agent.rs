@@ -93,6 +93,9 @@ pub struct Agent {
     /// The model-and-host pairs the user has been told cost well over the
     /// list price: said once each a session.
     pub told_dearer: Vec<String>,
+    /// What the conversation's last call sent, to say what the next one
+    /// changed for the provider's prompt cache (0.75.0).
+    pub prompt_cache: crate::spend::PromptCache,
     /// Optional live event subscriber (TUI / `--json`).
     pub sink: Option<Sender<AgentEvent>>,
     /// Messages typed while a turn runs, taken at each round (#131).
@@ -214,6 +217,8 @@ async fn scout_rounds(
             reasoning: call.reasoning.clone(),
         };
         crate::compact::ensure_fits(&req, call.window)?;
+        let prompt_tokens = crate::compact::estimate_tokens(&call.system, &req.messages);
+        let mut clock = CallClock::start();
         let mut stream = tokio::select! {
             biased;
             () = ctx.cancel.cancelled() => return Err(Error::Cancelled),
@@ -237,6 +242,7 @@ async fn scout_rounds(
                 };
                 let Some(delta) = delta else { break };
                 let delta = delta?;
+                clock.saw(&delta);
                 echo.push(&delta);
                 reasoned.push(&delta);
                 match delta {
@@ -260,12 +266,21 @@ async fn scout_rounds(
             Ok(())
         }
         .await;
+        let detail = clock.detail(
+            call.kind,
+            Some(&calls),
+            &mut usage,
+            saw_usage,
+            prompt_tokens,
+            &text,
+        );
         run.charges.push(ScoutCharge {
             usage,
             reported_cost,
             host,
             saw_usage,
             complete: received.is_ok() && saw_done,
+            detail,
         });
         received?;
         let call_list = calls.finish();
@@ -378,6 +393,8 @@ struct ScoutCall {
     tools: Vec<crate::llm::ToolSpec>,
     cfg: crate::config::ScoutConfig,
     reasoning: Option<String>,
+    /// Which kind of call its rows are: a scout's or a side question's.
+    kind: crate::session::CallKind,
 }
 
 /// The most scouts out at once: a reply's run of scout calls beyond it
@@ -392,6 +409,76 @@ struct ScoutCharge {
     host: Option<String>,
     saw_usage: bool,
     complete: bool,
+    /// Its timing, tools and estimate, for its spend row.
+    detail: crate::session::CallDetail,
+}
+
+/// When a call was sent, and when the first token of its answer came: the
+/// speed on its spend row (0.75.0).
+struct CallClock {
+    sent: std::time::Instant,
+    first: Option<std::time::Duration>,
+}
+
+impl CallClock {
+    /// Started just before the request goes out.
+    fn start() -> Self {
+        Self {
+            sent: std::time::Instant::now(),
+            first: None,
+        }
+    }
+
+    /// A delta came: the first text, reasoning or tool call is the first
+    /// token. Usage, a host or the end are not.
+    fn saw(&mut self, delta: &StreamDelta) {
+        if self.first.is_none()
+            && matches!(
+                delta,
+                StreamDelta::Text(_)
+                    | StreamDelta::Reasoning(_)
+                    | StreamDelta::ToolCall { .. }
+                    | StreamDelta::ThinkingOpen { .. }
+            )
+        {
+            self.first = Some(self.sent.elapsed());
+        }
+    }
+
+    /// The row's detail for a call of `kind` that asked for what `calls`
+    /// holds. Without usage from the provider, `usage` becomes Ryter's
+    /// estimate (bytes / 4: `prompt_tokens` sent, the answer's text and
+    /// calls back), marked so; it is never priced from.
+    fn detail(
+        &self,
+        kind: crate::session::CallKind,
+        calls: Option<&ToolCallAccumulator>,
+        usage: &mut Usage,
+        saw_usage: bool,
+        prompt_tokens: u64,
+        answer: &str,
+    ) -> crate::session::CallDetail {
+        let (tools, mcp, asked_bytes) = calls.map(ToolCallAccumulator::asked).unwrap_or_default();
+        let estimated = !saw_usage;
+        if estimated {
+            *usage = Usage {
+                input_tokens: prompt_tokens,
+                output_tokens: ((answer.len() + asked_bytes) as u64).div_ceil(4),
+                cached_tokens: 0,
+                cache_write_tokens: 0,
+            };
+        }
+        crate::session::CallDetail {
+            call: Some(kind),
+            ttft_ms: self.first.map(|d| d.as_millis() as u64),
+            duration_ms: Some(self.sent.elapsed().as_millis() as u64),
+            turn: None,
+            tools,
+            mcp,
+            cache_change: None,
+            estimated,
+        }
+    }
 }
 
 /// What one question has come to so far: counted as the scout reads, and
@@ -1196,6 +1283,13 @@ impl Agent {
             };
 
             crate::compact::ensure_fits(&req, window)?;
+            let prompt_tokens = crate::compact::estimate_tokens(&system, &req.messages);
+            // What this call's prompt changed since the last, for the
+            // provider's cache: said on its spend row.
+            let cache_change = self
+                .prompt_cache
+                .change(&model, &system, &req.tools, &req.messages);
+            let mut clock = CallClock::start();
             let mut stream = tokio::select! {
                 biased;
                 () = self.ctx.cancel.cancelled() => {
@@ -1231,6 +1325,7 @@ impl Agent {
                         break;
                     };
                     let delta = delta?;
+                    clock.saw(&delta);
                     // Capture Anthropic thinking blocks (with signatures) so
                     // the next Messages request can echo them beside tool_use.
                     echo.push(&delta);
@@ -1267,6 +1362,15 @@ impl Agent {
                 Ok(())
             }
             .await;
+            let mut detail = clock.detail(
+                crate::session::CallKind::Turn,
+                Some(&calls),
+                &mut usage,
+                saw_usage,
+                prompt_tokens,
+                &text,
+            );
+            detail.cache_change = cache_change.map(str::to_string);
             self.record_call(
                 &connection,
                 &model,
@@ -1275,7 +1379,7 @@ impl Agent {
                 host,
                 saw_usage,
                 received.is_ok() && saw_done,
-                false,
+                detail,
             )?;
             if let Err(error) = received {
                 if matches!(error, Error::Cancelled) {
@@ -4659,6 +4763,7 @@ impl Agent {
     /// read in full.
     pub(crate) fn conversation_rewound(&mut self) {
         self.last_input_tokens = None;
+        self.prompt_cache.broke(crate::spend::CacheChange::REWIND);
         self.nested_instructions.clear();
         self.skills.offered.clear();
         // What the model read in the turns cut is not in what it has now:
@@ -4841,6 +4946,8 @@ impl Agent {
             reasoning: Some("low".into()),
         };
         crate::compact::ensure_fits(&req, self.model_window(&self.model, &self.connection))?;
+        let prompt_tokens = crate::compact::estimate_tokens(system, &req.messages);
+        let mut clock = CallClock::start();
         let mut stream = tokio::select! {
             biased;
             () = self.ctx.cancel.cancelled() => return Err(Error::Cancelled),
@@ -4862,7 +4969,9 @@ impl Agent {
                     d = stream.next() => d,
                 };
                 let Some(delta) = delta else { break };
-                match delta? {
+                let delta = delta?;
+                clock.saw(&delta);
+                match delta {
                     StreamDelta::Text(t) => text.push_str(&t),
                     StreamDelta::Usage(u) => {
                         usage = usage.merge(u);
@@ -4877,6 +4986,14 @@ impl Agent {
             Ok(())
         }
         .await;
+        let detail = clock.detail(
+            crate::session::CallKind::Draft,
+            None,
+            &mut usage,
+            saw_usage,
+            prompt_tokens,
+            &text,
+        );
         self.record_call(
             &self.connection.clone(),
             &self.model.clone(),
@@ -4885,7 +5002,7 @@ impl Agent {
             host,
             saw_usage,
             received.is_ok() && saw_done,
-            false,
+            detail,
         )?;
         received?;
         Ok(text)
@@ -5043,6 +5160,8 @@ impl Agent {
             < crate::compact::estimate_tokens(&sys, &self.session.transcript);
         if changed {
             self.session.replace_transcript(next)?;
+            self.prompt_cache
+                .broke(crate::spend::CacheChange::COMPACTION);
             // The last provider count was for the pre-compact prompt.
             self.last_input_tokens = None;
             // The folders' instructions went with the tool results they
@@ -5071,6 +5190,7 @@ impl Agent {
     /// session's own.
     pub fn swap_session(&mut self, session: crate::session::Session) {
         self.session = session;
+        self.prompt_cache.reset();
         self.seed_prompt_tokens();
         self.announce_recovery();
         self.ctx.notes_dir = self.session.notes_dir();
@@ -5374,6 +5494,7 @@ impl Agent {
             tools: crate::tools::scout_specs(),
             cfg,
             reasoning,
+            kind: crate::session::CallKind::Scout,
         };
         let mut run = ScoutRun::default();
         run.messages.push(Message {
@@ -5411,7 +5532,7 @@ impl Agent {
                 c.host,
                 c.saw_usage,
                 c.complete,
-                true,
+                c.detail,
             )? {
                 Some(usd) => run.spent += usd,
                 None => run.unpriced = true,
@@ -5501,6 +5622,7 @@ impl Agent {
             tools: self.offered_specs(),
             cfg,
             reasoning: crate::config::reasoning_effort(self.cfg.as_ref(), self.role, &model),
+            kind: crate::session::CallKind::Btw,
         };
         let mut run = ScoutRun {
             messages,
@@ -5522,7 +5644,7 @@ impl Agent {
                 c.host,
                 c.saw_usage,
                 c.complete,
-                true,
+                c.detail,
             )? {
                 Some(spent) => usd = usd.map(|u| u + spent),
                 None => usd = None,
@@ -5649,8 +5771,17 @@ impl Agent {
         host: Option<String>,
         saw_usage: bool,
         complete: bool,
-        scout: bool,
+        mut detail: crate::session::CallDetail,
     ) -> Result<Option<f64>> {
+        // A scout's and a side question's prompts are their own, not the
+        // conversation's size.
+        let scout = matches!(
+            detail.call,
+            Some(crate::session::CallKind::Scout | crate::session::CallKind::Btw)
+        );
+        if detail.turn.is_none() {
+            detail.turn = Some(self.session.turns_now()).filter(|t| *t > 0);
+        }
         let local = self
             .cfg
             .as_ref()
@@ -5678,6 +5809,7 @@ impl Agent {
         record.incomplete = !local && reported_cost.is_none() && (!complete || !saw_usage);
         record.scout = scout;
         record.host = host.clone();
+        record.detail = detail.clone();
         let incomplete = record.incomplete;
         self.session.record_spend(record)?;
         // The conversation's size: a scout's prompt is its own.
@@ -5696,6 +5828,7 @@ impl Agent {
             incomplete,
             scout,
             host,
+            detail,
         })?;
         if let Some((charged, listed, who)) = dearer {
             if !self.told_dearer.contains(&who) {
@@ -5891,13 +6024,84 @@ mod tests {
                 None,
                 true,
                 false,
-                false,
+                Default::default(),
             )
             .unwrap();
         let rows = agent.session.spend_log().unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[1].total_usd, Some(0.25));
         assert!(!rows[1].incomplete);
+    }
+
+    /// A turn's spend rows say what kind of call each was, how fast it
+    /// came, which turn it was in, what it asked for and what changed for
+    /// the provider's cache (0.75.0); a call without usage is estimated.
+    #[tokio::test]
+    async fn spend_rows_say_the_kind_speed_turn_tools_and_cache_change() {
+        let used = StreamDelta::Usage(Usage {
+            input_tokens: 1_000,
+            output_tokens: 10,
+            ..Usage::default()
+        });
+        let (_home, _cwd, mut agent) = setup(ReplayProvider::scripted(vec![
+            vec![
+                StreamDelta::ToolCall {
+                    stream_key: None,
+                    id: "c1".into(),
+                    name: "read_file".into(),
+                    arguments: r#"{"path":"hello.txt"}"#.into(),
+                },
+                StreamDelta::ToolCall {
+                    stream_key: None,
+                    id: "c2".into(),
+                    name: "use_tool".into(),
+                    arguments: r#"{"name":"github__list_issues"}"#.into(),
+                },
+                used.clone(),
+                StreamDelta::Done,
+            ],
+            vec![
+                StreamDelta::Text("done".into()),
+                used.clone(),
+                StreamDelta::Done,
+            ],
+            vec![StreamDelta::Text("again".into()), used, StreamDelta::Done],
+        ]));
+        agent.turn("look").await.unwrap();
+        let rows = agent.session.spend_log().unwrap();
+        assert_eq!(rows.len(), 2);
+        let first = &rows[0].detail;
+        assert_eq!(first.call, Some(crate::session::CallKind::Turn));
+        assert_eq!(first.turn, Some(1));
+        assert_eq!(first.tools, ["read_file", "use_tool"]);
+        assert_eq!(first.mcp, ["github"]);
+        assert_eq!(first.cache_change.as_deref(), Some("first call"));
+        assert!(first.ttft_ms.is_some() && first.duration_ms >= first.ttft_ms);
+        assert!(!first.estimated);
+        // The round after it only added to the conversation.
+        assert_eq!(rows[1].detail.cache_change, None);
+        assert!(rows[1].detail.tools.is_empty());
+        // A rewind since is the next call's reason.
+        agent.conversation_rewound();
+        agent.turn("again").await.unwrap();
+        let rows = agent.session.spend_log().unwrap();
+        assert_eq!(rows[2].detail.cache_change.as_deref(), Some("rewind"));
+        assert_eq!(rows[2].detail.turn, Some(2));
+
+        // No usage from the provider: Ryter's estimate, marked, unpriced.
+        let (_home, _cwd, mut agent) = setup(ReplayProvider::new(vec![
+            StreamDelta::Text("okay".into()),
+            StreamDelta::Done,
+        ]));
+        agent.one_shot("system", "draft", 100).await.unwrap();
+        let row = &agent.session.spend_log().unwrap()[0];
+        assert!(row.detail.estimated);
+        assert_eq!(row.detail.call, Some(crate::session::CallKind::Draft));
+        assert!(row.input_tokens > 0);
+        assert_eq!(row.output_tokens, 1);
+        assert_eq!(row.total_usd, None);
+        // An estimate is not the conversation's size.
+        assert_eq!(agent.session.last_input_tokens(), None);
     }
 
     fn setup(provider: ReplayProvider) -> (TempDir, TempDir, Agent) {
@@ -5955,6 +6159,7 @@ mod tests {
             role: Role::Build,
             max_turns: 8,
             told_dearer: Vec::new(),
+            prompt_cache: Default::default(),
             sink: None,
             steer: Default::default(),
             home: home.to_path_buf(),
@@ -6241,17 +6446,29 @@ mod tests {
         assert_eq!(agent.last_input_tokens, Some(5_000));
         assert_eq!(agent.session.last_input_tokens(), Some(5_000));
         let spend = agent.session.spend_log().unwrap();
+        // The answer without usage has Ryter's estimate, marked so, and
+        // never taken for the conversation's size.
         assert_eq!(
             spend
                 .iter()
-                .map(|s| (s.input_tokens, s.scout, s.model.as_str()))
+                .map(|s| (
+                    if s.detail.estimated {
+                        0
+                    } else {
+                        s.input_tokens
+                    },
+                    s.scout,
+                    s.model.as_str(),
+                    s.detail.estimated
+                ))
                 .collect::<Vec<_>>(),
             vec![
-                (5_000, false, "grok-4.6"),
-                (400, true, "cheap-reader"),
-                (0, false, "grok-4.6")
+                (5_000, false, "grok-4.6", false),
+                (400, true, "cheap-reader", false),
+                (0, false, "grok-4.6", true)
             ]
         );
+        assert_eq!(spend[1].detail.call, Some(crate::session::CallKind::Scout));
         assert!(spend.iter().all(|s| s.role == Role::Plan));
         // The hat's model read the conversation; the scout's did not.
         assert_eq!(agent.last_reader().as_deref(), Some("grok-4.6"));

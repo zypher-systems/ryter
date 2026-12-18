@@ -10,6 +10,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use ryter_app::spend_view::SpendView;
 use ryter_core::config::Config;
 use ryter_core::llm::ModelInfo;
 use ryter_core::project::ProjectSpend;
@@ -56,7 +57,9 @@ pub fn sessions(cwd: &Path, list: &[SessionInfo]) -> Value {
 }
 
 /// `ryter spend [<id>] --json`: one session's total and its calls, oldest
-/// first.
+/// first, and (0.75.0) the review both screens show: ryter-app's
+/// [`SpendView`], its groupings, hit rates, speeds and last cache miss as
+/// top-level fields beside the ones above.
 pub fn session_spend(meta: &Meta, log: &[SpendRecord]) -> Value {
     let calls: Vec<Value> = log
         .iter()
@@ -75,17 +78,32 @@ pub fn session_spend(meta: &Meta, log: &[SpendRecord]) -> Value {
                 "incomplete": r.incomplete,
                 "scout": r.scout,
                 "forked": r.forked,
+                "call": r.kind(),
+                "ttft_ms": r.detail.ttft_ms,
+                "duration_ms": r.detail.duration_ms,
+                "turn": r.detail.turn,
+                "tools": r.detail.tools,
+                "mcp_servers": r.detail.mcp,
+                "cache_change": r.detail.cache_change,
+                "estimated": r.detail.estimated,
             })
         })
         .collect();
-    json!({
+    let mut out = json!({
         "schema": SCHEMA,
         "session": meta.id.to_string(),
         "model": meta.model,
         "total_usd": meta.spend_usd_total,
         "lower_bound": meta.spend_unknown,
         "calls": calls,
-    })
+    });
+    if let (Some(out), Ok(Value::Object(view))) = (
+        out.as_object_mut(),
+        serde_json::to_value(SpendView::of(log)),
+    ) {
+        out.extend(view);
+    }
+    out
 }
 
 /// Crew mode's lead was written as `orchestrator`: said as the text says it.

@@ -97,7 +97,7 @@ pub use memory::load_project_memory;
 pub use prompt::load_project_instructions;
 pub use role::Role;
 pub use sandbox::SandboxProfile;
-pub use session::{Session, SessionInfo, SpendRecord};
+pub use session::{CallDetail, CallKind, Session, SessionInfo, SpendRecord};
 pub use skill::{
     Skill, SlashCatalog, UserCommand, load_catalog, remove_catalog_entry, write_command,
     write_skill,

@@ -42,7 +42,7 @@ enum State {
     Waiting,
     Running,
     Scoring,
-    Done(TaskResult),
+    Done(Box<TaskResult>),
 }
 
 /// A model whose run is over, while the next runs.
@@ -1053,7 +1053,7 @@ impl Panel for Benchmark {
                         let scored: Vec<&TaskResult> = rows
                             .iter()
                             .filter_map(|r| match &r.state {
-                                State::Done(t) if t.solved.is_some() => Some(t),
+                                State::Done(t) if t.solved.is_some() => Some(&**t),
                                 _ => None,
                             })
                             .collect();
@@ -1109,7 +1109,7 @@ impl Panel for Benchmark {
                         rows[i].level = result.level;
                         rows[i].usd = result.usd;
                         rows[i].seconds = result.seconds;
-                        rows[i].state = State::Done(result.clone());
+                        rows[i].state = State::Done(Box::new(result.clone()));
                         if let Some(u) = result.usd {
                             *spent += u;
                         }

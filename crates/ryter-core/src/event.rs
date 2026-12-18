@@ -179,6 +179,10 @@ pub enum AgentEvent {
         /// The host that served the call, where a router names one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host: Option<String>,
+        /// The call's kind, speed, turn, tools and cache change, as its
+        /// spend row has them (0.75.0).
+        #[serde(flatten)]
+        detail: crate::session::CallDetail,
     },
     /// The product run_project started is up, or was stopped. While it is up the
     /// user can stop it (`/stop`), and is asked about it on quit.

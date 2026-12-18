@@ -350,8 +350,14 @@ pub struct View {
     pub spend_by_conn: BTreeMap<String, f64>,
     /// `(calls, input, output, cached, usd)` by role.
     pub spend_rows_role: BTreeMap<String, SpendRow>,
-    /// Same by connection.
+    /// Same by connection (`connection · host` where a router names one).
     pub spend_rows_conn: BTreeMap<String, SpendRow>,
+    /// This session's spend rows, oldest first: the log on resume, and each
+    /// call as its spend event comes.
+    pub spend_records: Vec<ryter_core::SpendRecord>,
+    /// The spend review made from [`Self::spend_records`] (ryter-app's,
+    /// the one the window and `ryter spend --json` show).
+    pub spend_view: ryter_app::spend_view::SpendView,
     /// Calls with unknown price (`R-POP-45`).
     pub unpriced_calls: u32,
     /// `[limits] rounds`: model rounds one message may use (0 = no cap).
@@ -459,17 +465,6 @@ pub struct View {
     pub text_parted: bool,
 }
 
-/// The `/spend` row a call goes in under "by connection": the connection,
-/// and the host that served it where a router named one. OpenRouter serves
-/// one model from hosts whose prices differ by an order of magnitude, so
-/// the host is where a bill is explained.
-pub fn connection_row(connection: &str, host: Option<&str>) -> String {
-    match host {
-        Some(h) if !h.is_empty() => format!("{connection} · {h}"),
-        _ => connection.to_string(),
-    }
-}
-
 /// Aggregated spend row for `/spend`.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct SpendRow {
@@ -490,6 +485,33 @@ pub struct SpendRow {
 }
 
 impl View {
+    /// Make the spend review again from [`Self::spend_records`], and the
+    /// `/spend` panel's mode and connection rows from it.
+    pub fn refresh_spend(&mut self) {
+        self.spend_view = ryter_app::spend_view::SpendView::of(&self.spend_records);
+        let row = |f: &ryter_app::spend_view::Figures| SpendRow {
+            calls: f.calls,
+            input: f.input_tokens,
+            output: f.output_tokens,
+            cached: f.cached_tokens,
+            written: f.cache_write_tokens,
+            usd: f.usd,
+            unpriced: f.unpriced,
+        };
+        self.spend_rows_role = self
+            .spend_view
+            .by_mode
+            .iter()
+            .map(|g| (role_label(&g.name).to_string(), row(&g.figures)))
+            .collect();
+        self.spend_rows_conn = self
+            .spend_view
+            .by_host
+            .iter()
+            .map(|g| (g.name.clone(), row(&g.figures)))
+            .collect();
+    }
+
     /// Empty session chrome for tests / startup.
     /// The seats that can have a model of their own, after the first (the
     /// model the rest follow): the hats.
@@ -654,6 +676,8 @@ impl View {
             spend_by_conn: BTreeMap::new(),
             spend_rows_role: BTreeMap::new(),
             spend_rows_conn: BTreeMap::new(),
+            spend_records: Vec::new(),
+            spend_view: Default::default(),
             unpriced_calls: 0,
             rounds: 150,
             rounds_from_flag: false,

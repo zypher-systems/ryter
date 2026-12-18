@@ -878,6 +878,7 @@ async fn run_prompt(
         role,
         max_turns: ryter_core::config::rounds_cap(cfg.limits.rounds),
         told_dearer: Vec::new(),
+        prompt_cache: Default::default(),
         sink: Some(tx),
         steer: Default::default(),
         home,
@@ -1698,6 +1699,7 @@ fn mcp_serve() -> ryter_core::Result<()> {
         role: Role::Build,
         max_turns: ryter_core::config::rounds_cap(cfg.limits.rounds),
         told_dearer: Vec::new(),
+        prompt_cache: Default::default(),
         sink: None,
         steer: Default::default(),
         home,
@@ -1842,6 +1844,7 @@ fn serve_host_from_config(
         role: Role::Build,
         max_turns: ryter_core::config::rounds_cap(cfg.limits.rounds),
         told_dearer: Vec::new(),
+        prompt_cache: Default::default(),
         sink: None,
         steer: Default::default(),
         home,
@@ -1951,9 +1954,12 @@ fn spend_cmd(id: Option<&str>, json: bool) -> ryter_core::Result<()> {
     if session.meta.spend_unknown {
         println!("(some calls are unpriced or incomplete; the total is a lower bound)");
     }
-    for rec in session.spend_log()? {
+    let log = session.spend_log()?;
+    for rec in &log {
+        // Ryter's own count where the provider gave none: `≈`.
+        let about = ryter_app::spend_view::approx(rec.detail.estimated);
         println!(
-            "  {}  {:<14}  in={} (cached {} written {}) out={}  {}{}{}",
+            "  {}  {:<14}  in={about}{} (cached {} written {}) out={about}{}  {}{}{}",
             rec.role,
             rec.model,
             rec.input_tokens,
@@ -1967,6 +1973,19 @@ fn spend_cmd(id: Option<&str>, json: bool) -> ryter_core::Result<()> {
                 .unwrap_or_default(),
             if rec.incomplete { " (incomplete)" } else { "" }
         );
+    }
+    // The review's figures, as both screens say them.
+    let view = ryter_app::spend_view::SpendView::of(&log);
+    if view.total.calls > 0 {
+        println!(
+            "cache hit {} · median TTFT {} · {}",
+            ryter_app::spend_view::hit_rate_label(view.total.cache_hit_rate),
+            ryter_app::spend_view::ttft_label(view.total.median_ttft_ms),
+            ryter_app::spend_view::speed_label(view.total.tokens_per_second),
+        );
+    }
+    if let Some(miss) = &view.last_cache_miss {
+        println!("{}", ryter_app::spend_view::last_miss_line(miss));
     }
     Ok(())
 }

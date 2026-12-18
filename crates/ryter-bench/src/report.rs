@@ -45,9 +45,36 @@ pub struct TaskResult {
     /// not scored, and the run and the comparison stop.
     #[serde(default)]
     pub guard_lost: bool,
+    /// Each call's time to first token, where its spend event said
+    /// (0.75.0).
+    #[serde(default)]
+    pub ttft_ms: Vec<u64>,
+    /// Output tokens of the calls whose speed was measured, and the time
+    /// they streamed from first token to end: tokens per second.
+    #[serde(default)]
+    pub generated_tokens: u64,
+    #[serde(default)]
+    pub generating_ms: u64,
 }
 
 impl TaskResult {
+    /// Count one spend event's speed: its TTFT, and its output over the
+    /// time it streamed, unless its counts were Ryter's estimate.
+    pub(crate) fn count_speed(&mut self, event: &serde_json::Value) {
+        let ttft = event["ttft_ms"].as_u64();
+        if let Some(t) = ttft {
+            self.ttft_ms.push(t);
+        }
+        let output = event["output_tokens"].as_u64().unwrap_or(0);
+        let estimated = event["estimated"].as_bool().unwrap_or(false);
+        if let Some(ms) = ryter_core::spend::generating_ms(ttft, event["duration_ms"].as_u64())
+            .filter(|_| !estimated && output > 0)
+        {
+            self.generated_tokens += output;
+            self.generating_ms += ms;
+        }
+    }
+
     pub(crate) fn skipped(name: &str, title: &str, level: Level, why: String) -> Self {
         TaskResult {
             name: name.to_string(),
@@ -68,6 +95,9 @@ impl TaskResult {
             acceptance: Vec::new(),
             error: Some(why),
             guard_lost: false,
+            ttft_ms: Vec::new(),
+            generated_tokens: 0,
+            generating_ms: 0,
         }
     }
 }
@@ -110,6 +140,10 @@ pub struct Summary {
     pub usd_per_solved: Option<f64>,
     pub solved_per_usd: Option<f64>,
     pub median_minutes: Option<f64>,
+    /// Median time to the first token over every call of the run.
+    pub median_ttft_ms: Option<u64>,
+    /// Output tokens a second over every call whose speed was measured.
+    pub tokens_per_second: Option<f64>,
     pub timed_out: usize,
     pub skipped: usize,
 }
@@ -137,6 +171,17 @@ impl Report {
             usd_per_solved: usd.filter(|_| solved > 0).map(|u| u / solved as f64),
             solved_per_usd: usd.filter(|u| *u > 0.0).map(|u| solved as f64 / u),
             median_minutes: median.map(|s| s / 60.0),
+            median_ttft_ms: ryter_core::spend::median_ms(
+                &mut self
+                    .results
+                    .iter()
+                    .flat_map(|r| r.ttft_ms.iter().copied())
+                    .collect::<Vec<_>>(),
+            ),
+            tokens_per_second: ryter_core::spend::tokens_per_second(
+                self.results.iter().map(|r| r.generated_tokens).sum(),
+                self.results.iter().map(|r| r.generating_ms).sum(),
+            ),
             timed_out: scored.iter().filter(|r| r.timed_out).count(),
             skipped: self.results.len() - scored.len(),
         }
@@ -162,17 +207,19 @@ impl Report {
                 self.sandbox
             ),
             String::new(),
-            "| Solved | Cost | Cost per solved | Solved per $ | Median minutes | Timed out |"
+            "| Solved | Cost | Cost per solved | Solved per $ | Median minutes | Median TTFT | Tokens/s | Timed out |"
                 .into(),
-            "|---|---|---|---|---|---|".into(),
+            "|---|---|---|---|---|---|---|---|".into(),
             format!(
-                "| {}/{} | {} | {} | {} | {} | {} |",
+                "| {}/{} | {} | {} | {} | {} | {} | {} | {} |",
                 s.solved,
                 s.tasks,
                 usd(s.usd),
                 usd(s.usd_per_solved),
                 one(s.solved_per_usd),
                 one(s.median_minutes),
+                ttft(s.median_ttft_ms),
+                speed(s.tokens_per_second),
                 s.timed_out
             ),
             String::new(),
@@ -252,6 +299,19 @@ fn one(v: Option<f64>) -> String {
     v.map_or_else(|| "—".to_string(), |v| format!("{v:.1}"))
 }
 
+/// `1.2 s`, or a dash.
+pub fn ttft(ms: Option<u64>) -> String {
+    ms.map_or_else(
+        || "—".to_string(),
+        |ms| format!("{:.1} s", ms as f64 / 1000.0),
+    )
+}
+
+/// `42`, or a dash.
+pub fn speed(tps: Option<f64>) -> String {
+    tps.map_or_else(|| "—".to_string(), |t| format!("{t:.0}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -278,6 +338,9 @@ mod tests {
                 .is_none()
                 .then(|| "needs: cargo --version".to_string()),
             guard_lost: false,
+            ttft_ms: Vec::new(),
+            generated_tokens: 0,
+            generating_ms: 0,
         }
     }
 
@@ -351,7 +414,7 @@ mod tests {
         assert!(md.contains("# Ryter bench — 2026-10-23"));
         assert!(md.contains("the hard tasks; spent $0.300"), "{md}");
         assert!(
-            md.contains("| 2/3 | $0.300 | $0.150 | 6.7 | 2.0 | 0 |"),
+            md.contains("| 2/3 | $0.300 | $0.150 | 6.7 | 2.0 | — | — | 0 |"),
             "{md}"
         );
         assert!(md.contains("| a | hard | ✓ | $0.100 | 1.0 |"), "{md}");
@@ -368,6 +431,35 @@ mod tests {
         r.stopped = Some("cancelled before e".into());
         assert!(r.markdown().ends_with("Stopped: cancelled before e.\n"));
         assert!(r.headline().ends_with("; stopped: cancelled before e"));
+    }
+
+    /// Median TTFT over every call of the run, and output tokens over the
+    /// time they streamed; an estimate's counts are left out of the speed.
+    #[test]
+    fn median_ttft_and_tokens_per_second() {
+        let mut r = report();
+        let spend = |ttft: u64, duration: u64, output: u64, estimated: bool| {
+            serde_json::json!({"kind": "spend", "ttft_ms": ttft, "duration_ms": duration,
+                "output_tokens": output, "estimated": estimated})
+        };
+        r.results[0].count_speed(&spend(400, 2_400, 100, false));
+        r.results[0].count_speed(&spend(600, 1_600, 100, false));
+        r.results[1].count_speed(&spend(2_000, 3_000, 900, true));
+        // An older Ryter's event has neither.
+        r.results[1].count_speed(&serde_json::json!({"kind": "spend", "output_tokens": 5}));
+        let s = r.summary();
+        assert_eq!(s.median_ttft_ms, Some(600));
+        assert!((s.tokens_per_second.unwrap() - 200.0 / 3.0).abs() < 1e-9);
+        let md = r.markdown();
+        assert!(md.contains("| 2.0 | 0.6 s | 67 | 0 |"), "{md}");
+        // Read back from a report written before 0.75.0.
+        let old = serde_json::to_value(&report().results[0]).unwrap();
+        let mut old = old.as_object().unwrap().clone();
+        for k in ["ttft_ms", "generated_tokens", "generating_ms"] {
+            old.remove(k);
+        }
+        let back: TaskResult = serde_json::from_value(serde_json::Value::Object(old)).unwrap();
+        assert!(back.ttft_ms.is_empty() && back.generating_ms == 0);
     }
 
     #[test]

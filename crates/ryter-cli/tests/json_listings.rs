@@ -155,6 +155,20 @@ fn sessions_and_spend_come_as_json() {
     assert_eq!(calls[0]["cached_tokens"], 40);
     assert_eq!(calls[0]["usd"], 0.25);
     assert!(calls[1]["usd"].is_null());
+    // The review both screens show, from the same shared function.
+    let log = Session::open(&s.dir).unwrap().spend_log().unwrap();
+    let view = serde_json::to_value(ryter_app::spend_view::SpendView::of(&log)).unwrap();
+    for (key, want) in view.as_object().unwrap() {
+        assert_eq!(&v[key], want, "{key}");
+    }
+    assert_eq!(v["total"]["calls"], 2);
+    assert_eq!(v["by_mode"][0]["name"], "build");
+    assert_eq!(v["by_mode"][0]["cache_hit_rate"], 0.4);
+    assert_eq!(v["by_tool"][0]["name"], "not recorded");
+    assert_eq!(v["last_cache_miss"], serde_json::Value::Null);
+    assert_eq!(calls[0]["call"], "turn");
+    assert!(calls[0]["ttft_ms"].is_null());
+    assert_eq!(calls[0]["estimated"], false);
     // By id, the same.
     let short: String = id.chars().take(8).collect();
     assert_eq!(

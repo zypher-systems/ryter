@@ -1609,6 +1609,7 @@ fn build_agent(b: BuildAgent<'_>) -> Agent {
         role,
         max_turns: ryter_core::config::rounds_cap(b.cfg.limits.rounds),
         told_dearer: Vec::new(),
+        prompt_cache: Default::default(),
         sink: Some(b.ev_tx),
         steer: b.steer,
         home: b.home.to_path_buf(),

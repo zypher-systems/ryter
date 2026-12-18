@@ -237,6 +237,86 @@ pub struct SpendRecord {
     /// since the session it came from already did.
     #[serde(default, skip_serializing_if = "is_false")]
     pub forked: bool,
+    /// What kind of call it was, how fast it came and what it asked for
+    /// (0.75.0). Written beside the fields above; a row written before has
+    /// none of it.
+    #[serde(flatten)]
+    pub detail: CallDetail,
+}
+
+/// Which kind of model call a spend row is. A row without one (before
+/// 0.75.0) is a scout's when it says `scout`, a turn's otherwise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum CallKind {
+    /// A round of the conversation: what the mode itself asked.
+    Turn,
+    /// A scout's round, charged to the mode that asked it.
+    Scout,
+    /// A side question (`/btw`), charged to the mode it was asked in.
+    Btw,
+    /// A one-off draft outside a turn (a commit message for the review).
+    Draft,
+}
+
+impl CallKind {
+    /// How the screens and the CSV name it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Turn => "turn",
+            Self::Scout => "scout",
+            Self::Btw => "/btw",
+            Self::Draft => "draft",
+        }
+    }
+}
+
+/// What a spend row says about its call besides the bill (0.75.0). Every
+/// field is optional on disk: an older row reads as the default.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallDetail {
+    /// The kind of call; `None` on an older row ([`SpendRecord::kind`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<CallKind>,
+    /// Milliseconds from sending the request to the first token of the
+    /// answer (text, reasoning or a tool call). `None`: none came.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttft_ms: Option<u64>,
+    /// Milliseconds from sending the request to the end of its stream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    /// The session's turn the call was made in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<u64>,
+    /// The tools the answer asked for, by name, in the order asked; one
+    /// name once. Empty: it answered without a tool.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<String>,
+    /// The MCP servers whose tools it asked for (`use_tool`'s
+    /// `server__tool`), one name once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp: Vec<String>,
+    /// What Ryter changed in the prompt since the conversation's call
+    /// before this one, which throws a provider's prompt cache away: see
+    /// [`crate::spend::CacheChange`]. Only on a turn's calls; `None` when
+    /// nothing changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_change: Option<String>,
+    /// The provider reported no usage, so the token counts are Ryter's
+    /// estimate (bytes / 4), shown with `≈`. Never priced from.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub estimated: bool,
+}
+
+impl SpendRecord {
+    /// What kind of call the row is, an older row's from its `scout` mark.
+    pub fn kind(&self) -> CallKind {
+        self.detail.call.unwrap_or(if self.scout {
+            CallKind::Scout
+        } else {
+            CallKind::Turn
+        })
+    }
 }
 
 /// Open session on disk.
@@ -835,7 +915,7 @@ impl Session {
     /// conversation's size, so a scout's rows are passed over.
     pub fn last_input_tokens(&self) -> Option<u64> {
         self.spend_log().ok()?.into_iter().rev().find_map(|r| {
-            if r.input_tokens > 0 && !r.scout {
+            if r.input_tokens > 0 && !r.scout && !r.detail.estimated {
                 Some(r.input_tokens)
             } else {
                 None
@@ -1258,6 +1338,7 @@ pub fn spend_record(
         scout: false,
         host: None,
         forked: false,
+        detail: CallDetail::default(),
     }
 }
 

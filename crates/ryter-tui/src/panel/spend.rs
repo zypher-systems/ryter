@@ -164,23 +164,10 @@ fn aligns(wide: bool) -> Vec<widgets::Al> {
         .collect()
 }
 
-/// CSV body for the export (`R-POP-46`).
+/// CSV body for the export (`R-POP-46`): the shared spend review's,
+/// every grouping the window and `ryter spend --json` have.
 pub fn csv(view: &View) -> String {
-    let mut s = String::from(
-        "group,name,calls,input_tokens,output_tokens,cached_tokens,cache_write_tokens,usd,unpriced\n",
-    );
-    for (group, map) in [
-        ("role", &view.spend_rows_role),
-        ("connection", &view.spend_rows_conn),
-    ] {
-        for (name, r) in map {
-            s.push_str(&format!(
-                "{group},{name},{},{},{},{},{},{:.6},{}\n",
-                r.calls, r.input, r.output, r.cached, r.written, r.usd, r.unpriced
-            ));
-        }
-    }
-    s
+    view.spend_view.csv()
 }
 
 impl Panel for Spend {

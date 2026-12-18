@@ -358,6 +358,38 @@ impl ToolCallAccumulator {
     pub fn is_empty(&self) -> bool {
         self.calls.is_empty()
     }
+
+    /// What the answer asked for so far, for its spend row: the tools by
+    /// name and the MCP servers `use_tool` named (`server__tool`), each
+    /// once in the order asked, and the bytes of the calls' arguments.
+    pub fn asked(&self) -> (Vec<String>, Vec<String>, usize) {
+        let mut tools: Vec<String> = Vec::new();
+        let mut servers: Vec<String> = Vec::new();
+        let mut bytes = 0;
+        for c in self.calls.iter().filter(|c| !c.name.is_empty()) {
+            bytes += c.name.len() + c.arguments.len();
+            if !tools.contains(&c.name) {
+                tools.push(c.name.clone());
+            }
+            if c.name == "use_tool" {
+                let server = serde_json::from_str::<serde_json::Value>(&c.arguments)
+                    .ok()
+                    .and_then(|v| {
+                        v.get("name")
+                            .and_then(serde_json::Value::as_str)
+                            .and_then(|n| n.split_once("__"))
+                            .map(|(s, _)| s.to_string())
+                    })
+                    .filter(|s| !s.is_empty());
+                if let Some(server) = server {
+                    if !servers.contains(&server) {
+                        servers.push(server);
+                    }
+                }
+            }
+        }
+        (tools, servers, bytes)
+    }
 }
 
 /// Rebuilds Anthropic Messages content blocks for echo-back after tools.

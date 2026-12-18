@@ -727,8 +727,8 @@ fn new_session(view: &mut View, cx: &mut Ctx) {
     view.unpriced_calls = 0;
     view.spend_by_role.clear();
     view.spend_by_conn.clear();
-    view.spend_rows_role.clear();
-    view.spend_rows_conn.clear();
+    view.spend_records.clear();
+    view.refresh_spend();
     view.ctx_tokens = Some(0);
     view.ctx_pct = Some(0);
     view.ctx_messages = None;
@@ -905,33 +905,16 @@ pub fn fill_view_from_session(view: &mut View, session: &Session) -> usize {
     view.rack = ryter_core::rack::Rack::from_log(&session.dir.join("events.jsonl"));
     view.spend_by_role.clear();
     view.spend_by_conn.clear();
-    view.spend_rows_role.clear();
-    view.spend_rows_conn.clear();
     view.unpriced_calls = 0;
+    // The review's rows are the log's, through the shared view.
+    view.spend_records = session.spend_log().unwrap_or_default();
+    view.refresh_spend();
     if let Ok(recs) = session.spend_log() {
         for r in recs {
             if r.incomplete && r.total_usd.is_some() {
                 view.unpriced_calls += 1;
             }
             let role = r.role.to_string();
-            for (key, map) in [
-                (role.clone(), &mut view.spend_rows_role),
-                (
-                    crate::view::connection_row(&r.connection, r.host.as_deref()),
-                    &mut view.spend_rows_conn,
-                ),
-            ] {
-                let row = map.entry(key).or_default();
-                row.unpriced |= r.incomplete;
-                row.calls += 1;
-                row.input += r.input_tokens;
-                row.output += r.output_tokens;
-                row.cached += r.cached_tokens;
-                match r.total_usd {
-                    Some(v) => row.usd += v,
-                    None => row.unpriced = true,
-                }
-            }
             match r.total_usd {
                 Some(v) => {
                     *view.spend_by_role.entry(role).or_insert(0.0) += v;

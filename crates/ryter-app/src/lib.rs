@@ -22,6 +22,7 @@ pub mod rules;
 pub mod saved;
 pub mod sidecar_settings;
 pub mod slash;
+pub mod spend_view;
 pub mod tests_seen;
 pub mod wording;
 pub mod worker;

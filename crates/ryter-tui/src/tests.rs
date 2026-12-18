@@ -1140,6 +1140,7 @@ fn spent(role: Role, usd: Option<f64>) -> AgentEvent {
         incomplete: false,
         scout: false,
         host: None,
+        detail: Default::default(),
     }
 }
 
@@ -3818,6 +3819,9 @@ fn the_benchmark_panel_starts_a_run_and_follows_it() {
             .is_none()
             .then(|| "needs `cargo --version`".to_string()),
         guard_lost: false,
+        ttft_ms: Vec::new(),
+        generated_tokens: 0,
+        generating_ms: 0,
     };
     let finished = |r: TaskResult| Notice::Bench(Progress::Finished(r));
     panel::on_notice(
