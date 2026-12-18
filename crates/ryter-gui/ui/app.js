@@ -331,9 +331,9 @@ function setSpend(sp) {
 
 function drawSpend() {
   $("spend").textContent = usd(S.spend) + (S.spendUnknown ? "+" : "");
-  $("spend").title = S.spendUnknown
+  $("spend").title = (S.spendUnknown
     ? "What this session has cost; some calls had no price, so it is at least this"
-    : "What this session has cost";
+    : "What this session has cost") + " · click for the Spend sheet";
 }
 
 function drawSessions(rows) {

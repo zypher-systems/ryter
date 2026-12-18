@@ -538,5 +538,135 @@ pub fn last_miss_line(miss: &CacheMiss) -> String {
     }
 }
 
+/// The groupings as both screens title them, in the order they offer
+/// them: the key is [`SpendView::groupings`]'s (the CSV's `group`).
+pub const GROUPING_TITLES: [(&str, &str); 9] = [
+    ("mode", "by mode"),
+    ("connection", "by connection"),
+    ("host", "by host"),
+    ("model", "by model"),
+    ("tool", "by tool"),
+    ("mcp_server", "by MCP server"),
+    ("turn", "by turn"),
+    ("day", "by day"),
+    ("month", "by month"),
+];
+
+/// The review's columns, after the row's name: what [`cells`] gives.
+pub const COLUMNS: [&str; 9] = [
+    "calls", "input", "output", "cached", "written", "usd", "hit", "ttft", "speed",
+];
+
+/// What a row with an estimated count says it is, under the table.
+pub const ESTIMATE_NOTE: &str =
+    "≈ Ryter's own count (bytes / 4): the provider reported no usage for some call";
+
+/// What a grouping with no rows says.
+pub const NOTHING_YET: &str = "nothing spent yet";
+
+/// What a group cost: `$0.004`, `$1.20+` when some call had no price or its
+/// bill is a floor, `$?.??` when none had one. Never a fake `$0.00`.
+pub fn usd_cell(f: &Figures) -> String {
+    if f.unpriced && f.usd == 0.0 {
+        "$?.??".into()
+    } else if f.unpriced {
+        format!("{}+", ryter_core::format_usd_fine(f.usd))
+    } else {
+        ryter_core::format_usd_fine(f.usd)
+    }
+}
+
+/// A token count as the screens print it: `≈1.2k` where it is an estimate.
+pub fn tokens_cell(n: u64, estimated: bool) -> String {
+    format!("{}{}", approx(estimated), ryter_core::format_tokens(n))
+}
+
+/// A row's cells under [`COLUMNS`].
+pub fn cells(f: &Figures) -> [String; 9] {
+    [
+        f.calls.to_string(),
+        tokens_cell(f.input_tokens, f.estimated),
+        tokens_cell(f.output_tokens, f.estimated),
+        tokens_cell(f.cached_tokens, f.estimated),
+        tokens_cell(f.cache_write_tokens, f.estimated),
+        usd_cell(f),
+        hit_rate_label(f.cache_hit_rate),
+        ttft_label(f.median_ttft_ms),
+        speed_label(f.tokens_per_second),
+    ]
+}
+
+/// `cache hit 83% · median TTFT 850 ms · 42 tok/s`: a group's speed and
+/// cache in one line, as `ryter spend` and both screens say it.
+pub fn figures_line(f: &Figures) -> String {
+    format!(
+        "cache hit {} · median TTFT {} · {}",
+        hit_rate_label(f.cache_hit_rate),
+        ttft_label(f.median_ttft_ms),
+        speed_label(f.tokens_per_second),
+    )
+}
+
+/// `unpriced: 2 of 9 calls had no known rate, so the total is at least
+/// this`, or nothing with every call priced. A fact about the total, not
+/// a warning.
+pub fn unpriced_line(view: &SpendView) -> Option<String> {
+    (view.unpriced_calls > 0).then(|| {
+        format!(
+            "unpriced: {} of {} calls had no known rate, so the total is at least this",
+            view.unpriced_calls, view.total.calls
+        )
+    })
+}
+
+/// Write `view`'s CSV ([`SpendView::csv`]) to `<home>/exports/`, readable
+/// by the user alone, as `spend-<first 8 of the session id>-<unix ms>.csv`.
+/// The folder is made (private) when missing. Says where it went.
+pub fn export_csv(
+    home: &std::path::Path,
+    session_id: &str,
+    view: &SpendView,
+) -> Result<std::path::PathBuf, String> {
+    let short: String = session_id.chars().take(8).collect();
+    let short = if short.is_empty() {
+        "session".to_string()
+    } else {
+        short
+    };
+    let dir = home.join("exports");
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder
+        .create(&dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
+    let path = dir.join(format!("spend-{short}-{}.csv", ryter_core::event::now_ms()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut f = options
+        .open(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    // The mode above holds only for a file made here.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        f.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    use std::io::Write;
+    f.write_all(view.csv().as_bytes())
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(path)
+}
+
 #[cfg(test)]
 mod tests;

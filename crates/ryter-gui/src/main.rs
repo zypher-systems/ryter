@@ -184,6 +184,18 @@ fn context(cmds: Cmds<'_>) {
     let _ = cmds.send(Cmd::Context);
 }
 
+/// `/spend`, or the spend chip: the Spend sheet.
+#[tauri::command]
+fn spend(cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::Spend);
+}
+
+/// The Spend sheet's Export CSV, to `~/.ryter/exports`.
+#[tauri::command]
+fn spend_export(cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::SpendExport);
+}
+
 /// `/tools`: ask, always or yolo.
 #[tauri::command]
 fn set_tools(mode: String, cmds: Cmds<'_>) {
@@ -574,6 +586,8 @@ fn main() -> ExitCode {
             btw,
             btw_stop,
             context,
+            spend,
+            spend_export,
             set_tools,
             stop_product,
             changes_view,
