@@ -14,6 +14,7 @@ mod keymap;
 mod links;
 mod mention;
 mod motion;
+mod notify;
 mod palette;
 mod panel;
 mod run;

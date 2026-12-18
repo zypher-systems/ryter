@@ -289,6 +289,21 @@ impl Settings {
                 .origin(origin(&view.ui.panel, &d.panel)),
             Field::new("bell", "bell on a question", Kind::Toggle(view.ui.bell))
                 .origin(origin(&view.ui.bell, &d.bell)),
+            // Desktop notifications (0.78.0): off until the user turns
+            // them on; saved to settings.toml.
+            select(
+                "notify",
+                ryter_app::notify::NOTIFY_ROW,
+                &ryter_app::notify::LEVELS,
+                &sc.notify,
+                &sd.notify,
+            ),
+            Field::new(
+                "notify_unfocused_only",
+                ryter_app::notify::UNFOCUSED_ROW,
+                Kind::Toggle(sc.notify_unfocused_only),
+            )
+            .origin(origin(&sc.notify_unfocused_only, &sd.notify_unfocused_only)),
             Field::new(
                 "nerd_font",
                 "nerd font icons",
@@ -478,6 +493,12 @@ impl Settings {
         }
         if let Some(v) = toggle("keep_warm") {
             sc.keep_warm = v;
+        }
+        if let Some(v) = sel("notify") {
+            sc.notify = v;
+        }
+        if let Some(v) = toggle("notify_unfocused_only") {
+            sc.notify_unfocused_only = v;
         }
         // Checked and tidied when saved (ryter_app::sidecar_settings): an
         // empty row is none set.
@@ -714,6 +735,18 @@ impl Panel for Settings {
         if let Some(i) = at("keep_warm") {
             let on = matches!(self.form.fields[i].kind, Kind::Toggle(true));
             inserts.push((i, notes(&ryter_app::sidecar_settings::keep_warm_note(on))));
+        }
+        if let Some(i) = at("notify") {
+            inserts.push((
+                i,
+                notes(ryter_app::notify::level_note(
+                    &self.form.fields[i].value_text(),
+                )),
+            ));
+        }
+        if let Some(i) = at("notify_unfocused_only") {
+            let on = matches!(self.form.fields[i].kind, Kind::Toggle(true));
+            inserts.push((i, notes(ryter_app::notify::unfocused_note(on))));
         }
         inserts.sort_by_key(|(i, _)| *i);
         // Each field given rows, with how many rows were added up to and
@@ -1019,6 +1052,41 @@ mod tests {
         s.key(enter(), &mut v);
         s.key(ctrl_s(), &mut v);
         assert_eq!(v.sidecar.browser, None);
+    }
+
+    /// `notify` (0.78.0): off by default, with what each level does under
+    /// it in the window's words, and "only when unfocused" beside it, both
+    /// saved through the sidecar (settings.toml).
+    #[test]
+    fn the_notify_rows_are_changed_and_saved() {
+        use ryter_app::notify::{NOTIFY_ROW, UNFOCUSED_ROW, level_note, unfocused_note};
+        let mut v = view();
+        assert_eq!(v.sidecar.notify, "off");
+        assert!(v.sidecar.notify_unfocused_only);
+        let mut s = Settings::new(&v);
+        s.form.selected = at(&s, "notify");
+        let shown = rows(&s, &v, 90, 26).join("\n");
+        assert!(shown.contains(NOTIFY_ROW), "{shown}");
+        assert!(shown.contains("‹ off ›"), "{shown}");
+        assert!(shown.contains(level_note("off")), "{shown}");
+        s.form.adjust(1);
+        s.form.adjust(1);
+        let shown = rows(&s, &v, 90, 26).join("\n");
+        assert!(shown.contains("‹ question+done ›"), "{shown}");
+        s.form.selected = at(&s, "notify_unfocused_only");
+        let shown = rows(&s, &v, 90, 26).join("\n");
+        assert!(shown.contains(UNFOCUSED_ROW), "{shown}");
+        assert!(shown.contains(&unfocused_note(true)[..30]), "{shown}");
+        s.key(
+            KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE),
+            &mut v,
+        );
+        assert!(matches!(
+            s.key(ctrl_s(), &mut v),
+            Outcome::Act(Action::SaveSettings)
+        ));
+        assert_eq!(v.sidecar.notify, "question+done");
+        assert!(!v.sidecar.notify_unfocused_only);
     }
 
     /// `session titles` (0.76.0): first-message or plan, with what each

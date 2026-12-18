@@ -59,6 +59,11 @@ fn receipt(view: &mut View, verb: &Verb, tools: u32, duration_ms: u64) -> String
 /// Apply an agent event to the chat.
 pub fn apply(view: &mut View, ev: AgentEvent) {
     view.rack.apply(&ev);
+    // A turn's end may earn a notification (`[ui] notify`): the loop
+    // decides, knowing whether the terminal is in front.
+    if let Some(alert) = view.turn_watch.on_event(&ev) {
+        view.alerts.push(alert);
+    }
     // The agent saying which hat it put on at the user's Tab. Once it has
     // caught up with every Tab, its word stands: a Tab pressed while it was
     // changing hats itself would otherwise leave the screen naming a hat

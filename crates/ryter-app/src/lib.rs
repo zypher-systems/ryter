@@ -16,6 +16,7 @@ pub mod highlight;
 pub mod host;
 pub mod launch;
 pub mod models;
+pub mod notify;
 pub mod open;
 pub mod overrides;
 pub mod queue;

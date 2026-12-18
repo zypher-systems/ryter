@@ -251,6 +251,8 @@ struct Session {
     /// Where the turn stands: `busy` from a message handed over until its
     /// turn ends, `open` until it closes (ryter-app's queue rules).
     turn: ryter_app::TurnState,
+    /// Follows the turn for its end, for `[ui] notify` (0.78.0).
+    turn_watch: ryter_app::notify::TurnWatch,
     /// Messages held for after the turn under way, sent in order by the
     /// rules the TUI sends its own by.
     queue: ryter_app::MessageQueue,
@@ -485,6 +487,7 @@ fn start(p: Prepared, opts: StartOpts) -> Session {
         mode,
         auto,
         turn: ryter_app::TurnState::default(),
+        turn_watch: ryter_app::notify::TurnWatch::default(),
         queue: ryter_app::MessageQueue::new(),
         session_id,
         session_title,
@@ -644,6 +647,10 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
     // The screen a view read, for a monospace block under its row.
     let mut screen = None;
     s.turn.apply(&ev);
+    // A turn's end may earn a notification (`[ui] notify`).
+    if let Some(a) = s.turn_watch.on_event(&ev) {
+        alert(s, app, a);
+    }
     match &ev {
         AgentEvent::TurnStarted { .. } => {
             // The worker runs work in order: a turn starting after the
@@ -877,6 +884,21 @@ fn on_prompt(s: &mut Session, app: &AppHandle, req: UserRequest) {
     s.pending.insert(id, pending);
     s.open.push((id, card.clone()));
     let _ = app.emit(ASK_EVENT, &card);
+    alert(s, app, ryter_app::notify::Alert::Question);
+}
+
+/// Tell the person of `a` when `[ui] notify` wants it: the window asks
+/// for attention and a native notification shows, only while the window
+/// isn't in front unless "only when unfocused" is off.
+fn alert(s: &Session, app: &AppHandle, a: ryter_app::notify::Alert) {
+    let mut window = crate::notify::Window(app);
+    // Asking the window whether it's in front costs a trip to the main
+    // thread: only when the answer counts.
+    if ryter_app::notify::Level::parse(&s.cfg.ui.notify) == ryter_app::notify::Level::Off {
+        return;
+    }
+    let focused = window.focused();
+    crate::notify::alert(&s.cfg.ui, focused, a, &s.session_title, &mut window);
 }
 
 /// A question from the session as the page draws it, and where its answer
@@ -3973,6 +3995,37 @@ mod tests {
         let js = include_str!("../ui/settings.js");
         assert!(js.contains("titlesRow(s, sc)"));
         assert!(js.contains("sc.session_titles = v;"));
+    }
+
+    /// Desktop notifications (0.78.0): Settings > Session has both rows,
+    /// in ryter-app's words, sent with the rest of the sheet's sidecar; a
+    /// question card and a turn's end go through the alert, and a window
+    /// back in front drops the attention it asked for.
+    #[test]
+    fn the_notification_rows_and_their_alerts_are_wired() {
+        let js = include_str!("../ui/settings.js");
+        let session = &js[js.find("  session(s) {").unwrap()..];
+        let session = &session[..session.find("\n  },\n").unwrap()];
+        assert!(session.contains("...notifyRows(s, sc)"), "{session}");
+        assert!(js.contains("sc.notify = v;"));
+        assert!(js.contains("sc.notify_unfocused_only = b;"));
+        let words = ryter_app::wording::all();
+        assert_eq!(words["notify"]["row"], ryter_app::notify::NOTIFY_ROW);
+        assert_eq!(
+            words["notify"]["unfocused_row"],
+            ryter_app::notify::UNFOCUSED_ROW
+        );
+        let settings = include_str!("settings.rs");
+        assert!(settings.contains("\"notify\": ryter_app::wording::all()[\"notify\"].clone()"));
+        let bridge = include_str!("bridge.rs");
+        let prompt = &bridge[bridge.find("fn on_prompt(").unwrap()..];
+        let prompt = &prompt[..prompt.find("\n}\n").unwrap()];
+        assert!(prompt.contains("alert(s, app, ryter_app::notify::Alert::Question);"));
+        let event = &bridge[bridge.find("fn on_event(").unwrap()..];
+        assert!(event.contains("s.turn_watch.on_event(&ev)"));
+        let main = include_str!("main.rs");
+        assert!(main.contains("WindowEvent::Focused(true)"));
+        assert!(main.contains("request_user_attention(None)"));
     }
 
     /// A session of three turns, in `home` for project `cwd`.
