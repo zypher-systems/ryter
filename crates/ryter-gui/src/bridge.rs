@@ -77,6 +77,10 @@ pub const QUEUE_EVENT: &str = "queue";
 pub const SPEND_EVENT: &str = "spend_view";
 /// Where the Spend sheet's CSV went (`path`), or why not (`error`).
 pub const SPEND_EXPORTED_EVENT: &str = "spend_exported";
+/// What the sessions filter found in what was said (0.76.0): `query`, and
+/// `hits`, each a session, its turn and the words around the match
+/// ([`search_view`]).
+pub const SEARCH_EVENT: &str = "session_search";
 
 /// What the window asks of the session.
 #[derive(Debug, Clone, PartialEq)]
@@ -117,6 +121,17 @@ pub enum Cmd {
     Rename(String),
     /// Delete a saved session.
     DeleteSession(String),
+    /// Look for words in what was said in this project's sessions (the
+    /// sessions filter, 0.76.0).
+    SearchSessions(String),
+    /// Rename, pin or archive any row of the list (0.76.0): what is
+    /// `None` stays as it is; an empty title gives the naming back.
+    MarkSession {
+        id: String,
+        title: Option<String>,
+        pinned: Option<bool>,
+        archived: Option<bool>,
+    },
     /// Reverse the last undo; `force` as for `Undo`.
     Redo { force: bool },
     /// Shrink the transcript now.
@@ -1497,6 +1512,26 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
                 Err(e) => notice(app, &format!("Couldn't find it: {e}")),
             }
         }
+        Cmd::SearchSessions(query) => {
+            // A first search reads every transcript: off this thread, so a
+            // Stop or a Send never waits behind it. The page drops an
+            // answer to a query it no longer shows.
+            let (home, cwd, app) = (s.home.clone(), s.cwd.clone(), app.clone());
+            thread::spawn(move || {
+                let _ = app.emit(SEARCH_EVENT, &search_view(&home, &cwd, &query));
+            });
+        }
+        Cmd::MarkSession {
+            id,
+            title,
+            pinned,
+            archived,
+        } => match mark_session(s, &id, title, pinned, archived) {
+            Ok(rows) => {
+                let _ = app.emit(SESSIONS_EVENT, &rows);
+            }
+            Err(e) => notice(app, &e),
+        },
         Cmd::Redo { force } => {
             if s.turn.busy {
                 return notice(app, "A turn is running: stop it first.");
@@ -1973,8 +2008,15 @@ struct SessionRow {
     title: String,
     messages: usize,
     updated_ms: u64,
+    /// Kept out of every `/storage` cleanup; listed first.
+    pinned: bool,
+    /// Out of the way: the page lists it under *Archived*.
+    archived: bool,
 }
 
+/// Every session of the project with something said in it: pinned ones
+/// first, then newest first. No cap: the page shows them a page at a time
+/// (*Show more*), and the archived ones under their own disclosure.
 fn sessions(home: &Path, cwd: &Path) -> Vec<SessionRow> {
     let mut rows: Vec<SessionRow> = ryter_core::session::Session::list(home, cwd)
         .unwrap_or_default()
@@ -1985,11 +2027,133 @@ fn sessions(home: &Path, cwd: &Path) -> Vec<SessionRow> {
             title: i.preview.clone(),
             messages: i.messages,
             updated_ms: i.meta.updated_at.parse().unwrap_or(0),
+            pinned: i.meta.pinned,
+            archived: i.meta.archived,
         })
         .collect();
-    rows.sort_by(|a, b| b.updated_ms.cmp(&a.updated_ms));
-    rows.truncate(50);
+    sort_rows(&mut rows);
     rows
+}
+
+/// The sessions filter's hits for `query` in the project `cwd`
+/// (ryter-core's `Session::search`): each with its session, title, turn,
+/// who said it, and the words around the match cut in three (`before`,
+/// `matched`, `after`), so the page marks the match without counting
+/// characters.
+fn search_view(home: &Path, cwd: &Path, query: &str) -> Value {
+    let hits = match ryter_core::session::Session::search(home, cwd, query) {
+        Ok(h) => h,
+        Err(e) => {
+            return json!({ "query": query, "hits": [], "error": format!("Couldn't search the sessions: {e}") });
+        }
+    };
+    let hits: Vec<Value> = hits
+        .into_iter()
+        .map(|h| {
+            let chars: Vec<char> = h.snippet.chars().collect();
+            let start = h.matched.start.min(chars.len());
+            let end = h.matched.end.clamp(start, chars.len());
+            let part = |r: std::ops::Range<usize>| chars[r].iter().collect::<String>();
+            json!({
+                "session": h.session,
+                "title": h.title,
+                "turn": h.turn,
+                "role": h.role,
+                "before": part(0..start),
+                "matched": part(start..end),
+                "after": part(end..chars.len()),
+                "updated_ms": h.at.parse::<u64>().unwrap_or(0),
+                "pinned": h.pinned,
+                "archived": h.archived,
+            })
+        })
+        .collect();
+    json!({ "query": query, "hits": hits })
+}
+
+/// [`Cmd::MarkSession`] on the session thread: [`mark_rows`], the open
+/// session's part handed to the worker, and its title on the title bar.
+fn mark_session(
+    s: &mut Session,
+    id: &str,
+    title: Option<String>,
+    pinned: Option<bool>,
+    archived: Option<bool>,
+) -> Result<Vec<SessionRow>, String> {
+    let (rows, work) = mark_rows(
+        &s.home,
+        &s.cwd,
+        &s.session_id,
+        id,
+        title.as_deref(),
+        pinned,
+        archived,
+    )?;
+    if let Some(w) = work {
+        if let Work::MarkSession { title: Some(t), .. } = &w {
+            if !t.is_empty() {
+                s.session_title = t.clone();
+            }
+        }
+        let _ = s.engine.work.send(w);
+    }
+    Ok(rows)
+}
+
+/// Rename, pin or archive session `id` of the project `cwd`. The open
+/// session (`open_id`) is the worker's to change, through its own copy:
+/// the [`Work`] for it is returned, and the rows show the change now,
+/// before the worker writes it. Any other is changed here, at once, so
+/// the rows read it back. Returns the rows to draw, or what went wrong.
+fn mark_rows(
+    home: &Path,
+    cwd: &Path,
+    open_id: &str,
+    id: &str,
+    title: Option<&str>,
+    pinned: Option<bool>,
+    archived: Option<bool>,
+) -> Result<(Vec<SessionRow>, Option<Work>), String> {
+    let title = title.map(str::trim);
+    let found = ryter_core::session::Session::find(home, Some(cwd), id)
+        .map_err(|e| format!("Couldn't find it: {e}"))?;
+    let full = found.meta.id.to_string();
+    if full != open_id {
+        let dir = found.dir.clone();
+        drop(found);
+        ryter_core::session::Session::mark_at(&dir, title, pinned, archived)
+            .map_err(|e| format!("The session wasn't changed: {e}"))?;
+        return Ok((sessions(home, cwd), None));
+    }
+    let work = Work::MarkSession {
+        dir: found.dir.clone(),
+        title: title.map(str::to_string),
+        pinned,
+        archived,
+    };
+    let mut rows = sessions(home, cwd);
+    for r in rows.iter_mut().filter(|r| r.id == full) {
+        if let Some(t) = title.filter(|t| !t.is_empty()) {
+            r.title = t.to_string();
+        }
+        if let Some(p) = pinned {
+            r.pinned = p;
+        }
+        if let Some(a) = archived {
+            r.archived = a;
+        }
+    }
+    sort_rows(&mut rows);
+    Ok((rows, Some(work)))
+}
+
+/// Pinned rows first, then newest first.
+fn sort_rows(rows: &mut [SessionRow]) {
+    rows.sort_by(|a, b| {
+        b.pinned
+            .cmp(&a.pinned)
+            .then(b.updated_ms.cmp(&a.updated_ms))
+    });
 }
 
 fn changes(cwd: &Path) -> Value {
@@ -3405,6 +3569,7 @@ mod tests {
             include_str!("../ui/settings.js"),
             include_str!("../ui/mentions.js"),
             include_str!("../ui/projects.js"),
+            include_str!("../ui/find.js"),
             parser,
         ] {
             assert!(!js.contains("innerHTML") && !js.contains("insertAdjacentHTML"));
@@ -3417,6 +3582,257 @@ mod tests {
         // The policy still allows no inline style or script.
         let conf = include_str!("../tauri.conf.json");
         assert!(conf.contains("style-src 'self';") && conf.contains("script-src 'self';"));
+    }
+
+    /// A session in `home` for project `cwd` with these messages, its
+    /// last use `at` (unix millis).
+    fn said(
+        home: &Path,
+        cwd: &Path,
+        at: u64,
+        lines: &[(&str, &str)],
+    ) -> ryter_core::session::Session {
+        let mut s =
+            ryter_core::session::Session::create(home, cwd, "openrouter".into(), "m".into())
+                .unwrap();
+        for (role, text) in lines {
+            s.push_message(ryter_core::Message::plain(*role, text.to_string()))
+                .unwrap();
+        }
+        // Its last use, set in the index as a session written then has it.
+        let path = s.dir.join("meta.json");
+        let mut meta: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        meta["updated_at"] = json!(at.to_string());
+        std::fs::write(&path, meta.to_string()).unwrap();
+        s.meta.updated_at = at.to_string();
+        s
+    }
+
+    /// The sessions filter (0.76.0): a word from three sessions ago is
+    /// found in what was said, in this project only, with its turn and the
+    /// words around it cut where the match is.
+    #[test]
+    fn the_sessions_filter_finds_a_word_from_three_sessions_ago() {
+        let home = tempfile::TempDir::new().unwrap();
+        let cwd = tempfile::TempDir::new().unwrap();
+        let other = tempfile::TempDir::new().unwrap();
+        let old = said(
+            home.path(),
+            cwd.path(),
+            1_000,
+            &[
+                ("user", "why is the suite slow"),
+                (
+                    "assistant",
+                    "Each test starts a Postgres container of its own.",
+                ),
+            ],
+        );
+        for n in 0..3u64 {
+            said(
+                home.path(),
+                cwd.path(),
+                2_000 + n,
+                &[("user", &format!("later work {n}"))],
+            );
+        }
+        said(
+            home.path(),
+            other.path(),
+            9_000,
+            &[("user", "postgres in another project")],
+        );
+        let v = search_view(home.path(), cwd.path(), "POSTGRES");
+        assert_eq!(v["query"], "POSTGRES");
+        let hits = v["hits"].as_array().unwrap();
+        assert_eq!(hits.len(), 1, "this project's only: {v}");
+        let h = &hits[0];
+        assert_eq!(h["session"], old.meta.id.to_string());
+        assert_eq!(
+            (h["turn"].as_u64(), h["role"].as_str()),
+            (Some(1), Some("assistant"))
+        );
+        assert_eq!(h["matched"], "Postgres");
+        assert!(h["before"].as_str().unwrap().ends_with("starts a "), "{h}");
+        assert!(
+            h["after"].as_str().unwrap().starts_with(" container"),
+            "{h}"
+        );
+        assert_eq!(h["title"], "why is the suite slow");
+        assert!(
+            search_view(home.path(), cwd.path(), "  ")["hits"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        // The page asks for it and draws what comes back; no title match
+        // first, and the answer to words no longer typed is dropped.
+        let main = include_str!("main.rs");
+        assert!(main.contains("            search_sessions,\n            mark_session,\n"));
+        let app = include_str!("../ui/app.js");
+        assert!(app.contains("call(\"search_sessions\", { query: q })"));
+        assert!(app.contains("listen(\"session_search\""));
+        assert!(app.contains("if (!r || r.query !== SL.filter.trim()) return;"));
+        assert_eq!(SEARCH_EVENT, "session_search");
+    }
+
+    /// Every row of the list: pinned first, archived ones flagged for
+    /// their disclosure, and no cap at 50 (the page shows more on asking).
+    /// Rename, pin and archive work on a row that isn't open, at once, and
+    /// on the open one through the worker, its row showing it now.
+    #[test]
+    fn any_row_is_renamed_pinned_and_archived() {
+        let home = tempfile::TempDir::new().unwrap();
+        let cwd = tempfile::TempDir::new().unwrap();
+        let mut made = Vec::new();
+        for n in 0..60u64 {
+            made.push(said(
+                home.path(),
+                cwd.path(),
+                1_000 + n,
+                &[("user", &format!("job {n}"))],
+            ));
+        }
+        let rows = sessions(home.path(), cwd.path());
+        assert_eq!(rows.len(), 60, "no cap");
+        assert_eq!(rows[0].title, "job 59", "newest first");
+        assert!(rows.iter().all(|r| !r.pinned && !r.archived));
+
+        let open_id = made[59].meta.id.to_string();
+        let oldest = made[0].meta.id.to_string();
+        let (rows, work) = mark_rows(
+            home.path(),
+            cwd.path(),
+            &open_id,
+            &oldest,
+            Some(" kept forever "),
+            Some(true),
+            None,
+        )
+        .unwrap();
+        assert!(work.is_none(), "not the open one: changed here");
+        assert_eq!(
+            (rows[0].id.as_str(), rows[0].title.as_str()),
+            (oldest.as_str(), "kept forever")
+        );
+        assert!(rows[0].pinned, "pinned first, though oldest");
+        let back = ryter_core::session::Session::open(&made[0].dir).unwrap();
+        assert!(back.meta.pinned && back.meta.renamed);
+        assert_eq!(back.meta.updated_at, "1000", "not a use");
+
+        let second = made[1].meta.id.to_string();
+        let (rows, _) = mark_rows(
+            home.path(),
+            cwd.path(),
+            &open_id,
+            &second,
+            None,
+            None,
+            Some(true),
+        )
+        .unwrap();
+        let r = rows.iter().find(|r| r.id == second).unwrap();
+        assert!(r.archived && !r.pinned);
+        assert_eq!(rows.len(), 60, "an archived one is still listed");
+
+        // The open one: the worker's to write; the row shows it now.
+        let (rows, work) = mark_rows(
+            home.path(),
+            cwd.path(),
+            &open_id,
+            &open_id,
+            Some("mine"),
+            None,
+            Some(true),
+        )
+        .unwrap();
+        let Some(Work::MarkSession {
+            dir,
+            title,
+            pinned,
+            archived,
+        }) = work
+        else {
+            panic!("the worker's");
+        };
+        assert_eq!(dir, made[59].dir);
+        assert_eq!(
+            (title.as_deref(), pinned, archived),
+            (Some("mine"), None, Some(true))
+        );
+        let r = rows.iter().find(|r| r.id == open_id).unwrap();
+        assert!(r.archived && r.title == "mine");
+        assert!(
+            !ryter_core::session::Session::open(&made[59].dir)
+                .unwrap()
+                .meta
+                .archived,
+            "not written here"
+        );
+        let Err(why) = mark_rows(
+            home.path(),
+            cwd.path(),
+            &open_id,
+            "nope",
+            None,
+            Some(true),
+            None,
+        ) else {
+            panic!("no such session");
+        };
+        assert!(why.starts_with("Couldn't find it"), "{why}");
+
+        // The page: Rename on every row, Pin and Archive, the archived
+        // ones under their disclosure, and Show more in place of the cap.
+        let panels = include_str!("../ui/panels.js");
+        let menu = &panels[panels.find("function sessionMenu(row, anchor)").unwrap()..];
+        let menu = &menu[..menu.find("\n}\n").unwrap()];
+        assert!(
+            menu.contains(
+                "label: \"Rename…\", run: () => current ? renameSession() : renameRow(row)"
+            )
+        );
+        assert!(menu.contains("call(\"mark_session\", { id: row.id, pinned: !row.pinned })"));
+        assert!(menu.contains("call(\"mark_session\", { id: row.id, archived: !row.archived })"));
+        let app = include_str!("../ui/app.js");
+        assert!(app.contains("`Archived · ${gone.length}`"));
+        assert!(app.contains("`Show more (${left} more)`"));
+        assert!(!app.contains("rows.truncate") && !app.contains("slice(0, 50)"));
+    }
+
+    /// Ctrl+F: a strip in the conversation that marks matches by wrapping
+    /// their own text nodes, Enter and Shift+Enter to step, Esc to close
+    /// without stopping a turn; and Settings → Session's titles row, in
+    /// ryter-app's words.
+    #[test]
+    fn the_find_strip_and_the_titles_row_are_wired() {
+        let html = include_str!("../ui/index.html");
+        for id in [
+            "find-strip",
+            "find-input",
+            "find-count",
+            "find-prev",
+            "find-next",
+            "sess-filter",
+        ] {
+            assert!(html.contains(&format!("id=\"{id}\"")), "{id}");
+        }
+        assert!(
+            html.find("<script src=\"find.js\"></script>").unwrap()
+                > html.find("<script src=\"panels.js\"></script>").unwrap()
+        );
+        let find = include_str!("../ui/find.js");
+        assert!(find.contains("e.key.toLowerCase() === \"f\""));
+        assert!(find.contains("findGo(e.shiftKey ? -1 : 1)"));
+        assert!(find.contains("e.stopPropagation();\n      window.closeFind();"));
+        assert!(find.contains("const mark = el(\"mark\", { class: \"find-hit\" });"));
+        assert!(find.contains("#convo .msg-user .msg-body, #convo .msg-assistant .msg-body"));
+        let css = include_str!("../ui/style.css");
+        assert!(css.contains("mark.find-hit.current"));
+        let js = include_str!("../ui/settings.js");
+        assert!(js.contains("titlesRow(s, sc)"));
+        assert!(js.contains("sc.session_titles = v;"));
     }
 
     /// A session of three turns, in `home` for project `cwd`.

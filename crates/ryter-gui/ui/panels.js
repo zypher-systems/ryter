@@ -93,13 +93,19 @@ function popMenu(anchor, items) {
   }), 0);
 }
 
-// ── sessions: rename, fork, export and delete ─────────────────────────────
+// ── sessions: rename, pin, archive, fork, export and delete ───────────────
 
+// Any row's menu (0.76.0: rename, pin and archive on every row, not only
+// the session on now). Pin keeps a session out of every /storage cleanup;
+// archive moves it under Archived, still searched, nothing deleted.
+// Neither counts as a use, so the row keeps its place by age.
 function sessionMenu(row, anchor) {
   const current = row.id === S.sessionId;
   const items = [];
-  if (current) items.push({ label: "Rename…", run: renameSession });
-  else items.push({ label: "Open", run: () => resume(row.id) });
+  if (!current) items.push({ label: "Open", run: () => resume(row.id) });
+  items.push({ label: "Rename…", run: () => current ? renameSession() : renameRow(row) });
+  items.push({ label: row.pinned ? "Unpin" : "Pin", run: () => call("mark_session", { id: row.id, pinned: !row.pinned }) });
+  items.push({ label: row.archived ? "Unarchive" : "Archive", run: () => call("mark_session", { id: row.id, archived: !row.archived }) });
   items.push({ label: "Fork", run: () => forkSession(row.id) });
   items.push({ label: "Export…", run: () => exportSession(row.id) });
   items.push({ label: "Delete…", danger: true, run: () => confirmDialog(
@@ -216,6 +222,13 @@ function drawRewindPicker() {
     sheetHead("Rewind", "to before one of your messages"),
     body,
     el("div", { class: "sheet-foot" }, el("span", { class: "sheet-sub" }, w.cache), el("span", { class: "sheet-fill" }))));
+}
+
+// A row that isn't the session on now: the session changes it in its
+// folder, and the list shows it.
+function renameRow(row) {
+  promptDialog("Rename the session", "Its title, in the list", row.title, "Rename",
+    (title) => call("mark_session", { id: row.id, title }));
 }
 
 function renameSession() {

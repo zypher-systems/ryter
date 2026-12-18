@@ -226,6 +226,15 @@ pub fn snapshot(s: &Session) -> Value {
         "ignore_about": ryter_core::ryterignore::ABOUT,
         "efforts": ryter_app::sidecar_settings::EFFORTS,
         "colors": ryter_app::sidecar_settings::COLORS,
+        // What names a session ([ui] session_titles, 0.76.0): the choices,
+        // the row's name and each one's note, as /settings words them.
+        "session_titles": {
+            "row": ryter_app::sidecar_settings::SESSION_TITLES_ROW,
+            "options": ryter_app::sidecar_settings::SESSION_TITLES
+                .iter()
+                .map(|v| json!({ "value": v, "note": ryter_app::sidecar_settings::session_titles_note(v) }))
+                .collect::<Vec<_>>(),
+        },
         // The log level and the bug report (Settings > Doctor), in the
         // words /settings and /doctor use.
         "diag": {
@@ -1209,6 +1218,9 @@ fn read_sidecar(cfg: &config::Config, v: &Value) -> ryter_app::SidecarSettings {
     if let Some(l) = opt_str(x, "log_level") {
         out.log_level = l;
     }
+    if let Some(t) = opt_str(x, "session_titles") {
+        out.session_titles = t;
+    }
     // The network rows: an empty one (or null) is none set; the save
     // checks and tidies them.
     for (key, into) in [
@@ -1619,6 +1631,7 @@ mod tests {
                 "ryterignore": false,
                 "other_ignores": true,
                 "log_level": "info",
+                "session_titles": "plan",
             } }),
         );
         assert_eq!(sent.effort("plan"), "auto", "not sent, kept");
@@ -1639,6 +1652,16 @@ mod tests {
         assert_eq!(back.colors, "16");
         assert_eq!((back.ryterignore, back.other_ignores), (false, true));
         assert_eq!(back.log_level, "info", "Settings > Doctor's log level");
+        assert_eq!(
+            back.session_titles, "plan",
+            "Settings > Session's titles row"
+        );
+        assert!(
+            std::fs::read_to_string(home.path().join("settings.toml"))
+                .unwrap()
+                .contains("session_titles = \"plan\""),
+            "saved to settings.toml"
+        );
         assert_eq!(
             std::fs::read_to_string(home.path().join("config.toml")).unwrap(),
             original

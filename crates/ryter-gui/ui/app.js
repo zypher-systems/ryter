@@ -336,26 +336,152 @@ function drawSpend() {
     : "What this session has cost") + " · click for the Spend sheet";
 }
 
+// The sessions list (0.76.0): pinned ones first, a page of them at a time
+// (Show more), the archived ones under their own disclosure at the bottom.
+// The filter box above it narrows the titles; a word no title has is
+// looked for in what was said (ryter-core's Session::search, through the
+// bridge), each hit with the words around it.
+const PAGE = 50;
+const SL = { shown: PAGE, archivedShown: PAGE, archivedOpen: false, filter: "", search: null, timer: null };
+
 function drawSessions(rows) {
+  S.sessionRows = rows || [];
+  drawSessionList();
+}
+
+function sessRow(r) {
+  const more = el("button", { type: "button", class: "ibtn sess-more", title: "Rename, pin, archive or delete", "aria-label": "Session actions" }, "⋯");
+  more.addEventListener("click", (e) => { e.stopPropagation(); sessionMenu(r, more); });
+  return el("div", { class: "sess-row" },
+    el("button", {
+      type: "button", class: "sess", "data-id": r.id, "aria-current": r.id === S.sessionId ? "true" : null,
+      title: r.title, onclick: () => resume(r.id),
+    },
+    el("span", { class: "sess-title" }, r.title || "untitled"),
+    el("span", { class: "sess-meta" },
+      r.pinned ? el("span", { class: "sess-pin", title: "Pinned: no /storage cleanup removes it" }, "pinned · ") : null,
+      `${ago(r.updated_ms)} · ${r.messages} message${r.messages === 1 ? "" : "s"}`)),
+    more);
+}
+
+// `rows` a page at a time: `shown` of them, then Show more.
+function pageOf(rows, shown, more) {
+  const out = rows.slice(0, shown).map(sessRow);
+  if (rows.length > shown) {
+    const left = rows.length - shown;
+    out.push(el("button", { type: "button", class: "sess-more-rows", onclick: more },
+      `Show more (${left} more)`));
+  }
+  return out;
+}
+
+function drawSessionList() {
   const list = $("session-list");
+  const rows = S.sessionRows || [];
   list.replaceChildren();
-  if (!rows || !rows.length) {
+  const q = SL.filter.trim();
+  if (q) {
+    const lq = q.toLowerCase();
+    const titled = rows.filter((r) => (r.title || "").toLowerCase().includes(lq));
+    if (titled.length) {
+      list.append(...titled.map(sessRow));
+      return;
+    }
+    drawHits(list, q);
+    return;
+  }
+  if (!rows.length) {
     list.append(el("div", { class: "empty" }, "No earlier sessions here."));
     return;
   }
-  S.sessionRows = rows;
-  for (const r of rows) {
-    const more = el("button", { type: "button", class: "ibtn sess-more", title: "Rename or delete", "aria-label": "Session actions" }, "⋯");
-    more.addEventListener("click", (e) => { e.stopPropagation(); sessionMenu(r, more); });
-    list.append(el("div", { class: "sess-row" },
-      el("button", {
-        type: "button", class: "sess", "data-id": r.id, "aria-current": r.id === S.sessionId ? "true" : null,
-        title: r.title, onclick: () => resume(r.id),
-      },
-      el("span", { class: "sess-title" }, r.title || "untitled"),
-      el("span", { class: "sess-meta" }, `${ago(r.updated_ms)} · ${r.messages} message${r.messages === 1 ? "" : "s"}`)),
-      more));
+  const live = rows.filter((r) => !r.archived);
+  const gone = rows.filter((r) => r.archived);
+  if (!live.length) list.append(el("div", { class: "empty" }, "No sessions outside the archive."));
+  list.append(...pageOf(live, SL.shown, () => { SL.shown += PAGE; drawSessionList(); }));
+  if (gone.length) {
+    const box = el("details", { class: "sess-archived", open: SL.archivedOpen ? true : null },
+      el("summary", { title: "Archived sessions: still searched, and nothing in them is deleted" }, `Archived · ${gone.length}`),
+      ...pageOf(gone, SL.archivedShown, () => { SL.archivedShown += PAGE; drawSessionList(); }));
+    box.addEventListener("toggle", () => { SL.archivedOpen = box.open; });
+    list.append(box);
   }
+  markSession();
+}
+
+// No title has the words: what was said, a session at a time, with up to
+// three of its hits; a click opens the session with Ctrl+F on the words.
+function drawHits(list, q) {
+  const r = SL.search;
+  if (!r || r.query !== q) {
+    list.append(el("div", { class: "sess-note" }, "No title has it. Looking in what was said…"));
+    return;
+  }
+  if (r.error) { list.append(el("div", { class: "sess-note" }, r.error)); return; }
+  if (!r.hits.length) { list.append(el("div", { class: "sess-note" }, "Nothing said in this project's sessions has it.")); return; }
+  list.append(el("div", { class: "sess-note" }, "No title has it. Found in what was said:"));
+  const groups = new Map();
+  for (const h of r.hits) {
+    if (!groups.has(h.session)) groups.set(h.session, []);
+    groups.get(h.session).push(h);
+  }
+  for (const [id, hits] of groups) {
+    const row = (S.sessionRows || []).find((x) => x.id === id) || {
+      id, title: hits[0].title, messages: 0, updated_ms: hits[0].updated_ms, pinned: hits[0].pinned, archived: hits[0].archived,
+    };
+    const g = el("div", { class: "hit-group" }, sessRow(row));
+    for (const h of hits.slice(0, 3)) {
+      g.append(el("button", { type: "button", class: "hit", title: "Open it and find the words (Ctrl+F)", onclick: () => openHit(h) },
+        el("span", { class: "hit-snip" }, h.before, el("mark", {}, h.matched), h.after),
+        el("span", { class: "hit-where" }, (h.role === "user" ? "you" : "the model") + (h.turn ? `, turn ${h.turn}` : "") + (h.archived ? " · archived" : ""))));
+    }
+    if (hits.length > 3) g.append(el("div", { class: "sess-note" }, `and ${hits.length - 3} more in this session`));
+    list.append(g);
+  }
+}
+
+// A hit: its session, with the find strip on the words, at the match the
+// hit shows where the page can tell which one it is.
+function openHit(h) {
+  const q = SL.search ? SL.search.query : SL.filter.trim();
+  const words = (h.matched + h.after).replace(/…$/, "").replace(/\s+/g, " ").trim().slice(0, 40).toLowerCase();
+  const pick = (m) => {
+    const body = m.closest(".msg-body");
+    const msg = m.closest(".msg");
+    if (!body || !msg) return false;
+    if (msg.classList.contains("msg-user") !== (h.role === "user")) return false;
+    return body.textContent.replace(/\s+/g, " ").toLowerCase().includes(words);
+  };
+  if (h.session === S.sessionId) { openFind(q, pick); return; }
+  if (S.busy) { toast("A turn is running: stop it first."); return; }
+  S.pendingFind = { q, pick };
+  resume(h.session);
+}
+
+function wireSessionFilter() {
+  const f = $("sess-filter");
+  f.addEventListener("input", () => {
+    SL.filter = f.value;
+    drawSessionList();
+    clearTimeout(SL.timer);
+    const q = f.value.trim();
+    const lq = q.toLowerCase();
+    if (!q || (S.sessionRows || []).some((r) => (r.title || "").toLowerCase().includes(lq))) return;
+    if (SL.search && SL.search.query === q) return;
+    SL.timer = setTimeout(() => call("search_sessions", { query: q }), 200);
+  });
+  f.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && f.value) {
+      e.preventDefault(); e.stopPropagation();
+      f.value = ""; SL.filter = ""; drawSessionList();
+    }
+  });
+}
+
+function onSearch(r) {
+  // An answer to words no longer in the box is dropped.
+  if (!r || r.query !== SL.filter.trim()) return;
+  SL.search = r;
+  drawSessionList();
 }
 
 // The row of the session on now. The list and the session event come in
@@ -1566,6 +1692,7 @@ function openModels() {
 }
 
 function wire() {
+  wireSessionFilter();
   const win = tauri.window.getCurrentWindow();
   // The window never goes anywhere: an anchor the page didn't make (none
   // should exist) is held.
@@ -1661,6 +1788,7 @@ async function main() {
   await listen("ask_done", (e) => cardDone(e.payload.id));
   await listen("changes", (e) => drawChanges(e.payload));
   await listen("sessions", (e) => drawSessions(e.payload));
+  await listen("session_search", (e) => onSearch(e.payload));
   await listen("history", (e) => {
     clearConvo();
     S.mode = e.payload.mode === "plan" ? "plan" : "build";
@@ -1670,6 +1798,9 @@ async function main() {
     // Numbered again once the session sends its turns.
     S.turns = [];
     showHistory(e.payload.items || [], e.payload.line);
+    // A sessions-filter hit opened this session: Ctrl+F on its words.
+    if (S.pendingFind) { const f = S.pendingFind; S.pendingFind = null; openFind(f.q, f.pick); }
+    else if (typeof findAgain === "function") findAgain();
   });
   await listen("notice", (e) => toast(e.payload.text));
   await listen("attachments", (e) => drawTray(e.payload));
