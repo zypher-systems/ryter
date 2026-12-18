@@ -717,6 +717,34 @@ mod tests {
         );
     }
 
+    /// A proxy changed in either screen's settings is taken out of the
+    /// live log from then on, however short its password (#243's review):
+    /// the log started before it knew nothing of it.
+    #[test]
+    fn a_saved_proxy_refreshes_the_logs_secrets() {
+        let home = home_with("");
+        let mut cfg = load(home.path());
+        ryter_core::diag::log::init(
+            home.path(),
+            ryter_core::diag::Level::Debug,
+            ryter_core::diag::Scrubber::default(),
+            "test",
+        );
+        let line = "the upstream said q7 and k! were refused";
+        assert_eq!(ryter_core::diag::log::scrubber().scrub(line), line);
+        let mut s = SidecarSettings::from_config(&cfg);
+        s.proxy = Some("http://alice:q7@[::1]:3128".into());
+        save(home.path(), &mut cfg, &s).unwrap();
+        let mut s = SidecarSettings::from_config(&cfg);
+        s.proxy = Some("bob:k!@proxy.corp".into());
+        save(home.path(), &mut cfg, &s).unwrap();
+        let out = ryter_core::diag::log::scrubber().scrub(line);
+        assert_eq!(
+            out, "the upstream said [redacted] and [redacted] were refused",
+            "both the new password and the one before"
+        );
+    }
+
     /// ISRG Root X1, a public root: a file Ryter can read as a CA.
     const TEST_CA: &str = "-----BEGIN CERTIFICATE-----
 MIIFazCCA1OgAwIBAgIRAIIQz7DSQONZRGPgu2OCiwAwDQYJKoZIhvcNAQELBQAw

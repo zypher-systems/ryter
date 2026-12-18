@@ -2754,23 +2754,6 @@ pub fn known_secrets(cfg: &Config, home: &Path) -> Vec<String> {
             out.push(v);
         }
     }
-    // A proxy's password: the settings' and the environment's. A `***` is
-    // the screen's stand-in, not a password.
-    let env = crate::net::ProcessEnv::read();
-    let proxies = [
-        cfg.network.proxy.as_deref(),
-        env.https_proxy.as_deref(),
-        env.http_proxy.as_deref(),
-        env.all_proxy.as_deref(),
-    ];
-    for url in proxies.into_iter().flatten() {
-        if let Some(r) = crate::net::password_span(url) {
-            let pw = &url[r];
-            if !pw.is_empty() && pw != "***" {
-                out.push(pw.to_string());
-            }
-        }
-    }
     out.extend(list_mcp_tokens(home).into_values());
     for s in cfg.mcp_servers.values() {
         out.extend(s.env.values().cloned());
@@ -2782,6 +2765,22 @@ pub fn known_secrets(cfg: &Config, home: &Path) -> Vec<String> {
         ));
     }
     out
+}
+
+/// The proxy's password, the settings' and `env`'s, in each form it may be
+/// seen ([`crate::net::proxy_passwords`]): taken out word for word however
+/// short, unlike [`known_secrets`]. A `***` is the screens' stand-in, not
+/// a password.
+pub fn known_proxy_passwords(cfg: &Config, env: &crate::net::ProcessEnv) -> Vec<String> {
+    crate::net::proxy_secrets(cfg.network.proxy.as_deref(), env)
+}
+
+/// What the log and a bug report take out: [`known_secrets`], and the
+/// proxy's password from the settings and this process's environment.
+pub fn scrubber(cfg: &Config, home: &Path) -> crate::diag::Scrubber {
+    let mut s = crate::diag::Scrubber::new(known_secrets(cfg, home));
+    s.add_exact(known_proxy_passwords(cfg, &crate::net::ProcessEnv::read()));
+    s
 }
 
 /// Whether a connection has a resolvable key (never returns the secret).
@@ -5147,28 +5146,48 @@ mod tests {
     /// an empty value there clears, a save changes only the keys it names,
     /// and a trusted project's own is ignored.
     /// A proxy's password is one of the user's secrets, however it is
-    /// written; the screen's `***` stand-in is not (#243's review).
+    /// written and however short, the settings' and the environment's;
+    /// the screen's `***` stand-in is not (#243's review).
     #[test]
     fn a_proxy_password_is_a_known_secret() {
         let home = tempfile::tempdir().unwrap();
+        let none = crate::net::ProcessEnv::default();
         for (url, want) in [
             ("http://alice:S3cret@proxy.corp:3128", Some("S3cret")),
             ("http://alice:p@ss/w0rd@proxy:3128", Some("p@ss/w0rd")),
             ("alice:plain-password@proxy:3128", Some("plain-password")),
+            ("http://alice:x@[::1]:3128", Some("x")),
+            ("http://alice:p%40ss@proxy", Some("p@ss")),
+            ("http://alice:pa ss@proxy", Some("pa%20ss")),
             ("http://alice:***@proxy:3128", None),
             ("http://proxy:3128", None),
         ] {
             let mut cfg = Config::default();
             cfg.network.proxy = Some(url.into());
-            let known = known_secrets(&cfg, home.path());
+            let known = known_proxy_passwords(&cfg, &none);
             match want {
                 Some(pw) => assert!(known.iter().any(|k| k == pw), "{url}: {known:?}"),
-                None => assert!(
-                    !known.iter().any(|k| k == "***" || url.contains(k.as_str())),
-                    "{url}: {known:?}"
-                ),
+                None => assert!(known.is_empty(), "{url}: {known:?}"),
+            }
+            let scrub = {
+                let mut s = crate::diag::Scrubber::new(known_secrets(&cfg, home.path()));
+                s.add_exact(known_proxy_passwords(&cfg, &none));
+                s
+            };
+            if let Some(pw) = want {
+                let out = scrub.scrub(&format!("the proxy refused {pw} today"));
+                assert_eq!(out, "the proxy refused [redacted] today", "{url}");
             }
         }
+        // The environment's, however short.
+        let env = crate::net::ProcessEnv {
+            all_proxy: Some("socks5h://bob:q7@[::1]:1080".into()),
+            https_proxy: Some("carol:k!@proxy:3128".into()),
+            ..Default::default()
+        };
+        let known = known_proxy_passwords(&Config::default(), &env);
+        assert!(known.iter().any(|k| k == "q7"), "{known:?}");
+        assert!(known.iter().any(|k| k == "k!"), "{known:?}");
     }
 
     #[test]
