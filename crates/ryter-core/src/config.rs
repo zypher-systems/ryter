@@ -1801,11 +1801,63 @@ fn apply_settings_file(cfg: &mut Config, path: &Path) {
     }
 }
 
-/// Persist what `/settings` and the window's Settings change: rounds,
-/// check rounds, sandbox, inbound, web, the scout, the map, each mode's
-/// reasoning effort, `[ui]` and updates (does not rewrite `config.toml`).
+/// The `settings.toml` keys a screen saves one by one, as the user
+/// changed them: `None` keeps what the file already holds. They are never
+/// written from a whole [`Config`], which holds a trusted project's own
+/// values too: those would follow the user into every other project.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SettingsChanges {
+    /// `[limits] check_rounds`.
+    pub check_rounds: Option<u32>,
+    /// `[scout] connection`; `Some(None)` is the calling mode's.
+    pub scout_connection: Option<Option<String>>,
+    /// `[scout] model`; `Some(None)` is the calling mode's.
+    pub scout_model: Option<Option<String>>,
+    /// `[scout] rounds`.
+    pub scout_rounds: Option<u32>,
+    /// `[map] chars`.
+    pub map_chars: Option<usize>,
+    /// `[reasoning_effort]`, per mode: only the modes named change.
+    pub reasoning_effort: BTreeMap<String, String>,
+}
+
+/// Persist rounds, sandbox, inbound, web, `[ui]` and updates (does not
+/// rewrite `config.toml`). The keys saved one by one
+/// ([`SettingsChanges`]) keep what the file holds.
 pub fn save_settings(home: &Path, cfg: &Config) -> Result<()> {
+    save_settings_with(home, cfg, &SettingsChanges::default())
+}
+
+/// [`save_settings`], with `changes` laid over the keys saved one by one:
+/// the check rounds, the scout, the map and each mode's reasoning effort.
+pub fn save_settings_with(home: &Path, cfg: &Config, changes: &SettingsChanges) -> Result<()> {
     fs::create_dir_all(home).map_err(|e| Error::Config(e.to_string()))?;
+    let path = home.join("settings.toml");
+    // What the file holds already, read as leniently as a load reads it.
+    let held = fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| toml::from_str::<SettingsFile>(&t).ok())
+        .unwrap_or_default();
+    let mut scout = held.scout.unwrap_or_default();
+    if let Some(v) = &changes.scout_connection {
+        scout.connection = Some(v.clone().unwrap_or_default());
+    }
+    if let Some(v) = &changes.scout_model {
+        scout.model = Some(v.clone().unwrap_or_default());
+    }
+    if let Some(v) = changes.scout_rounds {
+        scout.rounds = Some(v);
+    }
+    let scout = (scout.connection.is_some() || scout.model.is_some() || scout.rounds.is_some())
+        .then_some(scout);
+    let map = changes
+        .map_chars
+        .or(held.map.and_then(|m| m.chars))
+        .map(|chars| MapFile { chars: Some(chars) });
+    let mut reasoning_effort = held.reasoning_effort;
+    for (k, v) in &changes.reasoning_effort {
+        reasoning_effort.insert(hat_seat_name(k).to_string(), v.clone());
+    }
     let file = SettingsFile {
         schema: Some(crate::schema::SCHEMA),
         rounds: Some(cfg.limits.rounds),
@@ -1819,19 +1871,13 @@ pub fn save_settings(home: &Path, cfg: &Config) -> Result<()> {
         ui: Some(UiFile::from(&cfg.ui)),
         update: Some(cfg.update.mode),
         update_window: Some(cfg.update.window),
-        check_rounds: Some(cfg.limits.check_rounds),
-        scout: Some(ScoutFile {
-            connection: Some(cfg.scout.connection.clone().unwrap_or_default()),
-            model: Some(cfg.scout.model.clone().unwrap_or_default()),
-            rounds: Some(cfg.scout.rounds),
-        }),
-        map: Some(MapFile {
-            chars: Some(cfg.map.chars),
-        }),
-        reasoning_effort: cfg.reasoning_effort.clone(),
+        check_rounds: changes.check_rounds.or(held.check_rounds),
+        scout,
+        map,
+        reasoning_effort,
     };
     let body = toml::to_string(&file).map_err(|e| Error::Config(e.to_string()))?;
-    fs::write(home.join("settings.toml"), body).map_err(|e| Error::Config(e.to_string()))
+    fs::write(path, body).map_err(|e| Error::Config(e.to_string()))
 }
 
 /// Persist `[[hooks]]` (does not rewrite `config.toml`).

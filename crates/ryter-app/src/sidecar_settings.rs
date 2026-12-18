@@ -63,6 +63,15 @@ pub struct SidecarSettings {
 /// nothing is `auto`; `default`, `none`, `off` and an empty value send
 /// nothing (`off`); anything else unknown reads as the mode's default, as
 /// [`config::effort_for`] reads it.
+/// A screen's effort word as a config file holds it: `off` is `default`,
+/// which sends nothing.
+fn effort_saved(word: &str) -> &str {
+    match word {
+        "off" => "default",
+        other => other,
+    }
+}
+
 fn effort_word(v: Option<&String>) -> String {
     let v = v.map(|v| v.trim().to_ascii_lowercase());
     match v.as_deref() {
@@ -105,8 +114,11 @@ impl SidecarSettings {
     }
 
     /// These settings, checked against `cfg` and tidied (trimmed, empty as
-    /// none, words lowercased). `Err` says what is wrong, in the words
-    /// both screens show.
+    /// none, words lowercased). Only a value that differs from what `cfg`
+    /// has is checked: one `config.toml` (or an earlier state) holds, such
+    /// as a scout on a connection since removed, never blocks a save of
+    /// something else. `Err` says what is wrong, in the words both screens
+    /// show.
     pub fn checked(&self, cfg: &Config) -> Result<Self, String> {
         let mut s = self.clone();
         let named = |v: &Option<String>| {
@@ -118,26 +130,29 @@ impl SidecarSettings {
         s.scout_connection =
             named(&self.scout_connection).map(|c| config::canonical_connection(&c).to_string());
         if let Some(c) = &s.scout_connection {
-            if !cfg.connections.contains_key(c) {
+            if s.scout_connection != cfg.scout.connection && !cfg.connections.contains_key(c) {
                 return Err(format!("No connection called {c} for the scout."));
             }
         }
         s.scout_model = match named(&self.scout_model) {
+            Some(m) if Some(&m) == cfg.scout.model.as_ref() => Some(m),
             Some(m) => Some(
                 crate::typed_model_id(&m)
                     .map_err(|why| format!("The scout's model wasn't chosen: {why}."))?,
             ),
             None => None,
         };
-        if s.scout_rounds == 0 || s.scout_rounds > MAX_ROUNDS {
+        if s.scout_rounds != cfg.scout.rounds
+            && (s.scout_rounds == 0 || s.scout_rounds > MAX_ROUNDS)
+        {
             return Err(format!(
                 "The scout's rounds are 1 to {MAX_ROUNDS}: a question needs one to answer."
             ));
         }
-        if s.check_rounds > MAX_ROUNDS {
+        if s.check_rounds != cfg.limits.check_rounds && s.check_rounds > MAX_ROUNDS {
             return Err(format!("Check rounds are 0 to {MAX_ROUNDS}."));
         }
-        if s.map_chars > MAX_MAP_CHARS {
+        if s.map_chars != cfg.map.chars && s.map_chars > MAX_MAP_CHARS {
             return Err(format!(
                 "The map is at most {MAX_MAP_CHARS} characters; 0 leaves it out."
             ));
@@ -165,6 +180,27 @@ impl SidecarSettings {
         Ok(s)
     }
 
+    /// What differs between `self` and `was` (both checked or read from a
+    /// config), as `settings.toml` saves it: a value left as it was is
+    /// not written, so one a trusted project's file set stays that
+    /// project's.
+    fn changes_from(&self, was: &Self) -> config::SettingsChanges {
+        let differs = |a, b| (a != b).then_some(a);
+        config::SettingsChanges {
+            check_rounds: differs(self.check_rounds, was.check_rounds),
+            scout_connection: (self.scout_connection != was.scout_connection)
+                .then(|| self.scout_connection.clone()),
+            scout_model: (self.scout_model != was.scout_model).then(|| self.scout_model.clone()),
+            scout_rounds: differs(self.scout_rounds, was.scout_rounds),
+            map_chars: (self.map_chars != was.map_chars).then_some(self.map_chars),
+            reasoning_effort: HAT_ROLES
+                .iter()
+                .filter(|m| self.effort(m) != was.effort(m))
+                .map(|m| ((*m).to_string(), effort_saved(self.effort(m)).to_string()))
+                .collect(),
+        }
+    }
+
     /// Put these settings into `cfg`. Each mode's effort is written even
     /// when `auto`, so a level `config.toml` names is cleared too.
     pub fn apply(&self, cfg: &mut Config) {
@@ -174,12 +210,10 @@ impl SidecarSettings {
         cfg.limits.check_rounds = self.check_rounds;
         cfg.map.chars = self.map_chars;
         for mode in HAT_ROLES {
-            let word = match self.effort(mode) {
-                "off" => "default",
-                other => other,
-            };
-            cfg.reasoning_effort
-                .insert((*mode).to_string(), word.to_string());
+            cfg.reasoning_effort.insert(
+                (*mode).to_string(),
+                effort_saved(self.effort(mode)).to_string(),
+            );
         }
         cfg.ui.colors = self.colors.clone();
     }
@@ -196,13 +230,17 @@ impl SidecarSettings {
 }
 
 /// Check `new` against `cfg`, put it into `cfg` and save `cfg`'s settings
-/// to `home`'s `settings.toml`. `config.toml` is never written. A value
-/// that doesn't read, or a save that fails, leaves `cfg` as it was.
+/// to `home`'s `settings.toml`. `config.toml` is never written. Of these
+/// settings, only what differs from `cfg` is written (`[ui] colors` goes
+/// with the rest of `[ui]`): a value a trusted project's file set is the
+/// project's, not the user's. A value that doesn't read, or a save that
+/// fails, leaves `cfg` as it was.
 pub fn save(home: &Path, cfg: &mut Config, new: &SidecarSettings) -> Result<(), String> {
     let new = new.checked(cfg)?;
+    let was = SidecarSettings::from_config(cfg);
     let mut next = cfg.clone();
     new.apply(&mut next);
-    config::save_settings(home, &next).map_err(|e| e.to_string())?;
+    config::save_settings_with(home, &next, &new.changes_from(&was)).map_err(|e| e.to_string())?;
     *cfg = next;
     Ok(())
 }
@@ -353,6 +391,90 @@ mod tests {
         assert_eq!(trusted.limits.check_rounds, 2);
         let untrusted = config::load_at(home.path(), Some(project.path()), false).unwrap();
         assert_eq!(untrusted.limits.check_rounds, 7);
+    }
+
+    /// A value the user didn't change is never checked: a scout on a
+    /// connection since removed, or numbers out of the screens' range in
+    /// `config.toml`, don't block a save of something else. A value the
+    /// user changes is still checked, and the stale scout can be cleared.
+    #[test]
+    fn an_old_value_never_blocks_another_save() {
+        let home = home_with(
+            "[scout]\nconnection = \"gone\"\nrounds = 0\n\n[limits]\ncheck_rounds = 5000\n\n\
+             [map]\nchars = 2000000\n",
+        );
+        let mut cfg = load(home.path());
+        assert!(!cfg.connections.contains_key("gone"));
+        let mut s = SidecarSettings::from_config(&cfg);
+        s.colors = "256".into();
+        s.reasoning_effort.insert("build".into(), "low".into());
+        save(home.path(), &mut cfg, &s).unwrap();
+        assert_eq!(cfg.ui.colors, "256");
+        assert_eq!(cfg.scout.connection.as_deref(), Some("gone"));
+        // What the user changes is still checked.
+        let mut too_far = SidecarSettings::from_config(&cfg);
+        too_far.check_rounds = 5001;
+        assert!(
+            save(home.path(), &mut cfg, &too_far)
+                .unwrap_err()
+                .contains("Check rounds are 0 to")
+        );
+        // Back to the calling mode's model clears the stale connection.
+        let mut back = SidecarSettings::from_config(&cfg);
+        back.scout_connection = None;
+        save(home.path(), &mut cfg, &back).unwrap();
+        let again = load(home.path());
+        assert_eq!(again.scout.connection, None);
+        assert_eq!(again.ui.colors, "256");
+        assert_eq!(
+            (
+                again.scout.rounds,
+                again.limits.check_rounds,
+                again.map.chars
+            ),
+            (0, 5000, 2_000_000),
+            "config.toml's own values, never frozen into settings.toml"
+        );
+    }
+
+    /// A trusted project's own values are the project's: a save from
+    /// either screen (or a theme change) doesn't copy them into the user's
+    /// `settings.toml`, where they'd follow the user into every project.
+    #[test]
+    fn a_trusted_projects_values_stay_in_the_project() {
+        let home = home_with("");
+        let project = tempfile::tempdir().unwrap();
+        std::fs::create_dir(project.path().join(".ryter")).unwrap();
+        std::fs::write(
+            project.path().join(".ryter/config.toml"),
+            "[scout]\nmodel = \"expensive/model\"\nrounds = 40\n\n[map]\nchars = 100\n\n\
+             [reasoning_effort]\nbuild = \"high\"\n\n[limits]\ncheck_rounds = 9\n",
+        )
+        .unwrap();
+        let mut cfg = config::load_at(home.path(), Some(project.path()), true).unwrap();
+        assert_eq!(cfg.scout.model.as_deref(), Some("expensive/model"));
+        // A theme change saves the whole config, as both screens do.
+        config::save_settings(home.path(), &cfg).unwrap();
+        // A /settings save that changes the plan's effort alone.
+        let mut s = SidecarSettings::from_config(&cfg);
+        s.reasoning_effort.insert("plan".into(), "low".into());
+        save(home.path(), &mut cfg, &s).unwrap();
+        assert_eq!(cfg.scout.model.as_deref(), Some("expensive/model"), "live");
+        let elsewhere = load(home.path());
+        let defaults = Config::default();
+        assert_eq!(elsewhere.scout.model, None);
+        assert_eq!(elsewhere.scout.rounds, defaults.scout.rounds);
+        assert_eq!(elsewhere.map.chars, defaults.map.chars);
+        assert_eq!(elsewhere.limits.check_rounds, defaults.limits.check_rounds);
+        assert_eq!(elsewhere.reasoning_effort.get("build"), None);
+        assert_eq!(
+            elsewhere.reasoning_effort.get("plan").map(String::as_str),
+            Some("low"),
+            "what the user changed is saved"
+        );
+        // A later edit of config.toml still applies: nothing was frozen.
+        std::fs::write(home.path().join("config.toml"), "[map]\nchars = 300\n").unwrap();
+        assert_eq!(load(home.path()).map.chars, 300);
     }
 
     #[test]

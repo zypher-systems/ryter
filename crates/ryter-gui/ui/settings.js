@@ -225,9 +225,11 @@ const DRAW = {
     // The scout's model, from the keyed connections' lists as Models has
     // them; the first row is the calling mode's.
     const keyed = new Set(s.connections.filter((c) => c.has_key).map((c) => c.name));
-    const scoutNow = sc.scout_model ? (sc.scout_connection || "") + "\u0000" + sc.scout_model : "";
+    // A scout on a connection alone (its default model) is a row of its
+    // own, so the first row can still be chosen to clear it.
+    const scoutNow = sc.scout_model || sc.scout_connection ? (sc.scout_connection || "") + "\u0000" + (sc.scout_model || "") : "";
     const scoutOpts = S.models.filter((m) => keyed.has(m.connection)).map((m) => [m.connection + "\u0000" + m.id, m.connection + " · " + m.id]);
-    if (scoutNow && !scoutOpts.some(([x]) => x === scoutNow)) scoutOpts.unshift([scoutNow, (sc.scout_connection || "the calling mode's connection") + " · " + sc.scout_model]);
+    if (scoutNow && !scoutOpts.some(([x]) => x === scoutNow)) scoutOpts.unshift([scoutNow, (sc.scout_connection || "the calling mode's connection") + " · " + (sc.scout_model || "its default model")]);
     const pickScout = (x) => {
       const [connection, model] = x ? x.split("\u0000") : ["", ""];
       sc.scout_connection = connection || null; sc.scout_model = model || null;

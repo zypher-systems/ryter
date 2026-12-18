@@ -491,10 +491,17 @@ impl View {
         ryter_core::config::reasoning_label(self.model_reasoning.get(model).map(String::as_str))
     }
 
-    /// The level `model` actually gets in `role`, after auto picks one.
+    /// The level `model` actually gets in `role`, after auto picks one:
+    /// the model's own level, else the mode's from /settings, as the
+    /// engine reads them.
     pub fn reasoning_effective(&self, role: ryter_core::Role, model: &str) -> String {
-        ryter_core::config::effort_for(None, Some(&self.model_reasoning), role, model)
-            .unwrap_or_else(|| "model's own".into())
+        ryter_core::config::effort_for(
+            Some(&self.sidecar.reasoning_effort),
+            Some(&self.model_reasoning),
+            role,
+            model,
+        )
+        .unwrap_or_else(|| "model's own".into())
     }
 
     pub fn new(connection: String, model: String, cwd: String) -> Self {
@@ -1250,6 +1257,30 @@ pub fn resolve_username(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The level /models shows follows the mode's effort from /settings,
+    /// as the engine does; a model's own level still wins.
+    #[test]
+    fn the_shown_reasoning_follows_the_settings_effort() {
+        let mut v = View::new("c".into(), "m".into(), "/".into());
+        assert_eq!(
+            v.reasoning_effective(ryter_core::Role::Build, "m"),
+            "medium"
+        );
+        v.sidecar
+            .reasoning_effort
+            .insert("build".into(), "low".into());
+        assert_eq!(v.reasoning_effective(ryter_core::Role::Build, "m"), "low");
+        v.sidecar
+            .reasoning_effort
+            .insert("build".into(), "off".into());
+        assert_eq!(
+            v.reasoning_effective(ryter_core::Role::Build, "m"),
+            "model's own"
+        );
+        v.model_reasoning.insert("m".into(), "high".into());
+        assert_eq!(v.reasoning_effective(ryter_core::Role::Build, "m"), "high");
+    }
 
     #[test]
     fn username_resolution_order() {

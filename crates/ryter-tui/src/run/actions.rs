@@ -1387,24 +1387,29 @@ fn save_permissions(view: &mut View, cx: &mut Ctx) {
 // -- settings / theme -----------------------------------------------------------
 
 fn save_settings(view: &mut View, cx: &mut Ctx) {
+    // Built on a copy: a value refused below leaves the running config
+    // as it was, so what runs and what is saved never part.
+    let mut cfg = cx.cfg.clone();
     if !view.rounds_from_flag {
-        cx.cfg.limits.rounds = view.rounds;
+        cfg.limits.rounds = view.rounds;
     }
-    cx.cfg.sandbox.profile = view.sandbox_profile.clone();
-    cx.cfg.mcp.inbound = view.mcp_inbound;
-    cx.cfg.features.web = view.web;
-    let claude_was = cx.cfg.features.claude;
-    cx.cfg.features.claude = view.claude;
-    cx.cfg.ui = view.ui.clone();
-    cx.cfg.update.mode = view.update_mode;
-    cx.cfg.update.window = view.update_window;
-    cx.cfg.tools_mode = view.perm_mode.clone();
+    cfg.sandbox.profile = view.sandbox_profile.clone();
+    cfg.mcp.inbound = view.mcp_inbound;
+    cfg.features.web = view.web;
+    let claude_was = cfg.features.claude;
+    cfg.features.claude = view.claude;
+    cfg.ui = view.ui.clone();
+    cfg.update.mode = view.update_mode;
+    cfg.update.window = view.update_window;
+    cfg.tools_mode = view.perm_mode.clone();
     // The settings once config.toml-only are checked and saved by the
     // code the window saves them with, in one write with the rest.
-    match ryter_app::sidecar_settings::save(&cx.home, &mut cx.cfg, &view.sidecar) {
-        Ok(()) => view.system("settings saved"),
-        Err(e) => view.error(e),
+    if let Err(e) = ryter_app::sidecar_settings::save(&cx.home, &mut cfg, &view.sidecar) {
+        view.error(e);
+        return;
     }
+    cx.cfg = cfg;
+    view.system("settings saved");
     view.sidecar = ryter_app::SidecarSettings::from_config(&cx.cfg);
     view.ui.colors = cx.cfg.ui.colors.clone();
     // The tools row sets the live gate as `/tools` does, and is what the
