@@ -200,8 +200,8 @@ impl Asker {
     /// An asker built with the network settings in `net` (its proxy, or
     /// none, and its CA file), as every client is: it carries the
     /// connection's key, so it never goes out on a client the settings
-    /// don't shape. `None` when that client can't be built; there is no
-    /// plainer client to fall back to.
+    /// don't shape. `None` when that client can't be built, said in the
+    /// log with why; there is no plainer client to fall back to.
     fn new(net: &crate::net::Net, conn: &ConnectionConfig, api_key: &str) -> Option<Self> {
         let mut headers = HeaderMap::new();
         if !api_key.is_empty() {
@@ -214,6 +214,16 @@ impl Asker {
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(ASK_TIMEOUT)
             .build()
+            .map_err(|e| {
+                crate::diag::log::warn(
+                    "runtime",
+                    &format!(
+                        "no client to ask the local runtime at {} with, so it reads as not reachable: {}",
+                        root_of(&conn.base_url),
+                        crate::net::describe(&e)
+                    ),
+                );
+            })
             .ok()?;
         Some(Self {
             client,
@@ -862,6 +872,8 @@ mod tests {
     /// server and never through the environment's proxy (#243's review).
     /// The environment is the child process's own, set by this test: never
     /// the machine's, and never changed under tests running beside it.
+    /// The servers are asked at `0.0.0.0`, this machine but not loopback
+    /// by name or range, since loopback never goes through a proxy.
     #[tokio::test]
     async fn proxy_none_keeps_the_key_off_the_environments_proxy() {
         const CHILD: &str = "RYTER_RUNTIME_PROXY_CHILD";
@@ -905,7 +917,9 @@ mod tests {
             return;
         }
         // The child: no setting yet, so the environment's proxy is used.
+        let away = |base: String| base.replace("127.0.0.1", "0.0.0.0");
         let (a, a_seen) = fake::ollama();
+        let a = away(a);
         let st = state(&local(&a), "control-key").await.unwrap();
         assert_ne!(st.runtime.as_deref(), Some("Ollama"), "{st:?}");
         assert!(a_seen.lock().unwrap().is_empty());
@@ -914,6 +928,7 @@ mod tests {
             ..Default::default()
         });
         let (b, b_seen) = fake::ollama();
+        let b = away(b);
         println!("{MARK}{}", b.trim_start_matches("http://"));
         let st = state(&local(&b), "secret-key").await.unwrap();
         assert_eq!(st.runtime.as_deref(), Some("Ollama"), "{st:?}");
@@ -924,6 +939,40 @@ mod tests {
         let seen = b_seen.lock().unwrap().join("\n");
         assert!(seen.contains("GET /v1/models"), "{seen}");
         assert!(seen.contains("POST /api/show"), "{seen}");
+    }
+
+    /// A proxy in settings, with no `no_proxy`, is for the world: a
+    /// runtime on this machine is asked directly, and its key never
+    /// reaches the proxy (#243's review).
+    #[tokio::test]
+    async fn a_settings_proxy_leaves_a_loopback_runtime_direct() {
+        let (proxy, heads) = recording_proxy();
+        let net = crate::net::Net::build(
+            &crate::config::NetworkConfig {
+                proxy: Some(proxy),
+                ..Default::default()
+            },
+            &crate::net::ProcessEnv::default(),
+            None,
+        );
+        assert!(net.proxied());
+        let (base, seen) = fake::ollama();
+        let st = state_with(&net, &local(&base), "secret-key").await.unwrap();
+        assert!(st.reachable, "{st:?}");
+        assert_eq!(st.runtime.as_deref(), Some("Ollama"), "{st:?}");
+        assert!(!seen.lock().unwrap().is_empty());
+        // `localhost` too.
+        let port = base.rsplit(':').next().unwrap().trim_end_matches('/');
+        let st = state_with(
+            &net,
+            &local(&format!("http://localhost:{port}")),
+            "secret-key",
+        )
+        .await
+        .unwrap();
+        assert_eq!(st.runtime.as_deref(), Some("Ollama"), "{st:?}");
+        let heads = heads.lock().unwrap().join("\n");
+        assert!(heads.is_empty(), "the proxy was asked: {heads}");
     }
 
     /// The runtime's questions trust the CA file in the network settings:
