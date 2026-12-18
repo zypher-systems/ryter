@@ -905,6 +905,46 @@ mod tests {
         );
     }
 
+    /// A file `.gitattributes` marks `-diff`, or one git takes as binary,
+    /// goes into the commit whole, so the check reads its lines too.
+    #[test]
+    fn the_secret_check_reads_files_git_would_not_diff() {
+        let d = repo();
+        let p = d.path();
+        let key = format!("AKIA{}", "Q7ZK3M2N8P4R6T1V");
+        fs::create_dir_all(p.join("config")).unwrap();
+        fs::write(
+            p.join(".gitattributes"),
+            "config/*.yml -diff
+",
+        )
+        .unwrap();
+        fs::write(
+            p.join("config/prod.yml"),
+            format!(
+                "region: eu
+aws_access_key_id: {key}
+"
+            ),
+        )
+        .unwrap();
+        let mut blob = b"\0\x01bin\n".to_vec();
+        blob.extend_from_slice(format!("{key}\n").as_bytes());
+        fs::write(p.join("blob.dat"), blob).unwrap();
+        let found = secrets_to_commit(
+            p,
+            &[
+                ".gitattributes".into(),
+                "config/prod.yml".into(),
+                "blob.dat".into(),
+            ],
+        )
+        .unwrap();
+        let got: Vec<String> = found.iter().map(|f| f.place()).collect();
+        assert!(got.contains(&"config/prod.yml:2".to_string()), "{got:?}");
+        assert!(got.contains(&"blob.dat:2".to_string()), "{got:?}");
+    }
+
     #[test]
     fn commit_takes_only_the_chosen_files() {
         let d = repo();

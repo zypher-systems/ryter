@@ -2970,10 +2970,24 @@ mod tests {
         let js = include_str!("../ui/panels.js");
         let sheet = &js[js.find("function drawCommit(").unwrap()..];
         let sheet = &sheet[..sheet.find("\n}\n").unwrap()];
+        // "Commit anyway" sends the commit the check held, not the sheet's
+        // selection by then, and the files and message are locked while held.
         assert!(
             sheet.contains(
-                "call(\"commit\", { paths, message: c.message, receipt: c.receipts, anyway });"
+                "call(\"commit\", { paths: sent.paths, message: sent.message, receipt: sent.receipt, anyway });"
             ),
+            "{sheet}"
+        );
+        assert!(
+            sheet.contains("const sent = anyway && c.held ? c.held.sent :"),
+            "{sheet}"
+        );
+        assert!(
+            sheet.contains("const locked = c.committing || !!c.held;"),
+            "{sheet}"
+        );
+        assert!(
+            sheet.contains("\"aria-label\": f.path, disabled: locked || null"),
             "{sheet}"
         );
         assert!(
@@ -2986,6 +3000,9 @@ mod tests {
         );
         assert!(sheet.contains("onclick: () => send(false) }"), "{sheet}");
         assert!(js.contains("case \"commit_held\":"));
+        // A hold with the sheet closed goes to the chat: the sheet's state
+        // outlives the sheet, so it's the open sheet that decides.
+        assert!(js.contains("if (P.open === \"commit\" && P.commit && P.commit.sent) {"));
         let main = include_str!("main.rs");
         assert!(main.contains("anyway: anyway.unwrap_or(false),"));
     }

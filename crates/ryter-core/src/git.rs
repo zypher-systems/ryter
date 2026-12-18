@@ -210,6 +210,10 @@ pub fn commit_diff(top: &Path, base: &str, paths: &[String]) -> Result<(Vec<Stri
             "--no-ext-diff",
             "--no-textconv",
             "--no-renames",
+            // A file git takes as binary, or one `.gitattributes` marks
+            // `-diff`, still goes into the commit whole: its lines are read
+            // too.
+            "--text",
             "--src-prefix=a/",
             "--dst-prefix=b/",
             base,
