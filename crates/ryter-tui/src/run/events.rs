@@ -388,6 +388,19 @@ fn apply_inner(view: &mut View, ev: &AgentEvent) {
         AgentEvent::Planned { .. } => {}
         // The commit panel shows the draft.
         AgentEvent::CommitDraft { .. } => {}
+        // The commit panel shows a held commit; closed meanwhile, the
+        // chat says nothing was committed.
+        AgentEvent::CommitHeld { findings } => {
+            if !view.panels.stack.iter().any(|p| p.kind() == "commit") {
+                let mut line = ryter_app::wording::commit_held_head(findings.len());
+                for row in ryter_app::wording::commit_held_rows(findings) {
+                    line.push_str(&format!("\n  {row}"));
+                }
+                line.push('\n');
+                line.push_str(ryter_app::wording::COMMIT_HELD_NOTHING);
+                view.error(line);
+            }
+        }
         // The side question's card shows it; the chat never does.
         AgentEvent::Btw { .. } => {}
         AgentEvent::Committed { summary, error } => match (summary, error) {

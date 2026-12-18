@@ -1892,26 +1892,50 @@ struct HooksFile {
     hooks: Vec<HookConfig>,
 }
 
+/// `~/.ryter/hooks.toml`, once a screen saved it, is the user's hooks: it
+/// replaces the user's own from `config.toml`, and a trusted project's
+/// hooks load beside it (#237), after the user's. Before 0.80.0 the file
+/// replaced the project's too, so a project's hooks were gone for anyone
+/// who had saved a hook of their own.
 fn apply_hooks_file(cfg: &mut Config, path: &Path) {
     let Ok(text) = fs::read_to_string(path) else {
         return;
     };
-    if text.trim().is_empty() {
-        cfg.hooks.clear();
-        return;
-    }
-    let Ok(file) = toml::from_str::<HooksFile>(&text) else {
-        return;
+    let mine = if text.trim().is_empty() {
+        Vec::new()
+    } else {
+        let Ok(file) = toml::from_str::<HooksFile>(&text) else {
+            return;
+        };
+        file.hooks
     };
-    // `~/.ryter/hooks.toml` is the user's own file.
-    cfg.hooks = file
-        .hooks
+    // The user's own file, whatever it says of where a hook came from.
+    let mine = mine
         .into_iter()
         .map(|h| HookConfig {
             project: false,
             ..h
         })
         .collect();
+    cfg.hooks = with_project_hooks(&cfg.hooks, mine);
+}
+
+/// The user's hooks as a screen edited them, with the trusted project's
+/// as they were loaded (#237): a screen's list holds both, but only the
+/// user's are its to change. Whatever `edited` says of a hook's origin,
+/// those in it are the user's (`project = false`), and the project's come
+/// from `current` alone, after them, so a screen can neither remove a
+/// project's hook nor make one of its own the project's.
+pub fn with_project_hooks(current: &[HookConfig], edited: Vec<HookConfig>) -> Vec<HookConfig> {
+    edited
+        .into_iter()
+        .filter(|h| !h.project)
+        .map(|h| HookConfig {
+            project: false,
+            ..h
+        })
+        .chain(current.iter().filter(|h| h.project).cloned())
+        .collect()
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -5378,6 +5402,86 @@ mod tests {
         .unwrap();
         let cfg = load_at(home.path(), None, false).unwrap();
         assert!(!cfg.hooks[0].project, "hooks.toml is the user's file");
+    }
+
+    /// #237: a trusted project's hooks load beside `~/.ryter/hooks.toml`,
+    /// not replaced by it; an empty hooks.toml clears the user's alone;
+    /// an untrusted project's never load.
+    #[test]
+    fn a_projects_hooks_load_beside_the_users_hooks_file() {
+        let home = TempDir::new().unwrap();
+        let proj = TempDir::new().unwrap();
+        fs::write(
+            home.path().join("config.toml"),
+            "[[hooks]]\nevent = \"Stop\"\ncommand = \"replaced\"\n",
+        )
+        .unwrap();
+        fs::write(
+            home.path().join("hooks.toml"),
+            "[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"mine\"\nproject = true\n",
+        )
+        .unwrap();
+        fs::create_dir_all(proj.path().join(".ryter")).unwrap();
+        fs::write(
+            proj.path().join(".ryter/config.toml"),
+            "[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"theirs\"\nproject = false\n",
+        )
+        .unwrap();
+        let cfg = load_at(home.path(), Some(proj.path()), true).unwrap();
+        let got: Vec<(&str, bool)> = cfg
+            .hooks
+            .iter()
+            .map(|h| (h.command.as_deref().unwrap(), h.project))
+            .collect();
+        assert_eq!(got, vec![("mine", false), ("theirs", true)]);
+        let untrusted = load_at(home.path(), Some(proj.path()), false).unwrap();
+        assert_eq!(untrusted.hooks.len(), 1);
+        assert_eq!(untrusted.hooks[0].command.as_deref(), Some("mine"));
+        // An empty file: no hooks of the user's, the project's still there.
+        fs::write(home.path().join("hooks.toml"), "\n").unwrap();
+        let cfg = load_at(home.path(), Some(proj.path()), true).unwrap();
+        assert_eq!(cfg.hooks.len(), 1);
+        assert!(cfg.hooks[0].project);
+    }
+
+    /// #237: a screen's save keeps the user's hooks as edited and the
+    /// project's as loaded, whatever the edited list says of either; and
+    /// the project's never reach hooks.toml, then load again beside it.
+    #[test]
+    fn a_screens_save_keeps_the_projects_hooks_out_and_in_the_list() {
+        let home = TempDir::new().unwrap();
+        let proj = TempDir::new().unwrap();
+        fs::create_dir_all(proj.path().join(".ryter")).unwrap();
+        fs::write(
+            proj.path().join(".ryter/config.toml"),
+            "[[hooks]]\nevent = \"Stop\"\ncommand = \"theirs\"\n",
+        )
+        .unwrap();
+        let cfg = load_at(home.path(), Some(proj.path()), true).unwrap();
+        assert!(cfg.hooks[0].project);
+        let hook = |cmd: &str, project: bool| HookConfig {
+            event: "PreToolUse".into(),
+            command: Some(cmd.into()),
+            project,
+            ..Default::default()
+        };
+        // The project's removed and a new one added, and a hook of the
+        // user's claiming to be the project's.
+        let edited = vec![hook("mine", false), hook("forged", true)];
+        let merged = with_project_hooks(&cfg.hooks, edited);
+        let got: Vec<(&str, bool)> = merged
+            .iter()
+            .map(|h| (h.command.as_deref().unwrap(), h.project))
+            .collect();
+        assert_eq!(got, vec![("mine", false), ("theirs", true)]);
+        save_hooks(home.path(), &merged).unwrap();
+        let saved = fs::read_to_string(home.path().join("hooks.toml")).unwrap();
+        assert!(
+            saved.contains("mine") && !saved.contains("theirs"),
+            "{saved}"
+        );
+        let again = load_at(home.path(), Some(proj.path()), true).unwrap();
+        assert_eq!(again.hooks, merged);
     }
 
     /// A project file that sets one key of `[spend]` keeps the user's

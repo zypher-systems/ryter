@@ -331,6 +331,13 @@ pub enum AgentEvent {
         /// Why it didn't.
         error: Option<String>,
     },
+    /// `/commit` was held before committing (0.80.0): what it would add
+    /// looks like a secret. Nothing was staged or committed; the same
+    /// commit with `anyway` goes ahead.
+    CommitHeld {
+        /// Each thing found, by file and line, never the value.
+        findings: Vec<crate::secret_scan::SecretFinding>,
+    },
     /// `/commit` finished.
     Committed {
         /// `<short sha> <subject>` on success.

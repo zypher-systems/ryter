@@ -451,6 +451,33 @@ pub fn commit(dir: &Path, paths: &[String], message: &str) -> Result<String> {
         .to_string())
 }
 
+/// The pre-commit secret check (0.80.0): what committing `paths` as they
+/// are now would add that looks like a secret, by file and line, never
+/// the value. Files that are secrets by what they are (`.env`, `id_rsa`,
+/// `*.pem`) come first, then lines. Nothing is staged or committed to look.
+pub fn secrets_to_commit(
+    dir: &Path,
+    paths: &[String],
+) -> Result<Vec<crate::secret_scan::SecretFinding>> {
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let top = root(dir)?;
+    let (touched, diff) = git::commit_diff(&top, &head_base(&top), paths)?;
+    let mut out: Vec<_> = touched
+        .iter()
+        .filter_map(|p| {
+            crate::secret_scan::file_kind(p).map(|kind| crate::secret_scan::SecretFinding {
+                path: p.clone(),
+                line: None,
+                kind: kind.into(),
+            })
+        })
+        .collect();
+    out.extend(crate::secret_scan::find_in_diff(&diff));
+    Ok(out)
+}
+
 /// Recent commit subjects, so a drafted message matches the project's style.
 pub fn recent_subjects(dir: &Path, n: usize) -> Vec<String> {
     git(dir, &["log", &format!("-{n}"), "--format=%s"])
@@ -842,6 +869,40 @@ mod tests {
         );
         revert_file(p, &base4, "keep.txt").unwrap();
         assert_eq!(fs::read(p.join("keep.txt")).unwrap(), b"one\n\xff\xfe\n");
+    }
+
+    /// The secret check reads what the commit would take, chosen files
+    /// only, new ones included, and leaves the staging area as it was.
+    #[test]
+    fn the_secret_check_reads_the_chosen_files_and_stages_nothing() {
+        let d = repo();
+        let p = d.path();
+        let key = format!("AKIA{}", "Q7ZK3M2N8P4R6T1V");
+        fs::write(p.join("keep.txt"), format!("one\ntwo\naws = \"{key}\"\n")).unwrap();
+        fs::write(p.join(".env"), "PLAIN=1\n").unwrap();
+        fs::write(p.join("later.txt"), format!("{key}\n")).unwrap();
+        fs::write(p.join("staged.txt"), "mine\n").unwrap();
+        git(p, &["add", "staged.txt"]).unwrap();
+        let found =
+            secrets_to_commit(p, &["keep.txt".into(), ".env".into(), "gone.txt".into()]).unwrap();
+        let got: Vec<(String, &str)> = found.iter().map(|f| (f.place(), f.kind.as_str())).collect();
+        assert_eq!(
+            got,
+            vec![
+                (".env".to_string(), "environment file"),
+                ("keep.txt:3".to_string(), "AWS access key"),
+            ]
+        );
+        assert_eq!(
+            git(p, &["diff", "--cached", "--name-only"]).unwrap(),
+            "staged.txt\n",
+            "nothing staged to look"
+        );
+        assert!(
+            secrets_to_commit(p, &["staged.txt".into()])
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

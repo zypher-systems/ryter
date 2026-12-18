@@ -218,6 +218,9 @@ allow_dangerous = false
 # A Stop hook that exits 2 (or says "decision": "block") sends the turn on
 # with its reason, up to 3 times a message; never headless.
 # Also set in /hooks or Settings > Hooks, saved to ~/.ryter/hooks.toml.
+# A trusted project's [[hooks]] in its .ryter/config.toml load beside
+# yours (and beside hooks.toml), marked "project": they never approve and
+# are never saved to hooks.toml.
 # [[hooks]]
 # event = "PreToolUse"          # PreToolUse | PostToolUse | UserPromptSubmit | Stop
 #                               # | AwaitingUser | SessionStart | SessionEnd

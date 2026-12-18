@@ -194,12 +194,17 @@ pub enum Work {
     },
     /// `/commit`: draft a message for these paths.
     DraftCommit(Vec<String>),
-    /// `/commit`: commit these paths.
+    /// `/commit`: commit these paths. Held first by the pre-commit secret
+    /// check (0.80.0): what looks like a secret is answered with
+    /// [`AgentEvent::CommitHeld`] and nothing is committed, unless
+    /// `anyway` (the user's "Commit anyway").
     Commit {
         /// Repository-relative paths.
         paths: Vec<String>,
         /// Full message, receipt included.
         message: String,
+        /// Past the secret check: the user saw what it found and said yes.
+        anyway: bool,
     },
     /// Live settings knobs.
     SetSettings(LiveSettings),
@@ -1021,19 +1026,40 @@ pub fn run(init: WorkerInit) {
                 };
                 let _ = ev_tx.send(AgentEvent::CommitDraft { message, error });
             }
-            Ok(Work::Commit { paths, message }) => {
-                // The repository's hooks run in a commit: scoped like a tool.
-                let result = match &agent {
-                    Some(a) => a.commit(&paths, &message),
-                    None => scoped(&idle_scope, &cwd, &idle_notes, || {
-                        ryter_core::review::commit(&cwd, &paths, &message)
-                    }),
+            Ok(Work::Commit {
+                paths,
+                message,
+                anyway,
+            }) => {
+                // The secret check first. One that can't read the diff
+                // doesn't hold the commit: git says what is wrong there.
+                let held = if anyway {
+                    Vec::new()
+                } else {
+                    match &agent {
+                        Some(a) => a.secrets_to_commit(&paths),
+                        None => scoped(&idle_scope, &cwd, &idle_notes, || {
+                            ryter_core::review::secrets_to_commit(&cwd, &paths)
+                        }),
+                    }
+                    .unwrap_or_default()
                 };
-                let (summary, error) = match result {
-                    Ok(s) => (Some(s), None),
-                    Err(e) => (None, Some(e.to_string())),
-                };
-                let _ = ev_tx.send(AgentEvent::Committed { summary, error });
+                if !held.is_empty() {
+                    let _ = ev_tx.send(AgentEvent::CommitHeld { findings: held });
+                } else {
+                    // The repository's hooks run in a commit: scoped like a tool.
+                    let result = match &agent {
+                        Some(a) => a.commit(&paths, &message),
+                        None => scoped(&idle_scope, &cwd, &idle_notes, || {
+                            ryter_core::review::commit(&cwd, &paths, &message)
+                        }),
+                    };
+                    let (summary, error) = match result {
+                        Ok(s) => (Some(s), None),
+                        Err(e) => (None, Some(e.to_string())),
+                    };
+                    let _ = ev_tx.send(AgentEvent::Committed { summary, error });
+                }
             }
             Ok(Work::SetSettings(live)) => apply_settings(&mut cfg, agent.as_mut(), &live),
             Ok(Work::SetSidecarSettings(saved)) => {
@@ -2504,6 +2530,111 @@ mod tests {
             unreachable!()
         };
         assert!(items.is_empty());
+        work_tx.send(Work::Shutdown).unwrap();
+        worker.join().unwrap();
+    }
+
+    /// The pre-commit secret check (0.80.0), as both screens' /commit send
+    /// it: a staged AWS key holds the commit and names file, line and kind
+    /// (never the value); Back (sending nothing) leaves it staged and
+    /// uncommitted; the yes commits it; a clean diff commits at once.
+    #[test]
+    fn a_commit_holding_a_secret_waits_for_the_yes() {
+        use ryter_core::git::git;
+        let home = tempfile::TempDir::new().unwrap();
+        let cwd = tempfile::TempDir::new().unwrap();
+        let p = cwd.path();
+        git(p, &["init", "-q"]).unwrap();
+        git(p, &["config", "user.email", "t@t"]).unwrap();
+        git(p, &["config", "user.name", "t"]).unwrap();
+        git(p, &["config", "commit.gpgsign", "false"]).unwrap();
+        std::fs::write(p.join("a.txt"), "one\n").unwrap();
+        git(p, &["add", "."]).unwrap();
+        git(p, &["commit", "-qm", "first"]).unwrap();
+        let cfg = Config::default();
+        let conn = cfg.connections["openrouter"].clone();
+        let session = Session::create(home.path(), p, "openrouter".into(), "m".into()).unwrap();
+        let (work_tx, work_rx) = mpsc::channel();
+        let (ev_tx, events) = mpsc::channel();
+        let (user_io, _asks) = UserIo::pair();
+        let worker = std::thread::spawn({
+            let home = home.path().to_path_buf();
+            let cwd = p.to_path_buf();
+            move || {
+                run(WorkerInit {
+                    cfg,
+                    conn,
+                    key: None,
+                    session,
+                    cwd,
+                    home,
+                    trusted: false,
+                    conn_name: "openrouter".into(),
+                    model: "m".into(),
+                    always_approve: false,
+                    yolo: false,
+                    profile: SandboxProfile::Off,
+                    work_rx,
+                    ev_tx,
+                    cancel: Cancel::new(),
+                    steer: Default::default(),
+                    live_status: Default::default(),
+                    live_spend: Default::default(),
+                    live_transcript: Default::default(),
+                    user_io,
+                })
+            }
+        });
+        let next = || loop {
+            let ev = events.recv_timeout(Duration::from_secs(10)).unwrap();
+            if matches!(
+                ev,
+                AgentEvent::CommitHeld { .. } | AgentEvent::Committed { .. }
+            ) {
+                return ev;
+            }
+        };
+        let commit = |anyway: bool| Work::Commit {
+            paths: vec!["conf.py".into()],
+            message: "Add the config\n".into(),
+            anyway,
+        };
+        let key = format!("AKIA{}", "Q7ZK3M2N8P4R6T1V");
+        std::fs::write(p.join("conf.py"), format!("region = 'eu'\nkey = '{key}'\n")).unwrap();
+        git(p, &["add", "conf.py"]).unwrap();
+        let head = || git(p, &["rev-parse", "HEAD"]).unwrap();
+        let first = head();
+        work_tx.send(commit(false)).unwrap();
+        let AgentEvent::CommitHeld { findings } = next() else {
+            panic!("the commit should be held")
+        };
+        let rows = crate::wording::commit_held_rows(&findings);
+        assert_eq!(rows, vec!["conf.py:2 · AWS access key".to_string()]);
+        assert!(!format!("{findings:?}").contains(&key));
+        // Back: the screens send nothing more.
+        assert_eq!(head(), first, "nothing committed");
+        assert_eq!(
+            git(p, &["diff", "--cached", "--name-only"]).unwrap(),
+            "conf.py\n",
+            "still staged"
+        );
+        // The yes.
+        work_tx.send(commit(true)).unwrap();
+        let AgentEvent::Committed { summary, error } = next() else {
+            panic!("the yes commits")
+        };
+        assert_eq!(error, None);
+        assert!(summary.unwrap().ends_with("Add the config"));
+        assert_ne!(head(), first);
+        // A clean diff commits with no warning.
+        std::fs::write(p.join("conf.py"), "region = 'us'\n").unwrap();
+        let before = head();
+        work_tx.send(commit(false)).unwrap();
+        let AgentEvent::Committed { summary, error } = next() else {
+            panic!("a clean commit is not held")
+        };
+        assert_eq!(error, None, "{summary:?}");
+        assert_ne!(head(), before);
         work_tx.send(Work::Shutdown).unwrap();
         worker.join().unwrap();
     }

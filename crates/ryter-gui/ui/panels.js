@@ -443,10 +443,28 @@ function drawCommit(v) {
       el("span", { class: "p" }, cutPath(f.path)),
       f.binary ? null : el("span", { class: "n" }, el("span", { class: "plus" }, "+" + f.added), " ", el("span", { class: "minus" }, "−" + f.removed)));
   }));
+  // The pre-commit secret check (0.80.0) held it: the TUI's words, from
+  // ryter-app, with "Commit anyway" and "Back".
+  const hw = (S.wording && S.wording.commit_held) || { note: "", anyway: "Commit anyway", back: "Back" };
+  const send = (anyway) => {
+    const paths = chosen();
+    if (!paths.length) { toast("Choose at least one file."); return; }
+    if (!c.message || !c.message.trim()) { toast("Write a message first, or draft one."); return; }
+    c.committing = true; c.held = null; drawCommit();
+    call("commit", { paths, message: c.message, receipt: c.receipts, anyway });
+  };
+  const held = c.held ? el("div", { class: "commit-held", role: "alert" },
+    el("div", { class: "commit-held-head" }, c.held.head),
+    el("ul", { class: "commit-held-rows" }, c.held.rows.map((r) => el("li", {}, r))),
+    hw.note ? el("div", { class: "muted" }, hw.note) : null,
+    el("div", { class: "row" },
+      el("button", { type: "button", class: "btn btn-sm", onclick: () => { c.held = null; drawCommit(); } }, hw.back),
+      el("button", { type: "button", class: "btn btn-sm btn-no", onclick: () => send(true) }, hw.anyway))) : null;
   const right = el("div", { class: "diffpane" },
     msg,
     el("label", { class: "check-row" }, receiptBox, el("span", {}, "Add the receipt to the message")),
     el("div", { class: "receipt-line receipt-preview" }, "Ryter: " + c.receipt),
+    held,
     c.error ? el("div", { class: "sys err" }, c.error) : null);
   const draft = el("button", { type: "button", class: "btn", disabled: c.drafting || null, onclick: () => {
     const paths = chosen();
@@ -454,13 +472,8 @@ function drawCommit(v) {
     c.drafting = true; c.error = null; drawCommit();
     call("draft_commit", { paths });
   } }, c.drafting ? "Drafting…" : "Draft a message");
-  const go = el("button", { type: "button", class: "btn btn-yes", disabled: c.committing || null, onclick: () => {
-    const paths = chosen();
-    if (!paths.length) { toast("Choose at least one file."); return; }
-    if (!c.message || !c.message.trim()) { toast("Write a message first, or draft one."); return; }
-    c.committing = true; drawCommit();
-    call("commit", { paths, message: c.message, receipt: c.receipts });
-  } }, c.committing ? "Committing…" : `Commit ${chosen().length} file${chosen().length === 1 ? "" : "s"}`);
+  const go = el("button", { type: "button", class: "btn btn-yes", disabled: (c.committing || c.held) ? true : null, onclick: () => send(false) },
+    c.committing ? "Committing…" : `Commit ${chosen().length} file${chosen().length === 1 ? "" : "s"}`);
   showSheet("commit", el("div", { class: "sheet", role: "dialog", "aria-label": "Commit" },
     sheetHead("Commit", `${c.files.length} file${c.files.length === 1 ? "" : "s"} changed since the last commit`),
     el("div", { class: "sheet-body" }, el("div", { class: "split2" }, list, right)),
@@ -932,7 +945,7 @@ listen("file_view", (e) => {
 listen("commit_view", (e) => {
   const v = e.payload;
   if (!v.files.length) { toast("Nothing to commit: the files match the last commit."); return; }
-  P.commit = { files: v.files, chosen: new Set(v.files.map((f) => f.path)), receipts: v.receipts, receipt: v.receipt, message: "", drafting: true, committing: false, error: null };
+  P.commit = { files: v.files, chosen: new Set(v.files.map((f) => f.path)), receipts: v.receipts, receipt: v.receipt, message: "", drafting: true, committing: false, error: null, held: null };
   drawCommit();
   call("draft_commit", { paths: v.files.map((f) => f.path) });
 });
@@ -946,6 +959,16 @@ listen("agent", (e) => {
         if (ev.message) P.commit.message = ev.message;
         P.commit.error = ev.error ? "Couldn't draft one: " + ev.error : null;
         if (P.open === "commit") drawCommit();
+      }
+      break;
+    case "commit_held":
+      if (P.commit) {
+        P.commit.committing = false;
+        P.commit.held = { head: ev.head || "", rows: ev.rows || [] };
+        if (P.open === "commit") drawCommit();
+      } else {
+        const nothing = (S.wording && S.wording.commit_held && S.wording.commit_held.nothing) || "Nothing was committed.";
+        sys([ev.head || ""].concat(ev.rows || [], [nothing]).join("\n"), "err");
       }
       break;
     case "committed":

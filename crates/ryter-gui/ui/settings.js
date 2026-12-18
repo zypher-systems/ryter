@@ -432,6 +432,8 @@ const DRAW = {
 
   hooks(s) {
     const hooks = s.hooks.map((x) => ({ ...x }));
+    // A trusted project's hooks, in the TUI's words (ryter-app).
+    const pw = (S.wording && S.wording.project_hook) || { tag: "project", about: "", kept: "" };
     const save = () => act({ do: "hooks", hooks });
     // Every event the engine listens for, in the words /hooks uses: the
     // list comes from the bridge, not from here.
@@ -479,11 +481,15 @@ const DRAW = {
       h("Hooks", "Commands or URLs Ryter calls around tool calls, each message, a turn's end, a card waiting for you, compaction, and a session's start and end. A PreToolUse hook that exits 2, or whose URL answers 401, 403 or 409, refuses the call. A project's hooks can't approve what the gate asks."),
       el("div", { class: "table" }, hooks.map((x, i) => el("div", { class: "tr" },
         el("span", { class: "tag" }, x.event), x.url ? el("span", { class: "tag" }, "url") : null,
-        x.project ? el("span", { class: "tag", title: "From this project's .ryter/config.toml: its approve is never taken, and it isn't saved to your hooks." }, "project") : null,
+        x.project ? el("span", { class: "tag", title: pw.about }, pw.tag) : null,
         el("span", { class: "mono grow" }, x.command || x.url || ""),
         x.matcher ? el("span", { class: "muted" }, "on " + x.matcher) : null,
         el("span", { class: "muted" }, (x.timeout_secs || limit.default) + "s"),
-        el("button", { type: "button", class: "btn btn-sm btn-no", onclick: () => { hooks.splice(i, 1); save(); } }, "Remove"))),
+        // A project's hook is its .ryter/config.toml's: no Remove here, as
+        // the TUI's /hooks refuses `d` on one (#237).
+        x.project
+          ? el("span", { class: "muted", title: pw.kept }, "in .ryter/config.toml")
+          : el("button", { type: "button", class: "btn btn-sm btn-no", onclick: () => { hooks.splice(i, 1); save(); } }, "Remove"))),
         hooks.length ? null : el("div", { class: "muted" }, "No hooks.")),
       el("div", { class: "grid2" },
         field("Event", select(events, add.event, (v) => { add.event = v; })),
