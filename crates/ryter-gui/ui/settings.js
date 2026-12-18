@@ -71,7 +71,7 @@ const DRAW = {
       const t = ST.tests[c.name];
       const keyIn = el("input", { type: "password", placeholder: c.has_key ? "Replace the key" : "Paste the API key", autocomplete: "off" });
       const saveKey = () => { const k = keyIn.value; keyIn.value = ""; if (k.trim()) act({ do: "set_key", name: c.name, key: k }); };
-      keyIn.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); saveKey(); } });
+      keyIn.addEventListener("keydown", (e) => { if (e.key === "Enter" && !composing(e)) { e.preventDefault(); saveKey(); } });
       return el("div", { class: "conn" + (c.active ? " active" : "") },
         el("div", { class: "conn-top" },
           el("span", { class: "conn-name" }, c.name), el("span", { class: "tag" }, c.kind),

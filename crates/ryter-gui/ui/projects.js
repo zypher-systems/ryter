@@ -10,7 +10,7 @@ function chooserBody(close) {
   const input = el("input", { type: "text", placeholder: "~/code/my-project", "aria-label": "Folder", spellcheck: "false" });
   CH.input = input;
   const list = el("div", { class: "proj-list", role: "list" }, el("div", { class: "empty" }, "Looking for your projects…"));
-  input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); openProject(input.value); } });
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !composing(e)) { e.preventDefault(); openProject(input.value); } });
   invoke("projects").then((v) => {
     const rows = v.projects || [];
     list.replaceChildren(...(rows.length ? rows.map((p) =>

@@ -34,6 +34,11 @@ function el(tag, attrs, ...kids) {
 }
 const $ = (id) => document.getElementById(id);
 
+// An Enter that ends an IME composition picks the composed text: it sends
+// and answers nothing. WebKitGTK reports such a key as keyCode 229 and does
+// not always set isComposing.
+const composing = (e) => e.isComposing || e.keyCode === 229;
+
 function call(cmd, args) {
   return invoke(cmd, args || {}).catch((e) => toast(String(e)));
 }
@@ -292,12 +297,22 @@ function drawSessions(rows) {
     more.addEventListener("click", (e) => { e.stopPropagation(); sessionMenu(r, more); });
     list.append(el("div", { class: "sess-row" },
       el("button", {
-        type: "button", class: "sess", "aria-current": r.id === S.sessionId ? "true" : null,
+        type: "button", class: "sess", "data-id": r.id, "aria-current": r.id === S.sessionId ? "true" : null,
         title: r.title, onclick: () => resume(r.id),
       },
       el("span", { class: "sess-title" }, r.title || "untitled"),
       el("span", { class: "sess-meta" }, `${ago(r.updated_ms)} · ${r.messages} message${r.messages === 1 ? "" : "s"}`)),
       more));
+  }
+}
+
+// The row of the session on now. The list and the session event come in
+// either order (the bridge sends the list first), so the session event
+// marks the rows again rather than wait for a list drawn after it.
+function markSession() {
+  for (const b of document.querySelectorAll("#session-list .sess")) {
+    if (b.dataset.id === S.sessionId) b.setAttribute("aria-current", "true");
+    else b.removeAttribute("aria-current");
   }
 }
 
@@ -557,15 +572,17 @@ function card(c) {
     const body = c.kind === "plan"
       ? el("div", { class: "plan-body" }, markdown(c.plan))
       : el("div", { class: "run-rows" }, (c.rows || []).flatMap(([k, v]) => [el("span", { class: "k" }, k), el("span", {}, v)]));
+    // An empty change would reach the session as a rejection: the TUI asks
+    // for the change instead, and so does this.
     const change = el("button", { type: "button", class: "btn", onclick: () => {
-      if (adjust.hidden) { adjust.hidden = false; adjust.focus(); return; }
+      if (adjust.hidden || !adjust.value.trim()) { adjust.hidden = false; adjust.focus(); return; }
       answer(c.id, { adjust: adjust.value });
     } }, "Change it");
     node = el("div", { class: "card" },
       el("div", { class: "card-title" }, el("span", { class: "card-tag" }, c.kind === "plan" ? "plan" : "how it runs"), el("span", {}, c.title || "Run this project like this?")),
       c.note ? el("div", { class: "card-note" }, c.note) : null,
       body, adjust,
-      el("div", { class: "card-actions" }, btn(c.kind === "plan" ? "Approve" : "Allow", "btn-yes", "approve", "Enter"), c.kind === "plan" ? change : null, btn("Reject", "btn-no", "reject", "N")));
+      el("div", { class: "card-actions" }, btn(c.kind === "plan" ? "Approve" : "Allow", "btn-yes", "approve", "Enter"), change, btn("Reject", "btn-no", "reject", "N")));
   } else if (c.kind === "question") {
     const input = el("input", { type: "text", placeholder: "Your answer" });
     const opts = (c.options || []).map((o) => btn(o, "", o));
@@ -574,7 +591,7 @@ function card(c) {
       el("div", { class: "md" }, markdown(c.question)),
       opts.length ? el("div", { class: "card-actions" }, opts) : null,
       el("div", { class: "card-actions" }, input, el("button", { type: "button", class: "btn btn-yes", onclick: () => answer(c.id, input.value) }, "Answer")));
-    input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); answer(c.id, input.value); } });
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !composing(e)) { e.preventDefault(); answer(c.id, input.value); } });
   } else if (c.kind === "password") {
     const pw = el("input", { type: "password", placeholder: "Password", autocomplete: "off" });
     const keep = el("input", { type: "checkbox" });
@@ -586,14 +603,39 @@ function card(c) {
       el("label", { class: "check" }, keep, "Keep it for 5 minutes"),
       el("div", { class: "card-note" }, "It goes to sudo only. The model never sees it, and it isn't saved."),
       el("div", { class: "card-actions" }, el("button", { type: "button", class: "btn btn-yes", onclick: send }, "Send"), btn("Cancel", "btn-no", null)));
-    pw.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); send(); } });
-    setTimeout(() => pw.focus(), 50);
+    pw.addEventListener("keydown", (e) => { if (e.key === "Enter" && !composing(e)) { e.preventDefault(); send(); } });
   }
   if (!node) return;
-  S.cards.set(c.id, { card: c, node, row: waitingRow(c) });
+  node.setAttribute("role", "alertdialog");
+  node.setAttribute("aria-label", cardLabel(c));
+  node.tabIndex = -1;
+  S.cards.set(c.id, { card: c, node, row: waitingRow(c), shown: performance.now() });
   push(node);
   scrollDown();
   drawBusy();
+  // The card takes the keys, as the TUI's does, unless something is being
+  // typed in another field. sudo's password card takes them always, as it
+  // did before cards took focus.
+  const a = document.activeElement;
+  if (c.kind === "password" || !(a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA") && a.value)) focusCard(node);
+}
+
+// A card's own field takes the keys where it has one (an answer, sudo's
+// password); otherwise the card does, for Enter and N.
+function focusCard(node) {
+  const field = node.querySelector("input:not([type=checkbox])");
+  (field || node).focus({ preventScroll: true });
+}
+
+function cardLabel(c) {
+  switch (c.kind) {
+    case "permission": return "Allow " + c.tool + "?";
+    case "plan": return "Plan: " + (c.title || "approve it?");
+    case "run": return c.title || "Run this project like this?";
+    case "question": return c.title || "Question";
+    case "password": return "sudo asks for your password";
+    default: return "Ryter asks";
+  }
 }
 
 // The tool row a card is about: the newest unfinished call of its tool. It
@@ -609,19 +651,51 @@ function waitingRow(c) {
 
 function cardDone(id) {
   const c = S.cards.get(id);
-  if (c) { c.node.remove(); if (c.row) c.row.classList.remove("waiting"); S.cards.delete(id); drawBusy(); }
+  if (!c) return;
+  const had = c.node.contains(document.activeElement);
+  c.node.remove(); if (c.row) c.row.classList.remove("waiting"); S.cards.delete(id); drawBusy();
+  // The keys go back where they were before the card took them: to the
+  // card still open under it, else to the message box.
+  if (had) {
+    const next = [...S.cards.values()].pop();
+    if (next) focusCard(next.node); else $("input").focus();
+  }
 }
 
-// Enter, Shift+Enter and N answer the newest permission card, when the
-// message box is empty: the TUI's keys.
+// The cards Enter and N answer, and what each key says to them.
+const CARD_KEYS = {
+  permission: { yes: "allow", no: "deny" },
+  plan: { yes: "approve", no: "reject" },
+  run: { yes: "approve", no: "reject" },
+};
+
+// The TUI's ENTER_GUARD_MS: a key in the first half second of a card was
+// meant for something else (sending a message, say), not the card.
+const CARD_GUARD_MS = 500;
+
+// Enter, Shift+Enter and N answer the newest permission, plan or run card,
+// when the message box is empty: the TUI's keys. A card's own field (the
+// change to a plan) takes its keys as typing, and a focused button its
+// Enter as a click.
 document.addEventListener("keydown", (e) => {
-  if (e.target && (e.target.tagName === "INPUT" || (e.target.tagName === "TEXTAREA" && e.target.value))) return;
-  const open = [...S.cards.values()].filter((c) => c.card.kind === "permission");
+  if (composing(e)) return;
+  const t = e.target;
+  if (t && (t.tagName === "INPUT" || (t.tagName === "TEXTAREA" && (t.id !== "input" || t.value)))) return;
+  if (e.key === "Enter" && t && t.tagName === "BUTTON" && t.closest(".card")) return;
+  const open = [...S.cards.values()].filter((c) => CARD_KEYS[c.card.kind]);
   const top = open[open.length - 1];
   if (!top) return;
-  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); answer(top.card.id, "allow"); }
-  else if (e.key === "Enter" && e.shiftKey && top.card.scope && !top.card.strict) { e.preventDefault(); answer(top.card.id, "always"); }
-  else if (e.key === "n" || e.key === "N") { e.preventDefault(); answer(top.card.id, "deny"); }
+  const keys = CARD_KEYS[top.card.kind];
+  const yes = e.key === "Enter" && !e.shiftKey;
+  const always = e.key === "Enter" && e.shiftKey && top.card.kind === "permission" && top.card.scope && !top.card.strict;
+  // Ctrl+N is a new session, not a no.
+  const no = (e.key === "n" || e.key === "N") && !e.ctrlKey && !e.metaKey && !e.altKey;
+  if (!yes && !always && !no) return;
+  e.preventDefault();
+  // A held key, or one pressed as the card appeared, is no answer: the
+  // TUI's guard, where a browser says a held key outright.
+  if (e.repeat || performance.now() - top.shown < CARD_GUARD_MS) return;
+  answer(top.card.id, always ? "always" : yes ? keys.yes : keys.no);
 }, true);
 
 // ── events from the session ───────────────────────────────────────────────
@@ -687,6 +761,7 @@ function onAgent(ev) {
       if (S.sessionId && ev.id !== S.sessionId && !S.resuming) clearConvo();
       S.resuming = false;
       S.sessionId = ev.id;
+      markSession();
       $("session-title").textContent = ev.title || "";
       break;
     case "models_listed": {
@@ -856,7 +931,7 @@ function wire() {
   const input = $("input");
   input.addEventListener("input", grow);
   input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
+    if (e.key === "Enter" && !e.shiftKey && !composing(e)) { e.preventDefault(); send(); }
   });
   $("stop-btn").addEventListener("click", () => call("stop"));
   $("new-session").addEventListener("click", () => {
