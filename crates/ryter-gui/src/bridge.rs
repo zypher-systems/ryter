@@ -620,7 +620,7 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
             if *done {
                 if scope.conversation() {
                     let id = s.session_id.clone();
-                    reload(s, app, &id, "");
+                    reload(s, app, &id, "", false);
                 }
                 let _ = app.emit(CHANGES_EVENT, &changes(&s.cwd));
             }
@@ -628,9 +628,10 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
             let _ = s.engine.work.send(Work::ListCheckpoints);
         }
         // The fork is the session now: its conversation, drawn as a
-        // resumed one is. Its `Session` event follows.
+        // resumed one is, in the fork's own mode and auto (the worker puts
+        // them on with no event of its own). Its `Session` event follows.
         AgentEvent::Forked { id, .. } => {
-            reload(s, app, id, FORKED_LINE);
+            reload(s, app, id, FORKED_LINE, true);
         }
         AgentEvent::HatSet { role } | AgentEvent::ModeChanged { role } => {
             s.mode = role.hat();
@@ -893,29 +894,48 @@ fn emit_history_line(s: &Session, app: &AppHandle, line: Option<&str>) {
 /// "— resumed —".
 const FORKED_LINE: &str = "— forked —";
 
-/// What a saved session shows, read from its files: its conversation and
-/// what it has cost. `None` when it is not one of this project's.
-fn saved_view(home: &Path, cwd: &Path, id: &str) -> Option<(Vec<Value>, ryter_app::saved::Spend)> {
+/// What a saved session shows, read from its files: its conversation,
+/// what it has cost, and the mode and auto it runs in (as the worker puts
+/// them on when it goes on in it: a session with no mode opens in build).
+struct SavedView {
+    history: Vec<Value>,
+    spend: ryter_app::saved::Spend,
+    mode: Role,
+    auto: bool,
+}
+
+/// [`SavedView`] of session `id`; `None` when it is not one of this
+/// project's.
+fn saved_view(home: &Path, cwd: &Path, id: &str) -> Option<SavedView> {
     let info = ryter_core::session::Session::list(home, cwd)
         .ok()?
         .into_iter()
         .find(|i| i.meta.id.to_string() == id)?;
-    Some((
-        history_of(&info.dir.join("transcript.jsonl")),
-        ryter_app::saved::spend(&info.meta),
-    ))
+    Some(SavedView {
+        history: history_of(&info.dir.join("transcript.jsonl")),
+        spend: ryter_app::saved::spend(&info.meta),
+        mode: info.meta.mode.map_or(Role::Build, Role::hat),
+        auto: info.meta.auto,
+    })
 }
 
 /// Draw session `id` again from its files (after a rewind cut its
 /// conversation, or once a fork is the session): the page's log starts
-/// over, as on resume. `line` goes under it.
-fn reload(s: &mut Session, app: &AppHandle, id: &str, line: &str) {
-    let Some((history, spend)) = saved_view(&s.home, &s.cwd, id) else {
+/// over, as on resume. `line` goes under it. `take_mode` (a fork, which
+/// may be of another session than the one shown) takes the session's
+/// saved mode and auto too, as the worker does when it goes on in it and
+/// as resume does here; a rewind of the session shown keeps the window's.
+fn reload(s: &mut Session, app: &AppHandle, id: &str, line: &str, take_mode: bool) {
+    let Some(view) = saved_view(&s.home, &s.cwd, id) else {
         return;
     };
     s.log.clear();
-    s.history = history;
-    s.spend = spend;
+    s.history = view.history;
+    s.spend = view.spend;
+    if take_mode {
+        s.mode = view.mode;
+        s.auto = view.auto;
+    }
     emit_history_line(s, app, Some(line));
 }
 
@@ -3400,21 +3420,34 @@ mod tests {
         let cwd = tempfile::tempdir().unwrap();
         let mut s = three_turns(home.path(), cwd.path());
         let id = s.meta.id.to_string();
-        let (before, _) = saved_view(home.path(), cwd.path(), &id).unwrap();
+        let before = saved_view(home.path(), cwd.path(), &id).unwrap().history;
         assert_eq!(user_texts(&before), ["ask 1", "ask 2", "ask 3"]);
 
         let out = ryter_core::rewind::rewind_conversation(&mut s, 2).unwrap();
         assert!(out.done);
         assert_eq!(out.text, "ask 2", "what Edit and resend puts in the box");
-        let (after, _) = saved_view(home.path(), cwd.path(), &id).unwrap();
+        let after = saved_view(home.path(), cwd.path(), &id).unwrap().history;
         assert_eq!(user_texts(&after), ["ask 1"]);
         assert!(s.dir.join("transcript.cut-1.jsonl").exists());
 
-        let other = three_turns(home.path(), cwd.path());
+        // Another session, saved in plan mode with auto on, forked from
+        // the ⋯ menu while the window shows this one: the window takes on
+        // the fork's mode and auto, the ones the worker puts on.
+        let mut other = three_turns(home.path(), cwd.path());
+        other.meta.mode = Some(Role::Plan);
+        other.meta.auto = true;
+        other.save_meta().unwrap();
         let original = std::fs::read(other.dir.join("transcript.jsonl")).unwrap();
         let fork = ryter_core::rewind::fork(home.path(), &other, Some(2)).unwrap();
-        let (forked, _) = saved_view(home.path(), cwd.path(), &fork.meta.id.to_string()).unwrap();
-        assert_eq!(user_texts(&forked), ["ask 1"]);
+        let forked = saved_view(home.path(), cwd.path(), &fork.meta.id.to_string()).unwrap();
+        assert_eq!(user_texts(&forked.history), ["ask 1"]);
+        assert_eq!(forked.mode, Role::Plan);
+        assert!(forked.auto);
+        // A session with no mode saved opens in build, as the worker's.
+        assert_eq!(
+            saved_view(home.path(), cwd.path(), &id).unwrap().mode,
+            Role::Build
+        );
         assert_eq!(
             std::fs::read(other.dir.join("transcript.jsonl")).unwrap(),
             original
@@ -3425,5 +3458,10 @@ mod tests {
         let app = include_str!("../ui/app.js");
         assert!(app.contains("case \"forked\": S.resuming = true; break;"));
         assert!(app.contains("showHistory(e.payload.items || [], e.payload.line)"));
+        // The fork's handler takes the fork's mode; a rewind keeps the
+        // window's.
+        let src = include_str!("bridge.rs");
+        assert!(src.contains("reload(s, app, id, FORKED_LINE, true)"));
+        assert!(src.contains("reload(s, app, &id, \"\", false)"));
     }
 }

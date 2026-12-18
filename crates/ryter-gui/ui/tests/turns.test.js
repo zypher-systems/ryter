@@ -53,6 +53,35 @@ test("after a rewind to turn 2 only turn 1 is left", () => {
   assert.deepStrictEqual(nums(matchTurns(["one"], [])), [null]);
 });
 
+test("a turn with no bubble (inbound MCP) is skipped; a command's bubble takes only its own", () => {
+  // Turn 1 `/tidy src`, turn 2 another agent's prompt, turn 3 typed.
+  const turns = [turn(1, "# Skill: tidy\n\nTidy.\n\nArguments: src"), turn(2, "from another agent"), turn(3, "fix tests")];
+  const out = matchTurns(["/tidy src", "fix tests"], turns);
+  assert.deepStrictEqual(nums(out), [1, 3]);
+  // Plain bubbles older than the bubble-less turn keep their actions.
+  const plain = matchTurns(["one", "three"], [turn(1, "one"), turn(2, "inbound"), turn(3, "three")]);
+  assert.deepStrictEqual(nums(plain), [1, 3]);
+});
+
+test("a command's bubble never takes another turn", () => {
+  // A command sent while no key was set never became a turn.
+  const out = matchTurns(["one", "/tidy x", "two"], [turn(1, "one"), turn(2, "two")]);
+  assert.deepStrictEqual(nums(out), [1, null, 2]);
+  const other = matchTurns(["/tidy x"], [turn(1, "# Skill: review\n\nLook.")]);
+  assert.deepStrictEqual(nums(other), [null]);
+});
+
+test("a message that never ran, with the words of an older turn, takes nothing from it", () => {
+  const out = matchTurns(["yes", "go on", "yes"], [turn(1, "yes"), turn(2, "go on")]);
+  assert.deepStrictEqual(nums(out), [1, 2, null]);
+});
+
+test("a compaction and a bubble-less turn together", () => {
+  const turns = [turn(1, "one", false), turn(2, "two"), turn(3, "inbound"), turn(4, "four")];
+  const out = matchTurns(["one", "two", "four"], turns);
+  assert.deepStrictEqual(nums(out), ["compacted", 2, 4]);
+});
+
 let failed = 0;
 for (const [name, fn] of tests) {
   try { fn(); } catch (e) { failed++; console.error("FAIL " + name + "\n  " + (e && e.message)); }
