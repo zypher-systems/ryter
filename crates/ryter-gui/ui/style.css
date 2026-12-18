@@ -331,6 +331,24 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .composer-box:focus-within { border-color: var(--mode); }
 #input { resize: none; border: 0; background: transparent; outline: none; max-height: 220px; line-height: 1.5; }
 .composer-row { display: flex; align-items: center; gap: 10px; }
+/* Images and PDFs waiting to go with the message (0.70.0). */
+.attach-tray { display: flex; flex-wrap: wrap; gap: 6px; }
+.att { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--rule); border-radius: 7px; background: var(--side); padding: 3px 4px 3px 3px; font-family: var(--mono); font-size: 12px; color: var(--dim); max-width: 260px; }
+.att img, .att .att-pdf { width: 34px; height: 34px; border-radius: 4px; object-fit: cover; flex: none; }
+.att .att-pdf, .media .media-pdf { display: inline-flex; align-items: center; justify-content: center; background: var(--code); color: var(--faint); font-size: 10px; font-weight: 600; border: 1px solid var(--rule); }
+.att-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.att-x { border: 0; background: transparent; color: var(--faint); cursor: pointer; font-size: 14px; line-height: 1; padding: 2px 5px; border-radius: 4px; }
+.att-x:hover { background: var(--sel); color: var(--fg); }
+.composer-box.dropping { border-color: var(--mode); border-style: dashed; }
+/* The images a message or a tool's result held. */
+.media { display: flex; flex-wrap: wrap; gap: 6px; }
+.msg-user .media { align-self: flex-end; justify-content: flex-end; max-width: 85%; }
+.tool-media { padding: 0 12px 7px 66px; }
+.media button { border: 1px solid var(--rule); border-radius: 6px; background: var(--side); padding: 0; cursor: zoom-in; overflow: hidden; display: inline-flex; }
+.media img { display: block; max-height: 120px; max-width: 220px; object-fit: contain; }
+.media .media-pdf { height: 40px; padding: 0 10px; border-radius: 6px; font-family: var(--mono); font-size: 12px; cursor: default; }
+.image-view { display: flex; justify-content: center; padding: 12px; overflow: auto; max-height: 80vh; }
+.image-view img { max-width: 100%; height: auto; }
 .composer-fill { flex: 1; }
 .seg { display: inline-flex; background: var(--side); border: 1px solid var(--rule); border-radius: 7px; padding: 2px; gap: 2px; }
 .seg-btn { border: 0; font-size: 12px; font-weight: 600; padding: 4px 11px; border-radius: 5px; cursor: pointer; background: transparent; color: var(--dim); }

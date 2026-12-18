@@ -391,6 +391,9 @@ function commands() {
     ["Session", "changes", "What changed, file by file, with diffs; put back a file or one change", null, () => openChanges()],
     ["Session", "commit", "Commit your changes with a drafted message and a receipt", null, openCommit],
     ["Session", "cancel", "Stop the in-flight turn", "Esc", () => call("stop")],
+    // `/attach <path>` reads a file from the project; `/attach` alone opens
+    // the file dialog. Pasting or dropping one does the same.
+    ["Session", "attach", "Attach an image or PDF to the next message", null, (rest) => (rest ? call("attach_path", { path: rest }) : call("choose_files"))],
     ["Session", "stop", "Stop the product Ryter started", null, () => call("stop_product")],
     ["Session", "storage", "What sessions and checkpoints take up, and a cleanup", null, () => openSettings("storage")],
     ["Modes", "plan", "Plan mode: read and propose, change nothing", "Tab", () => setMode("plan", false)],
@@ -455,6 +458,7 @@ function showHelp() {
   const keys = [
     ["Enter", "send (Shift+Enter: a new line)"], ["Tab", "plan → build → auto, with the box empty"],
     ["Esc", "stop the turn, or close a panel"], ["Ctrl+K", "every command"], ["Ctrl+N", "a new session"],
+    ["Ctrl+V", "paste an image into the message (or drop a file on the window; /attach)"], ["Backspace", "with the box empty, take the last attached file out"],
     ["Enter / Shift+Enter / N", "answer a permission, plan or run card: yes / yes for the session / no"],
   ];
   showSheet("dialog", el("div", { class: "sheet narrow", role: "dialog", "aria-label": "Help" },

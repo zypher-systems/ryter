@@ -63,6 +63,12 @@ pub const SAY_EVENT: &str = "say";
 pub const SLASH_EVENT: &str = "slash";
 /// The project files that match an `@` mention being typed (#219).
 pub const MENTIONS_EVENT: &str = "mentions";
+/// The images and PDFs waiting to go with the next message (0.70.0):
+/// `items`, each with its chip, label and thumbnail; `restore`, the words
+/// of a message a model refused for its images, to put back in the box.
+pub const ATTACHMENTS_EVENT: &str = "attachments";
+/// A file is being dragged over the window (`true`), or no longer is.
+pub const DROP_HOVER_EVENT: &str = "drop_hover";
 
 /// What the window asks of the session.
 #[derive(Debug, Clone, PartialEq)]
@@ -142,6 +148,17 @@ pub enum Cmd {
     Settings(Value),
     /// The project files for an `@` mention being typed: what follows `@`.
     Mentions(String),
+    /// Files to send with the next message: dropped on the window, or
+    /// chosen in the file dialog.
+    AttachPaths(Vec<PathBuf>),
+    /// `/attach <path>` typed in the window: a path from the project.
+    AttachTyped(String),
+    /// A pasted file's bytes, from the page: sniffed and sized here.
+    AttachBytes(Vec<u8>),
+    /// Ctrl+V with no image the page could read: the system clipboard's.
+    PasteImage,
+    /// Take attachment `id` out of the tray.
+    RemoveAttachment(u32),
     /// The window is closing.
     Quit,
 }
@@ -208,6 +225,12 @@ struct Session {
     /// The last `@` query answered while a walk ran, and the index's count
     /// of ended walks then: it is answered again when a walk ends.
     mention_waiting: Option<(String, u64)>,
+    /// The images and PDFs waiting to go with the next message.
+    tray: ryter_app::Attachments,
+    /// What went with the last message, and its words, until the worker
+    /// says it stored them: a model that refuses them gets the tray back,
+    /// so the message can go again on another model.
+    sent: crate::attach::Sent,
 }
 
 /// Whether a product Ryter started is running: the window asks before it
@@ -374,6 +397,8 @@ fn start(p: Prepared, opts: StartOpts) -> Session {
         bench: Default::default(),
         mention_index: ryter_core::mention::FileIndex::new(),
         mention_waiting: None,
+        tray: ryter_app::Attachments::default(),
+        sent: None,
     }
 }
 
@@ -458,6 +483,8 @@ fn send_init(s: &Session, app: &AppHandle) {
         "version": env!("CARGO_PKG_VERSION"),
         // Your commands and skills, for the palette.
         "slash": ryter_app::slash::entries(&commands(s).load()),
+        // What waits beside the box, drawn again on a reload.
+        "attachments": crate::attach::tray_json(&s.tray),
     });
     let _ = app.emit(INIT_EVENT, &init);
     for ev in &s.log {
@@ -483,9 +510,15 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
     // the page), as the TUI puts them on its row.
     let mut note = None;
     match &ev {
-        AgentEvent::TurnStarted { .. } => s.busy = true,
+        AgentEvent::TurnStarted { .. } => {
+            s.busy = true;
+            // The worker runs work in order: a turn starting after the
+            // files were handed over is theirs.
+            crate::attach::turn_started(&mut s.sent);
+        }
         AgentEvent::TurnFinished { .. } | AgentEvent::Cancelled => {
             s.busy = false;
+            give_back(s, app);
             // A turn that ended leaves no question behind: whatever was
             // open is moot.
             close_all(s, app);
@@ -496,6 +529,7 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
         }
         AgentEvent::Error { .. } => {
             s.busy = false;
+            give_back(s, app);
             close_all(s, app);
         }
         AgentEvent::HatSet { role } | AgentEvent::ModeChanged { role } => {
@@ -585,6 +619,12 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
         if let Some((path, line)) = ryter_app::open::tool_target(name, args) {
             v["open"] = json!({ "path": path, "line": line });
         }
+    }
+    // The images a message or a tool's result holds, as thumbnails: the
+    // event names them; the bytes are the tray's that went, or the saved
+    // transcript's.
+    if let AgentEvent::Media { id, .. } = &ev {
+        v["thumbs"] = json!(media_thumbs(s, id.as_deref()));
     }
     // A saved output is named in the TUI's words.
     if let AgentEvent::ToolOutputSaved { bytes, .. } = &ev {
@@ -719,6 +759,56 @@ fn spend_json(sp: ryter_app::saved::Spend) -> Value {
     json!({ "usd": sp.usd.unwrap_or(0.0), "unknown": sp.unknown })
 }
 
+/// The tray, to the page; `restore`: the words of a message that comes back.
+fn emit_tray(s: &Session, app: &AppHandle, restore: Option<&str>) {
+    let mut v = crate::attach::tray_json(&s.tray);
+    if let Some(text) = restore {
+        v["restore"] = json!(text);
+    }
+    let _ = app.emit(ATTACHMENTS_EVENT, &v);
+}
+
+/// The turn that carried the files ended before the worker stored them (a
+/// model without vision refused it, before anything was sent): the files
+/// go back beside the box, with the message's words, to send again on
+/// another model. An error before that turn started (a failed reconnect
+/// queued ahead of it) gives nothing back. The refusal comes at once, so
+/// the tray is still empty then; one filled since is left as it is.
+fn give_back(s: &mut Session, app: &AppHandle) {
+    if let Some(text) = crate::attach::take_back(&mut s.tray, &mut s.sent) {
+        emit_tray(s, app, Some(&text));
+    }
+}
+
+/// The thumbnails for a media event: the user's own files are the tray
+/// that went; a tool's are read from the saved transcript.
+fn media_thumbs(s: &mut Session, id: Option<&str>) -> Vec<Value> {
+    match id {
+        None => match s.sent.take() {
+            Some(h) => {
+                let parts = h.tray.parts();
+                crate::attach::thumbs(&parts)
+            }
+            None => Vec::new(),
+        },
+        Some(id) => {
+            let Some(info) = ryter_core::session::Session::list(&s.home, &s.cwd)
+                .ok()
+                .and_then(|l| {
+                    l.into_iter()
+                        .find(|i| i.meta.id.to_string() == s.session_id)
+                })
+            else {
+                return Vec::new();
+            };
+            crate::attach::thumbs(&crate::attach::tool_parts(
+                &info.dir.join("transcript.jsonl"),
+                id,
+            ))
+        }
+    }
+}
+
 /// Drop every open card. Their senders go with them: the agent reads a
 /// dropped permission as no, a dropped plan as rejected.
 fn close_all(s: &mut Session, app: &AppHandle) {
@@ -736,12 +826,22 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
         }
         Cmd::Send(text) => {
             let text = text.trim().to_string();
-            if text.is_empty() {
+            if text.is_empty() && s.tray.is_empty() {
                 return;
+            }
+            // A steer is words only: its words go now, and the images wait
+            // in the tray for a new message.
+            if s.busy && text.is_empty() {
+                return say(app, crate::attach::NOT_WHILE_BUSY, Some("warn"));
             }
             // A slash line is read as the TUI reads it (ryter-app's `slash`);
             // the page ran its own commands before sending.
-            let text = match ryter_app::slash::resolve(&commands(s).load(), &text) {
+            let resolved = if text.is_empty() {
+                Slash::Text
+            } else {
+                ryter_app::slash::resolve(&commands(s).load(), &text)
+            };
+            let text = match resolved {
                 Slash::Text => text,
                 Slash::Run(e) => {
                     for n in &e.notices {
@@ -766,9 +866,15 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
                 // Read at the turn's next round (#131), as in the TUI.
                 s.engine.steer.push(text);
             } else {
+                // The tray goes with the message; a copy is kept until the
+                // worker stores it (see `give_back`).
+                let attachments = crate::attach::hand_over(&mut s.tray, &mut s.sent, &text);
+                if !attachments.is_empty() {
+                    emit_tray(s, app, None);
+                }
                 let _ = s.engine.work.send(Work::Turn {
                     text,
-                    attachments: Vec::new(),
+                    attachments,
                     reply: None,
                     inbound: None,
                 });
@@ -1017,6 +1123,42 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
             let _ = s.engine.work.send(Work::Commit { paths, message });
         }
         Cmd::Settings(v) => settings::act(s, app, &v),
+        Cmd::AttachPaths(paths) => {
+            let errs = crate::attach::attach_paths(&mut s.tray, &paths);
+            emit_tray(s, app, None);
+            if !errs.is_empty() {
+                notice(app, &errs.join("\n"));
+            }
+        }
+        Cmd::AttachTyped(text) => {
+            let path = crate::attach::typed_path(&text, &s.cwd);
+            let added = s.tray.attach_path(&path).map(|_| ());
+            emit_tray(s, app, None);
+            if let Err(e) = added {
+                notice(app, &e);
+            }
+        }
+        Cmd::AttachBytes(bytes) => {
+            // Named and numbered as the TUI's paste names them; what the
+            // bytes are is read from them, not from the page.
+            let clip = ryter_app::attach::FixedClipboard(Some(bytes));
+            let added = s.tray.paste(&clip).map(|_| ());
+            emit_tray(s, app, None);
+            if let Err(e) = added {
+                notice(app, &e);
+            }
+        }
+        Cmd::PasteImage => {
+            let added = s.tray.paste(&ryter_app::SystemClipboard::new()).map(|_| ());
+            emit_tray(s, app, None);
+            if let Err(e) = added {
+                notice(app, &e);
+            }
+        }
+        Cmd::RemoveAttachment(id) => {
+            s.tray.remove(id);
+            emit_tray(s, app, None);
+        }
         Cmd::Quit => {}
     }
 }
@@ -1441,11 +1583,27 @@ pub fn history_of(path: &Path) -> Vec<Value> {
     let mut calls = ryter_app::saved::calls(&messages, &log)
         .into_iter()
         .peekable();
+    // The images each tool's result holds, by call id.
+    let tool_media: HashMap<&str, &[ryter_core::media::Part]> = messages
+        .iter()
+        .filter(|m| m.role == "tool" && !m.parts.is_empty())
+        .filter_map(|m| Some((m.tool_call_id.as_deref()?, m.parts.as_slice())))
+        .collect();
     let mut items = Vec::new();
     for (i, m) in messages.iter().enumerate() {
         match m.role.as_str() {
             "user" => {
                 let typed = strip_note(&m.content);
+                if !m.parts.is_empty() {
+                    // Its images and PDFs, under the words (none at all
+                    // when only files went).
+                    items.push(json!({
+                        "kind": "user",
+                        "text": typed.trim(),
+                        "media": crate::attach::thumbs(&m.parts),
+                    }));
+                    continue;
+                }
                 if typed.trim().is_empty() {
                     continue;
                 }
@@ -1474,6 +1632,10 @@ pub fn history_of(path: &Path) -> Vec<Value> {
                         "outcome": c.outcome.as_str(),
                         "note": ryter_core::tools::result_note(&c.name, &c.output),
                         "output": clip(&c.output, HISTORY_OUTPUT),
+                        "media": tool_media
+                            .get(c.id.as_str())
+                            .map(|p| crate::attach::thumbs(p))
+                            .unwrap_or_default(),
                         "saved": c.saved.as_ref().map(|(path, bytes)| json!({
                             "path": path,
                             "bytes": bytes,
@@ -1616,6 +1778,12 @@ mod tests {
         }
         assert!(names.len() > 20, "{names:?}");
         for n in &names {
+            // `/attach` (0.70.0) joins the shared list with the TUI's own
+            // `/attach`, in the TUI's half of #215: the TUI's test holds the
+            // list to its palette, so it can't be added from this side alone.
+            if n == "attach" && !ryter_app::slash::BUILT_IN.contains(&"attach") {
+                continue;
+            }
             assert!(ryter_app::slash::BUILT_IN.contains(&n.as_str()), "/{n}");
         }
         let aliases = &js[js.find("const ALIASES = {").unwrap()..];
@@ -1766,6 +1934,66 @@ mod tests {
         assert_eq!(items[2]["outcome"], "ok");
         assert_eq!(items[2]["output"], "fn main() {}");
         assert_eq!(items[3]["text"], "Fixed.");
+    }
+
+    /// A resumed session shows its images (0.70.0): the user's under their
+    /// words, a message that was only an image too, and a tool's under its
+    /// row.
+    #[test]
+    fn history_shows_a_sessions_images() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("transcript.jsonl");
+        let png = ryter_core::media::from_bytes("shot.png", ryter_core::media::SAMPLE_PNG).unwrap();
+        let part = serde_json::to_value(&png).unwrap();
+        let lines = [
+            json!({"role": "user", "content": "[mode: build — you may edit]\n\nwhat is wrong?", "parts": [part.clone()]}),
+            json!({"role": "assistant", "content": "", "tool_calls": [
+                {"id": "c1", "name": "read_file", "arguments": "{\"path\":\"x.png\"}"}
+            ]}),
+            json!({"role": "tool", "content": "x.png: PNG image, 1×1, 1 KB. It follows as an image.", "tool_call_id": "c1", "parts": [part.clone()]}),
+            json!({"role": "assistant", "content": "The button overflows."}),
+            json!({"role": "user", "content": "", "parts": [part]}),
+        ];
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        std::fs::write(&path, text).unwrap();
+        let items = history_of(&path);
+        assert_eq!(items[0]["text"], "what is wrong?");
+        assert_eq!(items[0]["media"][0]["label"], "shot.png, 1 KB");
+        assert!(
+            items[0]["media"][0]["url"]
+                .as_str()
+                .unwrap()
+                .starts_with("data:image/png;base64,")
+        );
+        assert_eq!(items[1]["kind"], "tool");
+        assert_eq!(items[1]["media"][0]["kind"], "image");
+        assert_eq!(items[3]["kind"], "user", "{items:?}");
+        assert_eq!(items[3]["text"], "");
+        assert_eq!(items[3]["media"].as_array().unwrap().len(), 1);
+    }
+
+    /// The page draws what the session sends: a pasted file's bytes go as
+    /// the request's raw body, the tray and the thumbnails come back, and a
+    /// drop is Tauri's (the page never names a dropped path). Thumbnails are
+    /// `data:` images, which the CSP already allowed: it is unchanged.
+    #[test]
+    fn the_page_pastes_drops_and_draws_images() {
+        let app = include_str!("../ui/app.js");
+        assert!(app.contains("invoke(\"attach_bytes\", new Uint8Array(b))"));
+        assert!(app.contains("call(\"paste_image\")"));
+        assert!(app.contains("listen(\"attachments\""));
+        assert!(app.contains("case \"media\": onMedia(ev)"));
+        assert!(app.contains("call(\"remove_attachment\""));
+        assert!(
+            !app.contains("attach_path\", { path: e"),
+            "no path from a page drop"
+        );
+        let conf = include_str!("../tauri.conf.json");
+        assert!(conf.contains(
+            "\"csp\": \"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src ipc: http://ipc.localhost\""
+        ));
+        let html = include_str!("../ui/index.html");
+        assert!(html.contains("id=\"attach-tray\"") && html.contains("id=\"attach-btn\""));
     }
 
     /// A search's options and a fetch's part of the page read on the row
