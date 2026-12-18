@@ -217,6 +217,10 @@ pub fn perform(view: &mut View, cx: &mut Ctx, action: Action) {
             reply: None,
             inbound: None,
         }),
+        Action::McpPrompt(call) => cx.send(Work::McpPrompt {
+            call,
+            attachments: std::mem::take(&mut view.outgoing),
+        }),
         Action::Cancel => {
             if view.busy {
                 cx.cancel.cancel();

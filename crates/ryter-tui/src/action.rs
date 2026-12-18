@@ -80,6 +80,9 @@ pub enum Action {
     New,
     /// Submit the user's message.
     Submit(String),
+    /// Run a prompt from an MCP server (`/mcp__server__prompt`): the worker
+    /// gets its text from the server and sends that (0.79.0).
+    McpPrompt(ryter_app::slash::McpPromptCall),
     /// Hand a message to the turn under way, at its next round (#131).
     Steer(String),
     /// Drop the messages held for the turn under way.

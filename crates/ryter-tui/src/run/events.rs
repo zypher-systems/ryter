@@ -565,12 +565,7 @@ fn apply_inner(view: &mut View, ev: &AgentEvent) {
                 },
             );
         }
-        AgentEvent::McpStatus { servers } => {
-            view.mcp_status = servers
-                .iter()
-                .map(|s| (s.name.clone(), s.state.clone()))
-                .collect();
-        }
+        AgentEvent::McpStatus { servers } => view.take_mcp_status(servers),
         // The card was the screen's part; the event is for the log.
         AgentEvent::Asked { .. } => {}
     }

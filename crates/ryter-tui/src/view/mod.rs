@@ -347,6 +347,10 @@ pub struct View {
     pub mcp_servers: BTreeMap<String, ryter_core::McpServerConfig>,
     /// Each outbound server's state, as the engine last told it.
     pub mcp_status: BTreeMap<String, ryter_core::McpServerState>,
+    /// The resources the running servers offer, for the `@` list (0.79.0).
+    pub mcp_resources: Vec<ryter_core::mcp::McpResource>,
+    /// The prompts the running servers offer, for the palette (0.79.0).
+    pub mcp_prompts: Vec<ryter_core::mcp::McpPrompt>,
     /// Named inbound bearer tokens (full secret; panel masks unless revealed).
     pub mcp_tokens: Vec<(String, String)>,
     /// Token name to show in the clear.
@@ -701,6 +705,8 @@ impl View {
             mcp_tcp_listen: None,
             mcp_servers: BTreeMap::new(),
             mcp_status: BTreeMap::new(),
+            mcp_resources: Vec::new(),
+            mcp_prompts: Vec::new(),
             mcp_tokens: Vec::new(),
             mcp_reveal: None,
             spend_by_role: BTreeMap::new(),
@@ -922,6 +928,65 @@ impl View {
         }
     }
 
+    /// Take the engine's word on the outbound MCP servers: each one's
+    /// state, and what the running ones offer (their resources for the `@`
+    /// list, their prompts for the palette).
+    pub fn take_mcp_status(&mut self, servers: &[ryter_core::mcp::McpServerStatus]) {
+        self.mcp_status = servers
+            .iter()
+            .map(|s| (s.name.clone(), s.state.clone()))
+            .collect();
+        self.mcp_resources = servers
+            .iter()
+            .flat_map(|s| s.resources.iter().cloned())
+            .collect();
+        self.mcp_prompts = servers
+            .iter()
+            .flat_map(|s| s.prompts.iter().cloned())
+            .collect();
+    }
+
+    /// Send `/mcp__server__prompt` (0.79.0): the worker gets the prompt's
+    /// text from its server and sends that. It is a message of its own, so
+    /// it waits for no turn: while one is under way, or messages wait, it
+    /// goes back on the prompt to send after. The line as typed is the
+    /// user's message; the tray goes with it.
+    pub fn submit_mcp_prompt(&mut self, call: ryter_app::slash::McpPromptCall) -> Action {
+        if self.queued.route(self.turn_state(), true) != ryter_app::Route::Send {
+            let name = ryter_core::mcp::prompt_command(&call.server, &call.prompt);
+            self.warn(ryter_app::slash::mcp_prompt_waits(&name));
+            self.composer.set_text(&call.shown);
+            return Action::None;
+        }
+        // Its arguments, checked here when the server's list has the
+        // prompt, so a missing one is said before anything starts.
+        if let Some(p) = self
+            .mcp_prompts
+            .iter()
+            .find(|p| p.server == call.server && p.name == call.prompt)
+            && let Err(why) = ryter_app::slash::bind_prompt_args(&call, &p.arguments)
+        {
+            self.warn(why);
+            self.composer
+                .set_text(&format!("{} ", call.shown.trim_end()));
+            return Action::None;
+        }
+        self.history.push(&call.shown);
+        if !self.attachments.is_empty() {
+            self.sent = Some((self.attachments.clone(), call.shown.clone()));
+        }
+        let parts = self.attachments.take();
+        self.begin_turn(call.shown.clone());
+        if !parts.is_empty()
+            && let Some(m) = self.messages.last_mut()
+        {
+            m.meta.media = parts.iter().map(|p| p.info().tag()).collect();
+            m.touch();
+        }
+        self.outgoing = parts;
+        Action::McpPrompt(call)
+    }
+
     /// Start a turn from user text: push the message, anchor, mark busy.
     pub fn submit_user(&mut self, shown: String, expanded: String) -> Action {
         // A pick belongs to what was on screen before this message: it
@@ -1012,6 +1077,13 @@ impl View {
     /// Recording it in the prompt history is the caller's: a queued message
     /// was recorded when it was queued.
     fn start_turn(&mut self, shown: String, expanded: String) -> Action {
+        self.begin_turn(shown);
+        Action::Submit(expanded)
+    }
+
+    /// [`Self::start_turn`]'s screen half: `shown` as the user's message,
+    /// and busy.
+    fn begin_turn(&mut self, shown: String) {
         self.picked_edit = None;
         self.turn += 1;
         let turn = self.turn;
@@ -1020,7 +1092,6 @@ impl View {
         self.busy = true;
         self.cancelling = false;
         self.activity.start(turn, self.now_ms);
-        Action::Submit(expanded)
     }
 
     /// Hold a message until the turn under way is done (`Ctrl+N`); with no

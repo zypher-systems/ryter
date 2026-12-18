@@ -7218,3 +7218,189 @@ fn effort_sets_the_next_message_or_the_session_and_the_status_says_it() {
     let shown = crate::draw::render_to_string(&v, 160, 30);
     assert!(!shown.contains("· effort "), "{shown}");
 }
+
+// -- MCP client v2 (0.79.0): the form card, prompts, resources --------------------
+
+/// Two MCP servers as the engine tells them: `github` up with a prompt and
+/// two resources, `docs` up with one resource.
+fn mcp_up(v: &mut View) {
+    use ryter_core::mcp::{McpPrompt, McpPromptArg, McpResource, McpServerState, McpServerStatus};
+    let resource = |server: &str, uri: &str, name: &str| McpResource {
+        server: server.into(),
+        uri: uri.into(),
+        name: name.into(),
+        description: String::new(),
+        mime_type: None,
+    };
+    let mut github = McpServerStatus::new("github", McpServerState::Up { tools: 3 });
+    github.prompts = vec![McpPrompt {
+        server: "github".into(),
+        name: "review".into(),
+        description: "Review a pull request".into(),
+        arguments: vec![
+            McpPromptArg {
+                name: "pr".into(),
+                description: String::new(),
+                required: true,
+            },
+            McpPromptArg {
+                name: "focus".into(),
+                description: String::new(),
+                required: false,
+            },
+        ],
+    }];
+    github.resources = vec![
+        resource("github", "repo://issues/12", "Issue 12"),
+        resource("github", "repo://readme", "repo://readme"),
+    ];
+    let mut docs = McpServerStatus::new("docs", McpServerState::Up { tools: 1 });
+    docs.resources = vec![resource("docs", "file:///guide.md", "guide")];
+    crate::run::events::apply(
+        v,
+        AgentEvent::McpStatus {
+            servers: vec![docs, github],
+        },
+    );
+}
+
+/// What an elicitation looks like mid-turn: the server's question, its
+/// enum as a choice list, a bounded number, a yes/no, and what it needs.
+fn eliciting() -> View {
+    let mut v = mid_stream(ActivityMode::Collapsed);
+    let form = ryter_app::form::Form::from_fields(&serde_json::json!([
+        {"name": "env", "type": "choice", "options": ["staging", "production"],
+         "title": "Environment", "required": true},
+        {"name": "replicas", "type": "integer", "minimum": 1, "maximum": 5},
+        {"name": "notify", "type": "boolean", "title": "Notify the team"},
+        {"name": "reason", "type": "text", "required": true}
+    ]))
+    .unwrap();
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let state = ryter_app::form::FormState::new(
+        Some(ryter_core::mcp::elicit_title("github")),
+        "Where should this deploy go?".into(),
+        form,
+    );
+    v.panels
+        .push(Box::new(crate::panel::modal::FormModal::new(state, tx, 0)));
+    v.activity.note_ask("question");
+    v
+}
+
+#[test]
+fn snapshot_form_card() {
+    all_sizes("form", &eliciting());
+}
+
+/// The card is the same on every size: who asks, the enum's options, and
+/// each field's words.
+#[test]
+fn the_form_card_shows_its_fields() {
+    let v = eliciting();
+    for (w, h) in SIZES {
+        let s = render_to_string(&v, w, h);
+        assert!(s.contains("github asks"), "{w}x{h}\n{s}");
+        assert!(s.contains("Where should this deploy go?"), "{w}x{h}\n{s}");
+        assert!(s.contains("2 ○ production"), "{w}x{h}\n{s}");
+        assert!(s.contains("Notify the team"), "{w}x{h}\n{s}");
+    }
+}
+
+/// The running servers' prompts are palette commands, with the arguments
+/// they take; one sent runs through the worker, the line as typed shown.
+#[test]
+fn an_mcp_prompt_is_a_palette_command() {
+    let mut v = idle();
+    mcp_up(&mut v);
+    v.composer.set_text("/review");
+    crate::palette::refresh(&mut v);
+    let m = crate::palette::current(&v).expect("a row");
+    assert_eq!(m.entry.name, "mcp__github__review");
+    assert_eq!(m.entry.source, crate::palette::Source::McpPrompt);
+    assert_eq!(m.entry.description, "Review a pull request · <pr> [focus]");
+    let s = render_to_string(&v, 120, 40);
+    assert!(s.contains("/mcp__github__review"), "{s}");
+    // Tab completes it; what is typed after binds to its arguments.
+    crate::palette::complete(&mut v);
+    assert_eq!(v.composer.text(), "/mcp__github__review ");
+    let a = crate::palette::registry::run_command(&mut v, "/mcp__github__review 42 the tests");
+    let Action::McpPrompt(call) = a else {
+        panic!("{a:?}")
+    };
+    assert_eq!(
+        (call.server.as_str(), call.prompt.as_str()),
+        ("github", "review")
+    );
+    assert_eq!(call.args, "42 the tests");
+    assert!(v.busy);
+    assert_eq!(
+        v.messages.last().map(|m| m.body.as_str()),
+        Some("/mcp__github__review 42 the tests")
+    );
+}
+
+/// An MCP prompt that can't go now says why, and its line goes back on the
+/// prompt: one missing an argument it needs, one sent mid-turn.
+#[test]
+fn an_mcp_prompt_that_cant_go_comes_back() {
+    let mut v = idle();
+    mcp_up(&mut v);
+    let a = crate::palette::registry::run_command(&mut v, "/mcp__github__review");
+    assert_eq!(a, Action::None);
+    assert!(!v.busy);
+    assert_eq!(v.composer.text(), "/mcp__github__review ");
+    assert!(
+        v.messages
+            .iter()
+            .any(|m| m.body == "/mcp__github__review: no value for <pr>"),
+        "{:?}",
+        v.messages.iter().map(|m| &m.body).collect::<Vec<_>>()
+    );
+    v.composer.clear();
+    v.busy = true;
+    let a = crate::palette::registry::run_command(&mut v, "/mcp__github__review 7");
+    assert_eq!(a, Action::None);
+    assert_eq!(v.composer.text(), "/mcp__github__review 7");
+    assert!(
+        v.messages
+            .iter()
+            .any(|m| m.body == ryter_app::slash::mcp_prompt_waits("mcp__github__review"))
+    );
+}
+
+/// `@` offers the running servers' resources as `@server:uri`, once the
+/// query names a server; completing one puts its mention in the message.
+#[test]
+fn the_at_list_offers_mcp_resources() {
+    let mut v = idle();
+    v.workspace = None;
+    mcp_up(&mut v);
+    let typed = |v: &mut View, s: &str| {
+        for c in s.chars() {
+            crate::run_keys_handle(v, KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+    };
+    // A bare `@` is a file being typed: no resource is offered for it.
+    typed(&mut v, "see @");
+    assert!(v.mention.is_none());
+    typed(&mut v, "gi");
+    let p = v.mention.as_ref().expect("the list is open");
+    assert_eq!(
+        p.matches,
+        ["github:repo://readme", "github:repo://issues/12"]
+    );
+    assert_eq!(p.resources, 2);
+    let s = render_to_string(&v, 100, 30);
+    assert!(s.contains("MCP resources"), "{s}");
+    assert!(s.contains("@github:repo://issues/12  Issue 12"), "{s}");
+    assert!(s.contains(ryter_core::mention::RESOURCE_HINT), "{s}");
+    typed(&mut v, "thub:iss");
+    assert_eq!(
+        v.mention.as_ref().unwrap().matches,
+        ["github:repo://issues/12"]
+    );
+    crate::run_keys_handle(&mut v, KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    assert_eq!(v.composer.text(), "see @github:repo://issues/12 ");
+    assert!(v.mention.is_none());
+}
