@@ -522,7 +522,7 @@ fn run_doctor(cx: &mut Ctx) {
 fn new_session(view: &mut View, cx: &mut Ctx) {
     view.panels.clear();
     panel::sync_composer(view);
-    view.reset_transcript();
+    let dropped = view.reset_transcript();
     view.spend = None;
     view.spend_unknown = false;
     view.turn_spend_from = None;
@@ -538,6 +538,7 @@ fn new_session(view: &mut View, cx: &mut Ctx) {
     view.session_title.clear();
     cx.send(Work::New);
     view.system("new session");
+    view.say_queue_dropped(dropped);
 }
 
 fn resume(view: &mut View, cx: &mut Ctx, id: &str) {
@@ -549,7 +550,7 @@ fn resume(view: &mut View, cx: &mut Ctx, id: &str) {
         Ok(s) => {
             view.panels.clear();
             panel::sync_composer(view);
-            fill_view_from_session(view, &s);
+            let dropped = fill_view_from_session(view, &s);
             cx.send(Work::Resume(view.session_id.clone()));
             view.system(format!(
                 "resumed {} · {}",
@@ -560,6 +561,7 @@ fn resume(view: &mut View, cx: &mut Ctx, id: &str) {
                     s.meta.title.as_str()
                 }
             ));
+            view.say_queue_dropped(dropped);
         }
         Err(e) => view.error(e.to_string()),
     }
@@ -628,8 +630,10 @@ fn hat_of_note(content: &str) -> Option<ryter_core::Role> {
         .ok()
 }
 
-pub fn fill_view_from_session(view: &mut View, session: &Session) {
-    view.reset_transcript();
+/// Returns how many queued messages the reset dropped, for the caller to
+/// say once its own lines are in.
+pub fn fill_view_from_session(view: &mut View, session: &Session) -> usize {
+    let dropped = view.reset_transcript();
     view.auto = session.meta.auto;
     view.session_id = session.meta.id.to_string();
     view.session_title = session.meta.title.clone();
@@ -701,6 +705,7 @@ pub fn fill_view_from_session(view: &mut View, session: &Session) {
             }
         }
     }
+    dropped
 }
 
 /// Rebuild one conversation's chat from its saved messages, through the

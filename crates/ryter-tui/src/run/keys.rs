@@ -183,16 +183,10 @@ fn esc(view: &mut View) -> Action {
         view.system("steering message dropped");
         return Action::DropSteer;
     }
-    match view.queued.clear() {
-        0 => {}
-        1 => {
-            view.system("queued message dropped");
-            return Action::None;
-        }
-        n => {
-            view.system(format!("{n} queued messages dropped"));
-            return Action::None;
-        }
+    let dropped = view.queued.clear();
+    if dropped > 0 {
+        view.say_queue_dropped(dropped);
+        return Action::None;
     }
     if view.busy && !view.cancelling {
         return Action::Cancel;
@@ -398,12 +392,14 @@ fn submit(view: &mut View) -> Action {
 /// `Ctrl+N` in the composer: the message waits for the turn under way to
 /// end instead of steering it.
 fn queue(view: &mut View) -> Action {
-    let trimmed = view.composer.text().trim().to_string();
+    // Command or message is decided on what Enter would send: a large
+    // paste's full text, not the placeholder the composer shows for it,
+    // and that full text is what is queued (#201).
+    let expanded = view.composer.expanded();
+    let trimmed = expanded.trim();
     if view.palette.is_some() || trimmed.is_empty() || trimmed.starts_with('/') {
         return submit(view);
     }
-    // What is queued is what Enter would send: a large paste's full text,
-    // not the placeholder the composer shows for it (#201).
     let text = view.composer.take().trim().to_string();
     view.history.reset();
     view.queue_user(text.clone(), text)

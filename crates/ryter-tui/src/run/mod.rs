@@ -446,7 +446,7 @@ fn loop_ui(
                 } else {
                     view.steering.drain(..).collect::<Vec<_>>().join("\n\n")
                 };
-                let a = view.submit_user(shown, text);
+                let a = view.send_steer_leftover(shown, text);
                 actions::perform(view, cx, a);
                 dirty = true;
             }
