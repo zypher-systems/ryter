@@ -227,6 +227,51 @@ const EX_CODE: &[(&str, &str)] = &[
     ("hardcopy", "ha"),
     ("stop", "st"),
     ("suspend", "sus"),
+    // Commands that keep a command or keys to run later, or set what an
+    // expression or a key runs: refused whole, since a mapping can spell its
+    // command with `<Left>` and `<End>`, and `:let` can build one from parts.
+    ("autocmd", "au"),
+    ("command", "com"),
+    ("let", "let"),
+    ("const", "cons"),
+    ("map", "map"),
+    ("nmap", "nm"),
+    ("vmap", "vm"),
+    ("xmap", "xm"),
+    ("smap", "smap"),
+    ("omap", "om"),
+    ("imap", "im"),
+    ("lmap", "lm"),
+    ("cmap", "cm"),
+    ("tmap", "tma"),
+    ("noremap", "no"),
+    ("nnoremap", "nn"),
+    ("vnoremap", "vn"),
+    ("xnoremap", "xn"),
+    ("snoremap", "snor"),
+    ("onoremap", "ono"),
+    ("inoremap", "ino"),
+    ("lnoremap", "ln"),
+    ("cnoremap", "cno"),
+    ("tnoremap", "tno"),
+    ("abbreviate", "ab"),
+    ("iabbrev", "ia"),
+    ("cabbrev", "ca"),
+    ("noreabbrev", "norea"),
+    ("inoreabbrev", "inorea"),
+    ("cnoreabbrev", "cnorea"),
+    ("menu", "me"),
+    ("noremenu", "noreme"),
+    ("amenu", "am"),
+    ("anoremenu", "an"),
+    ("nmenu", "nme"),
+    ("nnoremenu", "nnoreme"),
+    ("imenu", "ime"),
+    ("inoremenu", "inoreme"),
+    ("cmenu", "cme"),
+    ("cnoremenu", "cnoreme"),
+    ("vmenu", "vme"),
+    ("vnoremenu", "vnoreme"),
 ];
 
 /// Ex commands whose rest is another command, judged in turn:
@@ -268,56 +313,9 @@ const EX_MODIFIERS: &[(&str, &str)] = &[
     ("lfdo", "lfdo"),
 ];
 
-/// Ex commands that hold a command or keys somewhere in their rest (an
-/// autocommand's, a mapping's, a user command's, a `:g` pattern's): every
-/// word of the rest is judged as a command's name.
-const EX_HOLDING: &[(&str, &str)] = &[
-    ("autocmd", "au"),
-    ("command", "com"),
-    ("let", "let"),
-    ("const", "cons"),
-    ("global", "g"),
-    ("vglobal", "v"),
-    ("filter", "filt"),
-    ("map", "map"),
-    ("nmap", "nm"),
-    ("vmap", "vm"),
-    ("xmap", "xm"),
-    ("smap", "smap"),
-    ("omap", "om"),
-    ("imap", "im"),
-    ("lmap", "lm"),
-    ("cmap", "cm"),
-    ("tmap", "tma"),
-    ("noremap", "no"),
-    ("nnoremap", "nn"),
-    ("vnoremap", "vn"),
-    ("xnoremap", "xn"),
-    ("snoremap", "snor"),
-    ("onoremap", "ono"),
-    ("inoremap", "ino"),
-    ("lnoremap", "ln"),
-    ("cnoremap", "cno"),
-    ("tnoremap", "tno"),
-    ("abbreviate", "ab"),
-    ("iabbrev", "ia"),
-    ("cabbrev", "ca"),
-    ("noreabbrev", "norea"),
-    ("inoreabbrev", "inorea"),
-    ("cnoreabbrev", "cnorea"),
-    ("menu", "me"),
-    ("noremenu", "noreme"),
-    ("amenu", "am"),
-    ("anoremenu", "an"),
-    ("nmenu", "nme"),
-    ("nnoremenu", "nnoreme"),
-    ("imenu", "ime"),
-    ("inoremenu", "inoreme"),
-    ("cmenu", "cme"),
-    ("cnoremenu", "cnoreme"),
-    ("vmenu", "vme"),
-    ("vnoremenu", "vnoreme"),
-];
+/// Ex commands that run other commands named somewhere in their rest (a
+/// `:g` pattern's): every word of the rest is judged as a command's name.
+const EX_HOLDING: &[(&str, &str)] = &[("global", "g"), ("vglobal", "v"), ("filter", "filt")];
 
 /// Functions that run a shell or code, in vim script and most REPLs.
 const CODE_FUNCS: &[&str] = &[
@@ -337,7 +335,29 @@ const CODE_FUNCS: &[&str] = &[
     "perleval",
     "rubyeval",
     "mzeval",
+    // Calls by name, and evaluation of a string: `call('system', …)`,
+    // `function('system')(…)`, `eval('sys'.'tem(…)')`.
+    "call",
+    "function",
+    "funcref",
+    "eval",
+    "exec",
+    "execfile",
+    "popen",
+    "spawn",
+    "spawnsync",
+    "execsync",
+    "execfilesync",
+    "__import__",
 ];
+
+/// Names that reach a shell wherever they're written.
+const CODE_WORDS: &[&str] = &["child_process", "subprocess"];
+
+/// Ex commands that set options: an option's value may name a program or
+/// an expression (`keywordprg` for `K`, `equalprg` for `=`, `formatprg` for
+/// `gq`, `foldexpr`…), so only a plain switch (`:set nu`) passes.
+const EX_SET: &[(&str, &str)] = &[("set", "se"), ("setlocal", "setl"), ("setglobal", "setg")];
 
 /// Whether `word` (lowercase) names one of `table`'s commands: a prefix of
 /// its full name no shorter than its shortest form.
@@ -347,12 +367,49 @@ fn names(table: &[(&str, &str)], word: &str) -> bool {
         .any(|(full, min)| full.starts_with(word) && word.starts_with(min))
 }
 
+/// What follows a line range at the start of `text` (`:1,5`, `:%`,
+/// `:.,$`, `:.+1`, `:'a,'b`, `:'<,'>`, `:/pat/`, `:?pat?`, `:\/`), and the
+/// spaces and colons around it.
+fn skip_range(text: &str) -> &str {
+    let mut rest = text;
+    loop {
+        let t = rest.trim_start_matches(|c: char| {
+            c.is_whitespace() || c.is_ascii_digit() || ":,.;$%+-".contains(c)
+        });
+        let mut chars = t.chars();
+        rest = match chars.next() {
+            // A mark: the quote and one character.
+            Some('\'') => {
+                chars.next();
+                chars.as_str()
+            }
+            // A pattern, to its closing mark (or the end).
+            Some(close @ ('/' | '?')) => {
+                let body = chars.as_str();
+                let mut end = body.len();
+                let mut escaped = false;
+                for (i, c) in body.char_indices() {
+                    if escaped {
+                        escaped = false;
+                    } else if c == '\\' {
+                        escaped = true;
+                    } else if c == close {
+                        end = i + 1;
+                        break;
+                    }
+                }
+                &body[end..]
+            }
+            Some('\\') if matches!(chars.next(), Some('/' | '?' | '&')) => chars.as_str(),
+            _ => return t,
+        };
+    }
+}
+
 /// The command word at the start of `text`, after spaces, colons and a
-/// line range (`:1,5`, `:%`, `:.,$`), and what follows it.
+/// line range, and what follows it.
 fn ex_word(text: &str) -> (String, &str) {
-    let rest = text.trim_start_matches(|c: char| {
-        c.is_whitespace() || c.is_ascii_digit() || ":,.;$%".contains(c)
-    });
+    let rest = skip_range(text);
     let len = rest
         .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
         .unwrap_or(rest.len());
@@ -382,7 +439,8 @@ fn ex_one(seg: &str, fuel: &mut Fuel) -> bool {
     }
     let (word, after) = ex_word(seg);
     if word.is_empty() {
-        return false;
+        // nvim's `:=` evaluates Lua; `:*` and `:@` run a register.
+        return after.trim_start().starts_with(['=', '*', '@']);
     }
     if names(EX_CODE, &word) {
         return true;
@@ -394,61 +452,49 @@ fn ex_one(seg: &str, fuel: &mut Fuel) -> bool {
     if names(&[("normal", "norm")], &word) {
         return line_runs_code(after_bang.trim_start(), fuel);
     }
+    if names(EX_SET, &word) {
+        return after.contains(['=', ':']);
+    }
     if names(EX_HOLDING, &word) {
         // Every word of the rest, and the one after a `Q`, as a command's
-        // name: the rest's commands sit after an event, a pattern or keys.
+        // name: the rest's commands sit after a pattern.
         let bytes = after.as_bytes();
         return (0..after.len()).any(|i| {
             let starts = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
             (starts || bytes[i - 1] == b'Q')
                 && after.is_char_boundary(i)
-                && names(EX_CODE, &ex_word(&after[i..]).0)
+                && ex_one(&after[i..], fuel)
         });
     }
     false
 }
 
 /// Whether a line of typed text runs a shell or code: as an ex command
-/// after a `:` that opens it, or after `Q`/`gQ` (Ex mode); and after a `:`
-/// or `Q` later in the line when a letter follows it at once (`x:sh`), so
-/// prose (`Note: ship it`) passes.
+/// after any `:` in it, or after any `Q` (Ex mode, `gQ` too). A `:` or `Q`
+/// in the middle of a line opens a command line as well (`x: sh`), so a
+/// word after one is read as a command's name.
 fn line_runs_code(line: &str, fuel: &mut Fuel) -> bool {
-    let t = line.trim_start();
-    if let Some(r) = t.strip_prefix(':') {
-        if ex_runs_code(r, fuel) {
-            return true;
-        }
-    }
-    if let Some(r) = t.strip_prefix("gQ").or_else(|| t.strip_prefix('Q')) {
-        if ex_runs_code(r, fuel) {
-            return true;
-        }
-    }
-    mid_line_code(line, fuel)
+    line.char_indices()
+        .any(|(i, c)| (c == ':' || c == 'Q') && ex_runs_code(&line[i + 1..], fuel))
 }
 
-fn mid_line_code(line: &str, fuel: &mut Fuel) -> bool {
-    line.char_indices().any(|(i, c)| {
-        (c == ':' || c == 'Q')
-            && line[i + 1..]
-                .chars()
-                .next()
-                .is_some_and(|n| n.is_ascii_alphabetic())
-            && ex_runs_code(&line[i + 1..], fuel)
-    })
-}
-
-/// Whether `text` calls one of [`CODE_FUNCS`]: the name as a word, then
-/// `(` (spaces allowed between).
+/// Whether `text` calls one of [`CODE_FUNCS`] (the name, not inside a
+/// longer word, then `(`, spaces allowed between), names one in quotes
+/// (`call('system', …)`), or holds one of [`CODE_WORDS`].
 fn calls_code(text: &str) -> bool {
     let low = text.to_ascii_lowercase();
     let b = low.as_bytes();
-    CODE_FUNCS.iter().any(|f| {
-        low.match_indices(f).any(|(i, _)| {
-            let word_start = i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_');
-            word_start && low[i + f.len()..].trim_start().starts_with('(')
+    CODE_WORDS.iter().any(|w| low.contains(w))
+        || CODE_FUNCS.iter().any(|f| {
+            low.match_indices(f).any(|(i, _)| {
+                let end = i + f.len();
+                let word_start = i == 0 || !b[i - 1].is_ascii_alphanumeric();
+                let word_end =
+                    end == b.len() || !(b[end].is_ascii_alphanumeric() || b[end] == b'_');
+                let quoted = i > 0 && matches!(b[i - 1], b'\'' | b'"');
+                word_start && word_end && (quoted || low[end..].trim_start().starts_with('('))
+            })
         })
-    })
 }
 
 /// Whether `line` (lowercase) holds a `!` other than the force of `:q!`,
@@ -490,6 +536,11 @@ enum Shape {
     Code,
     /// A key that edits a command line in a way the check can't follow.
     Unread,
+    /// A way to run keys or commands kept elsewhere: a register (`@`), the
+    /// command-line window (`q:`), the expression register (`"=`, Ctrl+R).
+    Register,
+    /// A `|` outside a vim command line: a pager's pipe to a shell.
+    Pipe,
 }
 
 /// One thing typed: a character, a key, or an escape sequence written out
@@ -595,14 +646,16 @@ fn act(map: Keymap, key: Key, empty: bool) -> Act {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Prompt {
     None,
-    /// `:` opened a command line: at the start of a line (`soft` false), or
-    /// after other text (`x:`), where prose has colons too.
-    Colon {
-        soft: bool,
-    },
+    /// `:` opened a command line, wherever in a line it was typed.
+    Colon,
     /// Ex mode, after `Q` or `gQ`: every line after is a command too.
     Ex,
 }
+
+/// Characters that, typed anywhere before a readline key that rearranges
+/// text (history, completion, Ctrl+T, Ctrl+Y, Meta keys), could have been
+/// put together into a call the check never sees.
+const CALL_MARKS: &[char] = &['(', ')', '\'', '"', '`', ';'];
 
 /// A line as one keymap's editor holds it.
 struct Line {
@@ -614,6 +667,11 @@ struct Line {
     ex_mode: bool,
     /// The line is, or was, a command line (or held a `!`).
     command: bool,
+    /// Readline: a key the model doesn't follow touched this line.
+    scrambled: bool,
+    /// Readline: one of [`CALL_MARKS`] was typed at some point, in any line
+    /// (history and the kill ring carry text across lines).
+    marked: bool,
 }
 
 impl Line {
@@ -625,6 +683,8 @@ impl Line {
             cur: 0,
             ex_mode: false,
             command: false,
+            scrambled: false,
+            marked: false,
         }
     }
 
@@ -636,9 +696,7 @@ impl Line {
         let text = self.text();
         let t = text.trim_start();
         let opened = match self.prompt {
-            Prompt::Colon { soft: false } | Prompt::Ex => true,
-            // `x: words` is prose as far as the check goes.
-            Prompt::Colon { soft: true } => !text.starts_with(char::is_whitespace),
+            Prompt::Colon | Prompt::Ex => true,
             Prompt::None => {
                 self.map == Keymap::Readline
                     && (t.starts_with(':') || t.starts_with('Q') || t.starts_with("gQ"))
@@ -648,6 +706,9 @@ impl Line {
     }
 
     fn judge(&self, fuel: &mut Fuel) -> Option<Shape> {
+        if self.scrambled && self.marked {
+            return Some(Shape::Unread);
+        }
         let text = self.text();
         let low = text.to_ascii_lowercase();
         let whole = match self.prompt {
@@ -659,11 +720,7 @@ impl Line {
         }
         let ex = match self.prompt {
             Prompt::None => line_runs_code(&text, fuel),
-            Prompt::Colon { soft: false } | Prompt::Ex => ex_runs_code(&text, fuel),
-            Prompt::Colon { soft: true } => {
-                (text.starts_with(|c: char| c.is_ascii_alphabetic()) && ex_runs_code(&text, fuel))
-                    || mid_line_code(&text, fuel)
-            }
+            Prompt::Colon | Prompt::Ex => ex_runs_code(&text, fuel),
         };
         if ex {
             return Some(Shape::Ex);
@@ -684,6 +741,7 @@ impl Line {
         self.buf.clear();
         self.cur = 0;
         self.command = false;
+        self.scrambled = false;
         self.prompt = if self.ex_mode {
             Prompt::Ex
         } else {
@@ -695,28 +753,46 @@ impl Line {
         found
     }
 
-    fn insert(&mut self, c: char) {
+    /// A readline key the model doesn't follow: refused on a command line,
+    /// otherwise the line is held as scrambled.
+    fn scramble(&mut self) -> Result<(), Shape> {
+        if self.command || self.is_command() {
+            return Err(Shape::Unread);
+        }
+        self.scrambled = true;
+        Ok(())
+    }
+
+    /// Type `c`. `Err` refuses the script.
+    fn insert(&mut self, c: char) -> Result<(), Shape> {
+        if CALL_MARKS.contains(&c) {
+            self.marked = true;
+        }
         if self.map == Keymap::Vim && self.prompt == Prompt::None {
-            let text = self.text();
-            let t = text.trim();
-            if c == ':' {
-                self.prompt = Prompt::Colon {
-                    soft: !t.is_empty(),
-                };
-                self.buf.clear();
-                self.cur = 0;
-                return;
-            }
-            if c == 'Q' && (t.is_empty() || t == "g") {
-                self.prompt = Prompt::Ex;
-                self.ex_mode = true;
-                self.buf.clear();
-                self.cur = 0;
-                return;
+            match c {
+                // A `:` opens a command line wherever it's typed (`x: sh`
+                // runs `:sh` after `x`), and `Q` (or `gQ`) Ex mode.
+                ':' => {
+                    self.prompt = Prompt::Colon;
+                    self.buf.clear();
+                    self.cur = 0;
+                    return Ok(());
+                }
+                'Q' => {
+                    self.prompt = Prompt::Ex;
+                    self.ex_mode = true;
+                    self.buf.clear();
+                    self.cur = 0;
+                    return Ok(());
+                }
+                // less's `|` pipes to a shell command.
+                '|' => return Err(Shape::Pipe),
+                _ => {}
             }
         }
         self.buf.insert(self.cur, c);
         self.cur += 1;
+        Ok(())
     }
 
     /// Ctrl+W: the spaces before the cursor, then a word (vim: letters and
@@ -754,6 +830,7 @@ impl Line {
         let len = self.buf.len();
         match a {
             Act::Finish => return self.finish(fuel).map_or(Ok(false), Err),
+            Act::Unknown if self.map == Keymap::Readline => self.scramble()?,
             Act::Unknown if self.command || self.is_command() => return Err(Shape::Unread),
             Act::Unknown => return self.finish(fuel).map_or(Ok(false), Err),
             Act::Left => self.cur = self.cur.saturating_sub(1),
@@ -762,7 +839,7 @@ impl Line {
             Act::End => self.cur = len,
             Act::Back if self.buf.is_empty() => {
                 // Vim leaves a `:` line emptied; Ex mode and the rest stay.
-                if matches!(self.prompt, Prompt::Colon { .. }) {
+                if self.prompt == Prompt::Colon {
                     return self.finish(fuel).map_or(Ok(false), Err);
                 }
             }
@@ -796,32 +873,38 @@ impl Line {
 /// as it ends and each state an edit leaves.
 fn read_as(map: Keymap, evs: &[Ev], fuel: &mut Fuel) -> Option<Shape> {
     let mut line = Line::new(map);
-    for ev in evs {
-        let judge_now = match *ev {
+    let mut i = 0;
+    while i < evs.len() {
+        let ev = evs[i];
+        i += 1;
+        let step = match ev {
             Ev::Char(c) => {
                 let at_end = line.cur == line.buf.len();
-                line.insert(c);
-                !at_end
+                line.insert(c).map(|()| !at_end)
             }
-            Ev::Key(k) => match line.key(k, fuel) {
-                Ok(edited) => edited,
-                Err(shape) => return Some(shape),
-            },
-            Ev::Sequence if line.command || line.is_command() => return Some(Shape::Unread),
-            Ev::Sequence => {
-                if let Some(shape) = line.finish(fuel) {
-                    return Some(shape);
-                }
-                false
+            // Readline reads Esc and the character after it as one Meta key
+            // (Meta-b moves back a word, Meta-t swaps two): not followed.
+            // Before a `:` it is vim's Esc, which ends the line.
+            Ev::Key(Key::Esc)
+                if map == Keymap::Readline
+                    && matches!(evs.get(i), Some(Ev::Char(c)) if *c != ':') =>
+            {
+                i += 1;
+                line.scramble().map(|()| true)
             }
+            Ev::Key(k) => line.key(k, fuel),
+            Ev::Sequence if line.command || line.is_command() => Err(Shape::Unread),
+            Ev::Sequence if map == Keymap::Readline => line.scramble().map(|()| true),
+            Ev::Sequence => line.finish(fuel).map_or(Ok(false), Err),
         };
-        // A `:` after other text is latched once what follows it shows it
-        // is no prose (`x: words` is).
-        let undecided = line.buf.is_empty() && line.prompt == Prompt::Colon { soft: true };
-        if line.is_command() && !undecided {
+        let judge_now = match step {
+            Ok(edited) => edited,
+            Err(shape) => return Some(shape),
+        };
+        if line.is_command() {
             line.command = true;
         }
-        if judge_now {
+        if judge_now || (line.scrambled && line.marked) {
             if let Some(shape) = line.judge(fuel) {
                 return Some(shape);
             }
@@ -830,31 +913,63 @@ fn read_as(map: Keymap, evs: &[Ev], fuel: &mut Fuel) -> Option<Shape> {
     line.judge(fuel)
 }
 
+/// Whether the script runs keys or commands kept elsewhere, or evaluates
+/// an expression from a key: `@` (a register's keys, `:@`), `q:` (the
+/// command-line window, whose lines run as commands), `"=` and Ctrl+R
+/// (the expression register, in normal mode, insert mode and a command
+/// line).
+fn uses_register(evs: &[Ev]) -> bool {
+    evs.iter()
+        .any(|e| matches!(e, Ev::Char('@') | Ev::Key(Key::Ctrl(0x12))))
+        || evs.windows(2).any(|w| {
+            matches!(
+                w,
+                [Ev::Char('q'), Ev::Char(':')] | [Ev::Char('"'), Ev::Char('=')]
+            )
+        })
+}
+
+/// Whether the script holds a backtick (vim expands `` `cmd` `` in a file
+/// name through a shell; irb, perl and shells run it) or vim's `\=` (an
+/// expression in `:s`'s replacement).
+fn evaluates(evs: &[Ev]) -> bool {
+    evs.contains(&Ev::Char('`'))
+        || evs
+            .windows(2)
+            .any(|w| matches!(w, [Ev::Char('\\'), Ev::Char('=')]))
+}
+
 /// Why a key script is refused as a shell escape, or `None`.
 ///
 /// The keys are read as a line editor would hold them, twice: as vim's
-/// command line (`:` and `Q`/`gQ` open a prompt) and as readline's (a
-/// shell's, a REPL's), so `:h{Left}s` is read as `:sh`. Enter, a typed CR
-/// or LF, Esc and Ctrl+C end a line; waits are left out. Each line is
-/// judged as it ends, and each state an edit (a move, a delete) leaves.
-/// Within a command line (one opened by `:`, a line in Ex mode, or one
-/// holding a `!`), a key the editor model can't follow (history, `{Tab}`
-/// completion, Ctrl+R, function keys…) refuses the script. The plain
-/// concatenation of the typed text is judged as well.
+/// command line (`:` and `Q`/`gQ` open a prompt, wherever in a line they
+/// are typed) and as readline's (a shell's, a REPL's), so `:h{Left}s` is
+/// read as `:sh`. Enter, a typed CR or LF, Esc and Ctrl+C end a line;
+/// waits are left out. Each line is judged as it ends, and each state an
+/// edit (a move, a delete) leaves. Within a command line (one opened by
+/// `:`, a line in Ex mode, or one holding a `!`), a key the editor model
+/// can't follow (history, `{Tab}` completion, function keys…) refuses the
+/// script. In readline, such a key (or a Meta key, Ctrl+T, Ctrl+Y) on any
+/// line refuses it once a `(`, a quote or a `;` has been typed anywhere,
+/// since history, completion and the kill ring can put a call together.
+/// The plain concatenation of the typed text is judged as well.
 ///
 /// Refused: a `!` anywhere but the force of `:q!`, `:wq!`, `:w!` and their
 /// kin at a line's end (a pager's or a REPL's shell, vim's `:!`, `:r !`,
-/// `:w !`, `!!` filters); an ex command that runs a shell or code
-/// ([`EX_CODE`], word by word, with vim's short forms), alone, after `|`,
-/// behind a modifier (`:silent`, `:windo`…), in `:norm`'s keys, or
-/// anywhere in an `:au`, `:map`, `:let`, `:g`…; a call of `system(` and
-/// its kin; and Ctrl+Z (suspend), as `{Ctrl+Z}`, the byte, or `C-z`/`^Z`
-/// standing alone.
+/// `:w !`, `!!` filters); a `|` outside a vim command line (less's pipe);
+/// an ex command that runs a shell or code, or keeps one to run later
+/// ([`EX_CODE`], word by word, with vim's short forms, after any range:
+/// `:sh`, `:.+0lua`, `:/x/ter`, `:let`, `:map`, `:au`…), alone, after `|`,
+/// behind a modifier (`:silent`, `:windo`…), in `:norm`'s keys, or anywhere
+/// in a `:g`; nvim's `:=`; `:set` with a value (an option may name a
+/// program); `@`, `q:`, `"=` and Ctrl+R (registers and expressions); a
+/// backtick and `\=`; a call of `system(` and its kin, by name in quotes
+/// too (`call('system', …)`); and Ctrl+Z (suspend), as `{Ctrl+Z}`, the
+/// byte, or `C-z`/`^Z` standing alone.
 ///
-/// A `:` opens a command only at a line's start, or when a letter follows
-/// it at once (`x:sh`), so `Note: ship it` passes. This catches the usual
-/// shapes, not every way a program offers to a shell; the sandbox profile
-/// is what holds a program that finds one.
+/// This catches the usual shapes, not every way a program offers to a
+/// shell (a REPL's language, a file manager's own command line); the
+/// sandbox profile is what holds a program that finds one.
 pub fn shell_escape(steps: &[Step]) -> Option<String> {
     let evs = events(steps);
     let flat: String = evs
@@ -877,6 +992,10 @@ pub fn shell_escape(steps: &[Step]) -> Option<String> {
         || suspend_spelled(&flat.to_ascii_lowercase())
     {
         Some(Shape::Suspend)
+    } else if uses_register(&evs) {
+        Some(Shape::Register)
+    } else if evaluates(&evs) {
+        Some(Shape::Code)
     } else {
         read_as(Keymap::Vim, &evs, &mut fuel)
             .or_else(|| read_as(Keymap::Readline, &evs, &mut fuel))
@@ -894,22 +1013,36 @@ fn refusal(shape: Shape) -> String {
              escape in pagers and REPLs (and vim's `:!`), so nothing ran. Only the force at the \
              end of `:q!`, `:wq!`, `:w!` and their kin goes through. {LOOK}"
         ),
+        Shape::Pipe => format!(
+            "refused: a `|` can't be typed by view_terminal_app outside a vim command line; it \
+             is a shell escape in pagers (less's `|` pipes to a shell command), so nothing ran. \
+             {LOOK}"
+        ),
         Shape::Unread => format!(
             "refused: keys that edit a command line can't be checked for a shell escape \
-             ({{Up}}/{{Down}} history, {{Tab}} completion, Ctrl+R, Ctrl+V, function keys…), and \
-             view_terminal_app sends keys unjudged, so nothing ran. Type a command line out \
-             whole; {{Left}}, {{Right}}, {{Home}}, {{End}}, {{Backspace}} and {{Delete}} are \
-             read. {LOOK}"
+             ({{Up}}/{{Down}} history, {{Tab}} completion, Ctrl+V, function keys…, and in a \
+             REPL, those or Ctrl+T, Ctrl+Y or a Meta key once a `(`, a quote or a `;` was \
+             typed), and view_terminal_app sends keys unjudged, so nothing ran. Type a command \
+             line out whole; {{Left}}, {{Right}}, {{Home}}, {{End}}, {{Backspace}} and \
+             {{Delete}} are read. {LOOK}"
         ),
-        Shape::Suspend | Shape::Ex | Shape::Code => {
+        Shape::Suspend | Shape::Ex | Shape::Code | Shape::Register => {
             let what = match shape {
                 Shape::Suspend => "Ctrl+Z (suspend)",
                 Shape::Ex => {
-                    "an ex command that runs a shell or code (`:sh`, `:term`, `:so`, `:make`, \
-                     `:exe`, `:call`, `:py`…, also after `|` or inside `:au`, `:map`, `:norm`, \
-                     `:windo`)"
+                    "an ex command that runs a shell or code or keeps one to run later (`:sh`, \
+                     `:term`, `:so`, `:make`, `:exe`, `:call`, `:py`, `:lua`, `:let`, `:map`, \
+                     `:au`, `:set` with a value…, also after a range or `|`, or inside `:norm`, \
+                     `:windo`, `:g`)"
                 }
-                _ => "a call that runs a shell or code (`system(`, `execute(`…)",
+                Shape::Register => {
+                    "a register or an expression typed as keys (`@`, `q:`, `\"=`, Ctrl+R), \
+                     which runs keys or commands the check can't see"
+                }
+                _ => {
+                    "a call that runs a shell or code (`system(`, `execute(`, `call('system'`, \
+                     `eval(`, `popen(`…, a backtick or `\\=`)"
+                }
             };
             format!(
                 "refused: these keys hold {what}, the shape of a shell escape, and \
@@ -1821,6 +1954,61 @@ mod tests {
             ":pyx 1{Enter}",
             ":st{Enter}",
             "os.system ('id'){Enter}",
+            // The second adversarial check's: registers, the command-line
+            // window and :let building a command.
+            "iter touch m6{Esc}I:{Esc}\"ayy@a",
+            "q:iter touch m7{Enter}",
+            ":let @a=':te'.'r touch m12'.nr2char(13){Enter}@a",
+            ":let x=1{Enter}",
+            "qaq@a",
+            ":@a{Enter}",
+            ":*{Enter}",
+            // A `:` or `Q` mid-line, a space after it.
+            "ix{Esc}x: ter touch m9{Enter}",
+            "jgQ ter touch m8{Enter}",
+            "jQ sh{Enter}",
+            "Note: ship it{Tab}next",
+            // Ranges that hide the command word.
+            ":.+0lua io.popen('touch m1'){Enter}",
+            ":.+0ter{Enter}",
+            ":/x/ter{Enter}",
+            ":?x?ter{Enter}",
+            ":'ater{Enter}",
+            ":'<,'>py3 1{Enter}",
+            ":\\/ter{Enter}",
+            ":-1sh{Enter}",
+            // Calls by indirection, and the places that evaluate.
+            ":echo call('system',['touch m2']){Enter}",
+            "i{Ctrl+R}=call('system',['touch m13']){Enter}{Esc}",
+            ":echo win_execute(win_getid(),'sh'){Enter}",
+            ":echo eval('sys'.'tem(\"id\")'){Enter}",
+            ":echo function(\"system\")('id'){Enter}",
+            ":s/x/\\=call('system',['id'])/{Enter}",
+            "\"=call('system',['id']){Enter}p",
+            "{Ctrl+R}",
+            // Backticks, nvim's :=, options that name a program, mappings.
+            ":e `touch m3`{Enter}",
+            ":=io.popen('touch m4'):read('a'){Enter}",
+            "im5{Esc}:set kp=touch{Enter}K",
+            "iecho hi > m14{Esc}:set ep=sh{Enter}gg=G",
+            ":setl fp=sh{Enter}",
+            ":se formatprg:sh{Enter}",
+            ":nn x :r<Left>te<End> touch m15<CR>{Enter}x",
+            ":inoreabbrev x y{Enter}",
+            // Readline keys that put a call together.
+            "import os{Enter}os.syste{Tab}'touch m11'){Enter}",
+            "import os{Enter}('touch m16'){Ctrl+U}os.system{Ctrl+Y}{Enter}",
+            "import os{Enter}os.sysetm('touch m17'){Left}{Left}{Left}{Left}{Left}{Left}{Left}{Left}{Left}{Left}{Left}{Left}{Left}{Left}{Left}{Ctrl+T}{Enter}",
+            "import os{Enter}os.ystem('id')\x1bb\x1bbs{Enter}",
+            "print('a'){Enter}{Up}{Enter}",
+            "os.ystem('id')\x1b[D{Enter}",
+            "__import__('os').popen('touch m18').read(){Enter}",
+            "require('child_process').execSync('id'){Enter}",
+            "import subprocess{Enter}",
+            "`id`{Enter}",
+            // A pager's pipe.
+            "|.touch m10{Enter}",
+            "G|$cat{Enter}",
         ] {
             let err = Request::from_args(&json!({ "keys": keys })).unwrap_err();
             assert!(
@@ -1841,11 +2029,11 @@ mod tests {
             "http://localhost:8080{Enter}",
             "quit{Enter}",
             ":set number{Enter}",
-            // Prose with a colon is not a command line.
+            // A `:` mid-line is read as a command line; prose with no
+            // command word after it passes.
             "Note: ship it",
-            "see: perl docs",
-            "TODO: python",
-            "Note: ship it{Tab}next",
+            "see: docs",
+            "TODO: later",
             // Command words are whole words.
             ":sort{Enter}",
             ":shx",
@@ -1864,6 +2052,17 @@ mod tests {
             // the line, as before.
             "j{Up}{Down}{Tab}{Enter}",
             "hello{Tab}world{F2}",
+            "John{Tab}Smith{Tab}{Enter}",
+            "src/main.rs{Tab}{Enter}",
+            "print(1){Enter}",
+            "ifoo('a'){Esc}:wq{Enter}",
+            // Ranges and plain switches.
+            ":/foo{Enter}",
+            ":.,$s/a/b/g{Enter}",
+            ":'a{Enter}",
+            ":set nowrap{Enter}",
+            ":echo 'callback'{Enter}",
+            ":set list|set nu{Enter}",
         ] {
             assert!(
                 Request::from_args(&json!({ "keys": keys })).is_ok(),
@@ -1894,6 +2093,12 @@ mod tests {
         assert!(why(":sh{Enter}").contains("an ex command that runs a shell or code"));
         assert!(why("{Ctrl+Z}").contains("Ctrl+Z (suspend)"));
         assert!(why("system('id')").contains("`system(`"));
+        assert!(why("q:").contains("a register or an expression typed as keys"));
+        assert!(why("|x").contains("is a shell escape in pagers"));
+        assert!(why("os.syste{Tab}('id')").contains(
+            "in a \
+             REPL"
+        ));
         let deep = ":norm :norm :".repeat(130);
         let started = std::time::Instant::now();
         let _ = Request::from_args(&json!({ "keys": deep }));

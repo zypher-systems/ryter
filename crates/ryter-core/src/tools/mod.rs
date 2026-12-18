@@ -976,10 +976,13 @@ fn spec(name: &str) -> Option<ToolSpec> {
                  once for the project before its first run. The program does what the keys \
                  say and no gate judges them: send only keys that look, never ones that save \
                  or delete. Keys in the usual shapes of a shell escape are refused: any `!` but the \
-                 force of `:q!` (it is a shell escape in pagers and REPLs), `:sh`, `:term`, `:so`, \
-                 `:make`, `:exe`, `:call` (also after `|` or inside `:au`, `:map`, `:norm`), \
-                 `system(`, Ctrl+Z; in a `:` line type the command out whole, since history and \
-                 completion keys there can't be checked. That is not every way to a shell, so \
+                 force of `:q!` (it is a shell escape in pagers and REPLs), a `|` outside a `:` \
+                 line (less's pipe), `:sh`, `:term`, `:so`, `:make`, `:exe`, `:call`, `:let`, \
+                 `:map`, `:au`, `:set` with a value (also after a range or `|`, or inside \
+                 `:norm`, `:g`), `@`, `q:`, `\"=`, Ctrl+R, a backtick, `system(` and its kin, \
+                 Ctrl+Z; a `:` anywhere opens a command line. Type a command line out whole, \
+                 since history and completion keys there can't be checked. That is not every \
+                 way to a shell, so \
                  never look for one. The result names the sandbox profile the program \
                  ran under, and says when it is off. Not while the product Ryter started is \
                  running. ",
