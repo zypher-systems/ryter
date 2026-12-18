@@ -398,7 +398,7 @@ const DRAW = {
       h("Updates", "Ryter updates the TUI and the window together, from signed releases."),
       el("div", { class: "grid2" },
         field("At launch", select([["install", "Install at launch"], ["notify", "Say when one is out"], ["off", "Don't check"]], v.update, (x) => { v.update = x; })),
-        field("Add the window", select([["auto", "When the TUI updates, on a desktop"], ["never", "Never"]], v.update_window, (x) => { v.update_window = x; }), "A window already installed is updated either way")),
+        field("Add the window", select([["auto", "When you update the TUI, on a desktop"], ["never", "Never"]], v.update_window, (x) => { v.update_window = x; }), "A window already installed is updated either way")),
       el("div", { class: "row" },
         el("button", { type: "button", class: "btn", id: "update-now", disabled: ST.updating || null, onclick: updateNow }, updateWords()[0]),
         el("span", { class: "muted", id: "update-now-note" }, updateWords()[1])),

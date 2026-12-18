@@ -1088,7 +1088,8 @@ impl UpdateMode {
 #[serde(rename_all = "lowercase")]
 pub enum WindowChoice {
     /// Add it where it can run: Linux on x86_64, a desktop session, and a
-    /// release that has it.
+    /// release that has it. Only an update asked for adds it; the launch
+    /// check says once that it can.
     #[default]
     Auto,
     /// Never add it. A window already installed beside the TUI is still
