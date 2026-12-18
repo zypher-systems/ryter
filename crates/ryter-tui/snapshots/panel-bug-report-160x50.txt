@@ -1,0 +1,50 @@
+
+ ●●● RYTER
+
+
+    New session                                                                            ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
+    0.2.0-patch                                                                                                     ┊
+                                                                                                                    ┊ MODES
+           ·  welcome · /help for keys                                                                              ┊ ● Plan   grok-4.6
+                                                                                                                    ┊ ┃ Build
+                                                                                                                    ┊   grok-4.6
+                                                                                                                    ┊   asks when risky
+                    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖                  ┊ ◇ Auto  plans and builds
+                      save a bug report                                          nothing is sent                    ┊
+                     ›[ ] Include this session's transcript                                                         ┊
+                      · folder  ~/.ryter/bug-reports                                     default                    ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                      ↓ Save a bug report                                                                           ┊ Context
+                                                                                                                    ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                      Version, OS, your config with keys and tokens taken out, the doctor's                         ┊ 12k of 256k                           5%
+                      report, the recent log and crash files. Nothing is sent: you choose whom                      ┊
+                      to send the file to.                                                                          ┊
+                      Your messages and the model's replies, with keys taken out. Off unless you                    ┊
+                      tick it.                                                                                      ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+                      ↑↓ move   space tick   enter change   s save   esc back                                       ┊
+                    ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘                  ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+                                                                                                                    ┊
+    ╭────────────────────────────────────────────────────────────────────────────────────────────────────────────╮  ┊
+    │ Build  › what should change?                                                                               │  ┊
+    ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  ┊
+                                                                                                                    ┊
+

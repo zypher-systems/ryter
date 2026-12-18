@@ -240,6 +240,8 @@ pub fn spawn(
                 ..StartOpts::default()
             };
             let prepared = ryter_app::prepare(&opts).map_err(|e| e.to_string())?;
+            // The log (0.68.0), in ~/.ryter/logs: off unless a level is set.
+            ryter_app::diag::start(&prepared.home, &prepared.cfg, "window");
             Ok::<_, String>(start(prepared, opts))
         })();
         match started {
@@ -362,10 +364,14 @@ fn start(p: Prepared, opts: StartOpts) -> Session {
 
 fn run(s: &mut Session, app: &AppHandle, cmds: &Receiver<Cmd>) {
     send_init(s, app);
+    // A debug build's crash on purpose (`RYTER_TEST_PANIC=1`): the crash
+    // file is written; the session's thread ends.
+    ryter_app::diag::forced_panic();
     loop {
         // The worker's events first, so a card never comes before the tool
         // row it belongs to.
         while let Ok(ev) = s.engine.events.try_recv() {
+            ryter_app::diag::note_event(&ev);
             on_event(s, app, ev);
         }
         while let Ok(req) = s.engine.prompts.try_recv() {

@@ -1303,9 +1303,21 @@ function wire() {
 }
 
 // A script error says so on screen, rather than leaving a part of the
-// window quietly undrawn.
-window.addEventListener("error", (e) => toast("Window error: " + e.message));
-window.addEventListener("unhandledrejection", (e) => toast("Window error: " + (e.reason && e.reason.message || e.reason)));
+// window quietly undrawn, and goes to the diagnostic log (written only when
+// a log level is set; it stays in ~/.ryter/logs). Sent with invoke itself,
+// not call(): a failed send must not raise another error.
+function logPageError(text) {
+  try { invoke("page_error", { text: String(text).slice(0, 2000) }).catch(() => {}); } catch (_) { /* the bridge isn't there */ }
+}
+window.addEventListener("error", (e) => {
+  toast("Window error: " + e.message);
+  logPageError(`${e.message} at ${e.filename || "?"}:${e.lineno || 0}:${e.colno || 0}`);
+});
+window.addEventListener("unhandledrejection", (e) => {
+  const why = e.reason && e.reason.message || e.reason;
+  toast("Window error: " + why);
+  logPageError("unhandled rejection: " + why + (e.reason && e.reason.stack ? " · " + e.reason.stack : ""));
+});
 
 async function main() {
   wire();

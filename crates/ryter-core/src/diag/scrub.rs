@@ -1,0 +1,178 @@
+//! Take secrets out of text before it is written to a log, a crash file or
+//! a bug report: the user's own keys, word for word, and anything shaped
+//! like a key, a token or a password.
+
+use std::sync::OnceLock;
+
+use regex::Regex;
+
+/// What a secret is replaced with.
+pub const REDACTED: &str = "[redacted]";
+
+/// The shortest of the user's own keys replaced word for word: a shorter
+/// one would take ordinary words out of the text.
+const MIN_SECRET: usize = 8;
+
+/// Keys and tokens by their shape: providers' key prefixes, GitHub and
+/// GitLab tokens, AWS key ids, Google keys, JSON web tokens.
+fn shapes() -> &'static [Regex] {
+    static SHAPES: OnceLock<Vec<Regex>> = OnceLock::new();
+    SHAPES.get_or_init(|| {
+        [
+            // OpenAI, Anthropic (sk-ant-), OpenRouter (sk-or-v1-), DeepSeek…
+            r"\bsk-[A-Za-z0-9_\-]{16,}",
+            r"\bxai-[A-Za-z0-9_\-]{16,}",
+            r"\btvly-[A-Za-z0-9_\-]{16,}",
+            r"\bgh[pousr]_[A-Za-z0-9]{20,}",
+            r"\bgithub_pat_[A-Za-z0-9_]{20,}",
+            r"\bglpat-[A-Za-z0-9_\-]{16,}",
+            r"\bAKIA[0-9A-Z]{16}\b",
+            r"\bAIza[0-9A-Za-z_\-]{30,}",
+            r"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}",
+        ]
+        .iter()
+        .map(|p| Regex::new(p).expect("a fixed pattern"))
+        .collect()
+    })
+}
+
+/// A value after a name that says it is secret: `Authorization: Bearer …`,
+/// `api_key = "…"`, `"token": "…"`, `password=…`. The name stays, so the
+/// reader still sees what was there.
+fn named() -> &'static [Regex] {
+    static NAMED: OnceLock<Vec<Regex>> = OnceLock::new();
+    NAMED.get_or_init(|| {
+        [
+            r"(?i)(\bbearer\s+)[A-Za-z0-9._~+/=\-]{6,}",
+            r"(?i)(\bbasic\s+)[A-Za-z0-9+/=]{8,}",
+            r#"(?i)((?:authorization|x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|passwd|cookie)["']?\s*[:=]\s*["']?)[^\s"',;&]{4,}"#,
+            // A password in an address: https://user:pass@host.
+            r"(?i)(\b[a-z][a-z0-9+.\-]*://[^\s/:@]+:)[^\s/@]+(@)",
+        ]
+        .iter()
+        .map(|p| Regex::new(p).expect("a fixed pattern"))
+        .collect()
+    })
+}
+
+/// Takes secrets out of text: the user's own keys, word for word, then
+/// whatever is shaped like one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Scrubber {
+    /// The user's keys and tokens, longest first.
+    secrets: Vec<String>,
+}
+
+impl Scrubber {
+    /// A scrubber that knows `secrets` (the user's keys) as well as the
+    /// shapes. Blank and short ones are left out.
+    pub fn new<I, S>(secrets: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let mut s = Self::default();
+        s.add(secrets);
+        s
+    }
+
+    /// Know these keys too.
+    pub fn add<I, S>(&mut self, secrets: I)
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        for k in secrets {
+            let k: String = k.into();
+            let k = k.trim().to_string();
+            if k.chars().count() >= MIN_SECRET && !self.secrets.contains(&k) {
+                self.secrets.push(k);
+            }
+        }
+        // Longest first: a key that holds another is taken whole.
+        self.secrets.sort_by_key(|k| std::cmp::Reverse(k.len()));
+    }
+
+    /// How many of the user's own keys it knows.
+    pub fn known(&self) -> usize {
+        self.secrets.len()
+    }
+
+    /// `text` with every secret replaced by [`REDACTED`].
+    pub fn scrub(&self, text: &str) -> String {
+        let mut out = text.to_string();
+        for k in &self.secrets {
+            if out.contains(k.as_str()) {
+                out = out.replace(k.as_str(), REDACTED);
+            }
+        }
+        for re in shapes() {
+            out = re.replace_all(&out, REDACTED).into_owned();
+        }
+        for re in named() {
+            out = re
+                .replace_all(&out, |c: &regex::Captures<'_>| {
+                    let value = &c[0][c[1].len()..];
+                    // `Authorization: Bearer [redacted]` is done already:
+                    // the scheme's word is no secret.
+                    let scheme = value.eq_ignore_ascii_case("bearer")
+                        || value.eq_ignore_ascii_case("basic")
+                        || value.starts_with("[redacted");
+                    if scheme {
+                        return c[0].to_string();
+                    }
+                    format!("{}{REDACTED}{}", &c[1], c.get(2).map_or("", |m| m.as_str()))
+                })
+                .into_owned();
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_users_keys_go_word_for_word() {
+        let s = Scrubber::new(["my-own-key-1234567", "short", "  "]);
+        assert_eq!(s.known(), 1, "a short or blank key is not one");
+        assert_eq!(
+            s.scrub("sent my-own-key-1234567 to the host"),
+            "sent [redacted] to the host"
+        );
+        assert_eq!(s.scrub("short words stay"), "short words stay");
+    }
+
+    #[test]
+    fn shaped_keys_and_named_values_go() {
+        let s = Scrubber::default();
+        let cases = [
+            (
+                "key sk-ant-api03-abcdefghijklmnopqrstuv end",
+                "key [redacted] end",
+            ),
+            ("sk-or-v1-0123456789abcdef0123", "[redacted]"),
+            ("xai-ABCDEFGHIJKLMNOPQRSTUV", "[redacted]"),
+            ("tok ghp_abcdefghijklmnopqrstuvwxyz0123", "tok [redacted]"),
+            ("AKIAABCDEFGHIJKLMNOP", "[redacted]"),
+            (
+                "Authorization: Bearer abc.def-ghi_123",
+                "Authorization: Bearer [redacted]",
+            ),
+            ("api_key = \"plainvalue99\"", "api_key = \"[redacted]\""),
+            ("{\"token\": \"t0p-s3cret\"}", "{\"token\": \"[redacted]\"}"),
+            ("password=hunter22&x=1", "password=[redacted]&x=1"),
+            (
+                "https://me:pa55word@proxy.local:8080/",
+                "https://me:[redacted]@proxy.local:8080/",
+            ),
+        ];
+        for (text, want) in cases {
+            assert_eq!(s.scrub(text), want, "{text}");
+        }
+        // Ordinary text is left alone.
+        let plain = "turn 3 finished · 4 tools · 1200 ms · status 429 from openrouter";
+        assert_eq!(s.scrub(plain), plain);
+    }
+}

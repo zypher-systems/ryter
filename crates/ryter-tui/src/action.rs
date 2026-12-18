@@ -317,6 +317,14 @@ pub enum Action {
     ExportSpend,
     /// Write `~/.ryter/doctor-report.txt`.
     SaveDoctorReport,
+    /// Write a bug report (`/doctor` → `b`): the transcript only when
+    /// `transcript`, into `folder` (empty: `~/.ryter/bug-reports`).
+    SaveBugReport {
+        /// The box was ticked.
+        transcript: bool,
+        /// The folder typed.
+        folder: String,
+    },
     /// Several in order.
     Many(Vec<Action>),
 }

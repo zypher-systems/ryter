@@ -558,6 +558,31 @@ pub fn perform(view: &mut View, cx: &mut Ctx, action: Action) {
             }
         }
         Action::ExportSpend => export_spend(view, cx),
+        Action::SaveBugReport { transcript, folder } => {
+            let saved = ryter_app::diag::save_report(&ryter_app::diag::Report {
+                home: &cx.home,
+                cwd: &cx.workspace,
+                trusted: cx.trusted,
+                sandbox: cx.sandbox,
+                cfg: &cx.cfg,
+                program: "tui",
+                session_id: &view.session_id,
+                transcript,
+                folder: &folder,
+            });
+            match saved {
+                Ok(saved) => {
+                    let line = ryter_app::diag::saved_line(&saved);
+                    view.last_export = Some(saved.path.display().to_string());
+                    view.system(line.clone());
+                    cx.notice(Notice::BugReport(Ok(line)));
+                }
+                Err(why) => {
+                    view.error(why.clone());
+                    cx.notice(Notice::BugReport(Err(why)));
+                }
+            }
+        }
         Action::SaveDoctorReport => {
             let Some(report) = cx.last_doctor.clone() else {
                 view.warn("run /doctor first");

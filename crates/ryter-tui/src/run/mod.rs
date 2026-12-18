@@ -88,6 +88,9 @@ pub fn run(opts: TuiOpts) -> ryter_core::Result<()> {
         key,
         any_key,
     } = ryter_app::prepare(&opts)?;
+    // The crash file and the log (0.68.0): both stay in ~/.ryter/logs.
+    ryter_core::diag::crash::install(&home, "tui");
+    ryter_app::diag::start(&home, &cfg, "tui");
 
     // -- view -----------------------------------------------------------------
     let mut view = View::new(conn_name.clone(), model.clone(), display_home_path(&cwd));
@@ -213,8 +216,13 @@ pub fn run(opts: TuiOpts) -> ryter_core::Result<()> {
     if view.panels.has_modal() {
         cx.bells += bells_for(view.ui.bell);
     }
+    // A panic puts the terminal back before the crash is told.
+    ryter_core::diag::crash::set_restore(Some(restore_terminal));
     enter_terminal(mouse)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout())).map_err(io_err)?;
+    // A debug build's crash on purpose (`RYTER_TEST_PANIC=1`), with the
+    // screen taken: the terminal comes back and the crash file is written.
+    ryter_app::diag::forced_panic();
     let result = loop_ui(
         &mut terminal,
         &mut view,
@@ -226,6 +234,7 @@ pub fn run(opts: TuiOpts) -> ryter_core::Result<()> {
     );
     // The user may have released it mid-session (`Ctrl+G`).
     leave_terminal(cx.mouse_grabbed);
+    ryter_core::diag::crash::set_restore(None);
     if let Some(p) = sock_path {
         let _ = std::fs::remove_file(p);
     }
@@ -368,6 +377,12 @@ fn enter_terminal(mouse: bool) -> ryter_core::Result<()> {
         KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES,
     ));
     Ok(())
+}
+
+/// [`leave_terminal`] for the panic hook, which can't know whether the
+/// mouse was held: letting it go when it wasn't does no harm.
+fn restore_terminal() {
+    leave_terminal(true);
 }
 
 fn leave_terminal(mouse: bool) {
@@ -616,6 +631,7 @@ fn may_quit(view: &mut View, cx: &mut Ctx) -> bool {
 pub(crate) fn drain_events(view: &mut View, rx: &mpsc::Receiver<AgentEvent>) -> (usize, bool) {
     let mut n = 0;
     while let Ok(ev) = rx.try_recv() {
+        ryter_app::diag::note_event(&ev);
         let result = matches!(ev, AgentEvent::ToolResult { .. });
         events::apply(view, ev);
         n += 1;

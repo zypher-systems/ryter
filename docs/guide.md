@@ -796,6 +796,14 @@ At 85%, compaction keeps your last four messages and everything after them, and 
 
 `ryter doctor` (and the `/doctor` panel, which runs the checks off-thread and can save the report with `c`) checks OS, tty, home, config, the built-in connections (key set/missing, never printed), the price catalog (how many models, how old), spend catalog, git, Landlock, sandbox profile, and whether `.ryter/` is trusted. No network.
 
+### Logs, crash files and bug reports
+
+Everything here stays on your machine. Ryter sends nothing anywhere: no telemetry, no crash upload. A bug report is a file you send yourself, to whom you choose.
+
+- **The log.** `~/.ryter/logs/ryter.log`, off by default. *log level* under *diagnostics* at the foot of `/settings`, or *Log level* in the window's Settings → Doctor, turns it on: `error`, `warn`, `info` (a session starting, each turn's start and end, compactions) or `debug` (each model call's tokens and each tool by name). Both save it to `~/.ryter/settings.toml` as `[logs] level`, never `config.toml`, and the log follows at once. It rotates at 2 MB and keeps 5 files (`ryter.log`, then `ryter.1.log` … `ryter.4.log`, oldest last), so it never passes about 10 MB. It never holds a key, a token or what was said: a line says a tool failed, not what it read; a turn ended, not what you asked. Your own keys are taken out word for word, and anything shaped like a key (`sk-…`, `Bearer …`, `api_key = …`, a password in an address) is replaced with `[redacted]`. Each line is one line, stamped in UTC with the program (`tui`, `window`, `cli`) and its process id. The notes the core always wrote there before 0.68.0 (a session starting, a cleanup) are `info` lines now, so they too wait for a level. In the window, a script error on the page (what shows as *Window error:*) is logged too.
+- **Crash files.** When Ryter panics, the TUI puts your terminal back first (out of raw mode, the alternate screen and mouse capture), then writes `~/.ryter/logs/crash-<time>.txt`, whatever the log level, and says where it is. The file holds the panic's message, where in the code it happened, the backtrace, the version and the OS. Never the transcript. The newest 20 are kept. A debug build started with `RYTER_TEST_PANIC=1` crashes on purpose once its screen is up, to try this.
+- **A bug report.** `b` in `/doctor`, or *Save a bug report* in the window's Settings → Doctor. It writes one `ryter-bug-report-<time>.tar.gz` into `~/.ryter/bug-reports`, or a folder you type (`Enter` on *folder* in the TUI, the *Folder* field in the window). It holds a README with the version and OS, the doctor's report, your config files and the config in effect with every key and token taken out (an MCP server's `env` and a hook's `headers` whole), the two newest log files and the crash files. The session's transcript (`transcript.jsonl`, keys taken out) goes in only when you tick *Include this session's transcript* (`Space` or `t` in the TUI); it is off each time the form opens.
+
 ### Sandbox profiles
 
 A sandbox limits which files the model's commands can reach. It is enforced by the system (Linux's Landlock), not by Ryter's own rules, so it holds even for a command Ryter would have allowed. Choose a profile with `--sandbox <profile>`, or in `/settings` → *sandbox*, which shows this comparison. A change applies the next time Ryter starts. The default is `off`.
@@ -864,7 +872,7 @@ Plans and decisions stored in the project follow the workspace’s access rights
 - `[features] web` (on by default) offers `web_fetch` and `web_search` to the plan mode; the build mode is refused them and told who uses them. `web_fetch` refuses localhost, private, link-local and metadata addresses, and follows no redirect into them. `web_search` goes through the provider in `[search]` and nowhere else (see [Web search](#web-search)); without one it says what to set.
 - Hooks can still deny after the policy allows.
 
-Logs append to `~/.ryter/logs/ryter.log` (no secrets). Project `.ryter/` overlays apply after `ryter trust`, or after the TUI “trust this project?” prompt.
+Logs go to `~/.ryter/logs/ryter.log` once a log level is set (off by default since 0.68.0; see [Logs, crash files and bug reports](#logs-crash-files-and-bug-reports)). Project `.ryter/` overlays apply after `ryter trust`, or after the TUI “trust this project?” prompt.
 
 ## Project memory
 
@@ -917,6 +925,8 @@ No SQLite. `ryter spend` uses the latest session for this directory.
 | Approvals | `~/.ryter/run-approved.toml`, `trusted.json` | What you approved, by project |
 | The project's own | `.ryter/run.toml`, `plan.md`, `plans/`, `decisions.md` (and `audit.md`, `audits/` from before 0.56.2) | In the project, yours to commit or ignore |
 | Caches | `~/.ryter/cache/`, `prices.json` | Fetched again when they are gone |
+| Logs and crash files | `~/.ryter/logs/` | Off until a log level is set; at most 5 files of 2 MB and 20 crash files. See [Logs, crash files and bug reports](#logs-crash-files-and-bug-reports) |
+| Bug reports | `~/.ryter/bug-reports/` (or the folder you typed) | Written only when you ask; yours to send or delete |
 
 **How big, how old, and a cleanup.** `/storage` (alias `/cleanup`) shows what Ryter keeps for this project: its sessions (the folder you started in and those under it) with their size and the oldest last use, any recovery copies, and the checkpoints with the space only they hold in Git. The checkpoints are counted by what keeps them:
 

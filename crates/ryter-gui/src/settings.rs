@@ -24,6 +24,8 @@ pub const SETTINGS_EVENT: &str = "settings";
 pub const TEST_EVENT: &str = "settings_test";
 /// The doctor's checks.
 pub const DOCTOR_EVENT: &str = "doctor";
+/// A bug report was saved (its path and files), or why not.
+pub const BUG_REPORT_EVENT: &str = "bug_report";
 /// What sessions and checkpoints take up, and each cleanup's plan.
 pub const STORAGE_EVENT: &str = "storage";
 /// A skill's or command's file, to edit in the window.
@@ -141,6 +143,18 @@ pub fn snapshot(s: &Session) -> Value {
         "ignore_about": ryter_core::ryterignore::ABOUT,
         "efforts": ryter_app::sidecar_settings::EFFORTS,
         "colors": ryter_app::sidecar_settings::COLORS,
+        // The log level and the bug report (Settings > Doctor), in the
+        // words /settings and /doctor use.
+        "diag": {
+            "levels": ryter_core::diag::LEVELS,
+            "log_note": ryter_app::diag::LOG_NOTE,
+            "logs": ryter_core::diag::logs_dir(&s.home),
+            "default_folder": ryter_app::diag::default_folder(&s.home),
+            "save": ryter_app::diag::SAVE_LABEL,
+            "about": ryter_app::diag::ABOUT,
+            "transcript": ryter_app::diag::TRANSCRIPT_LABEL,
+            "transcript_note": ryter_app::diag::TRANSCRIPT_NOTE,
+        },
         "permissions": s.cfg.permissions,
         "hooks": s.cfg.hooks,
         "mcp": {
@@ -539,6 +553,31 @@ pub fn act(s: &mut Session, app: &AppHandle, v: &Value) {
         "storage" => {
             let _ = app.emit(STORAGE_EVENT, &storage_view(s));
             return;
+        }
+        "bug_report" => {
+            let saved = ryter_app::diag::save_report(&ryter_app::diag::Report {
+                home: &s.home,
+                cwd: &s.cwd,
+                trusted: s.trusted,
+                sandbox: s
+                    .cfg
+                    .sandbox
+                    .profile()
+                    .unwrap_or(ryter_core::sandbox::SandboxProfile::Off),
+                cfg: &s.cfg,
+                program: "window",
+                session_id: &s.session_id,
+                transcript: v.get("transcript").and_then(Value::as_bool) == Some(true),
+                folder: str_of(v, "folder"),
+            });
+            let shown = match &saved {
+                Ok(r) => {
+                    json!({ "ok": true, "path": r.path, "files": r.files, "text": ryter_app::diag::saved_line(r) })
+                }
+                Err(why) => json!({ "ok": false, "text": why }),
+            };
+            let _ = app.emit(BUG_REPORT_EVENT, &shown);
+            return notice(app, shown["text"].as_str().unwrap_or_default());
         }
         "storage_clean" => {
             let Some(cleanup) = cleanup_of(v) else {
@@ -1056,6 +1095,9 @@ fn read_sidecar(cfg: &config::Config, v: &Value) -> ryter_app::SidecarSettings {
     if let Some(b) = x.get("other_ignores").and_then(Value::as_bool) {
         out.other_ignores = b;
     }
+    if let Some(l) = opt_str(x, "log_level") {
+        out.log_level = l;
+    }
     out
 }
 
@@ -1370,6 +1412,7 @@ mod tests {
                 "colors": "16",
                 "ryterignore": false,
                 "other_ignores": true,
+                "log_level": "info",
             } }),
         );
         assert_eq!(sent.effort("plan"), "auto", "not sent, kept");
@@ -1389,6 +1432,7 @@ mod tests {
         );
         assert_eq!(back.colors, "16");
         assert_eq!((back.ryterignore, back.other_ignores), (false, true));
+        assert_eq!(back.log_level, "info", "Settings > Doctor's log level");
         assert_eq!(
             std::fs::read_to_string(home.path().join("config.toml")).unwrap(),
             original
@@ -1402,6 +1446,30 @@ mod tests {
             (cleared.scout_connection, cleared.scout_model),
             (None, None)
         );
+    }
+
+    /// Settings > Doctor saves a bug report through the session, with the
+    /// transcript box and the folder, and its log level through the same
+    /// save as the TUI's /settings; the page's script errors go to the log.
+    #[test]
+    fn the_doctor_section_saves_a_report_and_the_log_level() {
+        let js = include_str!("../ui/settings.js");
+        let diag = &js[js.find("function diagParts(s)").unwrap()..];
+        let diag = &diag[..diag.find("\n}\n").unwrap()];
+        assert!(
+            diag.contains(
+                "act({ do: \"bug_report\", transcript: b.transcript, folder: b.folder.trim() })"
+            ) && diag.contains("sidecar: { log_level: v }"),
+            "{diag}"
+        );
+        assert!(
+            js.contains("bug: { transcript: false,"),
+            "the box starts unticked"
+        );
+        assert!(js.contains("listen(\"bug_report\""));
+        let app = include_str!("../ui/app.js");
+        assert!(app.contains("invoke(\"page_error\""));
+        assert!(app.contains("window.addEventListener(\"unhandledrejection\""));
     }
 
     /// Settings > Models' price fields read as the TUI's line does: all

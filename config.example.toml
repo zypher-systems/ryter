@@ -107,6 +107,13 @@ catalog = true
 # ryterignore = true
 # others = false
 
+# The diagnostic log in ~/.ryter/logs: off | error | warn | info | debug.
+# Off by default. It never holds a key, a token or message text, rotates at
+# 2 MB over 5 files, and nothing is sent anywhere. Also /settings →
+# diagnostics → log level and Settings → Doctor in the window.
+# [logs]
+# level = "off"
+
 # How hard each mode's model reasons: low | medium | high, or "default" to
 # send nothing. Unset, plan is high and build medium. A level chosen for a
 # model in /models wins. Also /settings → reasoning effort and
