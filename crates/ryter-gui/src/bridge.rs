@@ -81,6 +81,9 @@ pub const SPEND_EXPORTED_EVENT: &str = "spend_exported";
 /// `hits`, each a session, its turn and the words around the match
 /// ([`search_view`]).
 pub const SEARCH_EVENT: &str = "session_search";
+/// The effort chip's menu (0.77.0): the choices the mode's model takes,
+/// and what is chosen now.
+pub const EFFORT_EVENT: &str = "effort_menu";
 
 /// What the window asks of the session.
 #[derive(Debug, Clone, PartialEq)]
@@ -148,6 +151,11 @@ pub enum Cmd {
     SpendExport,
     /// `ask`, `always` or `yolo`, for this session.
     SetTools(String),
+    /// The effort chip was clicked (0.77.0): send its menu.
+    EffortMenu,
+    /// `/effort <words>`, typed or picked from the effort chip's menu: a
+    /// choice for the next message or, with `session`, for the session.
+    Effort(String),
     /// Stop the product Ryter started, with the project's stop command.
     StopProduct,
     /// Show what changed: `turn` (since the last build turn's checkpoint) or
@@ -303,6 +311,9 @@ struct Session {
     /// The session's checkpoints, newest first, as last listed: the only
     /// ones the Changes sheet's undo history compares with.
     checkpoints: Vec<ryter_core::rewind::CheckpointInfo>,
+    /// The effort chosen with `/effort` or the chip (0.77.0), as the
+    /// worker last said it: the next message's, and the session's.
+    effort: (Option<String>, Option<String>),
 }
 
 /// Whether a product Ryter started is running: the window asks before it
@@ -502,6 +513,7 @@ fn start(p: Prepared, opts: StartOpts) -> Session {
         btw_stop: None,
         turns: Vec::new(),
         checkpoints: Vec::new(),
+        effort: (None, None),
     }
 }
 
@@ -593,6 +605,8 @@ fn send_init(s: &Session, app: &AppHandle) {
         "queue": queue_json(&s.queue),
         // Rewind, fork and export in the TUI's words (0.73.0).
         "rewind": rewind_wording(),
+        // The effort chosen for the next message or the session (0.77.0).
+        "effort": effort_state(&s.effort.0, &s.effort.1),
     });
     let _ = app.emit(INIT_EVENT, &init);
     for ev in &s.log {
@@ -661,6 +675,7 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
             let _ = s.engine.work.send(Work::ListTurns);
         }
         AgentEvent::Turns { items } => s.turns = items.clone(),
+        AgentEvent::Effort { next, session } => s.effort = (next.clone(), session.clone()),
         AgentEvent::Checkpoints { items } => s.checkpoints = items.clone(),
         // A rewind of the conversation cut the transcript: the page draws
         // it again from the file, as on resume. Files rewound show in
@@ -790,6 +805,13 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
     {
         v["footer"] = json!(ryter_app::wording::btw_footer(mode.as_str(), model, *usd));
     }
+    // The effort chip says what the status row says (0.77.0).
+    if let AgentEvent::Effort { next, session } = &ev {
+        v["status"] = json!(ryter_app::effort::status(
+            next.as_deref(),
+            session.as_deref()
+        ));
+    }
     // A stopped turn is said in the TUI's words (ryter-core's).
     if let AgentEvent::Cancelled = &ev {
         v["line"] = json!(ryter_core::stop::line(ryter_core::stop::Stop::Cancelled));
@@ -827,6 +849,8 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
         // The lists are for now too: each replaces the last, and a
         // reloaded page is sent the newest turns (`send_init`).
         AgentEvent::Turns { .. } | AgentEvent::Checkpoints { .. } => {}
+        // The effort is state, sent whole with `init`.
+        AgentEvent::Effort { .. } => {}
         // Streamed text is kept as one event per run of it: a reload draws
         // the same reply, without replaying every token.
         AgentEvent::Token { text } | AgentEvent::Reasoning { text } => {
@@ -1598,6 +1622,29 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
             }
             None => notice(app, &format!("No tools mode called {mode}.")),
         },
+        Cmd::EffortMenu => {
+            let (connection, model) = mode_seat(s);
+            let menu = effort_menu(
+                &s.home,
+                &s.cfg,
+                &connection,
+                &model,
+                (&s.effort.0, &s.effort.1),
+            );
+            let _ = app.emit(EFFORT_EVENT, &menu);
+        }
+        Cmd::Effort(args) => {
+            let (connection, model) = mode_seat(s);
+            match effort_work(&s.home, &s.cfg, &connection, &model, &args) {
+                Ok((work, lines)) => {
+                    let _ = s.engine.work.send(work);
+                    for line in lines {
+                        say(app, &line, None);
+                    }
+                }
+                Err(why) => say(app, &why, Some("warn")),
+            }
+        }
         Cmd::StopProduct => {
             let _ = s.engine.work.send(Work::StopProduct { reply: None });
         }
@@ -1964,6 +2011,76 @@ fn btw_model(s: &Session) -> String {
         .as_str()
         .unwrap_or(&s.model)
         .to_string()
+}
+
+/// The connection and model the mode on runs on: the one the effort chip
+/// offers levels for.
+fn mode_seat(s: &Session) -> (String, String) {
+    let seats = mode_models(s);
+    let seat = &seats[s.mode.as_str()];
+    let field = |k: &str, or: &str| seat[k].as_str().unwrap_or(or).to_string();
+    (field("connection", &s.connection), field("model", &s.model))
+}
+
+/// The effort chosen, as the page keeps it: each scope's choice and the
+/// status row's words for them.
+fn effort_state(next: &Option<String>, session: &Option<String>) -> Value {
+    json!({
+        "next": next,
+        "session": session,
+        "status": ryter_app::effort::status(next.as_deref(), session.as_deref()),
+    })
+}
+
+/// The effort chip's menu: `auto`, each level `model` takes on
+/// `connection` (ryter-app's [`ryter_app::effort::levels`], the levels the
+/// TUI's `/models` `Tab` cycles), then the model's own, each in the TUI's
+/// words, with what is chosen for the next message and the session.
+fn effort_menu(
+    home: &Path,
+    cfg: &Config,
+    connection: &str,
+    model: &str,
+    chosen: (&Option<String>, &Option<String>),
+) -> Value {
+    use ryter_app::effort::label;
+    let row = |c: Option<&str>| json!({ "choice": c, "label": label(c) });
+    let mut choices = vec![row(None)];
+    choices.extend(
+        ryter_app::effort::levels(home, cfg, connection, model)
+            .iter()
+            .map(|l| row(Some(l.as_str()))),
+    );
+    choices.push(row(Some("default")));
+    json!({
+        "connection": connection,
+        "model": model,
+        "choices": choices,
+        "state": effort_state(chosen.0, chosen.1),
+        "usage": ryter_app::effort::USAGE,
+    })
+}
+
+/// `/effort <args>` as the worker's work, and the lines the chat shows
+/// (the confirmation, and what a level `model` doesn't take is sent as):
+/// the TUI's words. `Err` is what is said for words that don't read.
+fn effort_work(
+    home: &Path,
+    cfg: &Config,
+    connection: &str,
+    model: &str,
+    args: &str,
+) -> Result<(Work, Vec<String>), String> {
+    let (scope, choice) = ryter_app::effort::parse(args)?;
+    let mut lines = vec![ryter_app::effort::confirmation(scope, choice.as_deref())];
+    lines.extend(ryter_app::effort::fit_note(
+        home,
+        cfg,
+        connection,
+        model,
+        choice.as_deref(),
+    ));
+    Ok((Work::SetEffort { scope, choice }, lines))
 }
 
 fn mode_models(s: &Session) -> Value {
@@ -2755,6 +2872,11 @@ mod tests {
             if ["rewind", "fork", "export"].contains(&n.as_str())
                 && !ryter_app::slash::BUILT_IN.contains(&n.as_str())
             {
+                continue;
+            }
+            // `/effort` (0.77.0) joins the shared list with the TUI's own,
+            // in its half of #211, for the same reason.
+            if n == "effort" && !ryter_app::slash::BUILT_IN.contains(&"effort") {
                 continue;
             }
             assert!(ryter_app::slash::BUILT_IN.contains(&n.as_str()), "/{n}");
@@ -4374,5 +4496,206 @@ mod tests {
         assert!(src.contains(
             "v[\"cache_miss\"] = json!(cache_miss_note(&s.home, &s.cwd, &s.session_id));"
         ));
+    }
+
+    /// The effort chip (0.77.0): its menu is auto, the levels the mode's
+    /// model takes (the TUI's `/models` `Tab` cycle's), then the model's
+    /// own, in the TUI's words; each pick, and `/effort` typed, is the
+    /// worker's `SetEffort` with the TUI's lines. SpaceXSI is offered no
+    /// level until #134 proves one.
+    #[test]
+    fn the_effort_chip_offers_the_models_levels_and_sets_effort() {
+        use ryter_core::llm::effort::Scope;
+        let home = tempfile::TempDir::new().unwrap();
+        let cfg = Config::default();
+        let none = (&None, &None);
+        let menu = effort_menu(home.path(), &cfg, "anthropic", "claude-opus-5-5", none);
+        let labels: Vec<&str> = menu["choices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["label"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "auto",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max",
+                "model's own"
+            ]
+        );
+        let cycled: Vec<Option<String>> = {
+            let mut at = None;
+            let mut seen = vec![at.clone()];
+            loop {
+                at = ryter_app::effort::cycle(
+                    home.path(),
+                    &cfg,
+                    "anthropic",
+                    "claude-opus-5-5",
+                    at.as_deref(),
+                    true,
+                );
+                if at.is_none() {
+                    break seen;
+                }
+                seen.push(at.clone());
+            }
+        };
+        let choices: Vec<Option<String>> = menu["choices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["choice"].as_str().map(str::to_string))
+            .collect();
+        assert_eq!(choices, cycled, "the same as the TUI's Tab cycle");
+        assert_eq!(menu["model"], "claude-opus-5-5");
+        assert_eq!(menu["state"]["status"], Value::Null);
+        // Every pick reads as /effort's words, for either scope.
+        for c in &choices {
+            let word = c.as_deref().unwrap_or("auto");
+            for (args, scope) in [
+                (word.to_string(), Scope::Next),
+                (format!("{word} session"), Scope::Session),
+            ] {
+                let Ok((Work::SetEffort { scope: got, choice }, lines)) =
+                    effort_work(home.path(), &cfg, "anthropic", "claude-opus-5-5", &args)
+                else {
+                    panic!("{args}");
+                };
+                assert_eq!((got, &choice), (scope, c), "{args}");
+                assert_eq!(
+                    lines,
+                    [ryter_app::effort::confirmation(scope, choice.as_deref())]
+                );
+            }
+        }
+        // A level the model doesn't take says what it is sent as.
+        let Ok((_, lines)) = effort_work(
+            home.path(),
+            &cfg,
+            "anthropic",
+            "claude-sonnet-4-6",
+            "xhigh session",
+        ) else {
+            panic!()
+        };
+        assert_eq!(
+            lines,
+            [
+                "effort xhigh · for the rest of the session",
+                "claude-sonnet-4-6 doesn't take xhigh: it is sent high"
+            ]
+        );
+        let bad = effort_work(home.path(), &cfg, "anthropic", "claude-opus-5-5", "hard")
+            .err()
+            .unwrap();
+        assert!(bad.contains("No effort called hard"), "{bad}");
+        assert!(
+            effort_work(home.path(), &cfg, "anthropic", "claude-opus-5-5", "")
+                .err()
+                .unwrap()
+                .contains(ryter_app::effort::USAGE)
+        );
+        // Gated on #134: auto and the model's own only.
+        let spacexsi = effort_menu(home.path(), &cfg, "spacexsi", "grok-4.6", none);
+        assert_eq!(
+            spacexsi["choices"],
+            json!([
+                { "choice": null, "label": "auto" },
+                { "choice": "default", "label": "model's own" }
+            ])
+        );
+        // What is chosen, in the status row's words.
+        let state = effort_state(&Some("max".into()), &Some("low".into()));
+        assert_eq!(state["status"], "effort max · next message");
+        assert_eq!(
+            effort_state(&None, &Some("low".into()))["status"],
+            "effort low · session"
+        );
+    }
+
+    /// The chip and `/effort` are wired: the commands are registered, the
+    /// chip sits beside the model chip, the page asks for the menu, picks
+    /// send /effort's words, and the worker's `effort` event redraws it.
+    #[test]
+    fn the_effort_chip_is_wired() {
+        let main = include_str!("main.rs");
+        assert!(main.contains("            effort_menu,\n            effort,\n"));
+        let html = include_str!("../ui/index.html");
+        let model = html.find("id=\"model-menu\"").unwrap();
+        let chip = html.find("id=\"effort-chip\"").unwrap();
+        assert!(chip > model && chip < html.find("id=\"attach-btn\"").unwrap());
+        let app = include_str!("../ui/app.js");
+        assert!(app.contains(
+            "$(\"effort-chip\").addEventListener(\"click\", () => call(\"effort_menu\"))"
+        ));
+        assert!(app.contains("listen(\"effort_menu\", (e) => effortMenu(e.payload))"));
+        let menu = &app[app.find("function effortMenu(m)").unwrap()..];
+        let menu = &menu[..menu.find("\n}\n").unwrap()];
+        assert!(
+            menu.contains("call(\"effort\", { args: word(c) + (scope === \"session\" ? \" session\" : \"\") })"),
+            "{menu}"
+        );
+        assert!(app.contains("case \"effort\": S.effort = { next: ev.next, session: ev.session, status: ev.status }; drawEffort(); break;"));
+        assert!(app.contains("S.effort = init.effort || null;"));
+        let panels = include_str!("../ui/panels.js");
+        assert!(panels.contains("[\"Model\", \"effort\","));
+        assert!(panels.contains("call(\"effort\", { args: rest })"));
+    }
+
+    /// Keep-warm pings (0.77.0) are on the Spend sheet as rows of their
+    /// own, `cache warm`, under the mode they kept warm, in its total and
+    /// the session's, and never the last cache miss.
+    #[test]
+    fn the_spend_sheet_shows_cache_warm_rows() {
+        use ryter_core::session::{CallDetail, CallKind, spend_record};
+        use ryter_core::spend::Usage;
+        let home = tempfile::TempDir::new().unwrap();
+        let cwd = tempfile::TempDir::new().unwrap();
+        let mut session = spent_session(home.path(), cwd.path());
+        for _ in 0..2 {
+            let mut r = spend_record(
+                "anthropic".into(),
+                "opus".into(),
+                Role::Build,
+                Usage {
+                    input_tokens: 10_000,
+                    output_tokens: 0,
+                    cached_tokens: 10_000,
+                    cache_write_tokens: 0,
+                },
+                Some(0.005),
+            );
+            r.detail = CallDetail {
+                call: Some(CallKind::CacheWarm),
+                turn: Some(2),
+                ..CallDetail::default()
+            };
+            session.record_spend(r).unwrap();
+        }
+        let rows = spend_rows(home.path(), cwd.path(), &session.meta.id.to_string()).unwrap();
+        let sheet = spend_sheet(&ryter_app::spend_view::SpendView::of(&rows));
+        assert_eq!(sheet["calls"], 6);
+        let modes = &sheet["groupings"][0];
+        assert_eq!(modes["key"], "mode");
+        let build = &modes["rows"][0];
+        assert_eq!(build["name"], "build");
+        let warm = build["sub"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == CallKind::CacheWarm.label())
+            .expect("a cache warm row under build");
+        assert_eq!(warm["name"], "cache warm");
+        assert_eq!(warm["cells"][0], "2", "{warm}");
+        assert_eq!(
+            sheet["miss"], "last cache miss: rewind (turn 2, opus)",
+            "a ping is never the miss"
+        );
     }
 }

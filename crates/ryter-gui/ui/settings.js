@@ -81,6 +81,21 @@ function titlesRow(s, sc) {
   const pick = select(t.options.map((o) => [o.value, o.value]), sc.session_titles, (v) => { sc.session_titles = v; note.textContent = noteOf(v); });
   return el("label", { class: "field" }, el("span", { class: "field-label" }, t.row[0].toUpperCase() + t.row.slice(1)), pick, note);
 }
+// The prompt cache's rows (0.77.0), as /settings has them: the TTL, and
+// keeping it warm, off until it is turned on. Each note is the shared one
+// (ryter-app's sidecar_settings), and follows the choice.
+function cacheRows(s, sc) {
+  const c = s.cache || {};
+  const cap = (w) => (w ? w[0].toUpperCase() + w.slice(1) : "");
+  const ttlNote = el("span", { class: "field-note" }, (c.ttl_notes || {})[sc.cache_ttl] || "");
+  const ttl = select((c.ttls || ["5m", "1h"]).map((t) => [t, t]), sc.cache_ttl || "5m", (v) => { sc.cache_ttl = v; ttlNote.textContent = (c.ttl_notes || {})[v] || ""; });
+  const warmNote = el("span", { class: "field-note" }, sc.keep_warm ? c.keep_warm_on : c.keep_warm_off);
+  const warm = toggle(sc.keep_warm, (b) => { sc.keep_warm = b; warmNote.textContent = b ? c.keep_warm_on : c.keep_warm_off; });
+  return [
+    el("label", { class: "field" }, el("span", { class: "field-label" }, cap(c.ttl_row || "cache TTL")), ttl, ttlNote),
+    el("label", { class: "field" }, el("span", { class: "field-label" }, cap(c.keep_warm_row || "keep cache warm")), warm, warmNote),
+  ];
+}
 function h(title, sub) { return el("div", { class: "set-h" }, el("h3", {}, title), sub ? el("p", { class: "muted" }, sub) : null); }
 
 function drawSettings() {
@@ -342,6 +357,8 @@ const DRAW = {
         field("Check rounds", text(String(sc.check_rounds), "", { type: "number", min: "0", onchange: (e) => { sc.check_rounds = Math.max(0, parseInt(e.target.value || "0", 10)); } }), "Rounds a build turn goes on while the project's check fails; 0 ends it on the model's word"),
         field("Project map", text(String(sc.map_chars), "", { type: "number", min: "0", step: "1000", onchange: (e) => { sc.map_chars = Math.max(0, parseInt(e.target.value || "0", 10)); } }), "Characters at most, put before the model at a session's start; 0 leaves it out"),
         titlesRow(s, sc)),
+      h("Prompt cache", "Saved to ~/.ryter/settings.toml."),
+      el("div", { class: "grid2" }, ...cacheRows(s, sc)),
       h("Scout", "The reader plan mode sends questions to, with the read tools alone. A cheap model does."),
       el("div", { class: "grid2" },
         field("Model", select([["", "The calling mode's model"], ...scoutOpts], scoutNow, pickScout)),

@@ -225,6 +225,18 @@ fn set_tools(mode: String, cmds: Cmds<'_>) {
     let _ = cmds.send(Cmd::SetTools(mode));
 }
 
+/// The effort chip (0.77.0): its menu, for the mode's model.
+#[tauri::command]
+fn effort_menu(cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::EffortMenu);
+}
+
+/// `/effort <level> [session]`, typed or picked from the effort chip.
+#[tauri::command]
+fn effort(args: String, cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::Effort(args));
+}
+
 /// `/stop`: stop the product Ryter started.
 #[tauri::command]
 fn stop_product(cmds: Cmds<'_>) {
@@ -614,6 +626,8 @@ fn main() -> ExitCode {
             spend,
             spend_export,
             set_tools,
+            effort_menu,
+            effort,
             stop_product,
             changes_view,
             saved_output,

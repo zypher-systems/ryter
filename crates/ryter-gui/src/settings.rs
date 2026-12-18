@@ -235,6 +235,9 @@ pub fn snapshot(s: &Session) -> Value {
                 .map(|v| json!({ "value": v, "note": ryter_app::sidecar_settings::session_titles_note(v) }))
                 .collect::<Vec<_>>(),
         },
+        // The prompt cache's rows (0.77.0): the TTL's choices and each
+        // row's note, as /settings words them.
+        "cache": ryter_app::wording::all()["cache"].clone(),
         // The log level and the bug report (Settings > Doctor), in the
         // words /settings and /doctor use.
         "diag": {
@@ -1221,6 +1224,13 @@ fn read_sidecar(cfg: &config::Config, v: &Value) -> ryter_app::SidecarSettings {
     if let Some(t) = opt_str(x, "session_titles") {
         out.session_titles = t;
     }
+    // The prompt cache's rows (0.77.0): the save checks the TTL's word.
+    if let Some(t) = opt_str(x, "cache_ttl") {
+        out.cache_ttl = t;
+    }
+    if let Some(b) = x.get("keep_warm").and_then(Value::as_bool) {
+        out.keep_warm = b;
+    }
     // The network rows: an empty one (or null) is none set; the save
     // checks and tidies them.
     for (key, into) in [
@@ -1632,6 +1642,8 @@ mod tests {
                 "other_ignores": true,
                 "log_level": "info",
                 "session_titles": "plan",
+                "cache_ttl": "1h",
+                "keep_warm": true,
             } }),
         );
         assert_eq!(sent.effort("plan"), "auto", "not sent, kept");
@@ -1656,11 +1668,17 @@ mod tests {
             back.session_titles, "plan",
             "Settings > Session's titles row"
         );
+        assert_eq!(
+            (back.cache_ttl.as_str(), back.keep_warm),
+            ("1h", true),
+            "Settings > Session's cache rows"
+        );
+        let file = std::fs::read_to_string(home.path().join("settings.toml")).unwrap();
         assert!(
-            std::fs::read_to_string(home.path().join("settings.toml"))
-                .unwrap()
-                .contains("session_titles = \"plan\""),
-            "saved to settings.toml"
+            file.contains("session_titles = \"plan\"")
+                && file.contains("[cache]")
+                && file.contains("keep_warm = true"),
+            "saved to settings.toml: {file}"
         );
         assert_eq!(
             std::fs::read_to_string(home.path().join("config.toml")).unwrap(),
@@ -1675,6 +1693,23 @@ mod tests {
             (cleared.scout_connection, cleared.scout_model),
             (None, None)
         );
+        // Keeping the cache warm is off until it is turned on, and the
+        // sheet's rows are the shared ones.
+        assert!(!ryter_app::SidecarSettings::from_config(&config::Config::default()).keep_warm);
+        let js = include_str!("../ui/settings.js");
+        let rows = &js[js.find("function cacheRows(s, sc)").unwrap()..];
+        let rows = &rows[..rows.find("\n}\n").unwrap()];
+        for want in [
+            "c.ttl_row",
+            "c.keep_warm_row",
+            "c.keep_warm_on",
+            "c.keep_warm_off",
+            "sc.cache_ttl = v",
+            "sc.keep_warm = b",
+        ] {
+            assert!(rows.contains(want), "{want}: {rows}");
+        }
+        assert!(js.contains("cacheRows(s, sc)),"));
     }
 
     /// Settings > Doctor saves a bug report through the session, with the
