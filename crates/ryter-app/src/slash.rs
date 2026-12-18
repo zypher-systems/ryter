@@ -535,7 +535,7 @@ mod tests {
     fn an_mcp_prompt_waits_for_the_turn() {
         assert_eq!(
             mcp_prompt_waits("mcp__github__review"),
-            "/mcp__github__review runs between turns: send it again when this one ends"
+            "/mcp__github__review is a prompt from an MCP server: send it once the turn under way has ended"
         );
     }
 
