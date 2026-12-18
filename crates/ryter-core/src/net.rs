@@ -264,13 +264,84 @@ pub fn restore_password(typed: &str, saved: Option<&str>) -> String {
     }
 }
 
-/// `text` with `url`'s password (if it has one) put as `***`: for an
-/// error that may quote the address it is about.
+/// `text` with `url`'s password (if it has one) put as `***`, in each
+/// form [`proxy_passwords`] gives: for an error that may quote the address
+/// it is about.
 fn hide_password(text: &str, url: &str) -> String {
-    match password_span(url) {
-        Some(r) if !r.is_empty() => text.replace(&url[r], "***"),
-        _ => text.to_string(),
+    proxy_passwords(url).iter().fold(text.to_string(), |t, pw| {
+        crate::diag::scrub::replace_exact(&t, pw, "***")
+    })
+}
+
+/// A proxy address's password in each form it may be seen in: as written
+/// ([`password_span`]), as a URL prints it (`pa ss` as `pa%20ss`), and
+/// with its `%`-escapes read (`p%40ss` as `p@ss`). None for an address
+/// without one, or with the screens' `***` stand-in. For the log and a
+/// bug report to take out word for word, however short.
+pub fn proxy_passwords(url: &str) -> Vec<String> {
+    let url = url.trim();
+    let Some(r) = password_span(url) else {
+        return Vec::new();
+    };
+    let raw = &url[r];
+    if raw.is_empty() || raw == "***" {
+        return Vec::new();
     }
+    let mut out = vec![raw.to_string()];
+    let full = if url.contains("://") {
+        url.to_string()
+    } else {
+        format!("http://{url}")
+    };
+    if let Some(p) = reqwest::Url::parse(&full)
+        .ok()
+        .and_then(|u| u.password().map(str::to_string))
+    {
+        out.push(p);
+    }
+    for p in out.clone() {
+        out.push(percent_decoded(&p));
+    }
+    out.sort();
+    out.dedup();
+    out.retain(|p| !p.is_empty());
+    out
+}
+
+/// `text` with each `%XX` escape read as its byte.
+fn percent_decoded(text: &str) -> String {
+    let b = text.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| (c as char).to_digit(16);
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Every proxy password Ryter may be given: the settings' (`proxy`), and
+/// the environment's (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`), each in
+/// every form [`proxy_passwords`] gives.
+pub fn proxy_secrets(proxy: Option<&str>, env: &ProcessEnv) -> Vec<String> {
+    [
+        proxy,
+        env.https_proxy.as_deref(),
+        env.http_proxy.as_deref(),
+        env.all_proxy.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .flat_map(proxy_passwords)
+    .collect()
 }
 
 #[derive(Clone)]
@@ -510,6 +581,9 @@ static GENERATION: AtomicU64 = AtomicU64::new(0);
 /// already made rebuilds its client before its next request
 /// ([`generation`]).
 pub fn configure(cfg: &NetworkConfig) {
+    // The log takes the new proxy's password out from now, however short;
+    // an earlier one stays known.
+    crate::diag::log::add_exact_secrets(proxy_secrets(cfg.proxy.as_deref(), &ProcessEnv::read()));
     let net = Arc::new(Net::from_config(cfg));
     if let Ok(mut cur) = CURRENT.write() {
         *cur = Some(net);

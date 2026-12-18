@@ -140,6 +140,11 @@ impl Log {
         self.scrub.add(secrets);
     }
 
+    /// Know these passwords too, however short ([`Scrubber::add_exact`]).
+    pub fn add_exact_secrets(&mut self, passwords: Vec<String>) {
+        self.scrub.add_exact(passwords);
+    }
+
     /// The scrubber the log writes through.
     pub fn scrubber(&self) -> &Scrubber {
         &self.scrub
@@ -229,9 +234,10 @@ fn global() -> std::sync::MutexGuard<'static, Option<Log>> {
     GLOBAL.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Start the process's log in `home`'s `logs` folder at `level`, knowing
-/// `secrets` (the user's keys). A second call replaces the first.
-pub fn init(home: &Path, level: Level, secrets: Vec<String>, program: &str) {
+/// Start the process's log in `home`'s `logs` folder at `level`, writing
+/// through `scrub` (which knows the user's keys and passwords). A second
+/// call replaces the first.
+pub fn init(home: &Path, level: Level, scrub: Scrubber, program: &str) {
     // A log written before 0.68.0 was readable by others: the owner's now.
     #[cfg(unix)]
     {
@@ -240,12 +246,7 @@ pub fn init(home: &Path, level: Level, secrets: Vec<String>, program: &str) {
             let _ = fs::set_permissions(&p, fs::Permissions::from_mode(0o600));
         }
     }
-    *global() = Some(Log::new(
-        &super::logs_dir(home),
-        level,
-        Scrubber::new(secrets),
-        program,
-    ));
+    *global() = Some(Log::new(&super::logs_dir(home), level, scrub, program));
 }
 
 /// The process's level from now on: what a screen's setting changes.
@@ -264,6 +265,17 @@ pub fn level() -> Level {
 pub fn add_secrets(secrets: Vec<String>) {
     if let Some(l) = global().as_mut() {
         l.add_secrets(secrets);
+    }
+}
+
+/// Know these passwords too, however short: a proxy's, when the settings
+/// change it ([`crate::net::configure`]).
+pub fn add_exact_secrets(passwords: Vec<String>) {
+    if passwords.is_empty() {
+        return;
+    }
+    if let Some(l) = global().as_mut() {
+        l.add_exact_secrets(passwords);
     }
 }
 
