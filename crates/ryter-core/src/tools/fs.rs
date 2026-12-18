@@ -247,6 +247,17 @@ pub fn write_file(args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
         ));
     }
     let old = edit_text(&path)?;
+    // A masked value the model writes back is the real one in the file
+    // ([`crate::redact`]).
+    let restored = match ctx.redact.restore(content, old.as_deref().unwrap_or("")) {
+        Ok(r) => r,
+        Err(p) => {
+            return Ok(ToolOutput::err(crate::redact::unknown_placeholder(
+                "write", &p,
+            )));
+        }
+    };
+    let content = restored.as_deref().unwrap_or(content);
     // A rewrite of a file the model has not seen as it is now would lose
     // what it has not read: the user's edit, a formatter's, a file it
     // never looked at. Read first; the rule the prompt states, held here.
@@ -409,6 +420,18 @@ pub fn plan_edits(
     };
     let mut now = text.clone();
     for (i, (old, new)) in edits.iter().enumerate() {
+        // A masked value the model writes back, in what it looks for and
+        // in what it puts, is the real one ([`crate::redact`]).
+        let (old, new) = match (ctx.redact.restore(old, &now), ctx.redact.restore(new, &now)) {
+            (Ok(o), Ok(n)) => (
+                o.unwrap_or_else(|| old.clone()),
+                n.unwrap_or_else(|| new.clone()),
+            ),
+            (Err(p), _) | (_, Err(p)) => {
+                return Err(crate::redact::unknown_placeholder("search_replace", &p));
+            }
+        };
+        let (old, new) = (&old, &new);
         now = replace_once(&now, old, new, path, ctx).map_err(|why| {
             if edits.len() == 1 {
                 why
@@ -473,7 +496,10 @@ pub fn preview(name: &str, args: &Value, ctx: &ToolContext) -> Option<FileDiff> 
             if content.len() > MAX_EDIT_BYTES {
                 return None;
             }
-            content.to_string()
+            ctx.redact
+                .restore(content, old.as_deref().unwrap_or(""))
+                .ok()?
+                .unwrap_or_else(|| content.to_string())
         }
         "search_replace" | "propose_edit" => {
             old.as_deref()?;
@@ -482,7 +508,14 @@ pub fn preview(name: &str, args: &Value, ctx: &ToolContext) -> Option<FileDiff> 
         }
         _ => return None,
     };
-    Some(FileDiff::new(shown(&path, ctx), old.as_deref(), &new))
+    let mut diff = FileDiff::new(shown(&path, ctx), old.as_deref(), &new);
+    // The card shows what the edit does, its secrets masked as the chat's
+    // rows are.
+    let mut r = ctx.redact.lock();
+    for line in diff.hunks.iter_mut().flat_map(|h| h.lines.iter_mut()) {
+        line.text = r.mask(&line.text).text;
+    }
+    Some(diff)
 }
 
 /// Why `old` isn't in `text`, and where to look. "old_string not found"

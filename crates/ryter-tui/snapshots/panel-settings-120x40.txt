@@ -25,10 +25,10 @@
         permission mode          ‹ ask ›                                  default ┆     ┊
         web tools                [ off ]                                  default ┆     ┊
         read ~/.claude files     [ on ]                                   default ┆     ┊
+        mask secret values       [ on ]                                   default ┆     ┊
+          secrets in tool output are sent and kept as «secret:NAME»; file edits   ┆     ┊
+          put the real value back                                                 ┆     ┊
         browser                                                           default ┆     ┊
-                                                                                  ┆     ┊
-       IGNORE FILES · NOT A SECURITY BOUNDARY                                     ┆     ┊
-        .ryterignore             [ on ]                                   default ┆     ┊
        ↑↓ move   space/←→ change   enter edit   esc done                          ┆     ┊
      ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘     ┊
                                                                                         ┊

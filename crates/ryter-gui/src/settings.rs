@@ -241,6 +241,9 @@ pub fn snapshot(s: &Session) -> Value {
         // Desktop notifications' rows (0.78.0): the levels and each row's
         // note, as /settings words them.
         "notify": ryter_app::wording::all()["notify"].clone(),
+        // Masking secret values (0.80.0): the row's name and its notes,
+        // as /settings words them.
+        "redact": ryter_app::wording::all()["redact"].clone(),
         // The log level and the bug report (Settings > Doctor), in the
         // words /settings and /doctor use.
         "diag": {
@@ -1252,6 +1255,10 @@ fn read_sidecar(cfg: &config::Config, v: &Value) -> ryter_app::SidecarSettings {
     if let Some(b) = x.get("notify_unfocused_only").and_then(Value::as_bool) {
         out.notify_unfocused_only = b;
     }
+    // Masking secret values (0.80.0).
+    if let Some(b) = x.get("redact").and_then(Value::as_bool) {
+        out.redact = b;
+    }
     // The network rows: an empty one (or null) is none set; the save
     // checks and tidies them.
     for (key, into) in [
@@ -1667,6 +1674,7 @@ mod tests {
                 "keep_warm": true,
                 "notify": "question",
                 "notify_unfocused_only": false,
+                "redact": false,
             } }),
         );
         assert_eq!(sent.effort("plan"), "auto", "not sent, kept");
@@ -1701,13 +1709,16 @@ mod tests {
             ("question", false),
             "Settings > Session's notification rows"
         );
+        assert!(!back.redact, "Settings > Session's masking row");
         let file = std::fs::read_to_string(home.path().join("settings.toml")).unwrap();
         assert!(
             file.contains("session_titles = \"plan\"")
                 && file.contains("[cache]")
                 && file.contains("keep_warm = true")
                 && file.contains("notify = \"question\"")
-                && file.contains("notify_unfocused_only = false"),
+                && file.contains("notify_unfocused_only = false")
+                && file.contains("[security]")
+                && file.contains("redact = false"),
             "saved to settings.toml: {file}"
         );
         assert_eq!(
@@ -1740,6 +1751,15 @@ mod tests {
             assert!(rows.contains(want), "{want}: {rows}");
         }
         assert!(js.contains("cacheRows(s, sc)),"));
+        // Masking is on until it is turned off, and its row is the shared
+        // one.
+        assert!(ryter_app::SidecarSettings::from_config(&config::Config::default()).redact);
+        let rows = &js[js.find("function redactRows(s, sc)").unwrap()..];
+        let rows = &rows[..rows.find("\n}\n").unwrap()];
+        for want in ["r.row", "r.on", "r.off", "sc.redact = b"] {
+            assert!(rows.contains(want), "{want}: {rows}");
+        }
+        assert!(js.contains("redactRows(s, sc)),"));
     }
 
     /// Settings > Doctor saves a bug report through the session, with the

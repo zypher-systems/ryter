@@ -111,6 +111,16 @@ pub enum AgentEvent {
         /// Its size in bytes.
         bytes: u64,
     },
+    /// Secret values in a tool call's result were masked before anything
+    /// saw it ([`crate::redact`], 0.80.0). Comes just before the call's
+    /// [`AgentEvent::ToolResult`]; both screens say `N values masked` on
+    /// its row.
+    ToolMasked {
+        /// Provider tool-call id.
+        id: String,
+        /// How many distinct values.
+        values: usize,
+    },
     /// Images or PDFs that went into the conversation (0.70.0): with the
     /// user's message this turn (`id` none, sent just after `TurnStarted`)
     /// or with a tool call's result (`id` the call's, just after its

@@ -6,7 +6,8 @@
 //! the network's CA file and proxy (`[network]`, #222), what names a
 //! session (`[ui] session_titles`, 0.76.0), and the prompt cache's TTL and
 //! keeping it warm (`[cache]`, 0.77.0), and desktop notifications (`[ui]
-//! notify` and `notify_unfocused_only`, 0.78.0).
+//! notify` and `notify_unfocused_only`, 0.78.0), and masking secret values
+//! (`[security] redact`, 0.80.0).
 //!
 //! They go to `~/.ryter/settings.toml` with the rest of `/settings`, never
 //! to `config.toml`. As for the settings already saved there, the saved
@@ -103,6 +104,21 @@ pub struct SidecarSettings {
     /// `[ui] notify_unfocused_only` (0.78.0): on by default.
     #[serde(default = "yes")]
     pub notify_unfocused_only: bool,
+    /// `[security] redact` (0.80.0): on by default.
+    #[serde(default = "yes")]
+    pub redact: bool,
+}
+
+/// The masking row's name, the same in both screens.
+pub const REDACT_ROW: &str = "mask secret values";
+
+/// What the masking row does, on or off, in the words both screens show.
+pub fn redact_note(on: bool) -> &'static str {
+    if on {
+        "secrets in tool output are sent and kept as «secret:NAME»; file edits put the real value back"
+    } else {
+        "off: secrets in tool output are sent and kept as they are"
+    }
 }
 
 fn five_minutes() -> String {
@@ -250,6 +266,7 @@ impl SidecarSettings {
                 .map_or("off", |l| *l)
                 .to_string(),
             notify_unfocused_only: cfg.ui.notify_unfocused_only,
+            redact: cfg.security.redact,
         }
     }
 
@@ -424,6 +441,7 @@ impl SidecarSettings {
             browser: (self.browser != was.browser).then(|| self.browser.clone()),
             cache_ttl: (self.cache_ttl != was.cache_ttl).then(|| self.cache_ttl.clone()),
             keep_warm: (self.keep_warm != was.keep_warm).then_some(self.keep_warm),
+            redact: (self.redact != was.redact).then_some(self.redact),
         }
     }
 
@@ -454,6 +472,7 @@ impl SidecarSettings {
         cfg.cache.keep_warm = self.keep_warm;
         cfg.ui.notify = self.notify.clone();
         cfg.ui.notify_unfocused_only = self.notify_unfocused_only;
+        cfg.security.redact = self.redact;
     }
 
     /// The ignore files these settings read.

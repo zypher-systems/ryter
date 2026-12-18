@@ -189,8 +189,9 @@ impl FromStr for ExportFormat {
 }
 
 /// The line every export carries, until tool output is redacted (0.80.0).
-pub const EXPORT_WARNING: &str = "Tool output in this export may hold secrets (keys, tokens, \
-    passwords a command printed): Ryter does not redact it yet. Read it before you share it.";
+pub const EXPORT_WARNING: &str = "Secret values Ryter knows are masked as «secret:…» unless \
+    masking is off, but tool output may hold others (a password a command printed in a form \
+    Ryter doesn't know). Read it before you share it.";
 
 /// What the user typed in a saved message: without the mode's note Ryter
 /// puts in front, and without the block naming the files it mentioned.
@@ -708,10 +709,16 @@ fn copy_files(from: &Path, to: &Path) {
 
 /// The session as text: a readable transcript (`md`) or its raw messages
 /// (`json`). Local only: nothing is sent anywhere. Both say
-/// [`EXPORT_WARNING`].
-pub fn export(session: &Session, format: ExportFormat) -> Result<String> {
+/// [`EXPORT_WARNING`]. Secret values are masked by `redact`
+/// ([`crate::redact`]): a session from before masking, or a value the
+/// user typed, is masked here too; with masking off, nothing is.
+pub fn export(
+    session: &Session,
+    format: ExportFormat,
+    redact: &mut crate::redact::Redactor,
+) -> Result<String> {
     match format {
-        ExportFormat::Md => Ok(export_md(session)),
+        ExportFormat::Md => Ok(redact.mask(&export_md(session)).text),
         ExportFormat::Json => {
             let m = &session.meta;
             let v = serde_json::json!({
@@ -729,6 +736,8 @@ pub fn export(session: &Session, format: ExportFormat) -> Result<String> {
                 },
                 "messages": session.transcript,
             });
+            let mut v = v;
+            redact.mask_json(&mut v);
             let mut text =
                 serde_json::to_string_pretty(&v).map_err(|e| Error::Io(e.to_string()))?;
             text.push('\n');
@@ -739,8 +748,13 @@ pub fn export(session: &Session, format: ExportFormat) -> Result<String> {
 
 /// Write [`export`] to `path`, readable by the user alone (it may hold
 /// secrets), over a file already there.
-pub fn export_to(session: &Session, format: ExportFormat, path: &Path) -> Result<()> {
-    let text = export(session, format)?;
+pub fn export_to(
+    session: &Session,
+    format: ExportFormat,
+    path: &Path,
+    redact: &mut crate::redact::Redactor,
+) -> Result<()> {
+    let text = export(session, format, redact)?;
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -1171,7 +1185,8 @@ mod tests {
     fn an_export_reads_as_a_transcript_or_the_raw_messages_and_warns() {
         let (_h, _c, mut s) = session(2);
         s.set_title("fix the parser").unwrap();
-        let md = export(&s, ExportFormat::Md).unwrap();
+        let off = &mut crate::redact::Redactor::new(false);
+        let md = export(&s, ExportFormat::Md, off).unwrap();
         assert!(md.starts_with("# fix the parser\n"), "{md}");
         assert!(md.contains(EXPORT_WARNING));
         assert!(md.contains("## Turn 1 · You\n\nturn 1"), "{md}");
@@ -1184,7 +1199,7 @@ mod tests {
             "the mode's note is Ryter's: {md}"
         );
         let json: serde_json::Value =
-            serde_json::from_str(&export(&s, ExportFormat::Json).unwrap()).unwrap();
+            serde_json::from_str(&export(&s, ExportFormat::Json, off).unwrap()).unwrap();
         assert_eq!(json["warning"], EXPORT_WARNING);
         assert_eq!(json["session"]["id"], s.meta.id.as_str());
         let messages: Vec<Message> = serde_json::from_value(json["messages"].clone()).unwrap();
@@ -1197,7 +1212,7 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o644)).unwrap();
         }
-        export_to(&s, ExportFormat::Md, &out).unwrap();
+        export_to(&s, ExportFormat::Md, &out, off).unwrap();
         assert_eq!(std::fs::read_to_string(&out).unwrap(), md);
         #[cfg(unix)]
         {
@@ -1205,6 +1220,33 @@ mod tests {
             let mode = std::fs::metadata(&out).unwrap().permissions().mode();
             assert_eq!(mode & 0o077, 0, "an export may hold secrets");
         }
+    }
+
+    /// An export masks what the session's own masking would have, a
+    /// session saved before masking included; off, it masks nothing.
+    #[test]
+    fn an_export_masks_secret_values() {
+        let (_h, _c, mut s) = session(1);
+        // A value the user typed, saved before masking.
+        s.push_message(Message {
+            role: "user".into(),
+            content: "OPENAI_API_KEY=sk-proj-abc123DEF456ghi789JKL\nok".into(),
+            tool_call_id: None,
+            tool_calls: None,
+            messages_blocks: None,
+            reasoning_details: None,
+            parts: Vec::new(),
+        })
+        .unwrap();
+        let on = &mut crate::redact::Redactor::new(true);
+        let md = export(&s, ExportFormat::Md, on).unwrap();
+        assert!(!md.contains("sk-proj-abc123DEF456ghi789JKL"), "{md}");
+        assert!(md.contains("«secret:OPENAI_API_KEY»"), "{md}");
+        let json = export(&s, ExportFormat::Json, on).unwrap();
+        assert!(!json.contains("sk-proj-abc123DEF456ghi789JKL"), "{json}");
+        let off = &mut crate::redact::Redactor::new(false);
+        let md = export(&s, ExportFormat::Md, off).unwrap();
+        assert!(md.contains("sk-proj-abc123DEF456ghi789JKL"));
     }
 
     /// A fence around output that holds backticks is longer than they are.

@@ -862,15 +862,18 @@ function toolRow(id, name, summary, done, open) {
   // link under the row opens it (see savedOutput).
   const saved = el("div", { class: "tool-saved" });
   saved.hidden = true;
+  // Secret values masked in what came back (`2 values masked`, 0.80.0).
+  const masked = el("div", { class: "tool-masked" });
+  masked.hidden = true;
   // The images the call returned (read_file on a PNG, an MCP tool's).
   const media = el("div", { class: "tool-media" });
   media.hidden = true;
   const node = el("details", { class: "tool", "data-tool": name },
     el("summary", {}, el("span", { class: "tool-verb" }, verb), whatNode, stat),
     body);
-  const wrap = el("div", {}, node, live, saved, media);
+  const wrap = el("div", {}, node, live, saved, masked, media);
   push(wrap);
-  S.tools.set(id, { node, stat, body, live, saved, media, name, what: whatNode });
+  S.tools.set(id, { node, stat, body, live, saved, masked, media, name, what: whatNode });
   return S.tools.get(id);
 }
 
@@ -938,6 +941,15 @@ function savedOutput(ev) {
   t.saved.replaceChildren(el("button", { type: "button", class: "linkish", title: ev.path,
     onclick: () => openSavedOutput(ev.path) }, ev.line || "full output saved"));
   t.saved.hidden = false;
+}
+
+// Secret values in a call's result were masked before anything saw it:
+// its row says how many, in the TUI's words (`2 values masked`).
+function maskedValues(ev) {
+  const t = S.tools.get(ev.id);
+  if (!t || !ev.line) return;
+  t.masked.textContent = ev.line;
+  t.masked.hidden = false;
 }
 
 // A finished turn: its edits fold to their rows (file and counts), so
@@ -1405,6 +1417,7 @@ function onAgent(ev) {
     }
     case "tool_result": toolResult(ev); break;
     case "tool_output_saved": savedOutput(ev); break;
+    case "tool_masked": maskedValues(ev); break;
     case "media": onMedia(ev); break;
     case "turn_started": staleForce();
       S.busy = true; S.turnTools = 0; S.turnStart = Date.now();
@@ -1546,6 +1559,7 @@ function showHistory(items, line) {
         // would open every one; a click opens it.
         toolResult({ id: it.id, is_error: it.outcome === "failed", output: it.output, note: it.note, screen: it.screen });
         if (it.saved) savedOutput({ id: it.id, path: it.saved.path, line: it.saved.line });
+        if (it.masked) maskedValues({ id: it.id, line: it.masked });
         toolMedia(it.id, it.media);
         t.node.open = false;
       } else {

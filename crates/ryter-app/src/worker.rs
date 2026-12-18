@@ -786,7 +786,12 @@ pub fn run(init: WorkerInit) {
                     if let Some(dir) = path.parent() {
                         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
                     }
-                    ryter_core::rewind::export_to(s, format, &path).map_err(|e| e.to_string())?;
+                    // Masked as the session's own results are, a session
+                    // from before masking included.
+                    let mut redact =
+                        ryter_core::redact::Redactor::for_project(cfg.security.redact, &s.meta.cwd);
+                    ryter_core::rewind::export_to(s, format, &path, &mut redact)
+                        .map_err(|e| e.to_string())?;
                     Ok(path)
                 });
                 let _ = ev_tx.send(match written {
@@ -1047,6 +1052,9 @@ pub fn run(init: WorkerInit) {
                 // and the map is remade at the next turn to match.
                 if let Some(a) = agent.as_mut() {
                     a.set_ignores(saved.ignores());
+                    // What the tools return is masked, or not, from the
+                    // next call on.
+                    a.set_redact(saved.redact);
                 }
             }
             Ok(Work::ListAllModels) => {
@@ -1825,6 +1833,10 @@ fn build_agent(b: BuildAgent<'_>) -> Agent {
             search: ryter_core::tools::Search::from_config(&b.cfg.search),
             seen: Default::default(),
             ignores: ryter_core::ryterignore::Ignores::from_config(&b.cfg.ignore),
+            redact: ryter_core::redact::Redact::new(ryter_core::redact::Redactor::for_project(
+                b.cfg.security.redact,
+                b.cwd,
+            )),
         },
         connection: b.conn_name,
         model: b.model,

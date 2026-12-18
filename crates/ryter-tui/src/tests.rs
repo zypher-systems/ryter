@@ -6209,6 +6209,71 @@ fn mcp_edit_keeps_a_dotted_name_and_spaced_arguments() {
     assert_eq!(v.mcp_servers["brave.search"].env["KEY"], "s3cret");
 }
 
+/// A step whose result had secret values masked (0.80.0) says how many
+/// under its row, in the window's words; reads folded into the lookups
+/// row add theirs up there.
+#[test]
+fn masked_values_are_said_on_the_row() {
+    let mut v = idle();
+    let call = |v: &mut View, id: &str, name: &str, args: serde_json::Value, values: usize| {
+        crate::run_events_apply(
+            v,
+            AgentEvent::ToolCall {
+                turn: 0,
+                at: 0,
+                id: id.into(),
+                name: name.into(),
+                args,
+                role: Role::Build,
+                summary: None,
+            },
+        );
+        crate::run_events_apply(
+            v,
+            AgentEvent::ToolMasked {
+                id: id.into(),
+                values,
+            },
+        );
+        crate::run_events_apply(
+            v,
+            AgentEvent::ToolResult {
+                id: id.into(),
+                output: "OPENAI_API_KEY=«secret:OPENAI_API_KEY»".into(),
+                is_error: false,
+                duration_ms: Some(10),
+                diff: None,
+            },
+        );
+    };
+    call(
+        &mut v,
+        "b1",
+        "bash",
+        serde_json::json!({"command": "python3 show.py"}),
+        2,
+    );
+    let screen = render_to_string(&v, 120, 40);
+    assert!(screen.contains("2 values masked"), "{screen}");
+    call(
+        &mut v,
+        "r1",
+        "read_file",
+        serde_json::json!({"path": "a.env.txt"}),
+        1,
+    );
+    call(
+        &mut v,
+        "r2",
+        "read_file",
+        serde_json::json!({"path": "b.yml"}),
+        1,
+    );
+    let screen = render_to_string(&v, 120, 40);
+    assert!(screen.contains("2 values masked"), "{screen}");
+    assert_eq!(screen.matches("values masked").count(), 2, "{screen}");
+}
+
 /// A step whose whole output was saved (#220) says so under its row, in
 /// the window's words; Enter on an empty prompt opens the newest in the
 /// pager, which reads only this session's own `out/` folder.

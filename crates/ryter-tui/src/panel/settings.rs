@@ -194,6 +194,14 @@ impl Settings {
                 .origin(origin(&view.web, &false)),
             Field::new("claude", "read ~/.claude files", Kind::Toggle(view.claude))
                 .origin(origin(&view.claude, &true)),
+            // Masking secret values in what the tools return (0.80.0): on
+            // unless the user turns it off; saved to settings.toml.
+            Field::new(
+                "redact",
+                ryter_app::sidecar_settings::REDACT_ROW,
+                Kind::Toggle(sc.redact),
+            )
+            .origin(origin(&sc.redact, &sd.redact)),
             // The Chromium view_page runs; empty, the first on PATH.
             net_text("browser", "browser", sc.browser.as_deref()),
             // `.ryterignore` narrows what the model is shown; it keeps
@@ -500,6 +508,9 @@ impl Settings {
         if let Some(v) = toggle("notify_unfocused_only") {
             sc.notify_unfocused_only = v;
         }
+        if let Some(v) = toggle("redact") {
+            sc.redact = v;
+        }
         // Checked and tidied when saved (ryter_app::sidecar_settings): an
         // empty row is none set.
         let set = |v: String| (!v.trim().is_empty()).then_some(v);
@@ -747,6 +758,10 @@ impl Panel for Settings {
         if let Some(i) = at("notify_unfocused_only") {
             let on = matches!(self.form.fields[i].kind, Kind::Toggle(true));
             inserts.push((i, notes(ryter_app::notify::unfocused_note(on))));
+        }
+        if let Some(i) = at("redact") {
+            let on = matches!(self.form.fields[i].kind, Kind::Toggle(true));
+            inserts.push((i, notes(ryter_app::sidecar_settings::redact_note(on))));
         }
         inserts.sort_by_key(|(i, _)| *i);
         // Each field given rows, with how many rows were added up to and
@@ -1171,6 +1186,41 @@ mod tests {
         assert!(matches!(
             s.form.fields[at(&s, "keep_warm")].kind,
             Kind::Toggle(true)
+        ));
+    }
+
+    /// Masking secret values (0.80.0): on by default, with what it does
+    /// under it in the window's words, turned off and saved through the
+    /// sidecar (settings.toml).
+    #[test]
+    fn the_masking_row_is_on_by_default_and_saved() {
+        use ryter_app::sidecar_settings::{REDACT_ROW, redact_note};
+        let mut v = view();
+        assert!(v.sidecar.redact);
+        let mut s = Settings::new(&v);
+        s.form.selected = at(&s, "redact");
+        let shown = rows(&s, &v, 90, 26).join("\n");
+        assert!(shown.contains(REDACT_ROW), "{shown}");
+        assert!(shown.contains("«secret:NAME»"), "{shown}");
+        s.key(
+            KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE),
+            &mut v,
+        );
+        let shown = rows(&s, &v, 90, 26).join("\n");
+        assert!(shown.contains(redact_note(false)), "{shown}");
+        assert!(
+            !shown.contains(redact_note(true).split(';').next().unwrap()),
+            "{shown}"
+        );
+        assert!(matches!(
+            s.key(ctrl_s(), &mut v),
+            Outcome::Act(Action::SaveSettings)
+        ));
+        assert!(!v.sidecar.redact);
+        let s = Settings::new(&v);
+        assert!(matches!(
+            s.form.fields[at(&s, "redact")].kind,
+            Kind::Toggle(false)
         ));
     }
 

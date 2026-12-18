@@ -39,6 +39,7 @@ pub mod project;
 mod project_file;
 pub mod prompt;
 pub mod rack;
+pub mod redact;
 pub mod review;
 pub mod rewind;
 pub mod role;

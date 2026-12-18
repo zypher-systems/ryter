@@ -111,6 +111,15 @@ function notifyRows(s, sc) {
     el("label", { class: "field" }, el("span", { class: "field-label" }, cap(n.unfocused_row)), only, onlyNote),
   ];
 }
+// Masking secret values (0.80.0), as /settings has it: on unless it is
+// turned off. The row's name and notes are ryter-app's (sidecar_settings).
+function redactRows(s, sc) {
+  const r = s.redact || { row: "mask secret values" };
+  const cap = (w) => (w ? w[0].toUpperCase() + w.slice(1) : "");
+  const note = el("span", { class: "field-note" }, sc.redact ? r.on : r.off);
+  const on = toggle(sc.redact, (b) => { sc.redact = b; note.textContent = b ? r.on : r.off; });
+  return [el("label", { class: "field" }, el("span", { class: "field-label" }, cap(r.row)), on, note)];
+}
 function h(title, sub) { return el("div", { class: "set-h" }, el("h3", {}, title), sub ? el("p", { class: "muted" }, sub) : null); }
 
 function drawSettings() {
@@ -376,6 +385,8 @@ const DRAW = {
       el("div", { class: "grid2" }, ...cacheRows(s, sc)),
       h("Notifications", "Saved to ~/.ryter/settings.toml, the same rows as /settings in the terminal."),
       el("div", { class: "grid2" }, ...notifyRows(s, sc)),
+      h("Secret values", "Saved to ~/.ryter/settings.toml, the same row as /settings in the terminal."),
+      el("div", { class: "grid2" }, ...redactRows(s, sc)),
       h("Scout", "The reader plan mode sends questions to, with the read tools alone. A cheap model does."),
       el("div", { class: "grid2" },
         field("Model", select([["", "The calling mode's model"], ...scoutOpts], scoutNow, pickScout)),

@@ -670,6 +670,7 @@ mod tests {
             search: Default::default(),
             seen: Default::default(),
             ignores: Default::default(),
+            redact: Default::default(),
         };
         let waiter = cancel.clone();
         std::thread::spawn(move || {

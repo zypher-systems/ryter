@@ -775,6 +775,7 @@ mod tests {
             search: Default::default(),
             seen: Default::default(),
             ignores: Default::default(),
+            redact: Default::default(),
         }
     }
 

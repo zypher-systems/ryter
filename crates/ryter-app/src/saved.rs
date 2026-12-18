@@ -70,6 +70,9 @@ pub struct Call {
     /// model and kept (`AgentEvent::ToolOutputSaved`): this call's own,
     /// even when its id was reused.
     pub saved: Option<(String, u64)>,
+    /// How many secret values its result had masked
+    /// (`AgentEvent::ToolMasked`, 0.80.0).
+    pub masked: usize,
 }
 
 /// A tool result as the session's event log has it: with the flag the
@@ -82,6 +85,8 @@ pub struct Logged {
     /// The file its whole output was saved to and its size: the
     /// `ToolOutputSaved` of its id that came just before it.
     pub saved: Option<(String, u64)>,
+    /// The values masked in it: the `ToolMasked` of its id just before it.
+    pub masked: usize,
 }
 
 /// Every tool result in a session's event log (`events.jsonl` in its
@@ -95,11 +100,15 @@ pub fn logged(dir: &Path) -> Vec<Logged> {
     // A saved output is logged just before its call's result: it goes with
     // the next result of its id, never with an earlier call that reused it.
     let mut pending: HashMap<String, (String, u64)> = HashMap::new();
+    let mut masked: HashMap<String, usize> = HashMap::new();
     for line in BufReader::new(file).lines().map_while(Result::ok) {
         // Most of a log is streamed text: skip what cannot be a result
         // before parsing. The kind is read from the parsed line, wherever
         // its key sits, never from how the line happens to start.
-        if !line.contains("\"tool_result\"") && !line.contains("\"tool_output_saved\"") {
+        if !line.contains("\"tool_result\"")
+            && !line.contains("\"tool_output_saved\"")
+            && !line.contains("\"tool_masked\"")
+        {
             continue;
         }
         match serde_json::from_str(&line) {
@@ -110,15 +119,20 @@ pub fn logged(dir: &Path) -> Vec<Logged> {
                 ..
             }) => {
                 let saved = pending.remove(&id);
+                let masked = masked.remove(&id).unwrap_or(0);
                 out.push(Logged {
                     id,
                     output,
                     is_error,
                     saved,
+                    masked,
                 });
             }
             Ok(AgentEvent::ToolOutputSaved { id, path, bytes }) => {
                 pending.insert(id, (path, bytes));
+            }
+            Ok(AgentEvent::ToolMasked { id, values }) => {
+                masked.insert(id, values);
             }
             _ => {}
         }
@@ -216,6 +230,7 @@ pub fn calls(messages: &[Message], log: &[Logged]) -> Vec<Call> {
                         outcome: Outcome::Interrupted,
                         output: String::new(),
                         saved: None,
+                        masked: 0,
                     });
                 }
             }
@@ -241,6 +256,7 @@ pub fn calls(messages: &[Message], log: &[Logged]) -> Vec<Call> {
     }
     let mut flags: Vec<Option<bool>> = vec![None; out.len()];
     let mut saved: Vec<Option<(String, u64)>> = vec![None; out.len()];
+    let mut masked: Vec<usize> = vec![0; out.len()];
     let mut answered: Vec<(usize, usize)> = out
         .iter()
         .enumerate()
@@ -260,13 +276,15 @@ pub fn calls(messages: &[Message], log: &[Logged]) -> Vec<Call> {
                 let l = same.remove(at);
                 flags[k] = Some(l.is_error);
                 saved[k] = l.saved.clone();
+                masked[k] = l.masked;
             }
         }
     }
-    for ((c, flag), saved) in out.iter_mut().zip(flags).zip(saved) {
+    for (((c, flag), saved), masked) in out.iter_mut().zip(flags).zip(saved).zip(masked) {
         if c.result.is_some() {
             c.outcome = outcome(&c.output, flag);
             c.saved = saved;
+            c.masked = masked;
         }
     }
     out
@@ -370,6 +388,7 @@ mod tests {
             output: output.into(),
             is_error,
             saved: None,
+            masked: 0,
         }
     }
 

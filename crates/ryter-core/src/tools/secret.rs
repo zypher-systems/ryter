@@ -6,7 +6,7 @@ use std::path::Path;
 /// `local.env`. Not an example of one, and not a key or a credential folder.
 /// It holds the project's settings for this machine, which the build hat
 /// may be asked to write; it is never read.
-pub(super) fn is_dotenv(path: &Path) -> bool {
+pub(crate) fn is_dotenv(path: &Path) -> bool {
     let name = path
         .file_name()
         .and_then(|n| n.to_str())

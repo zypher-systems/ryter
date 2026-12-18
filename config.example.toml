@@ -133,6 +133,22 @@ catalog = true
 # ttl = "5m"
 # keep_warm = false
 
+# Masking secret values (0.80.0), on unless you turn it off: every tool
+# result, the live tail of a running command, the spill files in a session's
+# out/ folder and an export have secret values replaced before the model,
+# the transcript or events.jsonl sees them. A value is secret when the
+# variable that holds it is named like one (API_KEY, GITHUB_TOKEN,
+# DB_PASSWORD) in Ryter's environment or the project's .env files, or when it
+# has a known token's shape (sk-..., ghp_..., AKIA..., xox..., a JWT, a PEM
+# private key, the password in scheme://user:password@host). It becomes
+# «secret:NAME» or «secret:1», the same one all session. write,
+# search_replace and patch put a placeholder back to the real value in the
+# file; a bash command, a web fetch or an MCP call never does. Also
+# /settings → mask secret values and Settings → Session in the window. A
+# project's own .ryter/config.toml can't turn it off.
+# [security]
+# redact = true
+
 # The scout: plan and build send it one question a call (several calls in
 # one reply go out together), and it
 # reads (read_file, list_dir, grep, glob) under the asking mode's gate and

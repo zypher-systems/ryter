@@ -361,6 +361,10 @@ async fn scout_rounds(
                     gated_execute(&tc.name, &a, ctx)?
                 }
             };
+            // The scout's model sees what the asking mode's would: secret
+            // values masked.
+            let mut out = out;
+            ctx.redact.lock().mask_output(&mut out);
             let mut result = Message {
                 role: "tool".into(),
                 content: out.text,
@@ -1900,6 +1904,14 @@ impl Agent {
                             }
                         })
                     }
+                    // A placeholder is not put back in a command: run, it
+                    // would only be written as typed.
+                    Ok(_) if !self.placeholders_in_command(&call.name, &args).is_empty() => Ok(
+                        crate::tools::ToolOutput::err(crate::redact::placeholder_in_command(
+                            &call.name,
+                            &self.placeholders_in_command(&call.name, &args),
+                        )),
+                    ),
                     Ok(_) => gated_execute(&call.name, &args, &self.ctx),
                 };
                 self.ctx.live = None;
@@ -1964,6 +1976,10 @@ impl Agent {
                         }
                     }
                 }
+                // Secret values are masked before anything keeps or sees
+                // the result: the spill file, the log, the transcript, the
+                // model ([`crate::redact`]).
+                self.mask_result(&mut out);
                 // Too long for the model: the whole of it goes to the
                 // session's `out/` folder, and the model's copy says where,
                 // so it reads the middle instead of running it again. A
@@ -2013,6 +2029,7 @@ impl Agent {
                         );
                     }
                 }
+                self.say_masked(&call.id, &out)?;
                 if let Some(saved) = saved {
                     self.emit(AgentEvent::ToolOutputSaved {
                         id: call.id.clone(),
@@ -2738,6 +2755,7 @@ impl Agent {
                 full: None,
                 parts: Vec::new(),
                 unanswered: false,
+                masked: 0,
             });
         }
         // Auto mode moves between plan and build on its own (#129).
@@ -2787,6 +2805,7 @@ impl Agent {
                     full: None,
                     parts: Vec::new(),
                     unanswered: false,
+                    masked: 0,
                 })
             }
             crate::user_io::Permission::TimedOut => Ok(ToolOutput::err(
@@ -3538,6 +3557,9 @@ impl Agent {
                 return Err(e);
             }
         };
+        let mut out = out;
+        self.mask_result(&mut out);
+        self.say_masked(&id, &out)?;
         self.emit(AgentEvent::ToolResult {
             id,
             output: out.text.clone(),
@@ -4446,7 +4468,9 @@ impl Agent {
         }
         let Some((at, why)) = stop else {
             let mut lines = Vec::with_capacity(made.len());
-            for (k, out, took) in made {
+            for (k, mut out, took) in made {
+                self.mask_result(&mut out);
+                self.say_masked(&calls[k].0, &out)?;
                 lines.push(out.text.clone());
                 self.emit(AgentEvent::ToolResult {
                     id: calls[k].0.clone(),
@@ -6069,6 +6093,13 @@ impl Agent {
         self.project_map = None;
     }
 
+    /// Turn masking secret values on or off (`[security] redact`), from
+    /// the next tool call. What was masked stays known: a placeholder
+    /// already in the conversation still writes back.
+    pub fn set_redact(&mut self, on: bool) {
+        self.ctx.redact.lock().set_on(on);
+    }
+
     /// Make the project map and the notes of what Ryter has seen here if
     /// this session has none yet: at its first turn, and again after
     /// compaction. `[map] chars = 0` leaves the map out.
@@ -6398,6 +6429,44 @@ impl Agent {
         })
     }
 
+    /// Mask the secret values in a tool's result ([`crate::redact`]),
+    /// and the first time a session's result is masked, tell the model
+    /// what a placeholder is.
+    fn mask_result(&mut self, out: &mut crate::tools::ToolOutput) {
+        let mut r = self.ctx.redact.lock();
+        let was = out.masked;
+        r.mask_output(out);
+        if out.masked > was {
+            if let Some(note) = r.first_note() {
+                out.text.push_str(note);
+            }
+        }
+    }
+
+    /// Say on a call's row how many values its result had masked, just
+    /// before the result itself.
+    fn say_masked(&mut self, id: &str, out: &crate::tools::ToolOutput) -> Result<()> {
+        if out.masked == 0 {
+            return Ok(());
+        }
+        self.emit(AgentEvent::ToolMasked {
+            id: id.to_string(),
+            values: out.masked,
+        })
+    }
+
+    /// The masked values a `bash` command names, which it would only
+    /// write as typed.
+    fn placeholders_in_command(&self, name: &str, args: &Value) -> Vec<String> {
+        if name != "bash" {
+            return Vec::new();
+        }
+        let Some(cmd) = args.get("command").and_then(Value::as_str) else {
+            return Vec::new();
+        };
+        self.ctx.redact.lock().placeholders_in(cmd)
+    }
+
     pub(crate) fn emit(&mut self, ev: AgentEvent) -> Result<()> {
         self.session.emit(&ev)?;
         if let Some(s) = &self.sink {
@@ -6438,11 +6507,25 @@ impl Agent {
             return;
         };
         let id = id.to_string();
+        // The newest lines are masked as the result will be: a value is
+        // never on the screen while the command runs.
+        let redact = self.ctx.redact.clone();
         self.ctx.live = Some(crate::tools::LiveOutput(std::sync::Arc::new(
             move |tail: &[String]| {
+                let tail = if redact.is_on() {
+                    let joined = tail.join("\n");
+                    let masked = redact.mask(&joined);
+                    if masked.values == 0 {
+                        tail.to_vec()
+                    } else {
+                        masked.text.split('\n').map(str::to_string).collect()
+                    }
+                } else {
+                    tail.to_vec()
+                };
                 let _ = sink.send(AgentEvent::ToolLive {
                     id: id.clone(),
-                    tail: tail.to_vec(),
+                    tail,
                 });
             },
         )));
@@ -6453,6 +6536,7 @@ impl Agent {
 mod tests {
     mod acceptance;
     mod controls;
+    mod redact;
     mod view_page;
     mod wire;
     use super::*;
@@ -6743,6 +6827,7 @@ mod tests {
             search: Default::default(),
             seen: Default::default(),
             ignores: Default::default(),
+            redact: Default::default(),
         };
         Agent {
             provider: Arc::new(provider),

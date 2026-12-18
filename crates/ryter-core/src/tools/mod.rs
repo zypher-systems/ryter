@@ -225,6 +225,10 @@ pub struct ToolContext {
     /// The ignore files (`.ryterignore`) that narrow `grep`, `glob` and
     /// `list_dir`, beside `.gitignore`. Not a security boundary.
     pub ignores: crate::ryterignore::Ignores,
+    /// The session's masked values ([`crate::redact`], `[security]
+    /// redact`): the edits put a placeholder back with it, and the scout's
+    /// reads are masked with it. Off by default.
+    pub redact: crate::redact::Redact,
 }
 
 impl ToolContext {
@@ -295,6 +299,9 @@ pub struct ToolOutput {
     /// The call needed a person's yes and nobody was there to give it
     /// (headless): `ryter -p` exits 8 for it. Never sent to the model.
     pub unanswered: bool,
+    /// How many distinct secret values [`crate::redact`] masked in it
+    /// (0.80.0): the row says `N values masked`.
+    pub masked: usize,
 }
 
 /// Ceiling on one tool result, in bytes (~8k tokens at the bytes/4 estimate).
@@ -478,6 +485,7 @@ impl ToolOutput {
             full,
             parts: Vec::new(),
             unanswered: false,
+            masked: 0,
         }
     }
 
@@ -1306,6 +1314,7 @@ fn read_many(reads: &[Value], ctx: &ToolContext) -> Result<ToolOutput> {
         full: None,
         parts,
         unanswered: false,
+        masked: 0,
     })
 }
 
@@ -1890,6 +1899,7 @@ mod tests {
             search: Default::default(),
             seen: Default::default(),
             ignores: Default::default(),
+            redact: Default::default(),
         }
     }
 

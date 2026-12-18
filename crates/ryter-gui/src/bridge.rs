@@ -846,6 +846,10 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
     if let AgentEvent::ToolOutputSaved { bytes, .. } = &ev {
         v["line"] = json!(ryter_app::wording::saved_output(*bytes));
     }
+    // So are the values masked in a result (0.80.0).
+    if let AgentEvent::ToolMasked { values, .. } = &ev {
+        v["line"] = json!(ryter_app::wording::masked(*values));
+    }
     // An export says where the file went, and what it may hold.
     if let AgentEvent::Exported { path, error, .. } = &ev {
         let (line, warning) = exported_line(path.as_deref(), error.as_deref());
@@ -2678,6 +2682,7 @@ pub fn history_of(path: &Path) -> Vec<Value> {
                             "bytes": bytes,
                             "line": ryter_app::wording::saved_output(*bytes),
                         })),
+                        "masked": (c.masked > 0).then(|| ryter_app::wording::masked(c.masked)),
                     }));
                 }
             }
@@ -3674,6 +3679,12 @@ mod tests {
             result_ev("1\n…"),
             saved_ev(&second, 2048),
             result_ev("log\n…"),
+            // 0.80.0: the values masked in a result are said on its row.
+            serde_json::to_string(&AgentEvent::ToolMasked {
+                id: "c1".into(),
+                values: 2,
+            })
+            .unwrap(),
             result_ev("[exit 0]"),
         ];
         let log: String = log.iter().map(|l| format!("{l}\n")).collect();
@@ -3686,6 +3697,8 @@ mod tests {
         assert_eq!(tools[1]["saved"]["path"], second);
         assert_eq!(tools[1]["saved"]["line"], "full output saved (2 KB)");
         assert!(tools[2]["saved"].is_null(), "{}", tools[2]);
+        assert!(tools[0]["masked"].is_null(), "{}", tools[0]);
+        assert_eq!(tools[2]["masked"], "2 values masked");
     }
 
     /// #205: a call whose tool failed reads as failed from the event log

@@ -87,6 +87,34 @@ class GateCorpus(unittest.TestCase):
         for raw, want in cases.items():
             self.assertEqual(redact(raw, ''), want, raw)
 
+    def test_headers_are_redacted_by_their_shape_alone(self):
+        """#166: every cookie of a header goes; a name and a colon that is
+        not a header (an image's tag, a refspec) stays; mysql's password
+        stops at a shell separator."""
+        redact = gate_corpus.Redactor(Path('/home/alice'), [])
+        cases = {
+            # Every cookie of a multi-cookie header.
+            "curl -H 'Cookie: sid=abc; token=def; theme=dark' https://x":
+                "curl -H 'Cookie: REDACTED' https://x",
+            'curl --header "Cookie: a=1; b=2" x': 'curl --header "Cookie: REDACTED" x',
+            'curl -H "X-Session-Token:abc123" x': 'curl -H "X-Session-Token:REDACTED" x',
+            'http x Cookie: sid=1;\ttoken=2': 'http x Cookie: REDACTED',
+            'echo Cookie: sid=1; ls': 'echo Cookie: REDACTED; ls',
+            # Not headers: no space after the colon, and not in -H.
+            'docker pull keycloak:21': 'docker pull keycloak:21',
+            'git push origin x:main': 'git push origin x:main',
+            'git push origin token-fix:main': 'git push origin token-fix:main',
+            'kubectl get secret:mine -o yaml': 'kubectl get secret:mine -o yaml',
+            # mysql's password stops at a shell separator.
+            'mysql -u root -phunter2&&ls': 'mysql -u root -pREDACTED&&ls',
+            'mysql -phunter2; echo done': 'mysql -pREDACTED; echo done',
+            'mysqldump -phunter2|gzip > d.gz': 'mysqldump -pREDACTED|gzip > d.gz',
+            # A -p after the separator is another command's flag.
+            'mysql db < x.sql && cp -pr a b': 'mysql db < x.sql && cp -pr a b',
+        }
+        for raw, want in cases.items():
+            self.assertEqual(redact(raw, ''), want, raw)
+
 
 if __name__ == '__main__':
     unittest.main()

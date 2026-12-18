@@ -168,6 +168,7 @@ fn apply_inner(view: &mut View, ev: &AgentEvent) {
         AgentEvent::ToolOutputSaved { id, path, bytes } => {
             on_tool_output_saved(view, id, path, *bytes)
         }
+        AgentEvent::ToolMasked { id, values } => on_tool_masked(view, id, *values),
         AgentEvent::TurnStarted { .. } => {
             view.tally = Default::default();
             view.lookups = None;
@@ -725,6 +726,24 @@ fn on_tool_output_saved(view: &mut View, id: &str, path: &str, bytes: u64) {
         .find(|m| m.meta.tool_id.as_deref() == Some(id))
     {
         m.meta.saved = Some((path.to_string(), bytes));
+        m.touch();
+    }
+}
+
+/// Secret values in a step's result were masked: its row says how many. A
+/// lookup folds into the turn's lookups row, which adds them up.
+pub(crate) fn on_tool_masked(view: &mut View, id: &str, values: usize) {
+    let row = view
+        .messages
+        .iter()
+        .rposition(|m| m.meta.tool_id.as_deref() == Some(id))
+        .or_else(|| {
+            let (mid, _) = view.lookups.as_ref()?;
+            view.messages.iter().rposition(|m| m.id == *mid)
+        });
+    if let Some(i) = row {
+        let m = &mut view.messages[i];
+        m.meta.masked += values;
         m.touch();
     }
 }

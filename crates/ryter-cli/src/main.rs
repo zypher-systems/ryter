@@ -908,6 +908,10 @@ async fn run_prompt(
             search: ryter_core::tools::Search::from_config(&cfg.search),
             seen: Default::default(),
             ignores: ryter_core::ryterignore::Ignores::from_config(&cfg.ignore),
+            redact: ryter_core::redact::Redact::new(ryter_core::redact::Redactor::for_project(
+                cfg.security.redact,
+                &cwd,
+            )),
         },
         connection: conn_name,
         model,
@@ -1800,6 +1804,10 @@ fn mcp_serve() -> ryter_core::Result<()> {
             search: ryter_core::tools::Search::from_config(&cfg.search),
             seen: Default::default(),
             ignores: ryter_core::ryterignore::Ignores::from_config(&cfg.ignore),
+            redact: ryter_core::redact::Redact::new(ryter_core::redact::Redactor::for_project(
+                cfg.security.redact,
+                &cwd,
+            )),
         },
         connection: conn_name,
         model,
@@ -1946,6 +1954,10 @@ fn serve_host_from_config(
             search: ryter_core::tools::Search::from_config(&cfg.search),
             seen: Default::default(),
             ignores: ryter_core::ryterignore::Ignores::from_config(&cfg.ignore),
+            redact: ryter_core::redact::Redact::new(ryter_core::redact::Redactor::for_project(
+                cfg.security.redact,
+                cwd,
+            )),
         },
         connection: conn_name,
         model,
@@ -2127,14 +2139,18 @@ fn export_cmd(id: &str, format: &str, output: Option<&std::path::Path>) -> ryter
     let cwd = std::env::current_dir().map_err(|e| Error::Io(e.to_string()))?;
     let home = config::home_dir();
     let session = Session::find(&home, Some(&cwd), id)?;
+    // Masked as the session's own results are (`[security] redact`, the
+    // user's own settings; a project's file never turns it off).
+    let on = config::load(None, false).map_or(true, |c| c.security.redact);
+    let mut redact = ryter_core::redact::Redactor::for_project(on, &session.meta.cwd);
     match output {
         Some(path) => {
-            rewind::export_to(&session, format, path)?;
+            rewind::export_to(&session, format, path, &mut redact)?;
             eprintln!("exported {} to {}", session.meta.id, path.display());
             eprintln!("{}", rewind::EXPORT_WARNING);
         }
         None => {
-            let text = rewind::export(&session, format)?;
+            let text = rewind::export(&session, format, &mut redact)?;
             let mut out = io::stdout().lock();
             out.write_all(text.as_bytes())
                 .map_err(|e| Error::Io(e.to_string()))?;

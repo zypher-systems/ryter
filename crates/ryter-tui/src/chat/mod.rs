@@ -143,6 +143,9 @@ pub struct MessageMeta {
     /// A tool step's whole output, saved because it was too long for the
     /// model: the file and its size (`AgentEvent::ToolOutputSaved`).
     pub saved: Option<(String, u64)>,
+    /// How many secret values its result had masked
+    /// (`AgentEvent::ToolMasked`, 0.80.0); a lookups row adds up its reads'.
+    pub masked: usize,
     /// Images and PDFs the message carried, as both screens say them:
     /// `[image: shot.png · 212 KB]` (`MediaInfo::tag`).
     pub media: Vec<String>,
@@ -405,6 +408,7 @@ pub fn render_message(msg: &Message, opts: &RenderOpts, theme: Theme) -> Vec<Lin
         out.extend(screen_rows(msg, opts, theme, width));
         out.extend(media_rows(msg, "", theme.body(), theme, width));
         out.extend(saved_row(msg, opts, theme, width));
+        out.extend(masked_row(msg, opts, theme, width));
         return out;
     }
     // Bodies indent one column; user bodies carry a `▎` rule (`R-CHAT-10`).
@@ -473,6 +477,7 @@ pub fn render_message(msg: &Message, opts: &RenderOpts, theme: Theme) -> Vec<Lin
     out.extend(media_rows(msg, gutter, gutter_style, theme, width));
     if is_tool {
         out.extend(saved_row(msg, opts, theme, width));
+        out.extend(masked_row(msg, opts, theme, width));
     }
     out
 }
@@ -621,6 +626,26 @@ fn saved_row(
         spans.push(Span::styled(key, theme.muted()));
     }
     Some(Line::from(spans))
+}
+
+/// A tool step whose result had secret values masked says how many, under
+/// it, in the window's words (`2 values masked`).
+fn masked_row(
+    msg: &Message,
+    opts: &RenderOpts,
+    theme: Theme,
+    width: usize,
+) -> Option<Line<'static>> {
+    if msg.meta.masked == 0 {
+        return None;
+    }
+    let said = ryter_app::wording::masked(msg.meta.masked);
+    let lead = if opts.ledger { "  " } else { "    " };
+    let inner = width.saturating_sub(wrap::width(lead));
+    Some(Line::from(vec![
+        Span::styled(lead, theme.body()),
+        Span::styled(wrap::truncate(&said, inner), theme.muted()),
+    ]))
 }
 
 fn header_row(msg: &Message, opts: &RenderOpts, theme: Theme, width: usize) -> Line<'static> {

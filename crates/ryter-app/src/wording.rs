@@ -116,6 +116,17 @@ pub fn saved_output(bytes: u64) -> String {
     format!("full output saved ({} KB)", bytes.div_ceil(1024))
 }
 
+/// What a tool row says when secret values in its result were masked
+/// before anything saw it (`AgentEvent::ToolMasked`, 0.80.0): `3 values
+/// masked`.
+pub fn masked(values: usize) -> String {
+    if values == 1 {
+        "1 value masked".into()
+    } else {
+        format!("{values} values masked")
+    }
+}
+
 /// The title both screens give the viewer of a saved output.
 pub const SAVED_OUTPUT_TITLE: &str = "full output";
 
@@ -214,6 +225,12 @@ pub fn all() -> serde_json::Value {
             "unfocused_on": crate::notify::unfocused_note(true),
             "unfocused_off": crate::notify::unfocused_note(false),
         },
+        // 0.80.0: masking secret values, on by default.
+        "redact": {
+            "row": crate::sidecar_settings::REDACT_ROW,
+            "on": crate::sidecar_settings::redact_note(true),
+            "off": crate::sidecar_settings::redact_note(false),
+        },
     })
 }
 
@@ -260,6 +277,12 @@ mod tests {
         assert_eq!(copied_reply(3, 12), "copied the reply 3 back · 12 lines");
         assert_eq!(no_reply_to_copy(1, 0), "no reply to copy yet");
         assert_eq!(no_reply_to_copy(4, 2), "only 2 replies to copy, not 4");
+    }
+
+    #[test]
+    fn masked_values_are_counted_in_words() {
+        assert_eq!(masked(1), "1 value masked");
+        assert_eq!(masked(3), "3 values masked");
     }
 
     #[test]

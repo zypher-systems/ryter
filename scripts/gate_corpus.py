@@ -63,13 +63,24 @@ AUTH_HEADER = re.compile(
 # `-u user:pass`, `-uuser:pass`, `--user=user:pass` (curl and the like).
 USER_PASS = re.compile(r'(\s(?:-u|--user)(?:\s+|=)?([\'"]?))[^\s:\'"]+:[^\s\'"]+(\2)')
 # Any other header that carries a credential: `X-Api-Key: …`,
-# `Private-Token: …`, `Cookie: …`.
-KEY_HEADER = re.compile(
-    r'\b([\w-]*(?:key|token|secret|cookie|session)[\w-]*:\s*)[^\s\'"]+',
+# `Private-Token: …`, `Cookie: …`. Only a header's shape counts: inside a
+# `-H '…'`/`--header "…"` argument, where the whole value to its closing
+# quote goes (every cookie of a `Cookie: a=1; b=2` with it), or a name, a
+# colon and a space. `docker pull keycloak:21` and `git push origin
+# token-fix:main` are not headers.
+KEY_HEADER_ARG = re.compile(
+    r'((?:-H|--header)(?:\s+|=)([\'"])[\w-]*(?:key|token|secret|cookie|session)[\w-]*:\s*)'
+    r'[^\'"\n]+(?=\2)',
     re.IGNORECASE,
 )
-# MySQL's password glued to its flag: `mysql -pSECRET`.
-MYSQL_PASS = re.compile(r'(\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\n]*?\s-p)(\S+)')
+KEY_HEADER = re.compile(
+    r'\b([\w-]*(?:key|token|secret|cookie|session)[\w-]*:\s+)'
+    r'(?!REDACTED)[^\s\'";|&]+(?:;\s*[^\s\'";|&=]+=[^\s\'";|&]*)*',
+    re.IGNORECASE,
+)
+# MySQL's password glued to its flag: `mysql -pSECRET`, in the same simple
+# command, up to a shell separator (`&&`, `;`, `|`).
+MYSQL_PASS = re.compile(r'(\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\n;&|]*?\s-p)([^\s;&|]+)')
 # A credential passed as its own word: `--password VALUE`, `--token=VALUE`.
 SECRET_FLAG = re.compile(
     r'(--(?:[a-z0-9]+-)*(?:password|passwd|pass|token|secret|api-?key|key|auth|credentials?)'
@@ -121,6 +132,7 @@ class Redactor:
         text = URL_CREDS.sub(r'\1REDACTED@', text)
         text = AUTH_HEADER.sub(lambda m: (m.group(1) or m.group(2)) + 'REDACTED', text)
         text = USER_PASS.sub(r'\1REDACTED\3', text)
+        text = KEY_HEADER_ARG.sub(r'\1REDACTED', text)
         text = KEY_HEADER.sub(r'\1REDACTED', text)
         text = MYSQL_PASS.sub(r'\1REDACTED', text)
         text = SECRET_FLAG.sub(r'\1REDACTED', text)

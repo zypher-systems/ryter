@@ -1031,6 +1031,12 @@ fn fill_chat(
         .iter()
         .filter_map(|c| Some((c.result?, c.saved.clone()?)))
         .collect();
+    // So do steps whose result had values masked.
+    let masked: std::collections::HashMap<usize, usize> = saved
+        .iter()
+        .filter(|c| c.masked > 0)
+        .filter_map(|c| Some((c.result?, c.masked)))
+        .collect();
     for (i, m) in messages.iter().enumerate() {
         match m.role.as_str() {
             // What Ryter asked of the model (a review, the fixes):
@@ -1132,7 +1138,16 @@ fn fill_chat(
                         view.stop_tool(id);
                         continue;
                     }
-                    // Live, this came just before the result.
+                    // Live, these came just before the result.
+                    if let Some(values) = masked.get(&i) {
+                        crate::run::events::apply(
+                            view,
+                            AgentEvent::ToolMasked {
+                                id: id.clone(),
+                                values: *values,
+                            },
+                        );
+                    }
                     if let Some((path, bytes)) = kept.get(&i) {
                         crate::run::events::apply(
                             view,
@@ -2285,6 +2300,11 @@ mod tests {
             done("1\n… seq …"),
             saved("/s/out/call_1-2.txt", 50_000),
             done("log\n… big …"),
+            // 0.80.0: the values masked in a result come back with it.
+            AgentEvent::ToolMasked {
+                id: "call_1".into(),
+                values: 3,
+            },
             done("[exit 0]"),
         ]
         .iter()
@@ -2304,6 +2324,13 @@ mod tests {
             rows,
             [Some("/s/out/call_1.txt"), Some("/s/out/call_1-2.txt"), None]
         );
+        let masked: Vec<usize> = v
+            .messages
+            .iter()
+            .filter(|m| matches!(m.kind, MessageKind::Tool { .. }))
+            .map(|m| m.meta.masked)
+            .collect();
+        assert_eq!(masked, [0, 0, 3]);
     }
 
     /// The model picker shows a provider's price; the sidebar must use it

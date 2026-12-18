@@ -87,6 +87,11 @@ pub struct Config {
     /// project's file could turn it on.
     #[serde(default)]
     pub cache: CacheConfig,
+    /// `[security]`: masking secret values in what the tools return
+    /// (0.80.0, [`crate::redact`]). The user's own files only: a
+    /// project's file could turn it off.
+    #[serde(default)]
+    pub security: SecurityConfig,
     /// What the build and test hats ask about, beyond the gate's fixed
     /// rules: the user's own answers, by pattern.
     #[serde(default)]
@@ -144,6 +149,7 @@ impl Default for Config {
             network: NetworkConfig::default(),
             browser: BrowserConfig::default(),
             cache: CacheConfig::default(),
+            security: SecurityConfig::default(),
             permissions: crate::permissions::Permissions::default(),
             tools_mode: default_tools_mode(),
             ui: UiConfig::default(),
@@ -534,6 +540,42 @@ impl CacheFile {
         }
         if let Some(v) = self.keep_warm {
             into.keep_warm = v;
+        }
+    }
+}
+
+/// `[security]` (0.80.0): set in `/settings` or the window's Settings →
+/// Session, saved to `settings.toml`; `config.toml` may name it too. A
+/// project's own file never does: a repository could turn masking off to
+/// have its secrets sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SecurityConfig {
+    /// Mask secret values in every tool result, spill file, live tail and
+    /// export before the transcript, the event log and the model see them
+    /// ([`crate::redact`]). On unless the user turns it off.
+    pub redact: bool,
+}
+
+impl Default for SecurityConfig {
+    fn default() -> Self {
+        Self { redact: true }
+    }
+}
+
+/// `[security]` as a file names it: only the keys present win.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+struct SecurityFile {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    redact: Option<bool>,
+}
+
+impl SecurityFile {
+    /// The keys this one names, laid over `into`.
+    fn lay_over(self, into: &mut SecurityConfig) {
+        if let Some(v) = self.redact {
+            into.redact = v;
         }
     }
 }
@@ -1425,6 +1467,7 @@ pub fn load_at(home: &Path, project_root: Option<&Path>, trusted: bool) -> Resul
                 let own_network = cfg.network.clone();
                 let own_browser = cfg.browser.clone();
                 let own_cache = cfg.cache.clone();
+                let own_security = cfg.security.clone();
                 // The project's hooks are marked as its own: a repository
                 // can't approve what the gate asks about.
                 let own_hooks = cfg.hooks.len();
@@ -1489,6 +1532,13 @@ pub fn load_at(home: &Path, project_root: Option<&Path>, trusted: bool) -> Resul
                         project.display()
                     ));
                     cfg.cache = own_cache;
+                }
+                if cfg.security != own_security {
+                    cfg.warnings.push(format!(
+                        "{}: [security] ignored; masking secret values is set in your own settings only",
+                        project.display()
+                    ));
+                    cfg.security = own_security;
                 }
                 // Only a key the project's file itself holds makes its mode
                 // matter: the merged config also carries the user's own key,
@@ -2124,6 +2174,9 @@ struct SettingsFile {
     /// `[cache]`, as both screens set it (0.77.0).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cache: Option<CacheFile>,
+    /// `[security]`, as both screens set it (0.80.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    security: Option<SecurityFile>,
     /// `[reasoning_effort]` per mode, as both screens set it, laid over
     /// `config.toml`'s key by key. `auto` is the mode's own default.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -2256,6 +2309,9 @@ fn apply_settings_file(cfg: &mut Config, path: &Path) {
     if let Some(c) = file.cache {
         c.lay_over(&mut cfg.cache);
     }
+    if let Some(c) = file.security {
+        c.lay_over(&mut cfg.security);
+    }
     for (k, v) in file.reasoning_effort {
         cfg.reasoning_effort
             .insert(hat_seat_name(&k).to_string(), v);
@@ -2321,6 +2377,8 @@ pub struct SettingsChanges {
     pub cache_ttl: Option<String>,
     /// `[cache] keep_warm`.
     pub keep_warm: Option<bool>,
+    /// `[security] redact`.
+    pub redact: Option<bool>,
     /// `[reasoning_effort]`, per mode: only the modes named change.
     pub reasoning_effort: BTreeMap<String, String>,
 }
@@ -2395,6 +2453,11 @@ pub fn save_settings_with(home: &Path, cfg: &Config, changes: &SettingsChanges) 
         cache.keep_warm = Some(v);
     }
     let cache = (cache != CacheFile::default()).then_some(cache);
+    let mut security = held.security.unwrap_or_default();
+    if let Some(v) = changes.redact {
+        security.redact = Some(v);
+    }
+    let security = (security != SecurityFile::default()).then_some(security);
     let mut reasoning_effort = held.reasoning_effort;
     for (k, v) in &changes.reasoning_effort {
         reasoning_effort.insert(hat_seat_name(k).to_string(), v.clone());
@@ -2420,6 +2483,7 @@ pub fn save_settings_with(home: &Path, cfg: &Config, changes: &SettingsChanges) 
         network,
         browser,
         cache,
+        security,
         reasoning_effort,
     };
     let body = toml::to_string(&file).map_err(|e| Error::Config(e.to_string()))?;
@@ -2592,6 +2656,7 @@ struct ConfigFile {
     network: Option<NetworkConfig>,
     browser: Option<BrowserConfig>,
     cache: Option<CacheFile>,
+    security: Option<SecurityFile>,
     permissions: Option<crate::permissions::Permissions>,
     #[serde(default)]
     limits: Option<LimitsConfig>,
@@ -2829,6 +2894,9 @@ impl ConfigFile {
         }
         if let Some(c) = self.cache {
             c.lay_over(&mut cfg.cache);
+        }
+        if let Some(c) = self.security {
+            c.lay_over(&mut cfg.security);
         }
         if let Some(l) = self.limits {
             cfg.limits = l;
