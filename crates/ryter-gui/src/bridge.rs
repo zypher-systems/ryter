@@ -134,6 +134,10 @@ struct Session {
     trust_needed: bool,
     warnings: Vec<String>,
     history: Vec<Value>,
+    /// What the session had cost when `log` began: its saved total on
+    /// resume and at startup, nothing for a new one. A reloaded page adds
+    /// the log's spend events to it.
+    spend: ryter_app::saved::Spend,
     /// Every event since the session (or the window) started: what a
     /// reloaded page is sent again.
     log: Vec<Value>,
@@ -253,6 +257,7 @@ fn start(p: Prepared, opts: StartOpts) -> Session {
     } else {
         Vec::new()
     };
+    let spend = ryter_app::saved::spend(&session.meta);
     let session_id = session.meta.id.to_string();
     let session_title = session.meta.title.clone();
     let trust_needed = config::asks_for_trust(&cwd, cfg.features.claude) && !trusted;
@@ -295,6 +300,7 @@ fn start(p: Prepared, opts: StartOpts) -> Session {
         trust_needed,
         warnings,
         history,
+        spend,
         log: Vec::new(),
         pending: HashMap::new(),
         open: Vec::new(),
@@ -363,6 +369,7 @@ fn send_init(s: &Session, app: &AppHandle) {
         "session": { "id": s.session_id, "title": s.session_title },
         "sessions": sessions(&s.home, &s.cwd),
         "history": s.history,
+        "spend": spend_json(s.spend),
         "changes": changes(&s.cwd),
         "warnings": s.warnings,
         "trust_needed": s.trust_needed,
@@ -531,6 +538,37 @@ fn on_prompt(s: &mut Session, app: &AppHandle, req: UserRequest) {
     let _ = app.emit(ASK_EVENT, &card);
 }
 
+/// Start a new session in place of this one. The page is told now, with
+/// nothing spent, rather than left to clear on the worker's session event,
+/// which would keep the old session's cost.
+fn new_session(s: &mut Session, app: &AppHandle) {
+    s.log.clear();
+    s.history.clear();
+    s.spend = ryter_app::saved::Spend::default();
+    emit_history(s, app);
+    let _ = s.engine.work.send(Work::New);
+}
+
+/// The conversation the page shows now, with the mode, auto and what the
+/// session had cost: on resume and on a new session.
+fn emit_history(s: &Session, app: &AppHandle) {
+    let _ = app.emit(
+        HISTORY_EVENT,
+        &json!({
+            "items": s.history,
+            "mode": s.mode,
+            "auto": s.auto,
+            "spend": spend_json(s.spend),
+        }),
+    );
+}
+
+/// A session's spend as the page keeps it: a number, and whether some
+/// call had no price.
+fn spend_json(sp: ryter_app::saved::Spend) -> Value {
+    json!({ "usd": sp.usd.unwrap_or(0.0), "unknown": sp.unknown })
+}
+
 /// Drop every open card. Their senders go with them: the agent reads a
 /// dropped permission as no, a dropped plan as rejected.
 fn close_all(s: &mut Session, app: &AppHandle) {
@@ -569,9 +607,7 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
             if s.busy {
                 return notice(app, "A turn is running: stop it first.");
             }
-            s.log.clear();
-            s.history.clear();
-            let _ = s.engine.work.send(Work::New);
+            new_session(s, app);
         }
         Cmd::Resume(id) => {
             if s.busy {
@@ -585,14 +621,12 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
             };
             s.log.clear();
             s.history = history_of(&info.dir.join("transcript.jsonl"));
+            s.spend = ryter_app::saved::spend(&info.meta);
             if let Some(m) = info.meta.mode {
                 s.mode = m.hat();
             }
             s.auto = info.meta.auto;
-            let _ = app.emit(
-                HISTORY_EVENT,
-                &json!({ "items": s.history, "mode": s.mode, "auto": s.auto }),
-            );
+            emit_history(s, app);
             let _ = s.engine.work.send(Work::Resume(id));
         }
         Cmd::SetMode { mode, auto } => {
@@ -651,9 +685,7 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
                 Ok(found) => match ryter_core::session::Session::remove(&found.dir) {
                     Ok(()) => {
                         if id == s.session_id {
-                            s.log.clear();
-                            s.history.clear();
-                            let _ = s.engine.work.send(Work::New);
+                            new_session(s, app);
                         }
                         let _ = app.emit(SESSIONS_EVENT, &sessions(&s.home, &s.cwd));
                         notice(app, "Session deleted.");

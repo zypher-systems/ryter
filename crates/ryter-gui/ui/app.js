@@ -265,6 +265,13 @@ function drawModel() {
   chip.title = `${seat.connection} · ${seat.model} (choose another: every mode follows it)`;
 }
 
+// What the session had cost when it was shown: its saved total on resume
+// and at startup, nothing for a new one. Spend events add to it.
+function setSpend(sp) {
+  S.spend = (sp && sp.usd) || 0;
+  S.spendUnknown = !!(sp && sp.unknown);
+}
+
 function drawSpend() {
   $("spend").textContent = usd(S.spend) + (S.spendUnknown ? "+" : "");
   $("spend").title = S.spendUnknown
@@ -711,7 +718,7 @@ function onInit(init) {
   S.modeModels = init.models || null;
   S.agentMode = S.mode;
   S.sessionId = init.session.id;
-  S.spend = 0; S.spendUnknown = false;
+  setSpend(init.spend);
   $("project").textContent = init.project;
   $("project").title = init.cwd;
   if (init.branch) { $("branch").hidden = false; $("branch-name").textContent = init.branch; }
@@ -888,7 +895,7 @@ async function main() {
     clearConvo();
     S.mode = e.payload.mode === "plan" ? "plan" : "build";
     S.auto = !!e.payload.auto;
-    S.spend = 0; S.spendUnknown = false; drawSpend();
+    setSpend(e.payload.spend); drawSpend();
     drawMode();
     showHistory(e.payload.items || []);
   });
