@@ -216,6 +216,11 @@ pub const EXPORT_WARNING: &str = ryter_core::rewind::EXPORT_WARNING;
 /// connection is set up: the conversation alone can be rewound.
 pub const REWIND_FILES_NEED_AGENT: &str = "not rewound: the files are rewound once a connection is set up (/provider). The conversation alone can be rewound now.";
 
+/// What both screens say once a rewind of the conversation went ahead and
+/// the turn's text is back in the prompt, to be edited and sent again.
+pub const REWIND_TEXT_BACK: &str =
+    "the turn's text is back in the prompt: edit it and send it again";
+
 #[cfg(test)]
 mod tests {
     use super::*;

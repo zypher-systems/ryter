@@ -398,6 +398,9 @@ pub struct View {
     pub last_typed_ms: Option<u64>,
     /// `Ctrl+C` armed for quit until this time (`R-COMP-14`).
     pub quit_armed_until: Option<u64>,
+    /// A first `Esc` on an empty prompt with no turn running: a second
+    /// before this time opens the rewind picker (0.73.0).
+    pub rewind_armed_until: Option<u64>,
     /// Text being selected with the mouse: the button is down.
     pub selection: Option<crate::select::Selection>,
     /// A word on the screen's last row, and when it goes: `copied 3 lines`.
@@ -671,6 +674,7 @@ impl View {
             now_ms: 0,
             last_typed_ms: None,
             quit_armed_until: None,
+            rewind_armed_until: None,
             selection: None,
             flash: None,
             covers: RefCell::new(Vec::new()),

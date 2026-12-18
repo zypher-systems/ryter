@@ -1,0 +1,24 @@
+ ●●● RYTER
+  New session                                          ● Idle · asks when risky
+  0.2.0-patch
+
+    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
+      checkpoints                                                        2
+      turn  prompt                          taken  files  commit
+     ›  #2  add a login form                           2  f00dfee
+         —  (taken before turns were numb…             0  abc1234
+
+
+      ↑↓ checkpoint   ⏎ changes since it   esc
+    ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
+
+
+
+
+
+
+  ╭──────────────────────────────────────────────────────────────────────────╮
+  │ Build  › what should change?                                             │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+
+                                                                          Build

@@ -7,7 +7,7 @@
          ·  welcome · /help for keys                                    ┊ ● Plan   grok-4.6
  ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ ┃ Build
    changes                                                              ┊   grok-4.6
-    uncommitted   last turn                                             ┊   asks when risky
+    uncommitted   last turn   since turn…                               ┊   asks when risky
                                                                         ┊ ◇ Auto  plans and builds
    not a git repository                                                 ┊
                                                                         ┊

@@ -7,6 +7,26 @@ use crate::chat::{MessageKind, SystemLevel, ToolStatus, humanize, wrap};
 use crate::panel::{self, Notice};
 use crate::view::View;
 
+/// Read session `id` from disk into the view, after a rewind or a fork
+/// changed what it holds. `false` when it could not be read (or the view
+/// has no home to read it from).
+fn reload_session(view: &mut View, id: &str) -> bool {
+    let (Some(home), Some(cwd)) = (view.ryter_home.clone(), view.workspace.clone()) else {
+        return false;
+    };
+    match ryter_core::Session::find(&home, Some(&cwd), id) {
+        Ok(s) => {
+            let dropped = super::fill_view_from_session(view, &s);
+            view.say_queue_dropped(dropped);
+            true
+        }
+        Err(e) => {
+            view.error(format!("could not read the session again: {e}"));
+            false
+        }
+    }
+}
+
 /// Cap on tool error text shown in the chat (`R-EVT-02`).
 const TOOL_ERROR_CHARS: usize = 600;
 
@@ -87,6 +107,7 @@ fn apply_to_shown(view: &mut View, ev: AgentEvent) {
             | AgentEvent::Checkpoint { .. }
             | AgentEvent::Notice { .. }
             | AgentEvent::UndoRefused { .. }
+            | AgentEvent::Rewound { .. }
     ) {
         apply_inner(view, &ev);
         // So do the instruments, of what is uncommitted.
@@ -242,15 +263,64 @@ fn apply_inner(view: &mut View, ev: &AgentEvent) {
         // The terminal's force is typed: the message names `/undo force`
         // or `/redo force`, as the window's Force button does.
         AgentEvent::UndoRefused { message, .. } => view.system(message.clone()),
-        // Rewind, fork and export (0.73.0): said in a line; the screens'
-        // own handling comes with their part of the patch.
-        AgentEvent::Rewound { message, .. } => view.system(message.clone()),
+        // A rewind (0.73.0). Gone ahead, the conversation is read again
+        // as it now stands and the turn's text waits in the prompt, to be
+        // edited and sent again. Refused over the user's edits, the picker
+        // stays open on the question of forcing it; refused otherwise, it
+        // closes and the line says why.
+        AgentEvent::Rewound {
+            scope,
+            message,
+            done,
+            clash,
+            text,
+            ..
+        } => {
+            if *done || clash.is_empty() {
+                view.panels.stack.retain(|p| p.kind() != "rewind");
+                panel::sync_composer(view);
+            }
+            let id = view.session_id.clone();
+            if *done && scope.conversation() && reload_session(view, &id) {
+                view.composer.set_text(text);
+            }
+            if *done {
+                view.system(message.clone());
+                if scope.conversation() && !text.trim().is_empty() {
+                    view.system(ryter_app::wording::REWIND_TEXT_BACK);
+                }
+            } else {
+                view.warn(message.clone());
+            }
+        }
+        // A fork is the session now: its conversation is read from disk,
+        // and the notice that it has no checkpoints follows.
+        AgentEvent::Forked { id, from, turn } => {
+            if reload_session(view, id) {
+                let short = |s: &str| s.chars().take(8).collect::<String>();
+                let upto = turn
+                    .map(|n| format!(" before turn {n}"))
+                    .unwrap_or_default();
+                view.system(format!(
+                    "forked {}{upto} into {} · {}",
+                    short(from),
+                    short(id),
+                    view.session_title
+                ));
+            }
+            view.refresh_sessions_count();
+            panel::on_notice(view, &Notice::SessionsChanged);
+        }
         AgentEvent::Exported { path, error, .. } => match (path, error) {
-            (_, Some(why)) => view.system(format!("not exported: {why}")),
-            (Some(path), None) => view.system(format!("exported to {path}")),
+            (_, Some(why)) => view.error(format!("not exported: {why}")),
+            (Some(path), None) => {
+                view.system(format!("exported to {path}"));
+                view.warn(ryter_app::wording::EXPORT_WARNING);
+            }
             (None, None) => {}
         },
-        AgentEvent::Forked { .. } | AgentEvent::Turns { .. } | AgentEvent::Checkpoints { .. } => {}
+        // For the pickers that asked for them.
+        AgentEvent::Turns { .. } | AgentEvent::Checkpoints { .. } => {}
         AgentEvent::Product {
             running,
             at,

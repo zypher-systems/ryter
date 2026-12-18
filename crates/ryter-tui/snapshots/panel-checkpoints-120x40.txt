@@ -1,0 +1,40 @@
+
+ ●●● RYTER
+
+
+  New session                                                  ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
+  0.2.0-patch                                                                           ┊
+                                                                                        ┊ MODES
+         ·  welcome · /help for keys                                                    ┊ ● Plan   grok-4.6
+                                                                                        ┊ ┃ Build
+                                                                                        ┊   grok-4.6
+                                                                                        ┊   asks when risky
+ ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ ◇ Auto  plans and builds
+   checkpoints                                                                      2   ┊
+   turn  prompt                              taken  files  commit                       ┊
+  ›  #2  add a login form                               2  f00dfee                      ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+      —  (taken before turns were numbered)             0  abc1234                      ┊ Context
+                                                                                        ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                                                                                        ┊ 12k of 256k               5%
+   ↑↓ checkpoint   ⏎ changes since it   esc                                             ┊
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊
+                                                                                        ┊
+                                                                                        ┊
+                                                                                        ┊
+                                                                                        ┊
+                                                                                        ┊
+                                                                                        ┊
+                                                                                        ┊
+                                                                                        ┊
+                                                                                        ┊
+                                                                                        ┊
+                                                                                        ┊
+                                                                                        ┊
+                                                                                        ┊
+                                                                                        ┊
+                                                                                        ┊
+  ╭──────────────────────────────────────────────────────────────────────────────────╮  ┊
+  │ Build  › what should change?                                                     │  ┊
+  ╰──────────────────────────────────────────────────────────────────────────────────╯  ┊
+                                                                                        ┊
+

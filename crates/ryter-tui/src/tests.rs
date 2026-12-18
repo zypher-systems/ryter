@@ -424,6 +424,61 @@ fn snapshot_every_panel() {
     }
 }
 
+/// The rewind picker (0.73.0): the turns newest first, a compacted one
+/// greyed; then the three choices with the cache warning. The checkpoint
+/// list beside it.
+#[test]
+fn snapshot_rewind_and_checkpoints() {
+    use ryter_core::rewind::{CheckpointInfo, TurnInfo};
+    let turn = |n: u64, text: &str, rewindable: bool, files: bool| TurnInfo {
+        number: n,
+        message: rewindable.then_some(n as usize * 2),
+        text: text.into(),
+        rewindable,
+        checkpoint: files.then(|| "abc1234".into()),
+    };
+    let mut v = idle();
+    let _ = panel::open(&mut v, PanelId::Rewind, &env());
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::Turns {
+            items: vec![
+                turn(1, "set up the project", false, false),
+                turn(2, "add a login form", true, true),
+                turn(3, "make the button blue", true, false),
+            ],
+        },
+    );
+    all_sizes("panel-rewind", &v);
+    crate::run_keys_handle(&mut v, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    all_sizes("panel-rewind-choose", &v);
+
+    let mut v = idle();
+    let _ = panel::open(&mut v, PanelId::Checkpoints, &env());
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::Checkpoints {
+            items: vec![
+                CheckpointInfo {
+                    sha: "f00dfeed00".into(),
+                    turn: Some(2),
+                    prompt: "add a login form".into(),
+                    at: None,
+                    files: vec!["src/login.rs".into(), "src/main.rs".into()],
+                },
+                CheckpointInfo {
+                    sha: "abc1234567".into(),
+                    turn: None,
+                    prompt: String::new(),
+                    at: None,
+                    files: Vec::new(),
+                },
+            ],
+        },
+    );
+    all_sizes("panel-checkpoints", &v);
+}
+
 /// `/context` with what the prompt holds, part by part (0.67.0): each
 /// part with where it comes from and its tokens, a folder's own file with
 /// where it is, the first row chosen.
@@ -502,6 +557,8 @@ fn every_panel_fits_the_screen_at_every_width() {
         PanelId::Doctor,
         PanelId::Changes,
         PanelId::Commit,
+        PanelId::Rewind,
+        PanelId::Checkpoints,
     ];
     for id in panels {
         for rail in [true, false] {

@@ -1,0 +1,24 @@
+ ●●● RYTER
+  New session                                          ● Idle · asks when risky
+  0.2.0-patch
+    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
+      rewind                                                       2 turns
+      rewind to before a turn of yours: its text comes back in the prompt
+     ›#3   make the button blue
+      #2   add a login form                            files changed since
+      #1   set up the project  compacted
+
+
+      ↑↓ turn   ⏎ choose   esc
+    ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
+
+
+
+
+
+
+  ╭──────────────────────────────────────────────────────────────────────────╮
+  │ Build  › what should change?                                             │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+
+                                                                          Build
