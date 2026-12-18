@@ -439,6 +439,14 @@ pub fn read_saved_output(home: &Path, session_id: &str, path: &Path) -> Result<S
     Ok(text)
 }
 
+/// The spend rows of the session in folder `dir`, read under the logs'
+/// lock without opening the session: a screen reviewing what the session
+/// it runs has spent reads them while its worker keeps appending. A
+/// missing log is no rows.
+pub fn read_spend_log(dir: &Path) -> Result<Vec<SpendRecord>> {
+    read_jsonl(&dir.join("spend.jsonl"))
+}
+
 impl Session {
     /// Create a new session under `home/sessions/<slug>/<id>/`.
     pub fn create(home: &Path, cwd: &Path, connection: String, model: String) -> Result<Self> {
@@ -908,7 +916,7 @@ impl Session {
 
     /// All spend rows.
     pub fn spend_log(&self) -> Result<Vec<SpendRecord>> {
-        read_jsonl(&self.dir.join("spend.jsonl"))
+        read_spend_log(&self.dir)
     }
 
     /// The newest provider `input_tokens` from the spend log, if any: the

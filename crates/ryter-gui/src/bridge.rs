@@ -72,6 +72,11 @@ pub const DROP_HOVER_EVENT: &str = "drop_hover";
 
 /// The messages waiting their turn, oldest first: the chips above the box.
 pub const QUEUE_EVENT: &str = "queue";
+/// The Spend sheet (0.75.0): this session's spend, every way the shared
+/// review groups it ([`spend_sheet`]), or why it can't be read.
+pub const SPEND_EVENT: &str = "spend_view";
+/// Where the Spend sheet's CSV went (`path`), or why not (`error`).
+pub const SPEND_EXPORTED_EVENT: &str = "spend_exported";
 
 /// What the window asks of the session.
 #[derive(Debug, Clone, PartialEq)]
@@ -122,6 +127,10 @@ pub enum Cmd {
     BtwStop,
     /// Ask for the context gauge, with what fills it.
     Context,
+    /// `/spend`, or the spend chip: the Spend sheet's rows.
+    Spend,
+    /// The Spend sheet's Export CSV: to `~/.ryter/exports`.
+    SpendExport,
     /// `ask`, `always` or `yolo`, for this session.
     SetTools(String),
     /// Stop the product Ryter started, with the project's stop command.
@@ -743,6 +752,9 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
             &s.cwd,
             ryter_core::ryterignore::Ignores::from_config(&s.cfg.ignore),
         ));
+        // The last cache miss and why (0.75.0), as the TUI's /context
+        // notes it.
+        v["cache_miss"] = json!(cache_miss_note(&s.home, &s.cwd, &s.session_id));
     }
     // The file a call works on, for its row's link to the viewer.
     if let AgentEvent::ToolCall { name, args, .. } = &ev {
@@ -1062,6 +1074,92 @@ fn changes_base(
             .ok_or_else(|| "That checkpoint is no longer kept.".to_string());
     }
     Ok(ryter_core::review::head_base(cwd))
+}
+
+/// The spend rows of session `id` of the project at `cwd`, as its log
+/// holds them now (the worker appends a row before it sends the call's
+/// event). A session with nothing written yet has none.
+fn spend_rows(
+    home: &Path,
+    cwd: &Path,
+    id: &str,
+) -> Result<Vec<ryter_core::session::SpendRecord>, String> {
+    // Only a plain id names a folder: nothing else is looked for.
+    if id.is_empty() || id.contains(['/', '\\']) || id.starts_with('.') {
+        return Ok(Vec::new());
+    }
+    let dir = home
+        .join("sessions")
+        .join(ryter_core::session::cwd_slug(cwd))
+        .join(id);
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    ryter_core::session::read_spend_log(&dir).map_err(|e| e.to_string())
+}
+
+/// A row of the Spend sheet: its name and cells (the shared review's
+/// [`ryter_app::spend_view::cells`]), and its sub-rows.
+fn spend_row(g: &ryter_app::spend_view::Group) -> Value {
+    json!({
+        "name": g.name,
+        "cells": ryter_app::spend_view::cells(&g.figures),
+        "estimated": g.figures.estimated,
+        "sub": g.sub.iter().map(spend_row).collect::<Vec<_>>(),
+    })
+}
+
+/// The Spend sheet: what the TUI's /spend and `ryter spend` say, from the
+/// same view and in the same words. A review only: no limit, budget or
+/// warning is in it. `view` is the shared view whole, as `ryter spend
+/// --json` merges it.
+fn spend_sheet(view: &ryter_app::spend_view::SpendView) -> Value {
+    use ryter_app::spend_view as sv;
+    let rows: std::collections::HashMap<&str, &[sv::Group]> =
+        view.groupings().into_iter().collect();
+    let groupings: Vec<Value> = sv::GROUPING_TITLES
+        .iter()
+        .map(|(key, title)| {
+            json!({
+                "key": key,
+                "title": title,
+                "rows": rows.get(key).copied().unwrap_or_default().iter().map(spend_row).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    json!({
+        "calls": view.total.calls,
+        "total": sv::usd_cell(&view.total),
+        "total_cells": sv::cells(&view.total),
+        "line": (view.total.calls > 0).then(|| sv::figures_line(&view.total)),
+        "miss": view.last_cache_miss.as_ref().map(sv::last_miss_line),
+        "unpriced": sv::unpriced_line(view),
+        "estimated": view.total.estimated,
+        "estimate_note": sv::ESTIMATE_NOTE,
+        "nothing": sv::NOTHING_YET,
+        "columns": sv::COLUMNS,
+        "groupings": groupings,
+        "view": view,
+    })
+}
+
+/// The Spend sheet's line for its CSV export.
+fn spend_exported(written: Result<PathBuf, String>) -> Value {
+    match written {
+        Ok(path) => json!({ "path": path.display().to_string() }),
+        Err(why) => json!({ "error": format!("not exported: {why}") }),
+    }
+}
+
+/// The Context sheet's cache note: the session's last cache miss and why,
+/// in the words `ryter spend` and the TUI's /context use. None with no
+/// miss (or nothing spent).
+fn cache_miss_note(home: &Path, cwd: &Path, id: &str) -> Option<String> {
+    let rows = spend_rows(home, cwd, id).ok()?;
+    ryter_app::spend_view::SpendView::of(&rows)
+        .last_cache_miss
+        .as_ref()
+        .map(ryter_app::spend_view::last_miss_line)
 }
 
 /// A session's spend as the page keeps it: a number, and whether some
@@ -1413,6 +1511,23 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
         }
         Cmd::Context => {
             let _ = s.engine.work.send(Work::Context);
+        }
+        Cmd::Spend => {
+            let sheet = match spend_rows(&s.home, &s.cwd, &s.session_id) {
+                Ok(rows) => spend_sheet(&ryter_app::spend_view::SpendView::of(&rows)),
+                Err(why) => json!({ "error": why }),
+            };
+            let _ = app.emit(SPEND_EVENT, &sheet);
+        }
+        Cmd::SpendExport => {
+            let written = spend_rows(&s.home, &s.cwd, &s.session_id).and_then(|rows| {
+                ryter_app::spend_view::export_csv(
+                    &s.home,
+                    &s.session_id,
+                    &ryter_app::spend_view::SpendView::of(&rows),
+                )
+            });
+            let _ = app.emit(SPEND_EXPORTED_EVENT, &spend_exported(written));
         }
         Cmd::Btw(question) => {
             // Between turns only, as in the TUI: a line now steers the turn.
@@ -3546,5 +3661,284 @@ mod tests {
         let src = include_str!("bridge.rs");
         assert!(src.contains("reload(s, app, id, FORKED_LINE, true)"));
         assert!(src.contains("reload(s, app, &id, \"\", false)"));
+    }
+
+    /// A session's spend log, with what 0.75.0 writes: two build turns on
+    /// Anthropic (the second a miss after a rewind), a scout under plan and
+    /// a call with no usage, whose counts are Ryter's estimate.
+    fn spent_session(home: &Path, cwd: &Path) -> ryter_core::session::Session {
+        use ryter_core::session::{CallDetail, CallKind, spend_record};
+        use ryter_core::spend::Usage;
+        let mut session =
+            ryter_core::session::Session::create(home, cwd, "anthropic".into(), "opus".into())
+                .unwrap();
+        let usage = |input, cached, output| Usage {
+            input_tokens: input,
+            output_tokens: output,
+            cached_tokens: cached,
+            cache_write_tokens: 0,
+        };
+        let row = |role, u, usd, detail: CallDetail| {
+            let mut r = spend_record("anthropic".into(), "opus".into(), role, u, usd);
+            r.scout = matches!(detail.call, Some(CallKind::Scout));
+            r.detail = detail;
+            r
+        };
+        let turn = |n, tools: &[&str], change: Option<&str>| CallDetail {
+            call: Some(CallKind::Turn),
+            ttft_ms: Some(500),
+            duration_ms: Some(1_500),
+            turn: Some(n),
+            tools: tools.iter().map(|t| (*t).to_string()).collect(),
+            cache_change: change.map(str::to_string),
+            ..CallDetail::default()
+        };
+        for r in [
+            row(
+                Role::Build,
+                usage(10_000, 8_000, 500),
+                Some(0.02),
+                turn(1, &["bash"], None),
+            ),
+            row(
+                Role::Build,
+                usage(9_000, 0, 400),
+                Some(0.05),
+                turn(2, &[], Some(ryter_core::spend::CacheChange::REWIND)),
+            ),
+            row(
+                Role::Plan,
+                usage(2_000, 0, 100),
+                Some(0.004),
+                CallDetail {
+                    call: Some(CallKind::Scout),
+                    turn: Some(2),
+                    ..CallDetail::default()
+                },
+            ),
+            row(
+                Role::Build,
+                usage(1_200, 0, 30),
+                None,
+                CallDetail {
+                    call: Some(CallKind::Draft),
+                    estimated: true,
+                    ..CallDetail::default()
+                },
+            ),
+        ] {
+            session.record_spend(r).unwrap();
+        }
+        session
+    }
+
+    /// The Spend sheet reads the session's own log, whole, without opening
+    /// the session; a session with nothing written, or no session, has no
+    /// rows, and only a plain id names a folder.
+    #[test]
+    fn the_spend_sheet_reads_the_sessions_log() {
+        let home = tempfile::TempDir::new().unwrap();
+        let cwd = tempfile::TempDir::new().unwrap();
+        let session = spent_session(home.path(), cwd.path());
+        let id = session.meta.id.to_string();
+        let rows = spend_rows(home.path(), cwd.path(), &id).unwrap();
+        let json = |r: &[ryter_core::session::SpendRecord]| serde_json::to_value(r).unwrap();
+        assert_eq!(json(&rows), json(&session.spend_log().unwrap()));
+        assert_eq!(rows.len(), 4);
+        assert!(spend_rows(home.path(), cwd.path(), "").unwrap().is_empty());
+        assert!(
+            spend_rows(home.path(), cwd.path(), "none-such")
+                .unwrap()
+                .is_empty()
+        );
+        for bad in ["../x", "a/b", ".", ".."] {
+            assert!(
+                spend_rows(home.path(), cwd.path(), bad).unwrap().is_empty(),
+                "{bad}"
+            );
+        }
+        // Another project's session is not this one's.
+        let other = tempfile::TempDir::new().unwrap();
+        assert!(
+            spend_rows(home.path(), other.path(), &id)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    /// The sheet is the shared view (#216's acceptance: the same totals,
+    /// hit rate and per-tool rows as the TUI's /spend and `ryter spend
+    /// --json`), every grouping in the screens' order, the mode's sub-rows,
+    /// `≈` on an estimate, and the review's words. Nothing in it limits or
+    /// warns.
+    #[test]
+    fn the_spend_sheet_is_the_shared_view() {
+        use ryter_app::spend_view::{self as sv, SpendView};
+        let home = tempfile::TempDir::new().unwrap();
+        let cwd = tempfile::TempDir::new().unwrap();
+        let session = spent_session(home.path(), cwd.path());
+        let rows = spend_rows(home.path(), cwd.path(), &session.meta.id.to_string()).unwrap();
+        let view = SpendView::of(&rows);
+        let sheet = spend_sheet(&view);
+        // The view whole, as `ryter spend --json` merges it.
+        assert_eq!(sheet["view"], serde_json::to_value(&view).unwrap());
+        assert_eq!(sheet["calls"], 4);
+        assert_eq!(sheet["total"], sv::usd_cell(&view.total));
+        assert_eq!(sheet["total"], "$0.074+", "the estimate has no price");
+        assert_eq!(sheet["line"], sv::figures_line(&view.total));
+        assert_eq!(sheet["columns"], json!(sv::COLUMNS));
+        assert_eq!(
+            sheet["miss"], "last cache miss: rewind (turn 2, opus)",
+            "the scout's and the draft's misses aren't the conversation's"
+        );
+        assert_eq!(sheet["estimated"], true);
+        assert_eq!(sheet["estimate_note"], sv::ESTIMATE_NOTE);
+        // Every grouping, titled, in the order both screens offer them.
+        let keys: Vec<&str> = sheet["groupings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| g["key"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "mode",
+                "connection",
+                "host",
+                "model",
+                "tool",
+                "mcp_server",
+                "turn",
+                "day",
+                "month"
+            ]
+        );
+        let grouping = |k: &str| {
+            sheet["groupings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|g| g["key"] == k)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(grouping("day")["title"], "by day");
+        assert_eq!(grouping("month")["rows"].as_array().unwrap().len(), 1);
+        // By mode: build first (most spent), its draft a sub-row marked ≈;
+        // plan's scout under plan.
+        let modes = grouping("mode");
+        let build = &modes["rows"][0];
+        assert_eq!(build["name"], "build");
+        assert_eq!(build["cells"], json!(sv::cells(&view.by_mode[0].figures)));
+        assert_eq!(build["sub"][0]["name"], "draft");
+        assert_eq!(build["sub"][0]["cells"][1], "≈1.2k");
+        assert_eq!(modes["rows"][1]["name"], "plan");
+        assert_eq!(modes["rows"][1]["sub"][0]["name"], "scout");
+        // By tool: the same rows `--json`'s `by_tool` has.
+        let by_tool = grouping("tool");
+        let tools: Vec<&str> = by_tool["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["name"].as_str().unwrap())
+            .collect();
+        let want: Vec<&str> = view.by_tool.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(tools, want);
+        assert!(tools.contains(&"bash") && tools.contains(&sv::NO_TOOL));
+        // Hit rate: 8k cached of 21k reported input (the estimate left out).
+        assert_eq!(sheet["total_cells"][6], "38%");
+        // A review only.
+        let text = sheet.to_string().to_lowercase();
+        for word in ["limit", "budget", "warn", "too much", "expensive"] {
+            assert!(!text.contains(word), "{word} in {text}");
+        }
+        // Nothing spent: the rows are empty and the sheet says so.
+        let empty = spend_sheet(&SpendView::of(&[]));
+        assert_eq!(empty["calls"], 0);
+        assert_eq!(empty["line"], Value::Null);
+        assert_eq!(empty["miss"], Value::Null);
+        assert_eq!(empty["nothing"], sv::NOTHING_YET);
+    }
+
+    /// Export CSV writes the shared CSV to `~/.ryter/exports` and says
+    /// where; the Context sheet's note is the last miss in the same words.
+    #[test]
+    fn spend_export_and_the_context_sheets_cache_note() {
+        let home = tempfile::TempDir::new().unwrap();
+        let cwd = tempfile::TempDir::new().unwrap();
+        let session = spent_session(home.path(), cwd.path());
+        let id = session.meta.id.to_string();
+        let rows = spend_rows(home.path(), cwd.path(), &id).unwrap();
+        let view = ryter_app::spend_view::SpendView::of(&rows);
+        let written = ryter_app::spend_view::export_csv(home.path(), &id, &view);
+        let said = spend_exported(written);
+        let path = PathBuf::from(said["path"].as_str().unwrap());
+        assert_eq!(path.parent().unwrap(), home.path().join("exports"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), view.csv());
+        assert_eq!(
+            spend_exported(Err("/h/.ryter/exports: denied".into())),
+            json!({ "error": "not exported: /h/.ryter/exports: denied" })
+        );
+        assert_eq!(
+            cache_miss_note(home.path(), cwd.path(), &id).as_deref(),
+            Some("last cache miss: rewind (turn 2, opus)")
+        );
+        assert_eq!(cache_miss_note(home.path(), cwd.path(), ""), None);
+    }
+
+    /// The spend chip, `/spend` and `/budget` open the Spend sheet; it asks the
+    /// session, draws what comes back, exports through the session and
+    /// offers Copy on the path; a call's spend redraws it while it is open;
+    /// the Context sheet shows the cache note.
+    #[test]
+    fn the_spend_sheet_is_wired() {
+        let main = include_str!("main.rs");
+        assert!(main.contains("            spend,\n            spend_export,\n"));
+        let panels = include_str!("../ui/panels.js");
+        assert!(panels.contains("$(\"spend\").addEventListener(\"click\", openSpend);"));
+        assert!(panels.contains("[\"Context\", \"spend\", "));
+        assert!(panels.contains("listen(\"spend_view\""));
+        assert!(panels.contains("listen(\"spend_exported\""));
+        let draw = &panels[panels.find("function drawSpendSheet(v, newTab)").unwrap()..];
+        let draw = &draw[..draw.find("\n}\n").unwrap()];
+        assert!(draw.contains("call(\"spend_export\")"));
+        assert!(draw.contains("copyText(ex.path)"));
+        assert!(draw.contains("v.estimate_note") && draw.contains("v.miss"));
+        for word in ["limit", "budget", "warn"] {
+            assert!(!draw.to_lowercase().contains(word), "{word}");
+        }
+        let agent = &panels[panels.find("listen(\"agent\"").unwrap()..];
+        assert!(
+            agent.contains("case \"spend\":\n      if (P.open === \"spend\") call(\"spend\");")
+        );
+        // That redraw keeps the body's scroll and the focused control, so
+        // a long table read mid-turn is not sent back to the top; a tab
+        // picked starts at the top.
+        assert!(draw.contains("const place = spendPlace();"));
+        assert!(draw.contains("if (place && newTab) { place.top = 0; place.left = 0; }"));
+        assert!(draw.trim_end().ends_with("restoreSpendPlace(place);"));
+        assert!(draw.contains("drawSpendSheet(v, true)"));
+        for place in [
+            "\"tab:\" + x.key",
+            "\"data-place\": \"copy\"",
+            "\"data-place\": \"export\"",
+        ] {
+            assert!(draw.contains(place), "{place}");
+        }
+        let keep = &panels[panels.find("function spendPlace()").unwrap()..];
+        let keep = &keep[..keep.find("function drawSpendSheet(").unwrap()];
+        assert!(keep.contains("if (P.open !== \"spend\") return null;"));
+        assert!(keep.contains("body.scrollTop = place.top"));
+        assert!(keep.contains("f.focus({ preventScroll: true })"));
+        // `/budget` opens the sheet, as it opens /spend in the TUI.
+        assert!(panels.contains("budget: \"spend\""));
+        let ctx = &panels[panels.find("function drawContextSheet(ev)").unwrap()..];
+        let ctx = &ctx[..ctx.find("\n}\n").unwrap()];
+        assert!(ctx.contains("ev.cache_miss"));
+        let src = include_str!("bridge.rs");
+        assert!(src.contains(
+            "v[\"cache_miss\"] = json!(cache_miss_note(&s.home, &s.cwd, &s.session_id));"
+        ));
     }
 }

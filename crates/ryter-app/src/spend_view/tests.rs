@@ -453,17 +453,91 @@ fn the_figures_line_and_groupings_say_the_same_everywhere() {
     assert_eq!(grouping_empty("tool"), "nothing spent yet");
 }
 
-/// The CSV goes to `<home>/exports/`, named for the session, private, and
-/// holds what `csv()` makes.
 #[test]
-fn write_csv_puts_it_in_exports() {
+fn cells_say_cost_tokens_speed_and_hit_rate() {
+    let f = Figures {
+        calls: 3,
+        input_tokens: 12_000,
+        output_tokens: 900,
+        cached_tokens: 10_000,
+        cache_write_tokens: 0,
+        usd: 0.042,
+        cache_hit_rate: Some(0.833),
+        median_ttft_ms: Some(850),
+        tokens_per_second: Some(41.6),
+        ..Figures::default()
+    };
+    assert_eq!(
+        cells(&f),
+        [
+            "3", "12k", "900", "10k", "0", "$0.042", "83%", "850 ms", "42 tok/s"
+        ]
+        .map(String::from)
+    );
+    assert_eq!(cells(&f).len(), COLUMNS.len());
+    assert_eq!(
+        figures_line(&f),
+        "cache hit 83% · median TTFT 850 ms · 42 tok/s"
+    );
+    // An estimate is marked on every count; a price is never a fake $0.
+    let est = Figures {
+        estimated: true,
+        unpriced: true,
+        input_tokens: 1_200,
+        ..Figures::default()
+    };
+    let c = cells(&est);
+    assert_eq!((c[1].as_str(), c[2].as_str()), ("≈1.2k", "≈0"));
+    assert_eq!(c[5], "$?.??");
+    assert_eq!(
+        (c[6].as_str(), c[7].as_str(), c[8].as_str()),
+        ("—", "—", "—")
+    );
+    let floor = Figures {
+        unpriced: true,
+        usd: 1.2,
+        ..Figures::default()
+    };
+    assert_eq!(usd_cell(&floor), "$1.20+");
+}
+
+#[test]
+fn every_grouping_has_a_title_in_order() {
+    let view = SpendView::of(&fixture());
+    let keys: Vec<&str> = view.groupings().iter().map(|(k, _)| *k).collect();
+    let titled: Vec<&str> = GROUPING_TITLES.iter().map(|(k, _)| *k).collect();
+    assert_eq!(keys, titled);
+}
+
+#[test]
+fn unpriced_is_said_only_when_some_call_was() {
+    let mut rows: Vec<SpendRecord> = fixture()
+        .into_iter()
+        .filter(|r| r.total_usd.is_some() && !r.incomplete)
+        .collect();
+    let view = SpendView::of(&rows);
+    assert_eq!(view.unpriced_calls, 0);
+    assert_eq!(unpriced_line(&view), None);
+    rows[0].total_usd = None;
+    let view = SpendView::of(&rows);
+    assert_eq!(
+        unpriced_line(&view).unwrap(),
+        format!(
+            "unpriced: 1 of {} calls had no known rate, so the total is at least this",
+            rows.len()
+        )
+    );
+}
+
+#[test]
+fn the_csv_export_goes_to_exports_readable_by_you_alone() {
     let home = tempfile::tempdir().unwrap();
-    let view = SpendView::default();
-    let path = write_csv(home.path(), "3f9c2a1bdeadbeef", &view).unwrap();
+    let view = SpendView::of(&fixture());
+    let path = export_csv(home.path(), "0123456789abcdef", &view).unwrap();
     assert_eq!(path.parent().unwrap(), home.path().join("exports"));
-    let name = path.file_name().unwrap().to_string_lossy().to_string();
+    let name = path.file_name().unwrap().to_string_lossy().into_owned();
     assert!(
-        name.starts_with("spend-3f9c2a1b-") && name.ends_with(".csv"),
+        name.starts_with("spend-01234567-") && name.ends_with(".csv"),
         "{name}"
     );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), view.csv());
@@ -471,15 +545,14 @@ fn write_csv_puts_it_in_exports() {
     {
         use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(mode & 0o077, 0, "{mode:o}");
+        let dir = std::fs::metadata(home.path().join("exports")).unwrap();
+        assert_eq!(dir.permissions().mode() & 0o077, 0);
     }
-    assert_eq!(
-        exported_line(&path),
-        format!("spend exported to {}", path.display())
-    );
+    // No session id yet: still a name.
+    let path = export_csv(home.path(), "", &view).unwrap();
     assert!(
-        csv_path(home.path(), "")
-            .file_name()
+        path.file_name()
             .unwrap()
             .to_string_lossy()
             .starts_with("spend-session-")
