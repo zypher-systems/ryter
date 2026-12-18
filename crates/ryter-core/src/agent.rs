@@ -660,7 +660,6 @@ pub(crate) fn next_turn() -> u64 {
     TURN_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
 }
 
-/// `a.rs`, `a.rs and b.rs`, `a.rs, b.rs and 3 more files`.
 /// What `/undo` or `/redo` did, and whether it was refused over the user's
 /// own later edits: `clash` names those files, and the same call with
 /// force goes ahead.
@@ -681,6 +680,7 @@ impl From<String> for UndoOutcome {
     }
 }
 
+/// `a.rs`, `a.rs and b.rs`, `a.rs, b.rs and 3 more files`.
 fn list(paths: &[String]) -> String {
     match paths {
         [] => "nothing".into(),
