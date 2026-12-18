@@ -22,6 +22,23 @@ use scroll::ChatScroll;
 /// it: shared with the window.
 pub use ryter_app::followed;
 
+/// The clipboard `^v` reads an image from: the system's
+/// ([`ryter_app::SystemClipboard`]), or a fake a test puts in.
+#[derive(Clone)]
+pub struct Clipboard(pub std::sync::Arc<dyn ryter_app::ClipboardProvider>);
+
+impl Default for Clipboard {
+    fn default() -> Self {
+        Self(std::sync::Arc::new(ryter_app::SystemClipboard::new()))
+    }
+}
+
+impl std::fmt::Debug for Clipboard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Clipboard")
+    }
+}
+
 /// How long a word on the last row stays (`copied 3 lines`).
 const FLASH_MS: u64 = 1800;
 /// How often the conversation scrolls a row while a selection is held past
@@ -157,6 +174,14 @@ pub struct View {
     pub activity: Activity,
     /// Composer.
     pub composer: Composer,
+    /// Images and PDFs waiting to go with the next message: the chips on
+    /// the prompt's first row (0.70.0).
+    pub attachments: ryter_app::Attachments,
+    /// Where `^v` reads an image from: the system clipboard, or a test's.
+    pub clipboard: Clipboard,
+    /// What the turn being started sends with its text: the tray, moved
+    /// here when the message went, and taken by the loop's `Submit`.
+    pub outgoing: Vec<ryter_core::media::Part>,
     /// Command palette when open.
     pub palette: Option<Palette>,
     /// The list of project files while an `@` mention is typed (#219).
@@ -544,6 +569,9 @@ impl View {
             reasoning: BTreeMap::new(),
             activity: Activity::new(ActivityMode::Collapsed),
             composer: Composer::new(),
+            attachments: ryter_app::Attachments::default(),
+            clipboard: Clipboard::default(),
+            outgoing: Vec::new(),
             palette: None,
             mention: None,
             mention_closed: None,
@@ -848,7 +876,44 @@ impl View {
             return self.enqueue(shown, expanded);
         }
         self.history.push(&shown);
-        self.start_turn(shown, expanded)
+        // The tray goes with this message, and is shown under it.
+        let parts = self.attachments.take();
+        let action = self.start_turn(shown, expanded);
+        if !parts.is_empty()
+            && let Some(m) = self.messages.last_mut()
+        {
+            m.meta.media = parts.iter().map(|p| p.info().tag()).collect();
+            m.touch();
+        }
+        self.outgoing = parts;
+        action
+    }
+
+    /// Where a relative path given to `/attach`, or pasted, starts: the
+    /// project's folder.
+    pub fn attach_dir(&self) -> std::path::PathBuf {
+        self.workspace
+            .clone()
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_default()
+    }
+
+    /// Why a message can't take the tray now, if it can't: images and PDFs
+    /// go with a new turn, never with a steer or a queued message.
+    pub fn attachments_wait(&self) -> Option<&'static str> {
+        (!self.attachments.is_empty() && (self.busy || self.turn_open || !self.queued.is_empty()))
+            .then_some("images and PDFs go with a new message: they wait here until this turn ends")
+    }
+
+    /// A chip and what it holds, as the prompt's tray row says it:
+    /// `[image 1] shot.png · 1 KB`.
+    pub fn attachment_line(a: &ryter_app::Attachment) -> String {
+        format!(
+            "{} {} · {}",
+            a.chip(),
+            a.name,
+            ryter_core::media::size_label(a.bytes)
+        )
     }
 
     /// Show `shown` as the user's message of a new turn and mark busy.

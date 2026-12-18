@@ -108,6 +108,25 @@ pub struct MediaInfo {
     pub pages: Option<u32>,
 }
 
+impl MediaInfo {
+    /// How the conversation shows the part, in both screens:
+    /// `[image: shot.png · 212 KB]`, `[pdf: spec.pdf · 1.2 MB]`, and
+    /// `[image · 40 KB]` for an MCP tool's image, which has no name.
+    pub fn tag(&self) -> String {
+        let kind = if self.kind == "document" {
+            "pdf"
+        } else {
+            "image"
+        };
+        let size = size_label(self.bytes);
+        if self.name.is_empty() {
+            format!("[{kind} · {size}]")
+        } else {
+            format!("[{kind}: {} · {size}]", self.name)
+        }
+    }
+}
+
 /// The parts of the message an [`crate::AgentEvent::Media`] tells of: the
 /// result of tool call `id`, or with `id` none the newest user message
 /// that has parts. Empty when compaction has dropped them.
@@ -623,6 +642,20 @@ pub(crate) mod tests {
         b.extend(h.to_be_bytes());
         b.extend(&PNG_1X1[24..]);
         b
+    }
+
+    /// Both screens show a part by the same words.
+    #[test]
+    fn a_part_is_tagged_by_kind_name_and_size() {
+        let shot = from_bytes("shot.png", PNG_1X1).unwrap();
+        assert_eq!(shot.info().tag(), "[image: shot.png · 1 KB]");
+        let mut info = shot.info();
+        info.name.clear();
+        assert_eq!(info.tag(), "[image · 1 KB]");
+        info.kind = "document".into();
+        info.name = "spec.pdf".into();
+        info.bytes = 3 * 1024 * 1024;
+        assert_eq!(info.tag(), "[pdf: spec.pdf · 3.0 MB]");
     }
 
     #[test]

@@ -183,7 +183,8 @@ pub fn perform(view: &mut View, cx: &mut Ctx, action: Action) {
         }
         Action::Submit(text) => cx.send(Work::Turn {
             text,
-            attachments: Vec::new(),
+            // What the composer's tray held when the message went.
+            attachments: std::mem::take(&mut view.outgoing),
             reply: None,
             inbound: None,
         }),
@@ -916,14 +917,16 @@ fn fill_chat(
                 let typed = ryter_core::mention::strip(typed);
                 view.push(MessageKind::User, typed.to_string());
             }
-            "user" if !m.content.trim().is_empty() => {
+            "user" if !m.content.trim().is_empty() || !m.parts.is_empty() => {
                 view.turn += 1;
                 // What follows was said in this hat: it is named in its
                 // color, as it was when it happened.
                 if let Some(hat) = hat_of_note(&m.content) {
                     view.agent_hat = hat;
                 }
-                view.push(MessageKind::User, strip_hat_note(&m.content));
+                let shown = view.push(MessageKind::User, strip_hat_note(&m.content));
+                // The images and PDFs sent with it, as they were said live.
+                shown.meta.media = m.parts.iter().map(|p| p.info().tag()).collect();
             }
             "assistant" => {
                 if !m.content.trim().is_empty() {
@@ -1004,6 +1007,16 @@ fn fill_chat(
                             diff: None,
                         },
                     );
+                    // A tool's images, as they followed its result live.
+                    if !m.parts.is_empty() {
+                        crate::run::events::apply(
+                            view,
+                            AgentEvent::Media {
+                                id: Some(id.clone()),
+                                items: m.parts.iter().map(|p| p.info()).collect(),
+                            },
+                        );
+                    }
                 }
             }
             _ => {}
@@ -1935,6 +1948,52 @@ mod tests {
         let mut want = stops.to_vec();
         want.extend([ToolStatus::Stopped, ToolStatus::Error, ToolStatus::Ok]);
         assert_eq!(status(&[]), want);
+    }
+
+    /// A resumed session says the images it carried where they were said
+    /// live: under the user's message, and under the tool's row.
+    #[test]
+    fn a_resumed_session_says_its_images() {
+        let png = ryter_core::media::from_bytes("shot.png", ryter_core::media::SAMPLE_PNG).unwrap();
+        let msg =
+            |role: &str, content: &str, parts: Vec<ryter_core::media::Part>| ryter_core::Message {
+                role: role.into(),
+                content: content.into(),
+                tool_call_id: (role == "tool").then(|| "c1".to_string()),
+                tool_calls: None,
+                messages_blocks: None,
+                reasoning_details: None,
+                parts,
+            };
+        let mut call = msg("assistant", "", Vec::new());
+        call.tool_calls = Some(vec![ryter_core::AssistantToolCall {
+            id: "c1".into(),
+            name: "use_tool".into(),
+            arguments: r#"{"server":"shots","tool":"take"}"#.into(),
+        }]);
+        let mut v = View::new("c".into(), "m".into(), "/tmp".into());
+        fill_chat(
+            &mut v,
+            &[
+                msg("user", "what is wrong?", vec![png.clone()]),
+                call,
+                msg("tool", "taken", vec![png]),
+            ],
+            "m",
+            &[],
+        );
+        let user = v
+            .messages
+            .iter()
+            .find(|m| matches!(m.kind, MessageKind::User))
+            .unwrap();
+        assert_eq!(user.meta.media, ["[image: shot.png · 1 KB]"]);
+        let row = v
+            .messages
+            .iter()
+            .find(|m| m.meta.tool_id.as_deref() == Some("c1"))
+            .unwrap();
+        assert_eq!(row.meta.media, ["[image: shot.png · 1 KB]"]);
     }
 
     /// A resumed session shows a message sent mid-turn as it was typed,

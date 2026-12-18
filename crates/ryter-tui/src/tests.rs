@@ -6289,3 +6289,294 @@ fn links_in_replies_and_tool_output_are_found_on_the_screen() {
     assert!(shown.contains("the guide"), "{shown}");
     assert!(!shown.contains('\x1b'), "{shown}");
 }
+
+// -- images and PDFs with a message (0.70.0) -----------------------------------
+
+fn ctrl(c: char) -> KeyEvent {
+    KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+}
+
+fn type_text(v: &mut View, text: &str) {
+    for c in text.chars() {
+        crate::run_keys_handle(v, key(KeyCode::Char(c)));
+    }
+}
+
+/// A view whose `^v` reads `bytes` (or nothing): never the machine's.
+fn with_clipboard(bytes: Option<&[u8]>) -> View {
+    let mut v = idle();
+    v.clipboard = crate::view::Clipboard(std::sync::Arc::new(ryter_app::attach::FixedClipboard(
+        bytes.map(<[u8]>::to_vec),
+    )));
+    v
+}
+
+fn warnings(v: &View) -> Vec<String> {
+    v.messages
+        .iter()
+        .filter(|m| {
+            matches!(
+                m.kind,
+                MessageKind::System {
+                    level: crate::chat::SystemLevel::Warn
+                }
+            )
+        })
+        .map(|m| m.body.clone())
+        .collect()
+}
+
+/// `^v` puts the clipboard's image on the tray as `[image 1]`; Enter sends
+/// it with the text, and the message says it under the words.
+#[test]
+fn the_paste_key_attaches_the_clipboard_image_and_enter_sends_it() {
+    let mut v = with_clipboard(Some(ryter_core::media::SAMPLE_PNG));
+    assert_eq!(crate::run_keys_handle(&mut v, ctrl('v')), Action::None);
+    let chips: Vec<String> = v.attachments.items().iter().map(|a| a.chip()).collect();
+    assert_eq!(chips, ["[image 1]"]);
+    assert!(v.composer.is_empty(), "the chip is not typed text");
+    // Alt+V does the same, for a terminal that keeps Ctrl+V.
+    crate::run_keys_handle(&mut v, KeyEvent::new(KeyCode::Char('v'), KeyModifiers::ALT));
+    assert_eq!(v.attachments.items().len(), 2);
+    type_text(&mut v, "what is wrong?");
+    let a = crate::run_keys_handle(&mut v, key(KeyCode::Enter));
+    assert_eq!(a, Action::Submit("what is wrong?".into()));
+    assert!(v.attachments.is_empty());
+    assert_eq!(v.outgoing.len(), 2);
+    let sent = v.messages.last().unwrap();
+    assert!(matches!(sent.kind, MessageKind::User));
+    assert_eq!(
+        sent.meta.media,
+        [
+            "[image: pasted image 1 · 1 KB]",
+            "[image: pasted image 2 · 1 KB]"
+        ]
+    );
+    // The worker's `Media` for the user's own parts says nothing twice.
+    let info = ryter_core::media::from_bytes("pasted image 1", ryter_core::media::SAMPLE_PNG)
+        .unwrap()
+        .info();
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::Media {
+            id: None,
+            items: vec![info],
+        },
+    );
+    assert_eq!(v.messages.last().unwrap().meta.media.len(), 2);
+    // The next tray starts at 1 again.
+    crate::run_keys_handle(&mut v, ctrl('v'));
+    assert_eq!(v.attachments.items()[0].chip(), "[image 1]");
+}
+
+/// With no program to read the clipboard, the line says what to install;
+/// a clipboard with no image says that.
+#[test]
+fn the_paste_key_says_what_to_install_or_that_there_is_no_image() {
+    let empty = tempfile::TempDir::new().unwrap();
+    let mut v = idle();
+    v.clipboard = crate::view::Clipboard(std::sync::Arc::new(ryter_app::SystemClipboard {
+        wayland: true,
+        path: Some(empty.path().as_os_str().to_owned()),
+    }));
+    crate::run_keys_handle(&mut v, ctrl('v'));
+    assert!(v.attachments.is_empty());
+    assert_eq!(warnings(&v), [ryter_app::attach::missing_clipboard_tool()]);
+    let mut v = with_clipboard(None);
+    crate::run_keys_handle(&mut v, ctrl('v'));
+    assert_eq!(warnings(&v), [ryter_app::attach::NO_IMAGE]);
+    // Text on the clipboard is no image either.
+    let mut v = with_clipboard(Some(b"hello"));
+    crate::run_keys_handle(&mut v, ctrl('v'));
+    assert!(v.attachments.is_empty());
+    assert_eq!(warnings(&v), [ryter_app::attach::NO_IMAGE]);
+}
+
+/// A dropped file arrives as a pasted path: an image's becomes a chip, and
+/// any other paste is text as before.
+#[test]
+fn a_pasted_or_dropped_image_path_becomes_a_chip() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let shot = dir.path().join("my shot.png");
+    std::fs::write(&shot, ryter_core::media::SAMPLE_PNG).unwrap();
+    std::fs::write(dir.path().join("notes.txt"), "hi").unwrap();
+    let mut v = idle();
+    v.workspace = Some(dir.path().to_path_buf());
+    crate::run::paste_handle(&mut v, &format!("'{}'", shot.display()));
+    assert!(v.composer.is_empty());
+    assert_eq!(v.attachments.items()[0].name, "my shot.png");
+    // Relative to the project, as a terminal escapes a space.
+    crate::run::paste_handle(&mut v, "my\\ shot.png");
+    assert_eq!(v.attachments.items().len(), 2);
+    assert_eq!(v.attachments.items()[1].chip(), "[image 2]");
+    // Not an image: the path is text.
+    crate::run::paste_handle(&mut v, "notes.txt");
+    assert_eq!(v.composer.text(), "notes.txt");
+    assert_eq!(v.attachments.items().len(), 2);
+}
+
+/// `/attach <path>` from the palette; a file it can't send says why.
+#[test]
+fn slash_attach_puts_a_file_on_the_tray() {
+    let dir = tempfile::TempDir::new().unwrap();
+    std::fs::write(dir.path().join("shot.png"), ryter_core::media::SAMPLE_PNG).unwrap();
+    std::fs::write(dir.path().join("notes.txt"), "plain words").unwrap();
+    let mut v = idle();
+    v.workspace = Some(dir.path().to_path_buf());
+    assert!(crate::palette::registry::find("attach").is_some());
+    type_text(&mut v, "/attach shot.png");
+    assert_eq!(
+        crate::run_keys_handle(&mut v, key(KeyCode::Enter)),
+        Action::None
+    );
+    assert_eq!(v.attachments.items()[0].chip(), "[image 1]");
+    assert!(v.composer.is_empty());
+    for line in ["/attach notes.txt", "/attach gone.png", "/attach"] {
+        v.composer.set_text(line);
+        crate::palette::refresh(&mut v);
+        crate::run_keys_handle(&mut v, key(KeyCode::Enter));
+    }
+    assert_eq!(v.attachments.items().len(), 1);
+    let said = warnings(&v);
+    assert_eq!(said.len(), 3, "{said:?}");
+    assert!(said[2].starts_with("/attach <path>"), "{said:?}");
+}
+
+/// Backspace at the start of the prompt takes the last chip off; anywhere
+/// else it deletes text. `^c` clears the tray with the text.
+#[test]
+fn backspace_at_the_start_removes_the_last_chip() {
+    let mut v = with_clipboard(Some(ryter_core::media::SAMPLE_PNG));
+    crate::run_keys_handle(&mut v, ctrl('v'));
+    crate::run_keys_handle(&mut v, ctrl('v'));
+    type_text(&mut v, "ab");
+    crate::run_keys_handle(&mut v, key(KeyCode::Backspace));
+    assert_eq!(v.composer.text(), "a");
+    assert_eq!(v.attachments.items().len(), 2);
+    crate::run_keys_handle(&mut v, key(KeyCode::Home));
+    crate::run_keys_handle(&mut v, key(KeyCode::Backspace));
+    assert_eq!(v.composer.text(), "a");
+    let left: Vec<String> = v.attachments.items().iter().map(|a| a.chip()).collect();
+    assert_eq!(left, ["[image 1]"]);
+    crate::run_keys_handle(&mut v, ctrl('c'));
+    assert!(v.composer.is_empty() && v.attachments.is_empty());
+}
+
+/// An image goes with a new turn: while one runs, Enter keeps the message
+/// and its chips. With nothing typed, the image goes alone.
+#[test]
+fn chips_wait_for_a_new_turn_and_can_go_alone() {
+    let mut v = with_clipboard(Some(ryter_core::media::SAMPLE_PNG));
+    let _ = v.submit_user("first".into(), "first".into());
+    crate::run_keys_handle(&mut v, ctrl('v'));
+    type_text(&mut v, "and this");
+    assert_eq!(
+        crate::run_keys_handle(&mut v, key(KeyCode::Enter)),
+        Action::None
+    );
+    assert_eq!(v.composer.text(), "and this");
+    assert_eq!(v.attachments.items().len(), 1);
+    assert_eq!(crate::run_keys_handle(&mut v, ctrl('n')), Action::None);
+    assert!(v.queued.is_empty());
+    // The turn ends: the image goes, with nothing typed.
+    v.busy = false;
+    v.turn_open = false;
+    v.composer.clear();
+    let a = crate::run_keys_handle(&mut v, key(KeyCode::Enter));
+    assert_eq!(a, Action::Submit(String::new()));
+    assert_eq!(v.outgoing.len(), 1);
+}
+
+/// A tool's images are said under its row; a `read_file` image under the
+/// folded lookups row.
+#[test]
+fn a_tool_row_says_the_images_it_returned() {
+    let mut v = idle();
+    let _ = v.submit_user("look".into(), "look".into());
+    let info = ryter_core::media::from_bytes("x.png", ryter_core::media::SAMPLE_PNG)
+        .unwrap()
+        .info();
+    for (id, name, args) in [
+        ("r1", "read_file", serde_json::json!({"path": "x.png"})),
+        (
+            "m1",
+            "use_tool",
+            serde_json::json!({"server": "shots", "tool": "take"}),
+        ),
+    ] {
+        crate::run_events_apply(
+            &mut v,
+            AgentEvent::ToolCall {
+                turn: 1,
+                at: 0,
+                id: id.into(),
+                name: name.into(),
+                args,
+                role: Role::Build,
+                summary: None,
+            },
+        );
+        crate::run_events_apply(
+            &mut v,
+            AgentEvent::ToolResult {
+                id: id.into(),
+                output: "x.png: PNG image, 1×1, 1 KB. It follows as an image.".into(),
+                is_error: false,
+                duration_ms: Some(1),
+                diff: None,
+            },
+        );
+        crate::run_events_apply(
+            &mut v,
+            AgentEvent::Media {
+                id: Some(id.into()),
+                items: vec![info.clone()],
+            },
+        );
+    }
+    let rows: Vec<&crate::chat::Message> = v
+        .messages
+        .iter()
+        .filter(|m| matches!(m.kind, MessageKind::Tool { .. }))
+        .collect();
+    assert_eq!(rows.len(), 2);
+    for r in rows {
+        assert_eq!(r.meta.media, ["[image: x.png · 1 KB]"]);
+    }
+    let screen = render_to_string(&v, 100, 30);
+    assert!(screen.contains("[image: x.png · 1 KB]"), "{screen}");
+}
+
+/// The prompt with two chips, and a sent message with its image.
+#[test]
+fn snapshot_attachments() {
+    let mut v = with_clipboard(Some(ryter_core::media::SAMPLE_PNG));
+    crate::run_keys_handle(&mut v, ctrl('v'));
+    let _ = v.submit_user("why is the sidebar cut off?".into(), "x".into());
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::TurnFinished {
+            turn: 1,
+            tools: 0,
+            duration_ms: 900,
+        },
+    );
+    v.turn_open = false;
+    crate::run_keys_handle(&mut v, ctrl('v'));
+    v.attachments
+        .attach_bytes(ryter_core::media::SAMPLE_PNG, "layout.png")
+        .unwrap();
+    type_text(&mut v, "and now?");
+    let screen = render_to_string(&v, 100, 30);
+    assert!(
+        screen.contains("[image: pasted image 1 · 1 KB]"),
+        "{screen}"
+    );
+    assert!(
+        screen.contains("[image 1] pasted image 2 · 1 KB"),
+        "{screen}"
+    );
+    assert!(screen.contains("[image 2] layout.png · 1 KB"), "{screen}");
+    check_snapshot("attachments-100x30", &screen);
+    check_snapshot("attachments-80x24", &render_to_string(&v, 80, 24));
+}
