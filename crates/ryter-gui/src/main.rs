@@ -56,10 +56,12 @@ fn answer(id: u64, answer: serde_json::Value, cmds: Cmds<'_>) {
     let _ = cmds.send(Cmd::Answer { id, answer });
 }
 
-/// `/undo`.
+/// `/undo`, or `/undo force` from the Force button on a refusal.
 #[tauri::command]
-fn undo(cmds: Cmds<'_>) {
-    let _ = cmds.send(Cmd::Undo);
+fn undo(force: Option<bool>, cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::Undo {
+        force: force.unwrap_or(false),
+    });
 }
 
 /// Run on another model.
@@ -86,10 +88,12 @@ fn delete_session(id: String, cmds: Cmds<'_>) {
     let _ = cmds.send(Cmd::DeleteSession(id));
 }
 
-/// `/redo`.
+/// `/redo`, or `/redo force`.
 #[tauri::command]
-fn redo(cmds: Cmds<'_>) {
-    let _ = cmds.send(Cmd::Redo);
+fn redo(force: Option<bool>, cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::Redo {
+        force: force.unwrap_or(false),
+    });
 }
 
 /// `/compact`.

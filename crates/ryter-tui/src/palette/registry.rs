@@ -328,7 +328,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         "compact",
         &[],
         Category::Context,
-        "Summarize and shrink the transcript",
+        ryter_app::wording::COMPACT_SUMMARY,
         None,
         false,
         None,

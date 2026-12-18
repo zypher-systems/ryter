@@ -529,6 +529,35 @@ function sys(text, level) {
   push(el("div", { class: "sys" + (level ? " " + level : "") }, text));
 }
 
+// An /undo or /redo refused over the user's own edits: the message, and a
+// Force button that does what the TUI's `/undo force` does. Only the newest
+// refusal can be forced: anything that changes the files or the checkpoints
+// after it turns its button off.
+function forceOffer(ev) {
+  staleForce();
+  const verb = ev.redo ? "redo" : "undo";
+  const btn = el("button", { class: "btn force", title: `${verb} anyway, over your edits; ${ev.redo ? "/undo" : "/redo"} brings your version back` }, ev.redo ? "Force redo" : "Force undo");
+  btn.addEventListener("click", () => {
+    if (btn.disabled) return;
+    btn.disabled = true;
+    S.force = null;
+    call(verb, { force: true });
+  });
+  S.force = btn;
+  // The message is the TUI's, which names a typed `/undo force`; the window
+  // has the button instead. The same files, in the TUI's short list.
+  const p = ev.paths || [];
+  const files = p.length === 1 ? p[0] : p.length === 2 ? `${p[0]} and ${p[1]}` : `${p[0]}, ${p[1]} and ${p.length - 2} more files`;
+  const text = ev.redo
+    ? `not redone: you changed ${files} since the undo. Force redoes it anyway.`
+    : `not undone: you changed ${files} since that turn, and undoing it would lose your edits. Force undoes it anyway (Redo brings your version back); Changes shows the diff.`;
+  push(el("div", { class: "sys warn" }, el("span", {}, p.length ? text : ev.message), " ", btn));
+}
+
+function staleForce() {
+  if (S.force) { S.force.disabled = true; S.force = null; }
+}
+
 function receipt(ev) {
   const parts = [`${ev.tools} tool${ev.tools === 1 ? "" : "s"}`, secs(ev.duration_ms)];
   // A stopped turn still ends with its count, but no tick: it didn't finish.
@@ -597,7 +626,9 @@ function card(c) {
     input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !composing(e)) { e.preventDefault(); answer(c.id, input.value); } });
   } else if (c.kind === "password") {
     const pw = el("input", { type: "password", placeholder: "Password", autocomplete: "off" });
+    // Kept for 5 minutes unless unticked, as the TUI's card does.
     const keep = el("input", { type: "checkbox" });
+    keep.checked = !S.wording || S.wording.sudo_remember !== false;
     const send = () => { const v = pw.value; pw.value = ""; answer(c.id, { secret: v, remember: keep.checked }); };
     node = el("div", { class: "card strict" },
       el("div", { class: "card-title" }, el("span", { class: "card-tag" }, "sudo asks · your password"), el("span", {}, "as root · /undo can't reach it")),
@@ -836,7 +867,7 @@ function onAgent(ev) {
       break;
     }
     case "tool_result": toolResult(ev); break;
-    case "turn_started":
+    case "turn_started": staleForce();
       S.busy = true; S.turnTools = 0; S.turnStart = Date.now();
       S.agentMode = ev.role === "plan" ? "plan" : "build";
       drawBusy();
@@ -860,7 +891,8 @@ function onAgent(ev) {
       sys(ev.message, "err");
       S.busy = false; drawBusy();
       break;
-    case "notice": sys(ev.message); break;
+    case "notice": staleForce(); sys(ev.message); break;
+    case "undo_refused": forceOffer(ev); break;
     case "spend":
       if (ev.total_usd == null) S.spendUnknown = true; else S.spend += ev.total_usd;
       if (ev.incomplete) S.spendUnknown = true;
@@ -876,8 +908,8 @@ function onAgent(ev) {
       if (ev.kind === "mode_changed") sys(`now in ${S.mode} mode`);
       break;
     case "steered": break;
-    case "checkpoint": S.checkpoint = !!ev.sha; drawBusy(); break;
-    case "session":
+    case "checkpoint": staleForce(); S.checkpoint = !!ev.sha; drawBusy(); break;
+    case "session": staleForce();
       if (S.sessionId && ev.id !== S.sessionId && !S.resuming) clearConvo();
       S.resuming = false;
       S.sessionId = ev.id;
@@ -890,7 +922,7 @@ function onAgent(ev) {
       break;
     }
     case "planned": sys(ev.approved ? "plan approved" : "plan rejected"); break;
-    case "reverted": sys(ev.error ? `couldn't put back ${ev.path}: ${ev.error}` : `put back ${ev.path}`, ev.error ? "err" : null); break;
+    case "reverted": staleForce(); sys(ev.error ? `couldn't put back ${ev.path}: ${ev.error}` : `put back ${ev.path}`, ev.error ? "err" : null); break;
     case "product":
       if (ev.running) sys(`running${ev.address ? " at " + ev.address : ""}`);
       break;
@@ -920,7 +952,8 @@ function onInit(init) {
   $("session-title").textContent = init.session.title || "";
   S.toolsMode = init.tools_mode || "ask";
   S.checkpoint = !!init.checkpoint;
-  $("tools-mode").textContent = init.tools_mode === "yolo" ? "every ask is yes" : init.tools_mode === "always" ? "approves every call" : "asks when risky";
+  S.wording = init.wording || S.wording;
+  $("tools-mode").textContent = toolsWords(S.toolsMode).short;
   drawBanner(init);
   drawModel(); drawSpend(); drawBusy();
   drawSessions(init.sessions);

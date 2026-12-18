@@ -63,8 +63,9 @@ pub enum Cmd {
     SetMode { mode: String, auto: bool },
     /// Answer card `id`. What the answer holds depends on the card.
     Answer { id: u64, answer: Value },
-    /// Put back the last build turn's files.
-    Undo,
+    /// Put back the last build turn's files; `force` goes over the
+    /// user's later edits to them.
+    Undo { force: bool },
     /// Run on another model.
     Model { connection: String, model: String },
     /// Trust this project's `.ryter/` settings.
@@ -73,8 +74,8 @@ pub enum Cmd {
     Rename(String),
     /// Delete a saved session.
     DeleteSession(String),
-    /// Reverse the last undo.
-    Redo,
+    /// Reverse the last undo; `force` as for `Undo`.
+    Redo { force: bool },
     /// Shrink the transcript now.
     Compact,
     /// Ask for the context gauge, with what fills it.
@@ -374,6 +375,8 @@ fn send_init(s: &Session, app: &AppHandle) {
         "warnings": s.warnings,
         "trust_needed": s.trust_needed,
         "tools_mode": s.tools_mode,
+        // The words the TUI shows for the same things, from one source.
+        "wording": ryter_app::wording::all(),
         "receipts": s.cfg.ui.receipts,
         "checkpoint": s.checkpoint.is_some(),
         "connections": s.cfg.connections.keys().collect::<Vec<_>>(),
@@ -639,11 +642,11 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
             let _ = s.engine.work.send(Work::SetRole(role, auto));
         }
         Cmd::Answer { id, answer } => answer_card(s, app, id, &answer),
-        Cmd::Undo => {
+        Cmd::Undo { force } => {
             if s.busy {
                 return notice(app, "A turn is running: stop it first.");
             }
-            let _ = s.engine.work.send(Work::Undo { force: false });
+            let _ = s.engine.work.send(Work::Undo { force });
         }
         Cmd::Model { connection, model } => {
             if s.busy {
@@ -695,11 +698,11 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
                 Err(e) => notice(app, &format!("Couldn't find it: {e}")),
             }
         }
-        Cmd::Redo => {
+        Cmd::Redo { force } => {
             if s.busy {
                 return notice(app, "A turn is running: stop it first.");
             }
-            let _ = s.engine.work.send(Work::Redo { force: false });
+            let _ = s.engine.work.send(Work::Redo { force });
         }
         Cmd::Compact => {
             if s.busy {

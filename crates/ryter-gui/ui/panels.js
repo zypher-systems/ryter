@@ -104,22 +104,27 @@ function renameSession() {
 
 // ── tools mode ────────────────────────────────────────────────────────────
 
-const TOOLS = {
-  ask: ["asks when risky", "Ask when risky: the gate's questions come as cards"],
-  always: ["approves every call", "Always: every call that would ask runs; refusals still hold"],
-  yolo: ["every ask is yes", "Yolo: every question is answered yes, sudo included; refusals still hold"],
-};
+// The words are ryter-app's (init.wording.tools), the same the TUI's /tools
+// shows: what each mode answers, and what still asks or stays refused.
+function toolsWords(mode) {
+  const all = (S.wording && S.wording.tools) || [];
+  return all.find((t) => t.value === mode) || all[0] || { value: mode, short: mode, prose: "" };
+}
 
 function toolsMenu(anchor) {
+  const all = (S.wording && S.wording.tools) || [];
   popMenu(anchor, [
     { note: "How build mode asks, this session (/tools)" },
-    ...Object.entries(TOOLS).map(([k, [, d]]) => ({ label: (S.toolsMode === k ? "● " : "○ ") + d, run: () => setTools(k) })),
+    ...all.map((t) => ({
+      label: (S.toolsMode === t.value ? "● " : "○ ") + t.value[0].toUpperCase() + t.value.slice(1) + ": " + t.prose,
+      run: () => setTools(t.value),
+    })),
   ]);
 }
 
 function setTools(mode) {
   S.toolsMode = mode;
-  $("tools-mode").textContent = TOOLS[mode][0];
+  $("tools-mode").textContent = toolsWords(mode).short;
   call("set_tools", { mode });
 }
 
@@ -296,7 +301,7 @@ function commands() {
     ["Model", "provider", "Switch or add a connection, set API keys", null, () => openSettings("connections")],
     ["Model", "benchmark", "Tasks solved per dollar on the models you pick", null, () => openSettings("benchmark")],
     ["Context", "context", "Window use and what fills it", null, openContext],
-    ["Context", "compact", "Summarize and shrink the transcript", null, () => call("compact")],
+    ["Context", "compact", (S.wording && S.wording.compact) || "Keep recent turns, extract the rest", null, () => call("compact")],
     ["Config", "tools", "How build mode asks this session: ask, always, yolo", null, () => toolsMenu($("tools-mode"))],
     ["Config", "settings", "Rounds, sandbox, inbound MCP, web, updates", null, () => openSettings("session")],
     ["Config", "theme", "The window's theme: dark, light, or the system's", null, () => openSettings("appearance")],

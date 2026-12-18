@@ -76,6 +76,7 @@ fn apply_to_shown(view: &mut View, ev: AgentEvent) {
             | AgentEvent::TurnFinished { .. }
             | AgentEvent::Checkpoint { .. }
             | AgentEvent::Notice { .. }
+            | AgentEvent::UndoRefused { .. }
     ) {
         apply_inner(view, &ev);
         // So do the instruments, of what is uncommitted.
@@ -218,6 +219,9 @@ fn apply_inner(view: &mut View, ev: &AgentEvent) {
             view.refresh_sessions_count();
         }
         AgentEvent::Notice { message } => view.system(message.clone()),
+        // The terminal's force is typed: the message names `/undo force`
+        // or `/redo force`, as the window's Force button does.
+        AgentEvent::UndoRefused { message, .. } => view.system(message.clone()),
         AgentEvent::Product {
             running,
             at,

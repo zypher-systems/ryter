@@ -995,14 +995,8 @@ fn file_label(path: &str, width: usize, nerd: bool) -> String {
 }
 
 fn perm_word(view: &View) -> &'static str {
-    // What the gate does, in a few words. `asks first` stood for a mode
-    // that runs an edit in the project and an ordinary command without a
-    // word, and for yolo, which asks nothing.
-    match view.perm_mode.as_str() {
-        "always" => "allows edits",
-        "yolo" => "yes to every ask",
-        _ => "asks when risky",
-    }
+    // What the gate does, in a few words, as the window's chip says it.
+    ryter_app::wording::tools_mode(&view.perm_mode).short
 }
 
 fn pill_color(view: &View, theme: Theme) -> ratatui::style::Color {

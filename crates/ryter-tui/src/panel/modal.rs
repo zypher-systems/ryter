@@ -835,7 +835,7 @@ impl PasswordModal {
             prompt,
             again,
             typed: String::new(),
-            remember: true,
+            remember: ryter_app::wording::SUDO_REMEMBER_DEFAULT,
             reply,
             opened_ms,
         }

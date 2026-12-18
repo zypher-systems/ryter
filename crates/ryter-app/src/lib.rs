@@ -13,6 +13,7 @@ pub mod launch;
 pub mod queue;
 pub mod saved;
 pub mod tests_seen;
+pub mod wording;
 pub mod worker;
 
 pub use host::{InboundTurn, Listening, SessionHost, start_inbound};

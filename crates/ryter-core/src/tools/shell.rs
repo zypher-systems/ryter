@@ -83,16 +83,21 @@ fn run_bash(args: &Value, ctx: &ToolContext, env: &[(String, String)]) -> Result
             Run::Failed(text) => ToolOutput::err(with_failures_first(text)),
             Run::Cancelled => ToolOutput::err("cancelled"),
             // "Pass a larger timeout" alone sent models back with the same
-            // interactive command and a ten-minute wait.
-            Run::TimedOut => ToolOutput::err(format!(
-                "bash: timed out after {}s. If it was waiting for something (input, an \
-                 editor, a pager, a server that never exits), run it so it doesn't: \
-                 non-interactive flags (-m, --yes, --no-pager, --watch=false), or start \
-                 servers in the background with output to a file and poll that. Pass a \
-                 larger timeout_secs only for work that is genuinely slow.",
-                timeout.as_secs()
-            )),
+            // interactive command and a ten-minute wait. A server can't be
+            // backgrounded here: bash kills what a command left running
+            // when it returns, so servers go to run_project.
+            Run::TimedOut => ToolOutput::err(timed_out(timeout.as_secs())),
         },
+    )
+}
+
+/// What a timed-out command tells the model: how not to wait again.
+fn timed_out(secs: u64) -> String {
+    format!(
+        "bash: timed out after {secs}s. If it was waiting for something (input, an \
+         editor, a pager), run it so it doesn't: non-interactive flags (-m, --yes, \
+         --no-pager, --watch=false). Use run_project for servers; for long builds \
+         raise timeout_secs."
     )
 }
 
@@ -518,6 +523,18 @@ pub(crate) fn group_alive(pgid: u32) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    /// A timed-out command is told servers go to run_project, which keeps
+    /// them; bash kills what a command leaves running, so backgrounding one
+    /// here can't work.
+    #[test]
+    fn timeout_advice_points_servers_at_run_project() {
+        let t = super::timed_out(7);
+        assert!(t.starts_with("bash: timed out after 7s"), "{t}");
+        assert!(t.contains("Use run_project for servers"), "{t}");
+        assert!(t.contains("for long builds raise timeout_secs"), "{t}");
+        assert!(!t.contains("background"), "{t}");
+    }
     use super::*;
 
     /// Through a real command: a test run longer than a tool result may
