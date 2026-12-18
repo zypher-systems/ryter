@@ -122,6 +122,29 @@ fn delete_session(id: String, cmds: Cmds<'_>) {
     let _ = cmds.send(Cmd::DeleteSession(id));
 }
 
+/// Look for words in what was said in this project's sessions.
+#[tauri::command]
+fn search_sessions(query: String, cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::SearchSessions(query));
+}
+
+/// Rename, pin or archive any session in the list.
+#[tauri::command]
+fn mark_session(
+    id: String,
+    title: Option<String>,
+    pinned: Option<bool>,
+    archived: Option<bool>,
+    cmds: Cmds<'_>,
+) {
+    let _ = cmds.send(Cmd::MarkSession {
+        id,
+        title,
+        pinned,
+        archived,
+    });
+}
+
 /// `/redo`, or `/redo force`.
 #[tauri::command]
 fn redo(force: Option<bool>, cmds: Cmds<'_>) {
@@ -577,6 +600,8 @@ fn main() -> ExitCode {
             trust,
             rename,
             delete_session,
+            search_sessions,
+            mark_session,
             redo,
             rewind,
             fork,

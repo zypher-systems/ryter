@@ -72,6 +72,15 @@ function toggle(checked, onchange) {
 function text(value, placeholder, extra) {
   return el("input", { type: "text", value: value || "", placeholder: placeholder || "", ...(extra || {}) });
 }
+// [ui] session_titles (0.76.0): the row's name, its choices and each
+// one's note are ryter-app's, the words the TUI's /settings row shows.
+function titlesRow(s, sc) {
+  const t = s.session_titles || { row: "session titles", options: [] };
+  const noteOf = (v) => (t.options.find((o) => o.value === v) || {}).note || "";
+  const note = el("span", { class: "field-note" }, noteOf(sc.session_titles));
+  const pick = select(t.options.map((o) => [o.value, o.value]), sc.session_titles, (v) => { sc.session_titles = v; note.textContent = noteOf(v); });
+  return el("label", { class: "field" }, el("span", { class: "field-label" }, t.row[0].toUpperCase() + t.row.slice(1)), pick, note);
+}
 function h(title, sub) { return el("div", { class: "set-h" }, el("h3", {}, title), sub ? el("p", { class: "muted" }, sub) : null); }
 
 function drawSettings() {
@@ -331,7 +340,8 @@ const DRAW = {
         field("Start in", select([["auto", "Auto"], ["plan", "Plan"], ["build", "Build"], ["last", "The mode last used"]], v.start_mode, (x) => { v.start_mode = x; })),
         field("Sandbox", select([["off", "Off"], ["workspace", "Workspace"], ["read-only", "Read-only"]], v.sandbox, (x) => { v.sandbox = x; }), "Linux's Landlock; takes effect at the next start"),
         field("Check rounds", text(String(sc.check_rounds), "", { type: "number", min: "0", onchange: (e) => { sc.check_rounds = Math.max(0, parseInt(e.target.value || "0", 10)); } }), "Rounds a build turn goes on while the project's check fails; 0 ends it on the model's word"),
-        field("Project map", text(String(sc.map_chars), "", { type: "number", min: "0", step: "1000", onchange: (e) => { sc.map_chars = Math.max(0, parseInt(e.target.value || "0", 10)); } }), "Characters at most, put before the model at a session's start; 0 leaves it out")),
+        field("Project map", text(String(sc.map_chars), "", { type: "number", min: "0", step: "1000", onchange: (e) => { sc.map_chars = Math.max(0, parseInt(e.target.value || "0", 10)); } }), "Characters at most, put before the model at a session's start; 0 leaves it out"),
+        titlesRow(s, sc)),
       h("Scout", "The reader plan mode sends questions to, with the read tools alone. A cheap model does."),
       el("div", { class: "grid2" },
         field("Model", select([["", "The calling mode's model"], ...scoutOpts], scoutNow, pickScout)),
