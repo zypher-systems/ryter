@@ -1008,6 +1008,17 @@ fn subline(view: &View) -> String {
 }
 
 fn pill(view: &View) -> String {
+    let mut out = pill_state(view);
+    // `/effort` (0.77.0): what is chosen, until it is used up or taken
+    // away, in the window's chip's words.
+    if let Some(e) = view.effort_status() {
+        out.push_str(" · ");
+        out.push_str(&e);
+    }
+    out
+}
+
+fn pill_state(view: &View) -> String {
     let waiting =
         view.panels.has_modal() || matches!(view.activity.verb, crate::activity::Verb::Waiting);
     let dot = glyphs::mark(

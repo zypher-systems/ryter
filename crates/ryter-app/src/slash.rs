@@ -24,6 +24,7 @@ pub const BUILT_IN: &[&str] = &[
     "exit",
     "models",
     "model",
+    "effort",
     "provider",
     "providers",
     "connections",

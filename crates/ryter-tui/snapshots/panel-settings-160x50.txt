@@ -14,7 +14,7 @@
                       TURNS                                                                      ┃                  ┊
                        rounds a turn (0 = off)  ‹ 150 ›                                  default ┃                  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                        check rounds (0 = off)   ‹ 3 ›                                    default ┃                  ┊ Context
-                       map chars (0 = off)      ‹ 12000 ›                                default ┃                  ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                       map chars (0 = off)      ‹ 12000 ›                                default ┆                  ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
                                                                                                  ┆                  ┊ 12k of 256k                           5%
                       REASONING EFFORT                                                           ┆                  ┊
                        plan                     ‹ auto ›                                 default ┆                  ┊

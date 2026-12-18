@@ -125,7 +125,8 @@ pub fn cache_ttl_note(value: &str) -> &'static str {
 pub fn keep_warm_note(on: bool) -> String {
     if on {
         format!(
-            "while idle, a cache read just before the TTL runs out (up to {} in a row);              each is spend, shown as cache warm; Claude only",
+            "while idle, a cache read just before the TTL runs out (up to {} in a row); \
+             each is spend, shown as cache warm; Claude only",
             ryter_core::warm::PINGS
         )
     } else {

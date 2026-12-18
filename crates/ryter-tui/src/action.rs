@@ -198,8 +198,28 @@ pub enum Action {
     SetModelReasoning {
         /// Model id.
         model: String,
-        /// `low` / `medium` / `high` / `default`, or `None` for auto.
+        /// A level (`none` to `max`), `default`, or `None` for auto.
         level: Option<String>,
+    },
+    /// `/models` → `Tab`/`Shift+Tab` on a row (0.77.0): the next or
+    /// previous reasoning choice `model` takes on `connection` — auto, each
+    /// level it takes, the model's own — worked out where the config is
+    /// and set as [`Action::SetModelReasoning`].
+    CycleModelReasoning {
+        /// The connection the row is on.
+        connection: String,
+        /// Model id.
+        model: String,
+        /// `Tab` (forward) or `Shift+Tab`.
+        forward: bool,
+    },
+    /// `/effort` (0.77.0): an effort for the next message or the rest of
+    /// the session; `None` takes the choice away.
+    SetEffort {
+        /// Next message or session.
+        scope: ryter_core::llm::effort::Scope,
+        /// A level, `default` (the model's own), or `None` (auto).
+        choice: Option<String>,
     },
     /// `/models` → on a row: a model's context window (`None` clears it),
     /// saved to `~/.ryter/models.toml`.

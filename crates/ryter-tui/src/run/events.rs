@@ -353,8 +353,12 @@ fn apply_inner(view: &mut View, ev: &AgentEvent) {
         }
         // Taken in `apply`, before anything is routed.
         AgentEvent::HatSet { .. } => {}
-        // The status row's effort: the screen's part (0.77.0).
-        AgentEvent::Effort { .. } => {}
+        // `/effort`'s choices as the worker holds them (0.77.0): the next
+        // message's is gone once it is sent, both once the session changes.
+        AgentEvent::Effort { next, session } => {
+            view.effort_next = next.clone();
+            view.effort_session = session.clone();
+        }
         AgentEvent::ModeChanged { role } if view.auto => {
             // Auto mode moved itself: the chip and the rail follow, and it
             // is still auto.

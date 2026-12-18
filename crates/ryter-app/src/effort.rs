@@ -14,6 +14,12 @@ pub const USAGE: &str = "/effort <level> [session] — none, minimal, low, mediu
                          default (the model's own) or auto; for the next message, or with \
                          `session` for the rest of the session";
 
+/// What `/effort` does, in a line: the palette's and `/help`'s.
+pub const SUMMARY: &str = "Reasoning effort for the next message, or the rest of the session";
+
+/// What `/effort` alone says when nothing is chosen.
+pub const NONE_CHOSEN: &str = "effort · none chosen: the mode's and the model's are used";
+
 /// The levels `model` on the connection called `connection` takes, least
 /// first: its wire and family ([`effort::levels_on`]), narrowed by what the
 /// connection's model list or the price catalog says of whether it reasons.
@@ -155,6 +161,53 @@ mod tests {
             cycle(home.path(), &cfg, "openrouter", "meta/llama-4", None, true).as_deref(),
             Some("default"),
             "auto, then the model's own"
+        );
+    }
+
+    /// The `/models` `Tab` cycle offers a model every level it takes, and
+    /// only those: Claude Opus 5.5 its `xhigh` and `max`.
+    #[test]
+    fn the_cycle_steps_through_the_extra_levels() {
+        let home = tempfile::tempdir().unwrap();
+        let cfg = cfg();
+        let mut seen = Vec::new();
+        let mut c: Option<String> = None;
+        for _ in 0..8 {
+            seen.push(label(c.as_deref()));
+            c = cycle(
+                home.path(),
+                &cfg,
+                "anthropic",
+                "claude-opus-5-5",
+                c.as_deref(),
+                true,
+            );
+        }
+        assert_eq!(
+            seen,
+            [
+                "auto",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max",
+                "model's own",
+                "auto"
+            ]
+        );
+        assert_eq!(
+            cycle(
+                home.path(),
+                &cfg,
+                "anthropic",
+                "claude-opus-5-5",
+                None,
+                false
+            )
+            .as_deref(),
+            Some("default"),
+            "back from auto is the model's own"
         );
     }
 

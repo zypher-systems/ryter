@@ -7080,3 +7080,88 @@ fn btw_asks_between_turns_and_its_card_shows_the_answer() {
         Action::BtwStop
     );
 }
+
+/// `/effort` (0.77.0): a level for the next message, or with `session`
+/// for the rest of the session; a word it doesn't know is said with how
+/// to use it. What the worker holds is on the status beside the title, in
+/// the window's words, until the next message uses it up.
+#[test]
+fn effort_sets_the_next_message_or_the_session_and_the_status_says_it() {
+    use ryter_core::llm::effort::Scope;
+    let mut v = idle();
+    assert_eq!(
+        crate::palette::registry::run_command(&mut v, "/effort high"),
+        Action::SetEffort {
+            scope: Scope::Next,
+            choice: Some("high".into())
+        }
+    );
+    assert_eq!(
+        crate::palette::registry::run_command(&mut v, "/effort low session"),
+        Action::SetEffort {
+            scope: Scope::Session,
+            choice: Some("low".into())
+        }
+    );
+    assert_eq!(
+        crate::palette::registry::run_command(&mut v, "/effort auto session"),
+        Action::SetEffort {
+            scope: Scope::Session,
+            choice: None
+        }
+    );
+    assert_eq!(
+        crate::palette::registry::run_command(&mut v, "/effort hard"),
+        Action::None
+    );
+    let said = &v.messages.last().unwrap().body;
+    assert!(said.contains("No effort called hard"), "{said}");
+    assert_eq!(
+        crate::palette::registry::run_command(&mut v, "/effort"),
+        Action::None
+    );
+    let said = &v.messages.last().unwrap().body;
+    assert!(said.starts_with("Usage: /effort"), "{said}");
+    assert_eq!(
+        v.messages[v.messages.len() - 2].body,
+        ryter_app::effort::NONE_CHOSEN
+    );
+    // The worker's word is what the status shows.
+    let shown = crate::draw::render_to_string(&v, 160, 30);
+    assert!(!shown.contains("effort high"), "{shown}");
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::Effort {
+            next: Some("high".into()),
+            session: Some("low".into()),
+        },
+    );
+    let shown = crate::draw::render_to_string(&v, 160, 30);
+    assert!(shown.contains("effort high · next message"), "{shown}");
+    // Used up when the message is sent: the session's is what is left.
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::Effort {
+            next: None,
+            session: Some("low".into()),
+        },
+    );
+    let shown = crate::draw::render_to_string(&v, 160, 30);
+    assert!(shown.contains("effort low · session"), "{shown}");
+    assert!(!shown.contains("effort high · next message"), "{shown}");
+    crate::palette::registry::run_command(&mut v, "/effort");
+    assert_eq!(
+        v.messages[v.messages.len() - 2].body,
+        "effort low · session"
+    );
+    // A new session clears both.
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::Effort {
+            next: None,
+            session: None,
+        },
+    );
+    let shown = crate::draw::render_to_string(&v, 160, 30);
+    assert!(!shown.contains("· effort "), "{shown}");
+}

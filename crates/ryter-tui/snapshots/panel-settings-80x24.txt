@@ -1,7 +1,7 @@
  ●●● RYTER
     ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
       settings                                                             ┃
-      STARTUP                                                              ┃
+      STARTUP                                                              ┆
      › start in                 ‹ auto ›                           default ┆
          plans and builds on its own                                       ┆
                                                                            ┆
