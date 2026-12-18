@@ -1630,6 +1630,7 @@ fn build_agent(b: BuildAgent<'_>) -> Agent {
         session_turns: 0,
         skills: Default::default(),
         nested_instructions: Vec::new(),
+        unanswered: Vec::new(),
     }
 }
 

@@ -31,6 +31,11 @@ pub struct Permissions {
     /// one: `"git push*" = "ask"`. The most specific pattern that matches
     /// wins; at a tie, the stricter answer.
     pub bash: BTreeMap<String, Answer>,
+    /// Patterns refused for this run only (`ryter -p --deny`), never saved.
+    /// One that matches refuses the command in every mode, whatever a more
+    /// specific rule says: they only narrow.
+    #[serde(skip)]
+    pub run_deny: Vec<String>,
 }
 
 impl Permissions {
@@ -38,6 +43,9 @@ impl Permissions {
     /// as it runs: a segment of a longer line, or the whole line.
     pub fn for_command(&self, command: &str) -> Option<Answer> {
         let command = command.trim();
+        if self.denied_for_run(command) {
+            return Some(Answer::Deny);
+        }
         self.bash
             .iter()
             .filter(|(pattern, _)| glob_matches(pattern, command))
@@ -51,7 +59,32 @@ impl Permissions {
 
     /// Whether any rule is set.
     pub fn is_empty(&self) -> bool {
-        self.edit.is_none() && self.bash.is_empty()
+        self.edit.is_none() && self.bash.is_empty() && self.run_deny.is_empty()
+    }
+
+    /// Whether a `--deny` pattern of this run refuses `command`.
+    pub fn denied_for_run(&self, command: &str) -> bool {
+        let command = command.trim();
+        self.run_deny
+            .iter()
+            .any(|p| glob_matches(p.trim(), command))
+    }
+
+    /// Narrow these rules for one run (`ryter -p --deny <pattern>`):
+    /// `edit` refuses the build mode's edits of the project's files; any
+    /// other pattern refuses the commands it matches, in every mode. Nothing
+    /// here can allow what the rules ask about or refuse.
+    pub fn deny_for_run(&mut self, pattern: &str) -> Result<(), String> {
+        let p = pattern.trim();
+        if p.is_empty() {
+            return Err("--deny needs a pattern".into());
+        }
+        if p == "edit" {
+            self.edit = Some(Answer::Deny);
+        } else if !self.run_deny.iter().any(|d| d == p) {
+            self.run_deny.push(p.to_string());
+        }
+        Ok(())
     }
 }
 
@@ -117,6 +150,28 @@ pub fn glob_matches(pattern: &str, text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_deny_only_narrows() {
+        let mut p = Permissions::default();
+        p.bash.insert("git push origin*".into(), Answer::Allow);
+        p.bash.insert("cargo *".into(), Answer::Ask);
+        assert_eq!(p.for_command("git push origin main"), Some(Answer::Allow));
+        p.deny_for_run("git push*").unwrap();
+        // A more specific allow does not open it again.
+        assert_eq!(p.for_command("git push origin main"), Some(Answer::Deny));
+        assert_eq!(p.for_command("cargo test"), Some(Answer::Ask));
+        assert_eq!(p.for_command("ls"), None);
+        p.deny_for_run("edit").unwrap();
+        assert_eq!(p.edit, Some(Answer::Deny));
+        assert!(p.deny_for_run("  ").is_err());
+        // Never saved.
+        let saved = toml::to_string(&p).unwrap();
+        assert!(
+            !saved.contains("run_deny") && !saved.contains("git push*\""),
+            "{saved}"
+        );
+    }
 
     #[test]
     fn globs_match_as_a_shell_would() {

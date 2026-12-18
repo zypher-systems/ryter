@@ -18,7 +18,7 @@ use crate::spend::{PriceBook, Usage};
 use crate::tools::{ToolContext, gated_execute};
 
 /// Why the loop stopped.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StopReason {
     /// Model produced a final assistant message with no tool calls.
     Completed,
@@ -152,6 +152,10 @@ pub struct Agent {
     /// The folders' own instruction files a tool result has brought this
     /// session ([`crate::instructions::for_folder`]), each once.
     pub nested_instructions: Vec<crate::instructions::Loaded>,
+    /// The calls this turn that needed a person's yes with nobody there to
+    /// give it (headless), each as its row names it: `ryter -p` exits 8
+    /// when there is one. Emptied when a turn starts.
+    pub unanswered: Vec<String>,
 }
 
 /// What skills do to the agent's turns.
@@ -947,6 +951,7 @@ impl Agent {
         self.ctx.created.clear();
         self.ctx.kept.clear();
         self.ctx.sessions.clear();
+        self.unanswered.clear();
         let started = std::time::Instant::now();
         let mut tools = 0u32;
         self.emit(AgentEvent::TurnStarted {
@@ -1313,10 +1318,7 @@ impl Agent {
                     ));
                 } else {
                     self.emit(AgentEvent::Notice {
-                        message: format!(
-                            "stopped: the reply hit the output limit {cutoffs} times in a row. \
-                             Try a smaller request, or a model that reasons less."
-                        ),
+                        message: crate::stop::line(crate::stop::Stop::CutOff { times: cutoffs }),
                     })?;
                 }
             } else {
@@ -1599,7 +1601,12 @@ impl Agent {
                 // under it, a cancelled one included.
                 self.emit_asked(Some(&call.id))?;
                 let mut out = match out {
-                    Ok(o) => o,
+                    Ok(o) => {
+                        if o.unanswered {
+                            self.unanswered.push(tool_summary(&call.name, &args));
+                        }
+                        o
+                    }
                     // Esc while a command ran. Every call still gets its
                     // answer, or the provider rejects the transcript.
                     Err(Error::Cancelled) => {
@@ -1733,11 +1740,10 @@ impl Agent {
                         &format!("{} the turn was stopped", crate::session::NOT_RUN),
                     )?;
                     self.emit(AgentEvent::Notice {
-                        message: format!(
-                            "stopped: the model made the same call ({}) {REPEAT_STOP} times and \
-                             got the same result each time. Tell it what to do differently.",
-                            tool_summary(&call.name, &args)
-                        ),
+                        message: crate::stop::line(crate::stop::Stop::Stuck {
+                            call: &tool_summary(&call.name, &args),
+                            times: REPEAT_STOP,
+                        }),
                     })?;
                     return Ok(TurnResult {
                         reason: StopReason::Stuck,
@@ -1789,12 +1795,9 @@ impl Agent {
         // Said out loud: the turn used to end here with no word, as if the
         // model had finished.
         self.emit(AgentEvent::Notice {
-            message: format!(
-                "stopped after {} rounds, the most one message may use (rounds a turn in \
-                 /settings, [limits] rounds in config.toml, or --rounds N for one run; 0 \
-                 lifts it). Say \"continue\" to carry on.",
-                self.max_turns
-            ),
+            message: crate::stop::line(crate::stop::Stop::RoundCap {
+                rounds: self.max_turns,
+            }),
         })?;
         Ok(TurnResult {
             reason: StopReason::MaxTurns,
@@ -2344,7 +2347,7 @@ impl Agent {
             )));
         }
         let Some(io) = self.ctx.user_io.clone() else {
-            return Ok(ToolOutput::err(format!(
+            return Ok(ToolOutput::unanswered(format!(
                 "nobody can confirm a change to the user's rules here (headless), so nothing \
                  was saved. Tell the user what you would add to {shown}."
             )));
@@ -2428,6 +2431,7 @@ impl Agent {
                 wrote: None,
                 full: None,
                 parts: Vec::new(),
+                unanswered: false,
             });
         }
         // Auto mode moves between plan and build on its own (#129).
@@ -2444,7 +2448,7 @@ impl Agent {
             )));
         }
         let Some(io) = self.ctx.user_io.clone() else {
-            return Ok(ToolOutput::err(format!(
+            return Ok(ToolOutput::unanswered(format!(
                 "nobody can answer here (headless). Tell the user to run again with --mode {to}"
             )));
         };
@@ -2476,6 +2480,7 @@ impl Agent {
                     wrote: None,
                     full: None,
                     parts: Vec::new(),
+                    unanswered: false,
                 })
             }
             crate::user_io::Permission::TimedOut => Ok(ToolOutput::err(
@@ -3277,7 +3282,7 @@ impl Agent {
         use crate::tools::ToolOutput;
         use crate::user_io::PlanAnswer;
         let Some(io) = self.ctx.user_io.clone() else {
-            return Ok(Some(ToolOutput::err(
+            return Ok(Some(ToolOutput::unanswered(
                 "nobody can approve how the project runs here (headless), so nothing was \
                  saved or run. A run file the user wrote themselves (`.ryter/run.toml`) is \
                  used with --always-approve; otherwise they approve one in the TUI.",
@@ -3448,7 +3453,7 @@ impl Agent {
             // Headless: a flag is not a person having read it, so the yes
             // is this once and not kept, as for a run file.
             return Ok((!(self.ctx.always_approve || self.ctx.yolo)).then(|| {
-                ToolOutput::err(format!(
+                ToolOutput::unanswered(format!(
                     "nobody can approve the browser here (headless), so view_page did not run \
                      {}. --always-approve lets it run.",
                     browser.display()
@@ -4111,6 +4116,9 @@ impl Agent {
                     made.push((k, out, t0.elapsed()));
                 }
                 Ok(out) => {
+                    if out.unanswered {
+                        self.unanswered.push(tool_summary("search_replace", one));
+                    }
                     stop = Some((k, Ok(out.text)));
                     break;
                 }
@@ -5968,6 +5976,7 @@ mod tests {
             session_turns: 0,
             skills: Default::default(),
             nested_instructions: Vec::new(),
+            unanswered: Vec::new(),
         }
     }
 

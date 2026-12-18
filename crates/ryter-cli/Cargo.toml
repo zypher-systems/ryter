@@ -19,10 +19,14 @@ ryter-app.workspace = true
 ryter-tui.workspace = true
 ryter-bench.workspace = true
 tokio.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+rustix.workspace = true
 
 [lints]
 workspace = true

@@ -434,7 +434,8 @@ fn apply_inner(view: &mut View, ev: &AgentEvent) {
             view.busy = false;
             view.cancelling = false;
             view.activity.finish(Verb::Stopped, None, None);
-            view.system("cancelled");
+            // In the words the window and the agent use (ryter-core's).
+            view.system(ryter_core::stop::line(ryter_core::stop::Stop::Cancelled));
         }
         AgentEvent::Context {
             tokens,
@@ -1277,6 +1278,8 @@ mod tests {
     fn a_cancelled_turn_ends_stopped_not_done() {
         let mut v = view();
         apply(&mut v, AgentEvent::Cancelled);
+        // In ryter-core's words, as the window and `ryter -p` say it.
+        assert_eq!(v.messages.last().unwrap().body, "stopped");
         apply(
             &mut v,
             AgentEvent::TurnFinished {

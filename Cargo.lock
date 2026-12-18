@@ -3931,10 +3931,12 @@ name = "ryter-cli"
 version = "0.74.0"
 dependencies = [
  "clap",
+ "rustix",
  "ryter-app",
  "ryter-bench",
  "ryter-core",
  "ryter-tui",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",

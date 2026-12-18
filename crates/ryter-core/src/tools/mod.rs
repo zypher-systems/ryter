@@ -292,6 +292,9 @@ pub struct ToolOutput {
     /// Images and PDFs the result carries besides its text: `read_file` of
     /// a PNG, an MCP tool's `image` block ([`crate::media`]).
     pub parts: Vec<crate::media::Part>,
+    /// The call needed a person's yes and nobody was there to give it
+    /// (headless): `ryter -p` exits 8 for it. Never sent to the model.
+    pub unanswered: bool,
 }
 
 /// Ceiling on one tool result, in bytes (~8k tokens at the bytes/4 estimate).
@@ -474,7 +477,16 @@ impl ToolOutput {
             wrote: None,
             full,
             parts: Vec::new(),
+            unanswered: false,
         }
+    }
+
+    /// A refusal because nobody can answer here (headless): an error to
+    /// the model, and marked for `ryter -p`'s exit code.
+    pub(crate) fn unanswered(text: impl Into<String>) -> Self {
+        let mut out = Self::err(text);
+        out.unanswered = true;
+        out
     }
 
     fn with_diff(mut self, diff: crate::diff::FileDiff) -> Self {
@@ -1032,7 +1044,7 @@ fn ask_user(args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
         })
         .unwrap_or_default();
     let Some(io) = &ctx.user_io else {
-        return Ok(ToolOutput::err("ask_user needs the TUI"));
+        return Ok(ToolOutput::unanswered("ask_user needs the TUI"));
     };
     let answer = io.ask(q, options, &ctx.cancel);
     if ctx.cancel.is_cancelled() {
@@ -1246,6 +1258,7 @@ fn read_many(reads: &[Value], ctx: &ToolContext) -> Result<ToolOutput> {
         wrote: None,
         full: None,
         parts,
+        unanswered: false,
     })
 }
 
@@ -1291,7 +1304,7 @@ fn gated_execute_inner(name: &str, args: &Value, ctx: &ToolContext) -> Result<To
                     }
                 }
             }
-            None => Ok(ToolOutput::err(format!(
+            None => Ok(ToolOutput::unanswered(format!(
                 "denied: {name} writes outside the project, which needs a person's yes each \
                  time, and nobody can be asked here (headless). --always-approve covers the \
                  project only. Work inside the project instead"
@@ -1328,7 +1341,7 @@ fn gated_execute_inner(name: &str, args: &Value, ctx: &ToolContext) -> Result<To
                     }
                 }
             }
-            None => Ok(ToolOutput::err(format!(
+            None => Ok(ToolOutput::unanswered(format!(
                 "denied: {name} {} is a secret file, which needs a person's yes each time, \
                  and nobody can be asked here (headless). --always-approve doesn't cover it. \
                  Tell the user what the file needs",
@@ -1489,7 +1502,7 @@ fn gated_execute_inner(name: &str, args: &Value, ctx: &ToolContext) -> Result<To
                     }
                 }
             }
-            None => Ok(ToolOutput::err(format!(
+            None => Ok(ToolOutput::unanswered(format!(
                 "ask: {name} needs approval and nobody can be asked (headless). Tell the user: \
                  run with --always-approve to let it run, or use the TUI"
             ))),
@@ -1504,7 +1517,7 @@ fn gated_execute_inner(name: &str, args: &Value, ctx: &ToolContext) -> Result<To
 fn run_as_root(name: &str, args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
     let summary = crate::user_io::summary_args(name, args);
     let Some(io) = &ctx.user_io else {
-        return Ok(ToolOutput::err(format!(
+        return Ok(ToolOutput::unanswered(format!(
             "denied: {name} {summary} runs as root, which needs a person's yes and their \
              password, and nobody can be asked here (headless). No flag covers it. Tell the \
              user the command to run themselves"

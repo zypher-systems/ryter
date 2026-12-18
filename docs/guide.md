@@ -212,7 +212,7 @@ Every message is a left-aligned block under a speaker header — your name (from
 
 **A rewrite needs a read.** `write` over an existing file is refused unless the model has read the file as it is now: never read this session, or changed since the model last read or edited it (by you in your editor, by a formatter, by a command), and the tool says which and tells it to read the file first or use `search_replace`. A `search_replace` whose quoted lines are not found says plainly when the file changed since the model read it, instead of "may have changed". What the model has seen is remembered by the file's size and modification time, per session, and only once a read has returned some of the file (an offset past the end is an error, not a read); a new session (`/new` too) starts with nothing seen, and what the scout read for a mode does not count as the mode having read it. Your edits between turns are therefore never overwritten unread.
 
-Type a message and press `Enter`. `Shift+Enter` (or `Alt+Enter`) inserts a newline; paste is bracketed so multi-line text lands in one message. While a turn runs, `Enter` steers it: the model gets the message at its next round, after the tools it is running, and goes on with it in mind, without the turn ending (the prompt's edge says `steering` until then, and the message shows in the chat where the model took it). A message the model had no round left to take is sent as the next message when the turn ends. `Ctrl+N` instead holds the message until the turn is done and sends it then (`queued`). Press it again for more: each held message is sent in order as a turn of its own, the next when the one before it ends, and the edge says how many wait (`3 queued`). The held messages are listed at the head of the prompt, oldest first, one numbered line each (`1 fix the tests`; past three, the last line counts the rest). `↑` on an empty prompt takes the newest back into the prompt to change, and `Ctrl+N` holds it again, at the end; `Esc` drops the newest, one per press, before it stops the turn (`^c` stops the turn at once). The window holds messages the same way, by the same rules (its *Queue* button, or `Alt+Enter`). With nothing held, `↑`/`↓` on an empty composer walk prompt history.
+Type a message and press `Enter`. `Shift+Enter` (or `Alt+Enter`) inserts a newline; paste is bracketed so multi-line text lands in one message. While a turn runs, `Enter` steers it: the model gets the message at its next round, after the tools it is running, and goes on with it in mind, without the turn ending (the prompt's edge says `steering` until then, and the message shows in the chat where the model took it). A message the model had no round left to take is sent as the next message when the turn ends. `Ctrl+N` instead holds the message until the turn is done and sends it then (`queued`). Press it again for more: each held message is sent in order as a turn of its own, the next when the one before it ends, and the edge says how many wait (`3 queued`). The held messages are listed at the head of the prompt, oldest first, one numbered line each (`1 fix the tests`; past three, the last line counts the rest). `↑` on an empty prompt takes the newest back into the prompt to change, and `Ctrl+N` holds it again, at the end; `Esc` drops the newest, one per press, before it stops the turn (`^c` stops the turn at once). A stopped turn says `stopped` in the chat, in both screens (the TUI said `cancelled` before 0.74.0); a turn the round cap, a model going round in circles or the output limit stopped says which, in the same words in the TUI, the window and `ryter -p`. The window holds messages the same way, by the same rules (its *Queue* button, or `Alt+Enter`). With nothing held, `↑`/`↓` on an empty composer walk prompt history.
 
 **Naming files with `@`.** Type `@` in the message box and a list of the project's files opens above it in the TUI (`Files`) and under the text in the window. It narrows as you type: a path's start (`@src/ma` finds `src/main.rs`), a file's name, a folder's, or the letters in order. `↑↓` move, `Tab` or `Enter` puts the highlighted file in the message, and `Esc` closes the list and keeps what you typed. The list holds what grep searches: what `.gitignore` names is left out, and so are the files the gate keeps secret (`.env`, keys, credentials), which are never offered. The project is walked in the background, so typing never waits for it; in a very large project the list holds the first 20,000 files, and a file past those is still offered once you type its folder (`@kernel/sched/`). When the message is sent, what you typed is kept, and Ryter adds a short block after it for the model that names each file: `@src/main.rs#L20-45` names lines 20 to 45 (`#L20` one line). `@+src/main.rs` also attaches the file's contents (the lines alone with `#L`), read as the model's own `read_file` reads, through the gate and the project's hooks (a `PreToolUse` hook that denies the read denies the mention's too). So an attached file counts as read, and the model may rewrite it without reading it again. A secret file is refused, typed by hand or not: the block says so, and nothing of it is read or sent. A file outside the project is refused too. A word that names no file, such as `@channel`, is left as a word. In the window, the files a sent message named show as chips in its bubble, `+` for those attached. In headless (`ryter -p`) and from inbound MCP, `@` mentions in the message are read the same way.
 
@@ -314,11 +314,33 @@ Without a tty, use headless:
 
 ```sh
 ryter -p "add a --json flag" --always-approve
-ryter -p "…" --json                  # NDJSON AgentEvent stream
+ryter -p "…" --json                  # NDJSON AgentEvent stream, then a result record
 ryter -c -p "continue"               # continue the latest session
+ryter -p "and the tests" --resume 3f9c2a1b   # continue that session (this directory's)
+git diff | ryter -p - --mode plan    # the prompt from stdin
+git diff | ryter -p "review this"    # a prompt, with what is piped as context
+ryter --prompt-file task.md          # the prompt from a file
+ryter -p "…" --deny "git push*" --deny "curl *"   # refused for this run only
+ryter -p "…" --output-schema verdict.json         # the answer as JSON of that shape
 ```
 
 `--always-approve` treats Ask as Allow, except a write outside the project, scratch space and your home folder, which headless refuses. `--yolo` says yes to those too. Deny still wins, in both.
+
+**For scripts.** What a headless run did is in its [exit code](#exit-codes): 0 completed, 1 an error, 4 the round cap, 5 stuck, 6 cut off, 7 cancelled, 8 something needed a person's yes, 9 the answer did not match its schema. Ctrl+C (or `kill -INT`) stops the turn as Esc does in the TUI, and the run ends with 7; a second Ctrl+C quits at once. Without `--json`, a run that did not complete says why on stderr, with its code.
+
+- **`--json`** prints one JSON object a line: the events `events.jsonl` holds, each with `"schema": 1` at its end, then a closing `result` record:
+
+  ```json
+  {"kind":"result","schema":1,"result":{"reason":"completed","exit_code":0,"text":"…","session":"3f9c2a1b…","spend":{"usd":0.012,"session_usd":0.034,"unknown":false},"files_changed":["src/main.rs"],"check":"passed","unanswered":[]}}
+  ```
+
+  `reason` is `completed`, `round_cap`, `stuck`, `cut_off`, `cancelled`, `refused`, `schema_mismatch` or `error`, and `exit_code` the code the run ends with. `text` is the model's final answer. `spend.usd` is what this run's calls cost, `session_usd` the session's total with earlier runs of it, and `unknown` says a call could not be priced, so both are a lower bound. `files_changed` lists the project's files Ryter's edits changed (a file a shell command changed is not in it). `check` is how the project's check (or a whole run of its tests) came out this run: `passed`, `failed`, or `null` when none ran. `unanswered` names each call that needed a person's yes. An `error` record also has `error`, the message, and `session` is `null` when the run failed before it had one. `jq -r 'select(.kind=="result") | .result.reason'` reads the reason. A change to these fields is an addition; one that is not raises `schema`.
+- **The prompt.** `-p -` reads it from stdin, and `--prompt-file <path>` from a file (not both). With a prompt given either of those other ways, what is piped into stdin goes after it as a block of its own, headed `[Piped input: …]`, so `git diff | ryter -p "review this"` sends the diff with the request. Up to 1 MB of each; past that, point the model at a file instead. Stdin is read only when it is a pipe or a file: a terminal, `/dev/null` or a socket is left alone, so a script that leaves stdin open doesn't hang the run. A pipe is read to its end, though: in a loop that reads its own input (`… | while read f; do ryter -p "fix $f"; done`), give each run `</dev/null`, or the first run takes the rest of the list.
+- **`--resume <id>`** continues that session (its id, or a unique start of it, as `ryter sessions` lists them) headless, in the mode it was left in unless `--mode` says otherwise. It must be one of this directory's sessions; one from another directory is refused before anything is sent. Each run's `result` record names its session, so a script can chain them: `id=$(ryter -p "plan it" --json | jq -r 'select(.kind=="result") | .result.session')`, then `ryter -p "now build it" --resume "$id" --mode build`. `-c` still continues the latest.
+- **`--deny <pattern>`** (repeat it for more) refuses what the pattern matches, for this run only, in every mode: a command pattern as `[permissions.bash]` takes it (`*` any run of characters, `?` one, matched against each command of a line: `"git push*"`), or `edit` for the project's files. It only narrows: it wins over a more specific allow in your rules, over `--always-approve` and over `--yolo`, and nothing is saved. There is no `--allow`: a write outside the project, the project's `.env` and root are never opened from the command line. `--deny` covers the model's shell commands and edits; the commands of the run file (`.ryter/run.toml`) are yours and run as they are.
+- **`--output-schema <file.json>`** asks for the final answer as one JSON value matching that JSON Schema; the schema goes to the model with the prompt. The answer (the whole reply, or one fenced block) is checked: a mismatch is told to the model once, with what is wrong, and it answers again; still wrong, the run exits 9 and the record's `error` says what failed. A match is in the record as `output`. Ryter checks `type`, `properties`, `required`, `additionalProperties`, `items`, `enum`, `const`, the number, length and count bounds (`minimum`, `maxLength`, `minItems`, `uniqueItems` and the like), `pattern`, `anyOf`, `oneOf`, `allOf` and `not`, and passes over notes such as `title`, `description` and `format`. A schema with anything else (`$ref`, `if`, `patternProperties`) is refused before anything is sent, so no answer passes on a rule that wasn't checked.
+
+Outbound MCP servers are not started in a headless run; they wait for the gate to judge MCP calls (0.80.0).
 
 ## Modes
 
@@ -1040,10 +1062,18 @@ A file with a higher number than this Ryter knows stops it, says so, and is left
 
 | Code | Meaning |
 | --- | --- |
-| 0 | ok |
+| 0 | ok; for `ryter -p`, the turn completed |
 | 1 | error (including not a tty without `-p`) |
+| 4 | `ryter -p`: the turn used every round it may (`--rounds`, `[limits] rounds`) |
+| 5 | `ryter -p`: stuck: the model made the same call with the same result again and again, or auto mode stopped a turn that went nowhere |
+| 6 | `ryter -p`: cut off: the reply hit the model's output limit three times in a row |
+| 7 | `ryter -p`: cancelled (Ctrl+C, or SIGINT from a script) |
+| 8 | `ryter -p`: the run needed a person's yes and nobody was there to give it (an ask of the gate, a write outside the project, the project's `.env`, a command as root, a mode switch, a run file, a change to your rules, the browser, `ask_user`) |
+| 9 | `ryter -p --output-schema`: the answer did not match the schema, after one retry |
 
-Exit code `3` (a spend budget reached) went with the spend limits in 0.56.2.
+Which one, when several apply: a cancel is 7; otherwise anything that went unanswered is 8, since it is the likeliest reason the work isn't done, even if the model finished after it; otherwise how the turn stopped (4, 5, 6, or 0); and a completed turn whose answer failed its schema is 9. With `--json`, the closing `result` record says the same as `reason` and `exit_code`.
+
+Exit code `3` (a spend budget reached) went with the spend limits in 0.56.2, and stays unused, so a script that still reads it can't mistake a new meaning. None of the codes is about money.
 
 ## Repeatable acceptance checks
 

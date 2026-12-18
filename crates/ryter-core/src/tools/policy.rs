@@ -2984,6 +2984,10 @@ fn decide_segment_in(seg: &str, ctx: &ToolContext, in_container: bool) -> Decisi
         return Decision::Deny;
     }
     let judged = set.and(judge(seg, &words, &parsed, ctx, in_container));
+    // `ryter -p --deny`: this run's own refusals, in every mode.
+    if ctx.permissions.denied_for_run(seg) {
+        return Decision::Deny;
+    }
     // In the hats that do the work, the user's own answer for this command
     // has the last word, short of a refusal: a refusal is the gate's, and
     // no rule opens it.

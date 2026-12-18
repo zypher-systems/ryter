@@ -20,6 +20,7 @@ pub mod git;
 pub mod hooks;
 pub mod ids;
 pub mod instructions;
+pub mod json_schema;
 pub mod llm;
 pub mod map;
 pub mod mcp;
@@ -49,6 +50,7 @@ pub mod session;
 pub mod skill;
 pub mod spend;
 pub mod steer;
+pub mod stop;
 pub mod storage;
 #[cfg(unix)]
 pub mod sudo;

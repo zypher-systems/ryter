@@ -738,6 +738,10 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
     {
         v["footer"] = json!(ryter_app::wording::btw_footer(mode.as_str(), model, *usd));
     }
+    // A stopped turn is said in the TUI's words (ryter-core's).
+    if let AgentEvent::Cancelled = &ev {
+        v["line"] = json!(ryter_core::stop::line(ryter_core::stop::Stop::Cancelled));
+    }
     // A saved output is named in the TUI's words.
     if let AgentEvent::ToolOutputSaved { bytes, .. } = &ev {
         v["line"] = json!(ryter_app::wording::saved_output(*bytes));

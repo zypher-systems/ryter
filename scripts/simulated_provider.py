@@ -125,8 +125,10 @@ mode = "off"
         self.config.chmod(0o600)
 
     def run(self, *args):
+        # stdin closed: `ryter -p` adds what is piped into it to the prompt.
         return subprocess.run([str(self.binary), *args], cwd=self.project, env=self.env,
-                              capture_output=True, text=True, timeout=30)
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              timeout=30)
 
     def events(self, *args):
         result = self.run('--json', *args)

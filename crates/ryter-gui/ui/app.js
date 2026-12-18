@@ -1158,7 +1158,7 @@ function onAgent(ev) {
       reasoningEnd(); assistantEnd();
       foldEdits();
       S.stopped = true;
-      sys("stopped");
+      sys(ev.line || "stopped");
       S.busy = false; drawBusy();
       break;
     case "error":
