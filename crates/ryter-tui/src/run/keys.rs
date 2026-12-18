@@ -183,9 +183,16 @@ fn esc(view: &mut View) -> Action {
         view.system("steering message dropped");
         return Action::DropSteer;
     }
-    if view.queued_prompt.take().is_some() {
-        view.system("queued message dropped");
-        return Action::None;
+    match view.queued.clear() {
+        0 => {}
+        1 => {
+            view.system("queued message dropped");
+            return Action::None;
+        }
+        n => {
+            view.system(format!("{n} queued messages dropped"));
+            return Action::None;
+        }
     }
     if view.busy && !view.cancelling {
         return Action::Cancel;

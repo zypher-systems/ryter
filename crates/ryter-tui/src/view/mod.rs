@@ -165,9 +165,9 @@ pub struct View {
     pub history: History,
     /// Info panel visible (session state).
     pub panel_visible: bool,
-    /// Message queued while busy (`R-COMP-16`), sent when the turn ends:
-    /// `Ctrl+N`.
-    pub queued_prompt: Option<String>,
+    /// Messages queued while busy (`R-COMP-16`) with `Ctrl+N`, each sent
+    /// as a turn of its own, in order, as the one before it ends (#203).
+    pub queued: ryter_app::MessageQueue,
     /// Messages sent while busy, as typed, until the model takes them at
     /// its next round (#131).
     pub steering: Vec<String>,
@@ -506,7 +506,7 @@ impl View {
             panels: PanelStack::default(),
             history: History::default(),
             panel_visible: true,
-            queued_prompt: None,
+            queued: ryter_app::MessageQueue::new(),
             steering: Vec::new(),
             username: "you".into(),
             tz_offset: 0,
@@ -763,9 +763,27 @@ impl View {
             return self.submit_user(shown, expanded);
         }
         self.history.push(&shown);
-        self.queued_prompt = Some(expanded);
-        self.system("queued · sent when the current turn completes");
+        self.queued.push(expanded);
+        let n = self.queued.len();
+        if n == 1 {
+            self.system("queued · sent when the current turn completes");
+        } else {
+            self.system(format!(
+                "{n} messages queued · sent one after another as each turn completes"
+            ));
+        }
         Action::None
+    }
+
+    /// Send the oldest queued message once no turn is under way. One at a
+    /// time: sending it starts a turn, and the next waits for that one to
+    /// end.
+    pub fn send_queued(&mut self) -> Option<Action> {
+        if self.busy {
+            return None;
+        }
+        let q = self.queued.pop_front()?;
+        Some(self.submit_user(q.clone(), q))
     }
 
     /// What the model said last in this turn, before it asked: its last
@@ -839,7 +857,7 @@ impl View {
         self.turn = 0;
         self.scroll = ChatScroll::new();
         self.activity = Activity::new(self.activity.mode);
-        self.queued_prompt = None;
+        self.queued.clear();
         self.steering.clear();
         self.busy = false;
         self.cancelling = false;
@@ -1155,7 +1173,7 @@ mod tests {
         assert_eq!(v.steering, ["next"]);
         let a = v.queue_user("later".into(), "later".into());
         assert_eq!(a, Action::None);
-        assert_eq!(v.queued_prompt.as_deref(), Some("later"));
+        assert_eq!(v.queued.iter().collect::<Vec<_>>(), ["later"]);
     }
 
     /// Without a model list from the server, each built-in has a shipped

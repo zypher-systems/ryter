@@ -68,9 +68,13 @@ fn edge_notes(view: &View, theme: Theme) -> Vec<Span<'static>> {
                 .add_modifier(Modifier::BOLD),
         ));
     }
-    if view.queued_prompt.is_some() {
+    if !view.queued.is_empty() {
+        let label = match view.queued.len() {
+            1 => " queued ".to_string(),
+            n => format!(" {n} queued "),
+        };
         right.push(Span::styled(
-            " queued ",
+            label,
             Style::default()
                 .fg(theme.warn)
                 .bg(theme.bg)

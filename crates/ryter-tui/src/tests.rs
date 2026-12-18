@@ -1674,7 +1674,7 @@ fn workspace_keeps_the_conversation_and_every_hat_accessible() {
             let mut v = racked();
             let hit = crate::draw::render_hit(&v, width, height);
             assert!(hit.chat.width >= 70, "{width}x{height}: {:?}", hit.chat);
-            v.queued_prompt = Some("next task".into());
+            v.queued.push("next task".into());
             let text = render_with_theme(&v, width, height, theme);
             assert!(text.contains("queued"), "{width}x{height}\n{text}");
         }
@@ -4922,7 +4922,7 @@ fn a_message_sent_while_the_model_works_steers_it() {
         KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL),
     );
     assert_eq!(a, Action::None);
-    assert_eq!(v.queued_prompt.as_deref(), Some("then the docs"));
+    assert_eq!(v.queued.iter().collect::<Vec<_>>(), ["then the docs"]);
     assert!(v.composer.is_empty());
 }
 
@@ -4953,8 +4953,85 @@ fn ctrl_n_queues_a_large_paste_in_full() {
     );
     assert_eq!(a, Action::None);
     let want = format!("before {pasted} after");
-    assert_eq!(v.queued_prompt.as_deref(), Some(want.as_str()));
+    assert_eq!(v.queued.iter().collect::<Vec<_>>(), [want.as_str()]);
     assert!(v.composer.is_empty());
+}
+
+/// #203: a second Ctrl+N adds to the queue instead of replacing the first;
+/// the screen says how many wait, and each is sent in order as a turn of
+/// its own when the one before it ends. Esc drops what is still waiting.
+#[test]
+fn ctrl_n_queues_every_message_and_sends_them_in_order() {
+    let mut v = idle();
+    let _ = v.submit_user("update the client".into(), "update the client".into());
+    let queue = |v: &mut View, s: &str| {
+        for c in s.chars() {
+            let _ = crate::run_keys_handle(v, key(KeyCode::Char(c)));
+        }
+        crate::run_keys_handle(v, KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL))
+    };
+    let finish = |v: &mut View| {
+        let turn = v.turn;
+        crate::run_events_apply(
+            v,
+            AgentEvent::TurnFinished {
+                turn,
+                tools: 0,
+                duration_ms: 1000,
+            },
+        );
+    };
+    assert_eq!(queue(&mut v, "then the docs"), Action::None);
+    let frame = render_to_string(&v, 120, 30);
+    assert!(frame.contains(" queued "), "{frame}");
+    assert!(!frame.contains("1 queued"), "{frame}");
+    assert_eq!(queue(&mut v, "then the tests"), Action::None);
+    assert_eq!(queue(&mut v, "then the release notes"), Action::None);
+    assert_eq!(
+        v.queued.iter().collect::<Vec<_>>(),
+        ["then the docs", "then the tests", "then the release notes"]
+    );
+    let frame = render_to_string(&v, 120, 30);
+    assert!(frame.contains("3 queued"), "{frame}");
+    assert!(frame.contains("3 messages queued"), "{frame}");
+    // Nothing goes while the first turn runs.
+    assert_eq!(v.send_queued(), None);
+    for want in ["then the docs", "then the tests", "then the release notes"] {
+        finish(&mut v);
+        assert_eq!(v.send_queued(), Some(Action::Submit(want.into())));
+        assert!(v.busy);
+        assert_eq!(v.send_queued(), None, "one turn at a time");
+    }
+    assert!(v.queued.is_empty());
+    finish(&mut v);
+    assert_eq!(v.send_queued(), None);
+    let users: Vec<&str> = v
+        .messages
+        .iter()
+        .filter(|m| matches!(m.kind, MessageKind::User))
+        .map(|m| m.body.as_str())
+        .collect();
+    assert_eq!(
+        users,
+        [
+            "update the client",
+            "then the docs",
+            "then the tests",
+            "then the release notes"
+        ]
+    );
+    // Esc drops every message still waiting, and says how many.
+    let _ = v.submit_user("one more".into(), "one more".into());
+    let _ = queue(&mut v, "a");
+    let _ = queue(&mut v, "b");
+    assert_eq!(
+        crate::run_keys_handle(&mut v, key(KeyCode::Esc)),
+        Action::None
+    );
+    assert!(v.queued.is_empty());
+    assert!(v.busy, "the first Esc drops the queue, not the turn");
+    let frame = render_to_string(&v, 120, 30);
+    assert!(frame.contains("2 queued messages dropped"), "{frame}");
 }
 
 /// A project with Claude Code's skills and no `.ryter/` is asked about in

@@ -451,12 +451,9 @@ fn loop_ui(
             }
             view.steering.clear();
         }
-        if !view.busy {
-            if let Some(q) = view.queued_prompt.take() {
-                let a = view.submit_user(q.clone(), q);
-                actions::perform(view, cx, a);
-                dirty = true;
-            }
+        if let Some(a) = view.send_queued() {
+            actions::perform(view, cx, a);
+            dirty = true;
         }
         if cx.quit_after_turn && !view.busy {
             cx.want_quit = true;
