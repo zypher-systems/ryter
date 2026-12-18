@@ -1309,6 +1309,7 @@ fn build_agent(b: BuildAgent<'_>) -> Agent {
         last_command_took: std::time::Duration::ZERO,
         last_check: None,
         session_turns: 0,
+        skills: Default::default(),
     }
 }
 

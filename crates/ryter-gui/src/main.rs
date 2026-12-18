@@ -26,6 +26,12 @@ fn send(text: String, cmds: Cmds<'_>) {
     let _ = cmds.send(Cmd::Send(text));
 }
 
+/// The palette's rows for your commands and skills.
+#[tauri::command]
+fn slash_list(cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::SlashList);
+}
+
 /// Stop the running turn.
 #[tauri::command]
 fn stop(cmds: Cmds<'_>) {
@@ -316,6 +322,7 @@ fn main() -> ExitCode {
         .invoke_handler(tauri::generate_handler![
             hello,
             send,
+            slash_list,
             stop,
             new_session,
             resume,

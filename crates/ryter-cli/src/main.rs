@@ -497,6 +497,23 @@ async fn run_prompt(
         eprintln!("warning: [spend] enabled = false; counters still increment");
     }
     let home = config::home_dir();
+    // `/tidy x` runs the user's command as either screen runs it; a
+    // screen's own command, a removed one or an unknown name is refused
+    // before a session is made or anything is spent.
+    let (prompt, notices) = ryter_app::slash::headless(
+        &ryter_app::CatalogAt {
+            home: home.clone(),
+            root: Some(cwd.clone()),
+            trusted: config::is_trusted(&cwd),
+            claude: cfg.features.claude,
+        }
+        .load(),
+        &prompt,
+    )
+    .map_err(Error::Config)?;
+    for n in notices {
+        eprintln!("ryter: {n}");
+    }
     let last = config::load_last_route(&home);
     let (conn_name, model) = config::resolve_route(
         &cfg,
@@ -633,6 +650,7 @@ async fn run_prompt(
         last_command_took: std::time::Duration::ZERO,
         last_check: None,
         session_turns: 0,
+        skills: Default::default(),
     };
     agent.fire_session_start()?;
     let result = agent.turn(&prompt).await;
@@ -1105,7 +1123,16 @@ impl ryter_core::InboundHost for ServeHost {
             .try_lock()
             .map_err(|_| Error::Config("busy; a prompt is already running".into()))?;
         let rt = self.rt.lock().map_err(|e| Error::Config(e.to_string()))?;
-        let result = rt.block_on(agent.turn(text));
+        // A slash line is read as the screens read it (`/tidy x`).
+        let commands = ryter_app::CatalogAt {
+            home: agent.home.clone(),
+            root: agent.project_root.clone(),
+            trusted: agent.trusted,
+            claude: agent.cfg.as_ref().is_none_or(|c| c.features.claude),
+        };
+        let (text, _notices) =
+            ryter_app::slash::headless(&commands.load(), text).map_err(Error::Config)?;
+        let result = rt.block_on(agent.turn(&text));
         let last_error = result
             .as_ref()
             .err()
@@ -1230,6 +1257,7 @@ fn mcp_serve() -> ryter_core::Result<()> {
         last_command_took: std::time::Duration::ZERO,
         last_check: None,
         session_turns: 0,
+        skills: Default::default(),
     };
     if let Err(e) = agent.fire_session_start() {
         eprintln!("{e}");
@@ -1370,6 +1398,7 @@ fn serve_host_from_config(
         last_command_took: std::time::Duration::ZERO,
         last_check: None,
         session_turns: 0,
+        skills: Default::default(),
     };
     agent.fire_session_start()?;
     Ok(ServeHost::new(agent, rt))

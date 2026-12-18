@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use crate::error::{Error, Result};
 
 /// One `SKILL.md` (or `skills/<name>.md`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Skill {
     /// Slash name (`/review`).
     pub name: String,
@@ -22,6 +22,178 @@ pub struct Skill {
     pub body: String,
     /// File it was loaded from.
     pub source: PathBuf,
+    /// Declared arguments (`arguments:`, or Claude Code's
+    /// `argument-hint:`), in order: shown beside the name and bound to the
+    /// words typed after it ([`bind_arguments`]).
+    pub arguments: Vec<String>,
+    /// `allowed-tools:` as written. Present, it narrows the tools offered
+    /// for the turn the skill is run in ([`Skill::allowed_tools`]); it never
+    /// adds one the mode doesn't offer.
+    pub allowed_tools: Option<Vec<String>>,
+    /// `paths:` globs. A skill with paths is left out of the system
+    /// prompt's list, and offered in a tool result the first time the
+    /// model reads or changes a file under them ([`Skill::covers`]).
+    pub paths: Vec<String>,
+    /// `model:` as written. Read and ignored: the model is the user's
+    /// choice ([`model_notice`]).
+    pub model: Option<String>,
+}
+
+/// The one line said when a skill or command that names a model is run.
+pub fn model_notice(name: &str, model: &str) -> String {
+    format!("/{name} names a model ({model}); Ryter ignores it: the model is your choice")
+}
+
+/// What a skill's or command's front matter says, as both screens list
+/// it: one `label: value` pair per key that is set.
+pub fn front_matter_rows(
+    arguments: &[String],
+    allowed_tools: Option<&[String]>,
+    paths: &[String],
+    model: Option<&str>,
+) -> Vec<(&'static str, String)> {
+    let mut rows = Vec::new();
+    if !arguments.is_empty() {
+        rows.push(("arguments", argument_hint(arguments)));
+    }
+    if let Some(tools) = allowed_tools {
+        let (known, unknown) = map_tools(tools);
+        let mut v = if known.is_empty() {
+            "none of the mode's tools".to_string()
+        } else {
+            known.join(", ")
+        };
+        if !unknown.is_empty() {
+            v.push_str(&format!(" (not Ryter's: {})", unknown.join(", ")));
+        }
+        rows.push(("allowed tools", v));
+    }
+    if !paths.is_empty() {
+        rows.push(("paths", paths.join(", ")));
+    }
+    if let Some(m) = model {
+        rows.push(("model", format!("{m} (ignored: the model is your choice)")));
+    }
+    rows
+}
+
+/// `<file> <focus>`: declared arguments as the palette and the lists show
+/// them.
+pub fn argument_hint(arguments: &[String]) -> String {
+    arguments
+        .iter()
+        .map(|a| format!("<{a}>"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The words typed after a command, bound to its declared arguments in
+/// order; the last one takes the rest of the line. One left without a
+/// word is bound to nothing.
+pub fn bind_arguments<'a>(declared: &'a [String], args: &'a str) -> Vec<(&'a str, &'a str)> {
+    let mut rest = args.trim();
+    let mut out = Vec::with_capacity(declared.len());
+    for (i, name) in declared.iter().enumerate() {
+        if i + 1 == declared.len() {
+            out.push((name.as_str(), rest));
+            rest = "";
+        } else {
+            let (word, more) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+            out.push((name.as_str(), word));
+            rest = more.trim_start();
+        }
+    }
+    out
+}
+
+/// `body` with its placeholders filled, or `None` when it has none:
+/// `$ARGUMENTS` (the whole line), and `$name` or `${name}` for a declared
+/// argument. Any other `$` (`$HOME`, awk's `$1`) is left as written.
+fn fill(body: &str, declared: &[String], args: &str) -> Option<String> {
+    let args = args.trim();
+    let bound = bind_arguments(declared, args);
+    let mut out = String::with_capacity(body.len() + args.len());
+    let mut used = false;
+    let mut rest = body;
+    while let Some(at) = rest.find('$') {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 1..];
+        let (ident, len) = if let Some(inner) = after.strip_prefix('{') {
+            match inner.find('}') {
+                Some(end) => (&inner[..end], end + 2),
+                None => ("", 0),
+            }
+        } else {
+            let end = after
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .unwrap_or(after.len());
+            (&after[..end], end)
+        };
+        let value = if ident == "ARGUMENTS" {
+            Some(args)
+        } else {
+            bound.iter().find(|(n, _)| *n == ident).map(|(_, v)| *v)
+        };
+        match value {
+            Some(v) if len > 0 => {
+                out.push_str(v);
+                used = true;
+                rest = &after[len..];
+            }
+            _ => {
+                out.push('$');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    used.then_some(out)
+}
+
+/// The tools in an `allowed-tools` list, as Ryter names them, and the
+/// names that are none of Ryter's. Claude Code's names map to Ryter's
+/// (`Read` is `read_file`, `Edit` is `search_replace` and `patch`), and a
+/// pattern in brackets (`Bash(git:*)`) gives the whole tool: the gate still
+/// judges every command it runs.
+pub fn map_tools(listed: &[String]) -> (Vec<String>, Vec<String>) {
+    let all = crate::tools::tools_for(crate::role::Role::Build);
+    let mut known: Vec<String> = Vec::new();
+    let mut unknown = Vec::new();
+    for raw in listed {
+        let bare = raw.split('(').next().unwrap_or(raw).trim();
+        let l = bare.to_ascii_lowercase();
+        let names: Vec<&str> = match l.as_str() {
+            "read" => vec!["read_file"],
+            "edit" | "multiedit" => vec!["search_replace", "patch"],
+            "ls" => vec!["list_dir"],
+            "webfetch" => vec!["web_fetch"],
+            "websearch" => vec!["web_search"],
+            "todowrite" => vec!["todo_write"],
+            "task" | "agent" => vec!["scout"],
+            m if m.starts_with("mcp__") => vec!["search_tool", "use_tool"],
+            other => all.iter().copied().filter(|t| *t == other).collect(),
+        };
+        if names.is_empty() {
+            if !bare.is_empty() {
+                unknown.push(bare.to_string());
+            }
+            continue;
+        }
+        for n in names {
+            if !known.iter().any(|k| k == n) {
+                known.push(n.to_string());
+            }
+        }
+    }
+    (known, unknown)
+}
+
+/// The skill a turn's message runs: its name, when the message is a
+/// skill's expansion ([`Skill::expand`] starts it `# Skill: <name>`).
+pub fn invoked_skill(message: &str) -> Option<&str> {
+    let first = message.lines().next()?;
+    let name = first.strip_prefix("# Skill: ")?.trim();
+    valid_name(name).then_some(name)
 }
 
 /// Skills that ship with Ryter. A user or project skill of the same name
@@ -145,19 +317,92 @@ impl Skill {
         fs::read_to_string(&path).map_err(|e| format!("{rel}: {e}"))
     }
 
-    /// Prompt sent to the model when the skill is invoked.
+    /// Prompt sent to the model when the skill is invoked. Placeholders in
+    /// the body are filled ([`fill`]); a body with none gets the arguments
+    /// after it, each declared one by name.
     pub fn expand(&self, args: &str) -> String {
-        let mut s = format!("# Skill: {}\n\n{}", self.name, self.body.trim());
-        if !args.trim().is_empty() {
+        let head = format!("# Skill: {}\n\n", self.name);
+        if let Some(body) = fill(&self.body, &self.arguments, args) {
+            return format!("{head}{}", body.trim());
+        }
+        let mut s = format!("{head}{}", self.body.trim());
+        if args.trim().is_empty() {
+            return s;
+        }
+        if self.arguments.is_empty() {
             s.push_str("\n\nArguments: ");
             s.push_str(args.trim());
+        } else {
+            s.push_str("\n\nArguments:");
+            for (name, value) in bind_arguments(&self.arguments, args) {
+                s.push_str(&format!("\n- {name}: {value}"));
+            }
         }
         s
+    }
+
+    /// Whether running it asks for arguments: it declares some, or its
+    /// body has a placeholder for them.
+    pub fn takes_arguments(&self) -> bool {
+        !self.arguments.is_empty() || fill(&self.body, &[], "x").is_some()
+    }
+
+    /// The tools offered while the skill runs, as Ryter names them, when
+    /// its front matter lists any: never more than the mode offers, and
+    /// `load_skill` stays, so it can read its own files. `None` when it
+    /// lists none, and nothing is narrowed.
+    pub fn allowed_tools(&self) -> Option<Vec<String>> {
+        let listed = self.allowed_tools.as_ref()?;
+        let (mut known, _) = map_tools(listed);
+        if !known.iter().any(|k| k == "load_skill") {
+            known.push("load_skill".into());
+        }
+        Some(known)
+    }
+
+    /// Whether `rel`, a path from the project's root, is under one of its
+    /// `paths`. A glob with no `/` matches a file's name at any depth (as
+    /// in `.gitignore`); one ending in `/` is the folder and all in it.
+    pub fn covers(&self, rel: &str) -> bool {
+        let rel = rel.trim_start_matches("./");
+        let opts = glob::MatchOptions {
+            case_sensitive: true,
+            require_literal_separator: true,
+            require_literal_leading_dot: false,
+        };
+        self.paths.iter().any(|p| {
+            let p = p.trim().trim_start_matches("./");
+            let p = if let Some(dir) = p.strip_suffix('/') {
+                format!("{dir}/**")
+            } else {
+                p.to_string()
+            };
+            let Ok(pat) = glob::Pattern::new(&p) else {
+                return false;
+            };
+            if p.contains('/') {
+                pat.matches_with(rel, opts)
+            } else {
+                rel.rsplit('/')
+                    .next()
+                    .is_some_and(|n| pat.matches_with(n, opts))
+            }
+        })
+    }
+
+    /// Its front matter, as both screens list it.
+    pub fn front_matter(&self) -> Vec<(&'static str, String)> {
+        front_matter_rows(
+            &self.arguments,
+            self.allowed_tools.as_deref(),
+            &self.paths,
+            self.model.as_deref(),
+        )
     }
 }
 
 /// One `~/.ryter/commands/<name>.md`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UserCommand {
     /// Slash name.
     pub name: String,
@@ -167,19 +412,35 @@ pub struct UserCommand {
     pub body: String,
     /// File it was loaded from.
     pub source: PathBuf,
+    /// Declared arguments, as a skill's.
+    pub arguments: Vec<String>,
+    /// `model:` as written: read and ignored, as a skill's.
+    pub model: Option<String>,
 }
 
 impl UserCommand {
-    /// Expand `$ARGUMENTS` (or append args when the placeholder is absent).
+    /// Fill the placeholders (`$ARGUMENTS`, `$1`, a declared `$name`), or
+    /// append the arguments when there are none.
     pub fn expand(&self, args: &str) -> String {
+        if let Some(body) = fill(&self.body, &self.arguments, args) {
+            return body;
+        }
         let args = args.trim();
-        if self.body.contains("$ARGUMENTS") {
-            self.body.replace("$ARGUMENTS", args)
-        } else if args.is_empty() {
+        if args.is_empty() {
             self.body.clone()
         } else {
             format!("{}\n\n{args}", self.body.trim_end())
         }
+    }
+
+    /// Whether running it asks for arguments.
+    pub fn takes_arguments(&self) -> bool {
+        !self.arguments.is_empty() || fill(&self.body, &[], "x").is_some()
+    }
+
+    /// Its front matter, as both screens list it.
+    pub fn front_matter(&self) -> Vec<(&'static str, String)> {
+        front_matter_rows(&self.arguments, None, &[], self.model.as_deref())
     }
 }
 
@@ -224,6 +485,14 @@ impl SlashCatalog {
     /// Skills the model may load, name-sorted.
     pub fn for_model(&self) -> Vec<&Skill> {
         self.skills.iter().filter(|s| s.model_invocable).collect()
+    }
+
+    /// The user-invocable skill a turn's message runs ([`invoked_skill`]).
+    pub fn invoked(&self, message: &str) -> Option<&Skill> {
+        let name = invoked_skill(message)?;
+        self.skills
+            .iter()
+            .find(|s| s.user_invocable && s.name == name)
     }
 
     /// The skill `name` if the model may load it.
@@ -484,7 +753,76 @@ fn parse_skill_text(text: &str, fallback: &str, source: PathBuf) -> Option<Skill
         model_invocable,
         body: body.trim().to_string(),
         source,
+        arguments: arguments_of(&fm),
+        allowed_tools: fm
+            .get("allowed-tools")
+            .or_else(|| fm.get("allowed_tools"))
+            .map(|v| list_of(v)),
+        paths: fm.get("paths").map(|v| list_of(v)).unwrap_or_default(),
+        model: model_of(&fm),
     })
+}
+
+/// `arguments:` as a list, else the names in Claude Code's
+/// `argument-hint: [file] [focus]`.
+fn arguments_of(fm: &BTreeMap<String, String>) -> Vec<String> {
+    let raw = match fm.get("arguments") {
+        Some(v) => list_of(v),
+        None => fm
+            .get("argument-hint")
+            .or_else(|| fm.get("argument_hint"))
+            .map(|v| {
+                v.split_whitespace()
+                    .map(|w| w.trim_matches(|c| matches!(c, '[' | ']' | '<' | '>')))
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default(),
+    };
+    raw.into_iter()
+        .map(|a| a.trim().trim_start_matches('$').to_string())
+        .filter(|a| valid_name(a))
+        .collect()
+}
+
+fn model_of(fm: &BTreeMap<String, String>) -> Option<String> {
+    fm.get("model")
+        .map(|m| m.trim().to_string())
+        .filter(|m| !m.is_empty() && m != "inherit")
+}
+
+/// A front-matter list: YAML's `- item` lines or `[a, b]`, or items
+/// written on one line, apart by commas or spaces. A space inside
+/// brackets (`Bash(git add:*)`) stays in its item.
+fn list_of(v: &str) -> Vec<String> {
+    let v = v.trim();
+    let v = v
+        .strip_prefix('[')
+        .and_then(|x| x.strip_suffix(']'))
+        .unwrap_or(v);
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut depth = 0i32;
+    for c in v.chars() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        if depth <= 0 && (c == ',' || c.is_whitespace()) {
+            if !cur.is_empty() {
+                out.push(unquote(cur.trim()));
+                cur.clear();
+            }
+            continue;
+        }
+        cur.push(c);
+    }
+    if !cur.trim().is_empty() {
+        out.push(unquote(cur.trim()));
+    }
+    out.retain(|s| !s.is_empty());
+    out
 }
 
 fn parse_command(path: &Path, fallback: &str) -> Option<UserCommand> {
@@ -510,6 +848,8 @@ fn parse_command(path: &Path, fallback: &str) -> Option<UserCommand> {
         description,
         body,
         source: path.to_path_buf(),
+        arguments: arguments_of(&fm),
+        model: model_of(&fm),
     })
 }
 
@@ -587,7 +927,16 @@ fn frontmatter_fields(lines: &[&str]) -> BTreeMap<String, String> {
             more.pop();
         }
         let literal = head.starts_with('|');
-        let val = if matches!(head, ">" | ">-" | ">+" | "|" | "|-" | "|+")
+        let listed = head.is_empty()
+            && !more.is_empty()
+            && more.iter().all(|l| l.is_empty() || l.starts_with("- "));
+        let val = if listed {
+            more.iter()
+                .filter_map(|l| l.strip_prefix("- "))
+                .map(|l| unquote(l.trim()))
+                .collect::<Vec<_>>()
+                .join("\n")
+        } else if matches!(head, ">" | ">-" | ">+" | "|" | "|-" | "|+")
             || (head.is_empty() && !more.is_empty())
         {
             if literal {
@@ -982,5 +1331,107 @@ mod tests {
         )
         .unwrap();
         assert_eq!(s.description, "quoted: yes");
+    }
+
+    /// The front matter 0.66.0 reads: `arguments` (or Claude Code's
+    /// `argument-hint`), `allowed-tools` as a list or a line, `paths`, and a
+    /// `model` that is kept only to be shown as ignored.
+    #[test]
+    fn the_new_front_matter_is_read() {
+        let s = parse_skill_text(
+            "---\nname: port\narguments:\n  - file\n  - target\nallowed-tools: Read, Grep, Bash(git log:*), Frobnicate\npaths:\n  - \"src/**/*.rs\"\n  - '*.toml'\nmodel: opus\n---\nPort $file to ${target}; all: $ARGUMENTS; $HOME stays; awk {print $1}\n",
+            "x",
+            PathBuf::from("x"),
+        )
+        .unwrap();
+        assert_eq!(s.arguments, ["file", "target"]);
+        assert_eq!(
+            s.allowed_tools.as_deref().unwrap(),
+            ["Read", "Grep", "Bash(git log:*)", "Frobnicate"]
+        );
+        assert_eq!(s.paths, ["src/**/*.rs", "*.toml"]);
+        assert_eq!(s.model.as_deref(), Some("opus"));
+        assert_eq!(
+            s.allowed_tools().unwrap(),
+            ["read_file", "grep", "bash", "load_skill"]
+        );
+        assert_eq!(
+            s.expand("a.py rust, please"),
+            "# Skill: port\n\nPort a.py to rust, please; all: a.py rust, please; $HOME stays; awk {print $1}"
+        );
+        assert!(s.takes_arguments());
+        let rows = s.front_matter();
+        assert_eq!(rows[0], ("arguments", "<file> <target>".to_string()));
+        assert_eq!(
+            rows[1],
+            (
+                "allowed tools",
+                "read_file, grep, bash (not Ryter's: Frobnicate)".to_string()
+            )
+        );
+        assert_eq!(rows[2], ("paths", "src/**/*.rs, *.toml".to_string()));
+        assert!(rows[3].1.contains("ignored"));
+        // Claude Code's hint, and inline lists.
+        let s = parse_skill_text(
+            "---\nargument-hint: [issue] [priority]\nallowed-tools: [Read, Edit]\n---\nFix it.\n",
+            "fix",
+            PathBuf::from("x"),
+        )
+        .unwrap();
+        assert_eq!(s.arguments, ["issue", "priority"]);
+        assert_eq!(
+            s.allowed_tools().unwrap(),
+            ["read_file", "search_replace", "patch", "load_skill"]
+        );
+        assert_eq!(
+            s.expand("12 high"),
+            "# Skill: fix\n\nFix it.\n\nArguments:\n- issue: 12\n- priority: high"
+        );
+        // No front matter: nothing narrowed, nothing declared, old wording.
+        let s = parse_skill_text("Look.\n", "look", PathBuf::from("x")).unwrap();
+        assert!(s.allowed_tools().is_none() && s.front_matter().is_empty());
+        assert_eq!(s.expand("x"), "# Skill: look\n\nLook.\n\nArguments: x");
+        assert!(!s.takes_arguments());
+    }
+
+    /// `paths` globs: with a `/` from the project's root, without one a
+    /// file's name at any depth, a trailing `/` a whole folder.
+    #[test]
+    fn paths_cover_files_as_gitignore_reads_them() {
+        let s = Skill {
+            name: "rs".into(),
+            paths: vec!["src/*.rs".into(), "*.toml".into(), "docs/".into()],
+            ..Default::default()
+        };
+        assert!(s.covers("src/main.rs"));
+        assert!(s.covers("./src/main.rs"));
+        assert!(!s.covers("src/a/b.rs"), "* stops at a /");
+        assert!(s.covers("Cargo.toml") && s.covers("crates/x/Cargo.toml"));
+        assert!(s.covers("docs/guide.md") && s.covers("docs/a/b.md"));
+        assert!(!s.covers("README.md"));
+        let deep = Skill {
+            paths: vec!["src/**/*.rs".into()],
+            ..Default::default()
+        };
+        assert!(deep.covers("src/a/b.rs") && deep.covers("src/main.rs"));
+    }
+
+    /// A skill's expansion names it on its first line, which is how a turn
+    /// knows the skill the user ran; nothing else is read as one.
+    #[test]
+    fn the_skill_a_turn_runs_is_named_by_its_expansion() {
+        let home = TempDir::new().unwrap();
+        fs::create_dir_all(home.path().join("skills")).unwrap();
+        fs::write(
+            home.path().join("skills/look.md"),
+            "---\nallowed-tools: Read\n---\nLook.\n",
+        )
+        .unwrap();
+        let cat = load_catalog(home.path(), None, false);
+        let msg = cat.expand("look", "src").unwrap();
+        assert_eq!(cat.invoked(&msg).map(|s| s.name.as_str()), Some("look"));
+        assert!(cat.invoked("look at # Skill: look").is_none());
+        assert!(cat.invoked("# Skill: missing\n\nx").is_none());
+        assert_eq!(invoked_skill("# Skill: ../x\n"), None);
     }
 }

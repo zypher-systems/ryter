@@ -165,6 +165,7 @@ const S = {
   assistant: null,     // the reply streaming now: { node, text, body }
   reasoning: null,     // { node, pre, text }
   checkpoint: false,
+  slash: [],           // your commands and skills, for the palette (ryter-app's slash::entries)
 };
 
 const convo = () => $("convo-inner");
@@ -994,6 +995,7 @@ function onInit(init) {
   S.toolsMode = init.tools_mode || "ask";
   S.checkpoint = !!init.checkpoint;
   S.wording = init.wording || S.wording;
+  S.slash = init.slash || [];
   $("tools-mode").textContent = toolsWords(S.toolsMode).short;
   drawBanner(init);
   drawModel(); drawSpend(); drawBusy();
@@ -1038,6 +1040,9 @@ function send() {
   if (!text) return;
   input.value = "";
   grow();
+  // A command: the window's own run here; your commands and skills go to
+  // the session, which shows the line once it is sent ("sent").
+  if (text.startsWith("/") && runSlash(text)) return;
   userMsg(text, S.busy);
   call("send", { text });
 }
@@ -1319,6 +1324,11 @@ async function main() {
     showHistory(e.payload.items || []);
   });
   await listen("notice", (e) => toast(e.payload.text));
+  // Your command or skill went: its line as the message, as the TUI shows it.
+  await listen("sent", (e) => { userMsg(e.payload.text, e.payload.steer); scrollDown(); });
+  // A line in the chat: what the TUI says as a system or warning line.
+  await listen("say", (e) => { sys(e.payload.text, e.payload.level); scrollDown(); });
+  await listen("slash", (e) => { S.slash = e.payload || []; if (P.open === "palette" && P.redrawPalette) P.redrawPalette(); });
   await listen("models", (e) => {
     S.modeModels = e.payload;
     if (e.payload.all) { S.model = e.payload.all.model; S.connection = e.payload.all.connection; }

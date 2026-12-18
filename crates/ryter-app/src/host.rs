@@ -61,16 +61,20 @@ pub struct SessionHost {
     status: Arc<Mutex<StatusSnapshot>>,
     spend: Arc<Mutex<String>>,
     transcript: Arc<Mutex<String>>,
+    commands: crate::slash::CatalogAt,
 }
 
 impl SessionHost {
-    /// A host over the worker's request channel and its live copies.
+    /// A host over the worker's request channel and its live copies. A
+    /// prompt that is a slash line is read as the screens read it, with the
+    /// commands and skills at `commands`.
     pub fn new(
         work: mpsc::Sender<Work>,
         cancel: Arc<Cancel>,
         status: Arc<Mutex<StatusSnapshot>>,
         spend: Arc<Mutex<String>>,
         transcript: Arc<Mutex<String>>,
+        commands: crate::slash::CatalogAt,
     ) -> Self {
         Self {
             prompting: Mutex::new(()),
@@ -80,6 +84,7 @@ impl SessionHost {
             status,
             spend,
             transcript,
+            commands,
         }
     }
 }
@@ -93,6 +98,12 @@ impl InboundHost for SessionHost {
         let _turn = self.prompting.try_lock().map_err(|_| {
             ryter_core::Error::Config("busy; an MCP prompt is already running".into())
         })?;
+        // `/tidy x` runs the user's command, as typed in either screen; a
+        // screen's own command or an unknown one is refused, unsent. The
+        // notices (a model key ignored) have no screen to go to here.
+        let (text, _notices) = crate::slash::headless(&self.commands.load(), text)
+            .map_err(ryter_core::Error::Config)?;
+        let text = text.as_str();
         let inbound = self
             .inbound
             .lock()
@@ -320,6 +331,7 @@ mod tests {
             Default::default(),
             Default::default(),
             Default::default(),
+            Default::default(),
         ));
         host.prepare_prompt();
         let caller = host.clone();
@@ -341,6 +353,46 @@ mod tests {
         ));
         assert!(!host.cancel.is_cancelled());
         assert!(!ticket.start(&host.cancel));
+    }
+
+    /// An inbound `ryter_prompt` of `/tidy x` runs the user's command, as
+    /// typed in either screen; `/review` is refused with the audit hint,
+    /// and nothing reaches the worker.
+    #[test]
+    fn an_inbound_prompt_reads_slash_lines_as_the_screens_do() {
+        let home = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir_all(home.path().join("commands")).unwrap();
+        std::fs::write(home.path().join("commands/tidy.md"), "Tidy $ARGUMENTS.\n").unwrap();
+        std::fs::write(home.path().join("commands/review.md"), "mine\n").unwrap();
+        let (work, queued) = mpsc::channel();
+        let host = Arc::new(SessionHost::new(
+            work,
+            Cancel::new(),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            crate::slash::CatalogAt {
+                home: home.path().to_path_buf(),
+                ..Default::default()
+            },
+        ));
+        let e = host.prompt("/review").unwrap_err().to_string();
+        assert!(e.contains("audit and scribe modes"), "{e}");
+        assert!(queued.try_recv().is_err(), "nothing was sent");
+        host.prepare_prompt();
+        let caller = host.clone();
+        let waiting = std::thread::spawn(move || caller.prompt("/tidy x"));
+        let Work::Turn {
+            text,
+            reply: Some(reply),
+            ..
+        } = queued.recv_timeout(Duration::from_secs(5)).unwrap()
+        else {
+            panic!("expected a turn")
+        };
+        assert_eq!(text, "Tidy x.\n");
+        reply.send("done".into()).unwrap();
+        assert_eq!(waiting.join().unwrap().unwrap(), "done");
     }
 
     #[test]

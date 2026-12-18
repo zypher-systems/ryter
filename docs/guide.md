@@ -589,6 +589,15 @@ Type `/` to open the palette; every built-in has a one-line description there. C
 
 User-invocable skills and `~/.ryter/commands/*.md` join the palette under **skills**. Built-ins win on a name clash.
 
+**Your commands everywhere.** A line that starts with a command name is read the same way wherever it comes from: typed in the TUI, sent from the window, `ryter -p "/tidy src/main.rs"`, or a `ryter_prompt` call over inbound MCP. In that order:
+
+1. A built-in runs (`/models`, `/rules`, `/open` in the window, and the rest). `/rules <what to remember>` runs the built-in `rules` skill with your words.
+2. A command that was removed says what took its place: `/review` and `/audit` say the audit and scribe modes are gone, `/test` and `/crew` likewise. A command or skill of your own with one of these names never runs from a slash line; the palette marks it *(shadowed)*.
+3. Your skill, then your command, of that name runs: `~/.ryter/commands/tidy.md` runs as `/tidy x`.
+4. Any other name is an unknown command, and nothing is sent. A line whose first word isn't a name (`/etc/hosts is wrong`) is an ordinary message.
+
+`ryter -p` and inbound MCP refuse a built-in (`/models is a command of the TUI and the window`), a removed command and an unknown one with a message and exit code 1, before anything is sent or spent. In the window, `/` in an empty box or `Ctrl+K` opens the palette, which lists **Your commands** and **Skills** below the built-ins; type the name, then its arguments (`tidy src/main.rs`), and `Enter`. A slash line typed or pasted into the message box and sent works too. *Settings > Skills & commands* has **Run** on each one that can run: it asks for the arguments when the command takes some, and sends it as your next message.
+
 ## Web search
 
 `web_search` looks where you tell it to. Two providers are built in. The easy way: `/provider`, then the **web search** row under the connections. Enter offers Tavily, SearXNG or off; Tavily goes on to the key prompt, SearXNG asks for your server's address. The choice is saved to `~/.ryter/settings.toml`, which wins over `[search]` in `config.toml` (and every TUI save copies the provider there, so after the first one `settings.toml` is the file that counts). The same can be written in `~/.ryter/config.toml` by hand:
@@ -656,8 +665,8 @@ Status and spend remain available during a prompt; the CLI reports the last comp
 | --- | --- |
 | Prompt | `prompts/solo.md`, the one prompt every mode shares; override with `~/.ryter/prompts/solo.md`, then a trusted project's `.ryter/prompts/solo.md` |
 | Rules | `~/.ryter/RYTER.md` for every project; `RYTER.md` (or `AGENTS.md`) at a project's top for that project. See [Your rules](#your-rules). |
-| Skills | `/skills` panel. Files: `~/.ryter/skills/<name>/SKILL.md` (frontmatter `user-invocable`, `model-invocable`), and Claude Code's `~/.claude/skills` (see below). `Enter` runs (optional args), `e` opens the file in `$EDITOR`, `a` writes a stub, `d` deletes a user skill (not a project overlay or a built-in one; it asks, and `Enter` deletes). |
-| User slash | Same `/skills` list (`command` rows). `~/.ryter/commands/<name>.md` (`$ARGUMENTS`) |
+| Skills | `/skills` panel. Files: `~/.ryter/skills/<name>/SKILL.md` (front matter `user-invocable`, `model-invocable`, `arguments`, `allowed-tools`, `paths`; see [Skill front matter](#skill-front-matter)), and Claude Code's `~/.claude/skills` (see below). Under the list, the highlighted skill's front matter. `Enter` runs (optional args), `e` opens the file in `$EDITOR`, `a` writes a stub, `d` deletes a user skill (not a project overlay or a built-in one; it asks, and `Enter` deletes). In the window: *Settings > Skills & commands*, each row with its front matter under it, and **Run**. |
+| User slash | Same `/skills` list (`command` rows). `~/.ryter/commands/<name>.md` (`$ARGUMENTS`, and `arguments` as for a skill) |
 | Hooks | `/hooks` panel. `a` adds: event (`PreToolUse`, `PostToolUse`, `SessionStart`) → command or URL → optional matcher. `d` removes. Live list is `~/.ryter/hooks.toml` (does not rewrite `config.toml`). Command gets JSON on stdin; exit 2 or HTTP 403 denies. A URL must start with `http://` or `https://`. In the window, Settings > Hooks has the same form: *Calls* chooses a command or a URL. Only the hook being added is checked, so a hook already in the files that Ryter can't run (an event from another tool) can still be removed in either screen. |
 | Themes | `/theme` panel previews as you move: `dark`, `light`, `default-16`, or `~/.ryter/themes/<name>.toml`. `Enter` persists to `~/.ryter/settings.toml`. `NO_COLOR` or a 16-color `TERM` degrades automatically. |
 | Project map | *map chars* in `/settings`, Settings → Session in the window, or `[map]` in `config.toml`: `chars` (12000) bounds the map of the project put in front of the model at a session's start; `0` leaves it out. See [Context](#context). |
@@ -669,12 +678,21 @@ Skill example:
 
 ```markdown
 ---
-name: review
+name: diffcheck
 description: Review the current diff
 user-invocable: true
 ---
 Look at `git diff` and report findings.
 ```
+
+### Skill front matter
+
+| Key | What Ryter does with it |
+| --- | --- |
+| `arguments` | The arguments the skill or command takes, in order: `arguments: [file, target]` or a `- file` list. Claude Code's `argument-hint: [file] [target]` is read the same way. The palettes and both skills lists show them as `<file> <target>`. When it runs, the words after the name are bound in order, the last taking the rest of the line: `$file` or `${file}` in the body is replaced, as `$ARGUMENTS` is by the whole line. A body with no placeholder gets the arguments after it, one `- name: value` line each. An argument left without a value is said in one line before it is sent. Other `$` signs (`$HOME`, awk's `$1`) are left alone. |
+| `allowed-tools` | Narrows the tools offered for the turn you run the skill in (`/name`, the palette, or **Run**): only the tools the mode offers and the skill lists, and `load_skill` so it can read its own files. It never adds a tool. A call to any other tool is refused unrun, and a line in the chat says which tools the turn has. Claude Code's names map to Ryter's (`Read` → `read_file`, `Edit`/`MultiEdit` → `search_replace` and `patch`, `LS` → `list_dir`, `WebFetch`/`WebSearch`, `TodoWrite`, `Task` → `scout`, `mcp__…` → MCP's `search_tool` and `use_tool`); a pattern in brackets (`Bash(git log:*)`) gives the whole tool, and the gate still judges every command as always. A name that is none of Ryter's is shown in the skills list and ignored. The next turn has every tool again. When the model loads a skill on its own with `load_skill`, nothing is narrowed. |
+| `paths` | Globs from the project's top: `paths: ["src/**/*.rs", "*.toml"]`. A glob without a `/` matches a file's name at any depth, and one ending in `/` is the whole folder. A skill with `paths` is *offered where the work is*: it is not in the skill list in the model's instructions (so they stay the same, and so does the cache); instead, the first time in a session that the model reads (`read_file`, `list_dir`) or changes (`write`, `search_replace`, `patch`) a file under one of them, that call's result ends with a line naming the skill and its description and telling the model to load it. Each skill is offered once a session. It can still be run with its slash command, and `load_skill` loads it at any time. |
+| `model` | Read and ignored: the model is your choice (`/models`, or Settings > Models). The skills lists show it as ignored, and running the skill or command says so in one line. `model: inherit` says nothing. |
 
 **Skills the model uses on its own.** The model's instructions list every skill it may use, by name and one-line description, and it loads one with `load_skill` when a task calls for it. You can still start any skill yourself with its slash command. `model-invocable: false` keeps a skill to the palette. Write the `description` as when to use the skill, because that line is how the model decides. A skill in `~/.ryter/skills`, or in a trusted project's `.ryter/skills`, replaces a built-in skill of the same name.
 

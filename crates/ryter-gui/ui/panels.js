@@ -13,6 +13,7 @@ const P = {
   commit: null,      // { files, chosen:Set, receipts, receipt, drafting, committing }
   ctx: null,         // the last context event
   product: null,
+  redrawPalette: null, // the open palette's redraw, for your commands arriving
 };
 
 function closeSheet() {
@@ -333,12 +334,48 @@ function commands() {
     ["Config", "permissions", "Durable allow/ask/deny rules", null, () => openSettings("permissions")],
     ["Extensions", "mcp", "MCP servers, inbound, client tokens", null, () => openSettings("mcp")],
     ["Extensions", "skills", "Skills and your commands", null, () => openSettings("skills")],
-    ["Extensions", "rules", "Your rules for every project and this one", null, () => openSettings("rules")],
+    // `/rules <what to remember>` gives it to the model with the rules
+    // skill, as in the TUI; `/rules` alone opens the rules.
+    ["Extensions", "rules", "Your rules for every project and this one", null, (rest) => (rest ? call("send", { text: "/rules " + rest }) : openSettings("rules"))],
     ["Extensions", "hooks", "Lifecycle hooks", null, () => openSettings("hooks")],
     ["Help", "doctor", "Environment, keys, sandbox and provider checks", null, () => { openSettings("doctor"); act({ do: "doctor" }); }],
     ["Help", "update", "Install a newer release of Ryter now, as ryter update does", null, () => { if (updateNow()) toast("Checking for a newer release…"); }],
     ["Help", "help", "Keys and commands", null, showHelp],
   ].map(([group, name, desc, key, run]) => ({ group, name, desc, key, run, tui: !!run.tui }));
+}
+
+// The TUI's aliases for the commands the window has.
+const ALIASES = { "?": "help", resume: "sessions", cleanup: "storage", model: "models", providers: "provider", connections: "provider", bench: "benchmark", diff: "changes" };
+
+// Your commands and user-invocable skills, as the palette lists them: the
+// rows the TUI's palette has (ryter-app's slash::entries), each sent to the
+// session as "/name args".
+function userCommands() {
+  return (S.slash || []).map((e) => ({
+    group: e.kind === "skill" ? "Skills" : "Your commands",
+    name: e.name,
+    desc: (e.description || "") + (e.arguments ? (e.description ? " · " : "") + e.arguments : "") + (e.shadowed ? " (shadowed)" : ""),
+    key: null,
+    user: true,
+    run: (args) => runSlash("/" + e.name + (args ? " " + args : "")),
+  }));
+}
+
+// A slash line, typed or picked. The window's own command runs here; any
+// other command name goes to the session, which reads it as the TUI does
+// (ryter-app's slash): your command or skill is sent and shown, a removed
+// or unknown one is said. False for a line that is no command
+// (`/etc/hosts is wrong`), which is a message.
+function runSlash(text) {
+  const m = text.match(/^\/(\S+)\s*([\s\S]*)$/);
+  if (!m) return false;
+  const word = m[1].toLowerCase(), rest = m[2].trim();
+  if (!/^[a-z][a-z0-9_-]*$/.test(word) && word !== "?") return false;
+  const name = ALIASES[word] || word;
+  const own = commands().find((c) => c.name === name);
+  if (own) { own.run(rest); return true; }
+  call("send", { text });
+  return true;
 }
 
 function showHelp() {
@@ -353,14 +390,20 @@ function showHelp() {
 }
 
 function openPalette() {
-  const all = commands();
+  let all = commands().concat(userCommands());
   let pick = 0;
-  const input = el("input", { type: "text", placeholder: "Type a command", "aria-label": "Command" });
+  const input = el("input", { type: "text", placeholder: "Type a command, then its arguments", "aria-label": "Command" });
   const list = el("div", { class: "pal-list", role: "listbox" });
   let shown = [];
+  // What follows the name is the command's arguments: `tidy src/a.rs`.
+  const typed = () => {
+    const raw = input.value.trim().replace(/^\//, "");
+    const word = raw.split(/\s+/)[0] || "";
+    return { q: word.toLowerCase(), args: raw.slice(word.length).trim() };
+  };
   const draw = () => {
-    const q = input.value.trim().replace(/^\//, "").toLowerCase();
-    shown = all.filter((c) => !q || c.name.includes(q) || c.desc.toLowerCase().includes(q));
+    const { q, args } = typed();
+    shown = all.filter((c) => !q || c.name.includes(q) || (!args && c.desc.toLowerCase().includes(q)));
     if (pick >= shown.length) pick = Math.max(0, shown.length - 1);
     list.replaceChildren();
     let group = null;
@@ -372,7 +415,10 @@ function openPalette() {
     const on = list.querySelector(".pal-item.on");
     if (on) on.scrollIntoView({ block: "nearest" });
   };
-  const run = (c) => { closeSheet(); c.run(); };
+  const run = (c) => { const { args } = typed(); closeSheet(); c.run(args); };
+  // The list again when your commands come back from the session.
+  P.redrawPalette = () => { all = commands().concat(userCommands()); draw(); };
+  call("slash_list");
   input.addEventListener("input", () => { pick = 0; draw(); });
   input.addEventListener("keydown", (e) => {
     // The IME's own keys (its candidates, its Enter) are not the list's.

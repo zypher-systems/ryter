@@ -69,12 +69,35 @@ pub fn snapshot(s: &Session) -> Value {
         s.cfg.features.claude,
     );
     let own = |p: &Path| p.starts_with(&s.home);
+    // Each with its front matter, as the TUI's /skills shows it, and
+    // whether Run can send it: a name a built-in or a removed command
+    // holds never runs, and `rules` is run with what to remember.
+    let front = |rows: Vec<(&str, String)>| -> Vec<[String; 2]> {
+        rows.into_iter().map(|(k, v)| [k.to_string(), v]).collect()
+    };
     let skills: Vec<Value> = catalog
         .skills
         .iter()
-        .map(|k| json!({ "name": k.name, "description": k.description, "path": k.source, "kind": "skill", "own": own(&k.source) }))
+        .map(|k| {
+            let fronted = ryter_app::slash::FRONTS_SKILL.contains(&k.name.as_str());
+            json!({
+                "name": k.name, "description": k.description, "path": k.source,
+                "kind": "skill", "own": own(&k.source),
+                "front": front(k.front_matter()),
+                "runs": k.user_invocable && (fronted || !ryter_app::slash::reserved(&k.name)),
+                "takes_arguments": fronted || k.takes_arguments(),
+                "arguments": ryter_core::skill::argument_hint(&k.arguments),
+            })
+        })
         .chain(catalog.commands.iter().map(|c| {
-            json!({ "name": c.name, "description": c.description, "path": c.source, "kind": "command", "own": own(&c.source) })
+            json!({
+                "name": c.name, "description": c.description, "path": c.source,
+                "kind": "command", "own": own(&c.source),
+                "front": front(c.front_matter()),
+                "runs": !ryter_app::slash::reserved(&c.name),
+                "takes_arguments": c.takes_arguments(),
+                "arguments": ryter_core::skill::argument_hint(&c.arguments),
+            })
         }))
         .collect();
     let rules_global = ryter_core::rules::read_with(&s.home, s.cfg.features.claude);

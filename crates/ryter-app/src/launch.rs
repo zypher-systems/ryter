@@ -293,6 +293,12 @@ pub fn spawn(s: Spawn<'_>) -> Engine {
         });
     }
 
+    let commands = crate::slash::CatalogAt {
+        home: s.home.clone(),
+        root: Some(s.cwd.clone()),
+        trusted: s.trusted,
+        claude: s.cfg.features.claude,
+    };
     let start_mode = start_tools_mode(s.opts, s.cfg);
     // `--rounds` is for this run: the worker gets it, the loaded config
     // that `/settings` and `/theme` save does not.
@@ -327,6 +333,7 @@ pub fn spawn(s: Spawn<'_>) -> Engine {
         live_status,
         live_spend,
         live_transcript,
+        commands,
     ));
     Engine {
         work,

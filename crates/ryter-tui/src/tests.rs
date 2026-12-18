@@ -3874,6 +3874,7 @@ fn removing_a_connection_a_server_or_a_skill_is_a_plain_question() {
         model_invocable: true,
         body: "Review.".into(),
         source: PathBuf::from("/home/u/.ryter/skills/review/SKILL.md"),
+        ..Default::default()
     });
     let _ = panel::open(&mut v, PanelId::Skills, &env());
     press(&mut v, KeyCode::Char('d'));
@@ -5861,4 +5862,49 @@ fn a_saved_output_is_said_on_its_row_and_enter_opens_it() {
     );
     assert_eq!(a, Action::None);
     assert!(plain.panels.is_empty());
+}
+
+/// `/skills` lists each skill's front matter under the list for the
+/// highlighted one (arguments, allowed tools, paths, a model ignored), as
+/// the window's Settings > Skills shows it on each row; Enter then asks
+/// for its arguments and runs it through the shared expansion.
+#[test]
+fn the_skills_panel_shows_front_matter_and_runs_with_arguments() {
+    let press = |v: &mut View, code: KeyCode| {
+        crate::run_keys_handle(v, KeyEvent::new(code, KeyModifiers::NONE))
+    };
+    let mut v = idle();
+    v.catalog.skills.push(ryter_core::Skill {
+        name: "port".into(),
+        description: "port a file".into(),
+        user_invocable: true,
+        model_invocable: true,
+        body: "Port $file to $target.".into(),
+        source: PathBuf::from("/home/u/.ryter/skills/port/SKILL.md"),
+        arguments: vec!["file".into(), "target".into()],
+        allowed_tools: Some(vec!["Read".into(), "Edit".into()]),
+        paths: vec!["src/**".into()],
+        model: Some("opus".into()),
+    });
+    let _ = panel::open(&mut v, PanelId::Skills, &env());
+    let s = render_to_string(&v, 120, 40);
+    for want in [
+        "arguments: <file> <target>",
+        "allowed tools: read_file, search_replace, patch",
+        "paths: src/**",
+        "model: opus (ignored: the model is your choice)",
+    ] {
+        assert!(s.contains(want), "{want}\n{s}");
+    }
+    press(&mut v, KeyCode::Enter);
+    for c in "a.py rust".chars() {
+        press(&mut v, KeyCode::Char(c));
+    }
+    let a = press(&mut v, KeyCode::Enter);
+    assert_eq!(
+        a,
+        Action::Submit("# Skill: port\n\nPort a.py to rust.".into())
+    );
+    let s = render_to_string(&v, 120, 40);
+    assert!(s.contains("/port names a model (opus)"), "{s}");
 }

@@ -115,6 +115,21 @@ pub struct Agent {
     pub last_check: Option<bool>,
     /// Turns run in this session, for its note.
     pub session_turns: u32,
+    /// What skills do to this turn and session: the tools a skill the user
+    /// ran narrows the turn to, and the skills offered by path.
+    pub skills: SkillState,
+}
+
+/// What skills do to the agent's turns.
+#[derive(Debug, Clone, Default)]
+pub struct SkillState {
+    /// The skill the user ran this turn, when its front matter narrows the
+    /// tools: its name and the tools left ([`crate::skill::Skill::allowed_tools`]).
+    pub narrowed: Option<(String, Vec<String>)>,
+    /// Skills with `paths`, read at the turn's start.
+    pub by_path: Vec<crate::skill::Skill>,
+    /// The skills a tool result has offered this session, by name.
+    pub offered: Vec<String>,
 }
 
 /// What the check after a round's edits came to, for the turn's end.
@@ -873,7 +888,9 @@ impl Agent {
         })?;
         // A card shown between turns is this turn's.
         self.emit_asked(None)?;
+        self.read_skills(user)?;
         let out = self.turn_inner(user, &mut tools).await;
+        self.skills.narrowed = None;
         // However the turn ended (done, cancelled, failed), record what it
         // left for `/undo`.
         if let Err(e) = self.finish_turn_record() {
@@ -1065,7 +1082,7 @@ impl Agent {
                 model: model.clone(),
                 system: Some(system.clone()),
                 messages: self.session.transcript.clone(),
-                tools: crate::tools::specs_for_opts(self.role, self.ctx.web),
+                tools: self.offered_specs(),
                 // Output is billed as generated, so a high ceiling costs
                 // nothing unused. At 8192 a reasoning model in the build hat
                 // spent the whole budget drafting code in its reasoning and
@@ -1381,7 +1398,10 @@ impl Agent {
                     self.emit_tool_call(call, &args)?;
                 }
                 let t0 = std::time::Instant::now();
-                if self.role == Role::Build && !checkpointed && self.would_change(&call.name, &args)
+                if self.role == Role::Build
+                    && !checkpointed
+                    && self.offered(&call.name)
+                    && self.would_change(&call.name, &args)
                 {
                     self.checkpoint_before_build()?;
                     checkpointed = true;
@@ -1419,6 +1439,11 @@ impl Agent {
                     Err(e) => Ok(crate::tools::ToolOutput::err(
                         crate::session::bad_arguments(e),
                     )),
+                    // A skill the user ran left this tool out: it was not
+                    // offered, and doesn't run.
+                    Ok(_) if !self.offered(&call.name) => {
+                        Ok(crate::tools::ToolOutput::err(self.not_offered(&call.name)))
+                    }
                     // The scout streams its own rounds: not a closure for
                     // `with_hooks`. Its reads run through the hooks one by one.
                     Ok(_) if call.name == "scout" => self.scout(&call.id, &args).await,
@@ -1483,6 +1508,13 @@ impl Agent {
                         return Err(e);
                     }
                 };
+                // A skill whose `paths` cover a file this call read or
+                // changed is offered, once a session.
+                if !out.is_error {
+                    if let Some(offer) = self.offer_path_skills(&call.name, &args) {
+                        out.text.push_str(&offer);
+                    }
+                }
                 // What the formatter changed is this round's edit too,
                 // whether or not it then failed: the check runs after it,
                 // and the session notes it.
@@ -1653,6 +1685,123 @@ impl Agent {
         })
     }
 
+    /// Read the skills at a turn's start: the one the message runs, if it
+    /// narrows the tools, and those offered by path.
+    fn read_skills(&mut self, user: &str) -> Result<()> {
+        let catalog = crate::skill::load_catalog_with(
+            &self.home,
+            self.project_root.as_deref(),
+            self.trusted,
+            self.claude(),
+        );
+        self.skills.by_path = catalog
+            .for_model()
+            .into_iter()
+            .filter(|s| !s.paths.is_empty())
+            .cloned()
+            .collect();
+        self.skills.narrowed = catalog
+            .invoked(user)
+            .and_then(|s| s.allowed_tools().map(|t| (s.name.clone(), t)));
+        if let Some((name, _)) = &self.skills.narrowed {
+            let names: Vec<String> = self.offered_specs().into_iter().map(|t| t.name).collect();
+            let message = format!(
+                "/{name} narrows this turn's tools to {}",
+                if names.is_empty() {
+                    "none".to_string()
+                } else {
+                    names.join(", ")
+                }
+            );
+            self.emit(AgentEvent::Notice { message })?;
+        }
+        Ok(())
+    }
+
+    /// The tools the model is offered: the mode's, narrowed by a skill the
+    /// user ran this turn.
+    fn offered_specs(&self) -> Vec<crate::llm::ToolSpec> {
+        let mut specs = crate::tools::specs_for_opts(self.role, self.ctx.web);
+        if let Some((_, keep)) = &self.skills.narrowed {
+            specs.retain(|s| keep.contains(&s.name));
+        }
+        specs
+    }
+
+    /// Whether `name` is offered this turn (see [`Agent::offered_specs`]).
+    fn offered(&self, name: &str) -> bool {
+        self.skills
+            .narrowed
+            .as_ref()
+            .is_none_or(|(_, keep)| keep.iter().any(|k| k == name))
+    }
+
+    fn not_offered(&self, name: &str) -> String {
+        let skill = self
+            .skills
+            .narrowed
+            .as_ref()
+            .map_or("", |(s, _)| s.as_str());
+        format!(
+            "{name} isn't offered while /{skill} runs: its allowed-tools leave it out. Use \
+             the tools you were given."
+        )
+    }
+
+    /// The skills whose `paths` cover a file `name` read or changed, and
+    /// that this session hasn't been offered yet: a paragraph for the
+    /// call's result, naming each.
+    fn offer_path_skills(&mut self, name: &str, args: &Value) -> Option<String> {
+        if self.skills.by_path.is_empty() {
+            return None;
+        }
+        let mut named: Vec<String> = edited_paths(name, args);
+        match name {
+            "read_file" => {
+                named.extend(args.get("path").and_then(Value::as_str).map(str::to_string));
+                if let Some(list) = args.get("paths").and_then(Value::as_array) {
+                    named.extend(
+                        list.iter()
+                            .filter_map(|p| p.get("path").and_then(Value::as_str))
+                            .map(str::to_string),
+                    );
+                }
+            }
+            "list_dir" => {
+                named.extend(args.get("path").and_then(Value::as_str).map(str::to_string));
+            }
+            _ => {}
+        }
+        let root = self
+            .project_root
+            .clone()
+            .unwrap_or_else(|| self.ctx.workspace.clone());
+        let rels: Vec<String> = named
+            .iter()
+            .filter_map(|p| crate::tools::resolve(&self.ctx, p))
+            .filter_map(|abs| {
+                abs.strip_prefix(&root)
+                    .ok()
+                    .map(|r| r.to_string_lossy().replace('\\', "/"))
+            })
+            .collect();
+        let mut lines = Vec::new();
+        for skill in &self.skills.by_path {
+            if self.skills.offered.contains(&skill.name) {
+                continue;
+            }
+            if let Some(rel) = rels.iter().find(|r| skill.covers(r)) {
+                lines.push(format!(
+                    "The {} skill covers {rel}: {}. Call load_skill with its name before \
+                     you go on with these files.",
+                    skill.name, skill.description
+                ));
+                self.skills.offered.push(skill.name.clone());
+            }
+        }
+        (!lines.is_empty()).then(|| format!("\n\n{}", lines.join("\n")))
+    }
+
     /// Say a call is starting: its row on the screen and in the log.
     fn emit_tool_call(&mut self, call: &AssistantToolCall, args: &Value) -> Result<()> {
         self.emit(AgentEvent::ToolCall {
@@ -1682,6 +1831,7 @@ impl Agent {
             .iter()
             .take_while(|c| {
                 LOOKS.contains(&c.name.as_str())
+                    && self.offered(&c.name)
                     && serde_json::from_str::<Value>(&c.arguments).is_ok_and(|args| {
                         args.is_object()
                             && crate::tools::decide(&c.name, &args, &self.ctx)
@@ -1698,6 +1848,7 @@ impl Agent {
             .iter()
             .take_while(|c| {
                 c.name == "scout"
+                    && self.offered(&c.name)
                     && serde_json::from_str::<Value>(&c.arguments).is_ok_and(|args| {
                         args.is_object()
                             && crate::tools::decide(&c.name, &args, &self.ctx)
@@ -4275,7 +4426,7 @@ impl Agent {
         crate::compact::request_report(
             system,
             &self.session.transcript,
-            &crate::tools::specs_for_opts(self.role, self.ctx.web),
+            &self.offered_specs(),
             window,
             Self::output_allowance(window),
         )
@@ -4302,7 +4453,7 @@ impl Agent {
         let r = self.context_report()?;
         let sys = self.system_prompt()?;
         let mut breakdown = crate::compact::breakdown(&sys, &self.session.transcript);
-        let tools = crate::tools::specs_for_opts(self.role, self.ctx.web);
+        let tools = self.offered_specs();
         let schemas = crate::compact::request_tokens("", &[], &tools, 0);
         breakdown.push(("tool schemas".into(), schemas));
         breakdown.push((
@@ -4387,6 +4538,7 @@ impl Agent {
         self.session_edits.clear();
         self.last_check = None;
         self.session_turns = 0;
+        self.skills.offered.clear();
         // What the old session was told about its hosts is not this one's.
         self.told_dearer.clear();
         // What the old session read is not what this one has seen: a
@@ -4468,12 +4620,7 @@ impl Agent {
     /// About how many tokens a model is sent to read the conversation: its
     /// instructions, the tools it is offered, and every message.
     pub(crate) fn conversation_tokens(&self, system: &str) -> u64 {
-        crate::compact::request_tokens(
-            system,
-            &self.session.transcript,
-            &crate::tools::specs_for_opts(self.role, self.ctx.web),
-            0,
-        )
+        crate::compact::request_tokens(system, &self.session.transcript, &self.offered_specs(), 0)
     }
 
     /// How much `model` reads to take the conversation up for the first
@@ -5152,6 +5299,7 @@ mod tests {
             last_command_took: std::time::Duration::ZERO,
             last_check: None,
             session_turns: 0,
+            skills: Default::default(),
         }
     }
 
@@ -6318,6 +6466,101 @@ mod tests {
     }
 
     /// What each tool call came back with, in the transcript's order.
+    /// A provider that keeps the tool names of every request it is sent.
+    struct ToolsSeen {
+        inner: ReplayProvider,
+        seen: Mutex<Vec<Vec<String>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Provider for ToolsSeen {
+        async fn stream(&self, req: CompletionRequest) -> Result<crate::llm::DeltaStream> {
+            self.seen
+                .lock()
+                .unwrap()
+                .push(req.tools.iter().map(|t| t.name.clone()).collect());
+            self.inner.stream(req).await
+        }
+        async fn list_models(&self) -> Result<Vec<crate::llm::ModelInfo>> {
+            Ok(Vec::new())
+        }
+    }
+
+    /// A skill the user runs with `allowed-tools` narrows that turn's tools
+    /// to those the mode offers and it lists (and `load_skill`); a call to
+    /// another is refused unrun. The next turn has them all again.
+    #[tokio::test]
+    async fn a_skills_allowed_tools_narrow_its_turn_only() {
+        let (home, cwd, mut agent) = setup(ReplayProvider::new(vec![]));
+        std::fs::create_dir_all(home.path().join("skills/look")).unwrap();
+        std::fs::write(
+            home.path().join("skills/look/SKILL.md"),
+            "---\ndescription: look only\nallowed-tools: Read, Grep, WebFetch\n---\nLook around.\n",
+        )
+        .unwrap();
+        let provider = Arc::new(ToolsSeen {
+            inner: ReplayProvider::scripted(vec![
+                call("bash", serde_json::json!({"command": "rm hello.txt"})),
+                say("looked"),
+                say("plain"),
+            ]),
+            seen: Mutex::new(Vec::new()),
+        });
+        agent.provider = provider.clone();
+        agent.ctx.web = false;
+        let msg = crate::skill::load_catalog(home.path(), None, false)
+            .expand("look", "")
+            .unwrap();
+        agent.turn(&msg).await.unwrap();
+        assert!(cwd.path().join("hello.txt").exists(), "bash never ran");
+        let got = answers(&agent);
+        assert!(
+            got[0].1.contains("bash isn't offered while /look runs"),
+            "{got:?}"
+        );
+        {
+            let seen = provider.seen.lock().unwrap();
+            assert_eq!(seen[0], ["read_file", "grep", "load_skill"], "web is off");
+        }
+        assert!(agent.skills.narrowed.is_none());
+        agent.turn("anything").await.unwrap();
+        let seen = provider.seen.lock().unwrap();
+        assert!(seen.last().unwrap().iter().any(|t| t == "bash"));
+    }
+
+    /// A skill with `paths` is not in the system prompt's list; the first
+    /// read of a file under them names it in that read's result, once a
+    /// session.
+    #[tokio::test]
+    async fn a_skill_with_paths_is_offered_where_the_work_is() {
+        let (home, _cwd, mut agent) = setup(ReplayProvider::scripted(vec![
+            call("read_file", serde_json::json!({"path": "hello.txt"})),
+            say("read"),
+            call("read_file", serde_json::json!({"path": "hello.txt"})),
+            say("again"),
+        ]));
+        std::fs::create_dir_all(home.path().join("skills")).unwrap();
+        std::fs::write(
+            home.path().join("skills/notes.md"),
+            "---\ndescription: how text files are kept\npaths: \"*.txt\"\n---\nWrap at 72.\n",
+        )
+        .unwrap();
+        let system = agent.system_prompt().unwrap();
+        assert!(!system.contains("- notes:"), "{system}");
+        assert!(system.contains("Other skills cover particular files"));
+        agent.turn("look at hello").await.unwrap();
+        agent.turn("and again").await.unwrap();
+        let got = answers(&agent);
+        assert!(
+            got[0].1.contains("hi there")
+                && got[0]
+                    .1
+                    .contains("The notes skill covers hello.txt: how text files are kept."),
+            "{got:?}"
+        );
+        assert!(!got[1].1.contains("notes skill"), "once: {got:?}");
+    }
+
     fn answers(agent: &Agent) -> Vec<(String, String)> {
         agent
             .session

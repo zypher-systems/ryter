@@ -80,37 +80,29 @@ pub fn entries(view: &View) -> Vec<Entry> {
         .filter(|c| !c.hidden)
         .map(builtin_entry)
         .collect();
-    let builtin_names: Vec<&str> = COMMANDS
-        .iter()
-        .flat_map(|c| std::iter::once(c.name).chain(c.aliases.iter().copied()))
-        .collect();
-    for s in view
-        .catalog
-        .skills
-        .iter()
-        .filter(|s| s.user_invocable && !registry::FRONTS_SKILL.contains(&s.name.as_str()))
-    {
+    // The rows both screens list (ryter-app's `slash::entries`): a name a
+    // built-in or a removed command holds is marked, as it never runs.
+    for e in ryter_app::slash::entries(&view.catalog) {
+        let description = if e.arguments.is_empty() {
+            e.description
+        } else if e.description.is_empty() {
+            e.arguments
+        } else {
+            format!("{} · {}", e.description, e.arguments)
+        };
         out.push(Entry {
-            name: s.name.clone(),
+            name: e.name,
             aliases: Vec::new(),
-            description: s.description.clone(),
+            description,
             category: Category::User,
-            source: Source::Skill,
+            source: if e.kind == "skill" {
+                Source::Skill
+            } else {
+                Source::UserCommand
+            },
             opens_panel: false,
             keybinding: None,
-            shadowed: builtin_names.contains(&s.name.as_str()),
-        });
-    }
-    for c in &view.catalog.commands {
-        out.push(Entry {
-            name: c.name.clone(),
-            aliases: Vec::new(),
-            description: c.description.clone(),
-            category: Category::User,
-            source: Source::UserCommand,
-            opens_panel: false,
-            keybinding: None,
-            shadowed: builtin_names.contains(&c.name.as_str()),
+            shadowed: e.shadowed,
         });
     }
     out
@@ -678,6 +670,7 @@ mod tests {
             model_invocable: true,
             body: "look".into(),
             source: std::path::PathBuf::from("/tmp/SKILL.md"),
+            ..Default::default()
         });
         v.catalog.skills.push(ryter_core::Skill {
             name: "help".into(),
@@ -686,6 +679,7 @@ mod tests {
             model_invocable: true,
             body: "x".into(),
             source: std::path::PathBuf::from("/tmp/h.md"),
+            ..Default::default()
         });
         v.composer.set_text("/re");
         open(&mut v);

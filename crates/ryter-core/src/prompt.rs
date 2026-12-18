@@ -153,14 +153,25 @@ pub fn system_with(
     // Listed, not loaded: the model reads one with `load_skill` when a task
     // needs it. The list changes only when skills do, so the cache holds.
     let catalog = crate::skill::load_catalog_with(home, project_root, trusted, claude);
-    let skills = catalog.for_model();
-    if !skills.is_empty() {
+    // A skill with `paths` is offered where the work is, in a tool result
+    // ([`crate::skill::Skill::covers`]), not here.
+    let (by_path, skills): (Vec<&crate::skill::Skill>, Vec<&crate::skill::Skill>) = catalog
+        .for_model()
+        .into_iter()
+        .partition(|sk| !sk.paths.is_empty());
+    if !skills.is_empty() || !by_path.is_empty() {
         s.push_str(
             "\n## Skills\nInstructions for particular kinds of work. When a task matches \
              one, call load_skill with its name before you start, and follow it.\n",
         );
         for sk in skills {
             s.push_str(&format!("- {}: {}\n", sk.name, sk.description));
+        }
+        if !by_path.is_empty() {
+            s.push_str(
+                "Other skills cover particular files: the first time you read or change a \
+                 file one covers, the tool's result names it.\n",
+            );
         }
     }
     if let Some(mem) = crate::memory::load_project_memory(project_root) {

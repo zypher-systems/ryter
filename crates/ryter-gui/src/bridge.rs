@@ -16,7 +16,7 @@ use tauri::{AppHandle, Emitter};
 #[path = "settings.rs"]
 mod settings;
 
-use ryter_app::{Engine, Prepared, StartOpts, Work};
+use ryter_app::{Engine, Prepared, Slash, StartOpts, Work};
 use ryter_core::config::{self, Config};
 use ryter_core::user_io::{PlanAnswer, UserRequest};
 use ryter_core::{AgentEvent, Permission, Role};
@@ -46,6 +46,15 @@ pub const SAVED_OUTPUT_EVENT: &str = "saved_output";
 pub const COMMIT_VIEW_EVENT: &str = "commit_view";
 /// The model each mode runs on, after any change to one of them.
 pub const MODELS_EVENT: &str = "models";
+/// A user command or skill was sent: the line to show as the user's
+/// message (`/tidy x`), and whether it steers a running turn.
+pub const SENT_EVENT: &str = "sent";
+/// A line for the chat, as the TUI's system and warning lines: `text`,
+/// and `level` (`warn`, or none).
+pub const SAY_EVENT: &str = "say";
+/// The palette's rows for your commands and skills (ryter-app's
+/// `slash::entries`).
+pub const SLASH_EVENT: &str = "slash";
 
 /// What the window asks of the session.
 #[derive(Debug, Clone, PartialEq)]
@@ -55,6 +64,8 @@ pub enum Cmd {
     /// A message: a new turn, or, while one runs, a steer for its next
     /// round.
     Send(String),
+    /// Send the palette its rows for your commands and skills.
+    SlashList,
     /// Stop the running turn.
     Stop,
     /// Start a new session.
@@ -392,6 +403,8 @@ fn send_init(s: &Session, app: &AppHandle) {
         "checkpoint": s.checkpoint.is_some(),
         "connections": s.cfg.connections.keys().collect::<Vec<_>>(),
         "version": env!("CARGO_PKG_VERSION"),
+        // Your commands and skills, for the palette.
+        "slash": ryter_app::slash::entries(&commands(s).load()),
     });
     let _ = app.emit(INIT_EVENT, &init);
     for ev in &s.log {
@@ -636,11 +649,37 @@ fn close_all(s: &mut Session, app: &AppHandle) {
 fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
     match c {
         Cmd::Hello => send_init(s, app),
+        Cmd::SlashList => {
+            let _ = app.emit(SLASH_EVENT, &ryter_app::slash::entries(&commands(s).load()));
+        }
         Cmd::Send(text) => {
             let text = text.trim().to_string();
             if text.is_empty() {
                 return;
             }
+            // A slash line is read as the TUI reads it (ryter-app's `slash`);
+            // the page ran its own commands before sending.
+            let text = match ryter_app::slash::resolve(&commands(s).load(), &text) {
+                Slash::Text => text,
+                Slash::Run(e) => {
+                    for n in &e.notices {
+                        say(app, n, None);
+                    }
+                    let _ = app.emit(SENT_EVENT, &json!({ "text": e.shown, "steer": s.busy }));
+                    e.prompt
+                }
+                Slash::Removed(hint) => return say(app, &hint, Some("warn")),
+                Slash::BuiltIn { name, .. } => {
+                    return say(
+                        app,
+                        &format!("/{name} is the TUI's; Ctrl+K lists the window's commands"),
+                        Some("warn"),
+                    );
+                }
+                Slash::Unknown(name) => {
+                    return say(app, &ryter_app::slash::unknown(&name), Some("warn"));
+                }
+            };
             if s.busy {
                 // Read at the turn's next round (#131), as in the TUI.
                 s.engine.steer.push(text);
@@ -974,6 +1013,21 @@ fn notice(app: &AppHandle, text: &str) {
     let _ = app.emit(NOTICE_EVENT, &json!({ "text": text }));
 }
 
+/// A line in the chat, as the TUI's `system` (`level` none) and `warn`.
+fn say(app: &AppHandle, text: &str, level: Option<&str>) {
+    let _ = app.emit(SAY_EVENT, &json!({ "text": text, "level": level }));
+}
+
+/// Where this session's commands and skills are read from.
+fn commands(s: &Session) -> ryter_app::CatalogAt {
+    ryter_app::CatalogAt {
+        home: s.home.clone(),
+        root: Some(s.cwd.clone()),
+        trusted: s.trusted,
+        claude: s.cfg.features.claude,
+    }
+}
+
 /// The model each mode runs on, as the TUI's `View::model_of` has it: the
 /// mode's own where it has one, otherwise the session's (`all`).
 fn mode_models(s: &Session) -> Value {
@@ -1167,6 +1221,42 @@ fn strip_note(content: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The window's own commands, and the TUI aliases it takes, are in the
+    /// shared built-in list: a user command of one of those names never
+    /// runs from a slash line in either screen (R-PAL-18).
+    #[test]
+    fn the_windows_commands_are_the_shared_built_ins() {
+        let js = include_str!("../ui/panels.js");
+        let body = &js[js.find("function commands()").unwrap()..];
+        let body = &body[..body.find("].map(").unwrap()];
+        let mut names = Vec::new();
+        for line in body.lines() {
+            let mut q = line
+                .trim_start()
+                .strip_prefix("[\"")
+                .into_iter()
+                .flat_map(|l| l.split('"'));
+            // ["Group", "name", ...
+            let (Some(_group), Some(_), Some(name)) = (q.next(), q.next(), q.next()) else {
+                continue;
+            };
+            names.push(name.to_string());
+        }
+        assert!(names.len() > 20, "{names:?}");
+        for n in &names {
+            assert!(ryter_app::slash::BUILT_IN.contains(&n.as_str()), "/{n}");
+        }
+        let aliases = &js[js.find("const ALIASES = {").unwrap()..];
+        let aliases = &aliases[..aliases.find('}').unwrap()];
+        for pair in aliases.trim_start_matches("const ALIASES = {").split(',') {
+            let (k, v) = pair.split_once(':').unwrap();
+            let k = k.trim().trim_matches('"');
+            let v = v.trim().trim_matches('"');
+            assert!(ryter_app::slash::BUILT_IN.contains(&k), "alias {k}");
+            assert!(names.iter().any(|n| n == v), "alias {k} → {v}");
+        }
+    }
 
     /// A permission card carries the rule ryter-app drafts for it, the
     /// pattern the TUI's `r` prefills; a card that can't take a rule

@@ -471,11 +471,14 @@ const DRAW = {
   skills(s) {
     return [
       h("Skills & commands", "Skills the model can load, and your own slash commands."),
-      el("div", { class: "table" }, s.skills.map((k) => el("div", { class: "tr" },
+      el("div", { class: "table" }, s.skills.flatMap((k) => [el("div", { class: "tr" },
         el("span", { class: "tag" }, k.kind), el("span", { class: "conn-name" }, "/" + k.name),
         el("span", { class: "muted grow" }, k.description || ""),
+        k.runs ? el("button", { type: "button", class: "btn btn-sm", title: "Send /" + k.name + " as your next message", onclick: () => runFromList(k) }, "Run") : null,
         k.own ? el("button", { type: "button", class: "btn btn-sm", onclick: () => act({ do: "catalog_open", path: k.path }) }, "Edit") : el("span", { class: "muted small" }, "built in or Claude Code's"),
-        k.own ? el("button", { type: "button", class: "btn btn-sm btn-no", onclick: () => confirmDialog("Remove /" + k.name + "?", k.path, "Remove", true, () => { act({ do: "catalog_remove", path: k.path }); }) }, "Remove") : null))),
+        k.own ? el("button", { type: "button", class: "btn btn-sm btn-no", onclick: () => confirmDialog("Remove /" + k.name + "?", k.path, "Remove", true, () => { act({ do: "catalog_remove", path: k.path }); }) }, "Remove") : null),
+        // Its front matter, as the TUI's /skills shows the highlighted one.
+        (k.front || []).length ? el("div", { class: "muted small front" }, k.front.map(([key, v]) => key + ": " + v).join(" · ")) : null])),
       el("div", { class: "row" },
         el("button", { type: "button", class: "btn btn-sm", onclick: () => promptDialog("A new skill", "Its name (letters, digits, -)", "", "Next", (name) => promptDialog("A new skill", "What it's for, in a line", "", "Make it", (description) => act({ do: "skill_new", name, description }))) }, "New skill"),
         el("button", { type: "button", class: "btn btn-sm", onclick: () => promptDialog("A new command", "Its name: /name runs it", "", "Make it", (name) => act({ do: "command_new", name })) }, "New command")),
@@ -638,6 +641,15 @@ function applyTheme(v) {
 }
 applyTheme(themePref());
 if (window.matchMedia) window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => applyTheme(themePref()));
+
+// Run a skill or command from the list, as the TUI's /skills runs one on
+// Enter: asked for its arguments first when it takes some.
+function runFromList(k) {
+  const go = (args) => { closeSheet(); runSlash("/" + k.name + (args.trim() ? " " + args.trim() : "")); };
+  if (!k.takes_arguments) { go(""); return; }
+  const label = k.name === "rules" ? "What to remember" : "Arguments" + (k.arguments ? " " + k.arguments : "");
+  promptDialog("Run /" + k.name, label, "", "Run", go);
+}
 
 // ── a file editor, for your skills and commands ───────────────────────────
 
