@@ -229,11 +229,13 @@ pub fn tidy_no_proxy(raw: &str) -> Option<String> {
 /// the first `:` and the last `@` of its user part. It is found in the text
 /// as written, so an address with no scheme (`user:pass@proxy:3128`, which
 /// reqwest reads as `http://`) or one that doesn't parse is covered too.
-fn password_span(url: &str) -> Option<std::ops::Range<usize>> {
+/// The last `@` anywhere after the scheme ends the user part, so a
+/// password holding `@` or `/` (`p@ss`, `pa/ss`) is taken whole: a proxy
+/// address has no path to hold one.
+pub(crate) fn password_span(url: &str) -> Option<std::ops::Range<usize>> {
     let start = url.find("://").map_or(0, |i| i + 3);
     let rest = &url[start..];
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let at = rest[..end].rfind('@')?;
+    let at = rest.rfind('@')?;
     let colon = rest[..at].find(':')?;
     Some(start + colon + 1..start + at)
 }
@@ -600,7 +602,7 @@ pub fn reach(net: &Net, url: &str, timeout: Duration) -> Result<(u16, u128), Str
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use rustls::pki_types::pem::PemObject;
     use std::io::{BufRead, BufReader, Read, Write};
@@ -608,13 +610,13 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
 
     /// A CA, and a certificate for 127.0.0.1 and localhost it signed.
-    struct Pki {
-        ca_pem: String,
+    pub(crate) struct Pki {
+        pub(crate) ca_pem: String,
         cert_der: Vec<u8>,
         key_der: Vec<u8>,
     }
 
-    fn pki() -> Pki {
+    pub(crate) fn pki() -> Pki {
         use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair, KeyUsagePurpose};
         let ca_key = KeyPair::generate().unwrap();
         let mut ca = CertificateParams::new(Vec::<String>::new()).unwrap();
@@ -636,7 +638,7 @@ mod tests {
 
     /// An HTTPS server on 127.0.0.1 answering every request `200 hello`,
     /// on threads of its own; its port.
-    fn https_server(pki: &Pki) -> u16 {
+    pub(crate) fn https_server(pki: &Pki) -> u16 {
         use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let config = rustls::ServerConfig::builder_with_provider(provider)
@@ -912,6 +914,8 @@ mod tests {
             "alice:***@proxy.corp:3128"
         );
         assert_eq!(shown_proxy("http://a:b@c@p:1/"), "http://a:***@p:1");
+        assert_eq!(shown_proxy("http://a:pa/ss@p:1"), "http://a:***@p:1");
+        assert_eq!(shown_proxy("a:pa/s@s@p:1"), "a:***@p:1");
         assert_eq!(shown_proxy("http://me@proxy:3128"), "http://me@proxy:3128");
         assert_eq!(shown_proxy("proxy:3128"), "proxy:3128");
         let saved = Some("http://alice:S3cret@proxy.corp:3128");

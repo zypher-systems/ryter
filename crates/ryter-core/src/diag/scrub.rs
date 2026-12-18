@@ -51,8 +51,14 @@ fn named() -> &'static [Regex] {
             // A command-line flag that names a secret, with its value after
             // a space or `=`: `--api-key sk_…`, `--token=…`, `-auth-token …`.
             r#"(?i)((?:^|[\s"'])-{1,2}[a-z0-9_\-]*(?:key|token|secret|password|passwd|auth|cookie|credential)[a-z0-9_\-]*(?:=|\s+)["']?)[^\s"',;&]{4,}"#,
-            // A password in an address: https://user:pass@host.
-            r"(?i)(\b[a-z][a-z0-9+.\-]*://[^\s/:@]+:)[^\s/@]+(@)",
+            // A password in an address: https://user:pass@host. The last
+            // `@` before the host ends it, so a password holding `@` or `/`
+            // (`p@ss`, `pa/ss`) goes whole, as `net::password_span` reads it.
+            r#"(?i)(\b[a-z][a-z0-9+.\-]*://[^\s/:@"']+:)[^\s"'<>]+(@)[a-z0-9\[]"#,
+            // The same with no scheme, as a proxy may be written:
+            // `user:pass@proxy:3128`. A port after the host, so ordinary
+            // text with a colon and an `@` stays.
+            r#"(?i)((?:^|[\s"'=(,])[^\s"'/:@=(),]+:)[^\s"'/<>][^\s"'<>]*(@)[a-z0-9.\-]+:[0-9]{1,5}\b"#,
         ]
         .iter()
         .map(|p| Regex::new(p).expect("a fixed pattern"))
@@ -175,7 +181,12 @@ impl Scrubber {
                     if scheme {
                         return c[0].to_string();
                     }
-                    format!("{}{REDACTED}{}", &c[1], c.get(2).map_or("", |m| m.as_str()))
+                    // What follows the value (an address's `@host`) stays.
+                    let whole = c.get(0).expect("a match");
+                    let tail = c
+                        .get(2)
+                        .map_or("", |m| &whole.as_str()[m.start() - whole.start()..]);
+                    format!("{}{REDACTED}{tail}", &c[1])
                 })
                 .into_owned();
         }
@@ -233,6 +244,24 @@ mod tests {
                 "https://me:pa55word@proxy.local:8080/",
                 "https://me:[redacted]@proxy.local:8080/",
             ),
+            // A password holding `@` or `/`, taken to the last `@`.
+            (
+                "proxy http://user:p@ss@proxy:3128 refused",
+                "proxy http://user:[redacted]@proxy:3128 refused",
+            ),
+            (
+                "proxy = \"http://user:pa/ss@proxy:3128\"",
+                "proxy = \"http://user:[redacted]@proxy:3128\"",
+            ),
+            // No scheme.
+            (
+                "via user:password@proxy:3128 (settings)",
+                "via user:[redacted]@proxy:3128 (settings)",
+            ),
+            (
+                "proxy = \"alice:p@/ss@proxy.corp:8080\"",
+                "proxy = \"alice:[redacted]@proxy.corp:8080\"",
+            ),
         ];
         for (text, want) in cases {
             assert_eq!(s.scrub(text), want, "{text}");
@@ -242,6 +271,13 @@ mod tests {
         assert_eq!(s.scrub(plain), plain);
         let plain = "turn 3 finished · 4 tools · 1200 ms · status 429 from openrouter";
         assert_eq!(s.scrub(plain), plain);
+        for plain in [
+            "mail me@example.org at 10:30",
+            "git@codevault.sh:org/repo.git",
+            "http://proxy:3128 and https://example.org/a@b",
+        ] {
+            assert_eq!(s.scrub(plain), plain);
+        }
     }
 
     #[test]

@@ -2810,6 +2810,23 @@ pub fn known_secrets(cfg: &Config, home: &Path) -> Vec<String> {
             out.push(v);
         }
     }
+    // A proxy's password: the settings' and the environment's. A `***` is
+    // the screen's stand-in, not a password.
+    let env = crate::net::ProcessEnv::read();
+    let proxies = [
+        cfg.network.proxy.as_deref(),
+        env.https_proxy.as_deref(),
+        env.http_proxy.as_deref(),
+        env.all_proxy.as_deref(),
+    ];
+    for url in proxies.into_iter().flatten() {
+        if let Some(r) = crate::net::password_span(url) {
+            let pw = &url[r];
+            if !pw.is_empty() && pw != "***" {
+                out.push(pw.to_string());
+            }
+        }
+    }
     out.extend(list_mcp_tokens(home).into_values());
     for s in cfg.mcp_servers.values() {
         out.extend(s.env.values().cloned());
@@ -5185,6 +5202,31 @@ mod tests {
     /// `[network]`: config.toml names it, settings.toml wins key by key and
     /// an empty value there clears, a save changes only the keys it names,
     /// and a trusted project's own is ignored.
+    /// A proxy's password is one of the user's secrets, however it is
+    /// written; the screen's `***` stand-in is not (#243's review).
+    #[test]
+    fn a_proxy_password_is_a_known_secret() {
+        let home = tempfile::tempdir().unwrap();
+        for (url, want) in [
+            ("http://alice:S3cret@proxy.corp:3128", Some("S3cret")),
+            ("http://alice:p@ss/w0rd@proxy:3128", Some("p@ss/w0rd")),
+            ("alice:plain-password@proxy:3128", Some("plain-password")),
+            ("http://alice:***@proxy:3128", None),
+            ("http://proxy:3128", None),
+        ] {
+            let mut cfg = Config::default();
+            cfg.network.proxy = Some(url.into());
+            let known = known_secrets(&cfg, home.path());
+            match want {
+                Some(pw) => assert!(known.iter().any(|k| k == pw), "{url}: {known:?}"),
+                None => assert!(
+                    !known.iter().any(|k| k == "***" || url.contains(k.as_str())),
+                    "{url}: {known:?}"
+                ),
+            }
+        }
+    }
+
     #[test]
     fn network_settings_load_save_and_stay_the_users() {
         let dir = tempfile::tempdir().unwrap();

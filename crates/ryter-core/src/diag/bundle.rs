@@ -95,6 +95,14 @@ fn redact_value(v: &mut toml::Value, all: bool, scrub: &Scrubber) {
         }
         toml::Value::Table(t) => {
             for (k, x) in t.iter_mut() {
+                // A proxy's address stays, for what it says about the
+                // network; its password goes, however it is written.
+                if !all && k.eq_ignore_ascii_case("proxy") {
+                    if let toml::Value::String(url) = x {
+                        *url = scrub.scrub(&hide_proxy_password(url));
+                        continue;
+                    }
+                }
                 // An MCP server's environment and an HTTP hook's headers
                 // hold tokens under any name.
                 let every = all || secret_key(k) || matches!(k.as_str(), "env" | "headers");
@@ -102,6 +110,14 @@ fn redact_value(v: &mut toml::Value, all: bool, scrub: &Scrubber) {
             }
         }
         _ => {}
+    }
+}
+
+/// `url` with its password, if it has one, as [`REDACTED`].
+fn hide_proxy_password(url: &str) -> String {
+    match crate::net::password_span(url) {
+        Some(r) => format!("{}{REDACTED}{}", &url[..r.start], &url[r.end..]),
+        None => url.to_string(),
     }
 }
 
@@ -469,6 +485,76 @@ mod tests {
         // A second report the same second doesn't overwrite the first.
         let again = write(&input(home.path(), out.path(), &scrub, None)).unwrap();
         assert_ne!(again.path, saved.path);
+    }
+
+    /// A proxy's password goes from both config files and the log, however
+    /// it is written: holding `@` or `/`, or with no scheme (#243's
+    /// review). The scrubber knows none of them word for word, as a
+    /// password shorter than a key's least is not known.
+    #[test]
+    fn a_proxy_password_goes_from_the_config_and_the_log() {
+        let cases = [
+            (
+                "http://user:p@ss@proxy:3128",
+                "p@ss",
+                "http://user:[redacted]@proxy:3128",
+            ),
+            (
+                "http://user:pa/ss@proxy:3128",
+                "pa/ss",
+                "http://user:[redacted]@proxy:3128",
+            ),
+            (
+                "user:password@proxy:3128",
+                "password",
+                "user:[redacted]@proxy:3128",
+            ),
+        ];
+        for (url, password, shown) in cases {
+            let home = tempfile::tempdir().unwrap();
+            fs::write(
+                home.path().join("config.toml"),
+                format!("[network]\nproxy = \"{url}\"\n"),
+            )
+            .unwrap();
+            let logs = home.path().join("logs");
+            let scrub = Scrubber::default();
+            let log = super::super::log::Log::new(
+                &logs,
+                super::super::log::Level::Debug,
+                scrub.clone(),
+                "test",
+            );
+            log.write(
+                super::super::log::Level::Warn,
+                "net",
+                &format!("proxy {url} refused the tunnel"),
+            )
+            .unwrap();
+            // The log as written, before any report scrubs it again.
+            let written = fs::read_to_string(super::super::log::current_path(&logs)).unwrap();
+            assert!(!written.contains(password), "{url}: the log: {written}");
+            assert!(written.contains(shown), "{url}: the log: {written}");
+            let out = tempfile::tempdir().unwrap();
+            let mut inp = input(home.path(), out.path(), &scrub, None);
+            inp.effective_config = Some(format!(
+                "default_connection = \"mine\"\n[network]\nproxy = \"{url}\"\n"
+            ));
+            let saved = write(&inp).unwrap();
+            let files = unpack(&saved.path);
+            for want in [
+                "config/config.toml",
+                "config/effective.toml",
+                "logs/ryter.log",
+            ] {
+                let (name, text) = files
+                    .iter()
+                    .find(|(n, _)| n.ends_with(want))
+                    .unwrap_or_else(|| panic!("{want}: {files:?}"));
+                assert!(!text.contains(password), "{url}: {name} holds it: {text}");
+                assert!(text.contains(shown), "{url}: {name}: {text}");
+            }
+        }
     }
 
     #[test]
