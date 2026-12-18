@@ -735,17 +735,93 @@ pub fn export(session: &Session, format: ExportFormat) -> Result<String> {
     }
 }
 
+/// What [`export_to`] does with a file already at its path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IfThere {
+    /// Leave it as it was and write nothing. `hint` follows the refusal,
+    /// in the caller's words (the CLI's: [`FORCE_HINT`]).
+    Refuse { hint: &'static str },
+    /// Write over it.
+    WriteOver,
+}
+
+/// What the CLI's refusal of a file already there adds.
+pub const FORCE_HINT: &str = "--force writes over it.";
+
 /// Write [`export`] to `path`, readable by the user alone (it may hold
 /// secrets). A file already there is refused, and left as it was, unless
-/// `force` says to write over it.
-pub fn export_to(session: &Session, format: ExportFormat, path: &Path, force: bool) -> Result<()> {
+/// `if_there` says to write over it.
+pub fn export_to(
+    session: &Session,
+    format: ExportFormat,
+    path: &Path,
+    if_there: IfThere,
+) -> Result<()> {
     let text = export(session, format)?;
+    write_private(&text, path, if_there == IfThere::WriteOver).map_err(|e| {
+        match (e.kind(), if_there) {
+            (std::io::ErrorKind::AlreadyExists, IfThere::Refuse { hint }) => {
+                let said = format!(
+                    "{} is already there, so nothing was written.",
+                    path.display()
+                );
+                Error::Io(if hint.is_empty() {
+                    said
+                } else {
+                    format!("{said} {hint}")
+                })
+            }
+            _ => Error::Io(format!("{}: {e}", path.display())),
+        }
+    })
+}
+
+/// Write a screen's export of `session` to a new file under
+/// `<home>/exports/` ([`export_path`]); when that name is taken, the first
+/// free one of `-2`, `-3`… beside it. Nothing already there is written
+/// over. Returns the path written.
+pub fn export_new(home: &Path, session: &Session, format: ExportFormat) -> Result<PathBuf> {
+    let text = export(session, format)?;
+    let first = export_path(home, session, format);
+    if let Some(dir) = first.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| Error::Io(format!("{}: {e}", dir.display())))?;
+    }
+    write_first_free(&text, &first, format)
+}
+
+/// Write `text` to `first`, or the first free one of `-2`, `-3`… beside it.
+fn write_first_free(text: &str, first: &Path, format: ExportFormat) -> Result<PathBuf> {
+    let stem = first
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    for n in 1..=1000u32 {
+        let path = if n == 1 {
+            first.to_path_buf()
+        } else {
+            first.with_file_name(format!("{stem}-{n}.{}", format.extension()))
+        };
+        match write_private(text, &path, false) {
+            Ok(()) => return Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(Error::Io(format!("{}: {e}", path.display()))),
+        }
+    }
+    Err(Error::Io(format!(
+        "{}: no free name beside it, so nothing was written",
+        first.display()
+    )))
+}
+
+/// Write `text` to `path` with the user alone able to read it: over a file
+/// already there only when `over`, else made here or not at all (nothing
+/// between a look and the write).
+fn write_private(text: &str, path: &Path, over: bool) -> std::io::Result<()> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true);
-    if force {
+    if over {
         options.create(true).truncate(true);
     } else {
-        // Made here or not at all: nothing between a look and the write.
         options.create_new(true);
     }
     #[cfg(unix)]
@@ -753,30 +829,19 @@ pub fn export_to(session: &Session, format: ExportFormat, path: &Path, force: bo
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut f = options.open(path).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::AlreadyExists {
-            Error::Io(format!(
-                "{} is already there, so nothing was written. --force writes over it.",
-                path.display()
-            ))
-        } else {
-            Error::Io(format!("{}: {e}", path.display()))
-        }
-    })?;
+    let mut f = options.open(path)?;
     // The mode above only holds for a file made here: one already there
     // keeps its own until it is set.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        f.set_permissions(std::fs::Permissions::from_mode(0o600))
-            .map_err(|e| Error::Io(format!("{}: {e}", path.display())))?;
+        f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     }
     f.write_all(text.as_bytes())
-        .map_err(|e| Error::Io(format!("{}: {e}", path.display())))
 }
 
-/// Where a screen's export of `session` goes: `<home>/exports/`, out of the
-/// project so it is never committed with it.
+/// Where a screen's export of `session` goes first: `<home>/exports/`, out
+/// of the project so it is never committed with it.
 pub fn export_path(home: &Path, session: &Session, format: ExportFormat) -> PathBuf {
     let id: String = session.meta.id.as_str().chars().take(8).collect();
     let stamp = crate::event::now_ms();
@@ -1209,20 +1274,30 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o644)).unwrap();
         }
-        // Refused without force, and left as it was.
-        let err = export_to(&s, ExportFormat::Md, &out, false)
+        // Refused without force, and left as it was; the hint is the
+        // caller's (the CLI's names --force, a path given in a screen none).
+        let refuse = IfThere::Refuse { hint: FORCE_HINT };
+        let err = export_to(&s, ExportFormat::Md, &out, refuse)
             .unwrap_err()
             .to_string();
         assert!(
-            err.contains("is already there, so nothing was written. --force writes over it."),
+            err.ends_with("x.md is already there, so nothing was written. --force writes over it."),
+            "{err}"
+        );
+        let err = export_to(&s, ExportFormat::Md, &out, IfThere::Refuse { hint: "" })
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.ends_with("x.md is already there, so nothing was written.")
+                && !err.contains("--force"),
             "{err}"
         );
         assert_eq!(std::fs::read_to_string(&out).unwrap(), "old");
-        export_to(&s, ExportFormat::Md, &out, true).unwrap();
+        export_to(&s, ExportFormat::Md, &out, IfThere::WriteOver).unwrap();
         assert_eq!(std::fs::read_to_string(&out).unwrap(), md);
         // A new file is written without force.
         let fresh = s.dir.join("fresh.md");
-        export_to(&s, ExportFormat::Md, &fresh, false).unwrap();
+        export_to(&s, ExportFormat::Md, &fresh, refuse).unwrap();
         assert_eq!(std::fs::read_to_string(&fresh).unwrap(), md);
         #[cfg(unix)]
         {
@@ -1230,6 +1305,29 @@ mod tests {
             let mode = std::fs::metadata(&out).unwrap().permissions().mode();
             assert_eq!(mode & 0o077, 0, "an export may hold secrets");
         }
+    }
+
+    /// A screen's export never writes over a file: a taken name gets -2,
+    /// -3… beside it.
+    #[test]
+    fn a_screens_export_takes_a_free_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("abc-1.md");
+        std::fs::write(&first, "old").unwrap();
+        std::fs::write(dir.path().join("abc-1-2.md"), "old 2").unwrap();
+        let got = write_first_free("new", &first, ExportFormat::Md).unwrap();
+        assert_eq!(got, dir.path().join("abc-1-3.md"));
+        assert_eq!(std::fs::read_to_string(&got).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "old");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("abc-1-2.md")).unwrap(),
+            "old 2"
+        );
+        let free = dir.path().join("free.json");
+        assert_eq!(
+            write_first_free("{}", &free, ExportFormat::Json).unwrap(),
+            free
+        );
     }
 
     /// A fence around output that holds backticks is longer than they are.

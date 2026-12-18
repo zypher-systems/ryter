@@ -86,7 +86,7 @@ fn a_session_exports_as_json_or_markdown() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "{err}");
     assert!(
-        err.contains("is already there, so nothing was written"),
+        err.contains("is already there, so nothing was written. --force writes over it."),
         "{err}"
     );
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine");

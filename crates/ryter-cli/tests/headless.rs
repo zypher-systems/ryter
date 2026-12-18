@@ -457,12 +457,17 @@ fn deny_narrows_even_under_yolo() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    // A tool's name refuses nothing, so it is refused before anything runs.
+    // A tool's name is taken as a command pattern (`write` may be a
+    // command), and the run says the tool itself isn't refused.
+    let (base, _seen) = stand_in(vec![Reply::Text("done")]);
+    let place = Place::new(&base);
     let out = place.run(&["-p", "write", "--json", "--deny", "write"]);
-    assert_eq!(code(&out), 1, "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(code(&out), 0, "{}", String::from_utf8_lossy(&out.stderr));
     assert!(
-        String::from_utf8_lossy(&out.stderr)
-            .contains("--deny takes a command pattern or edit; to refuse edits say edit"),
+        String::from_utf8_lossy(&out.stderr).contains(
+            "ryter: --deny \"write\" (commands; Ryter's own write tool isn't refused by \
+             --deny: to refuse edits say edit)"
+        ),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );

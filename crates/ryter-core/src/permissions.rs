@@ -93,9 +93,11 @@ impl Permissions {
     ///
     /// `Ok` is what took effect, for the run to say before its turn:
     /// `--deny "git push*" (commands)`, `--deny edit (the project's
-    /// files)`. `edit` is read without case or the spaces around it. A
-    /// bare tool's name (`write`, `web_fetch`) is refused: no pattern is
-    /// matched against tool names, so it would refuse nothing.
+    /// files)`. `edit` is read without case or the spaces around it. Every
+    /// other pattern is taken as a command pattern, even one that is also a
+    /// tool's name (`patch`, `grep`, `write` are commands too); then what
+    /// took effect says the tool itself isn't refused, and how to refuse
+    /// edits.
     pub fn deny_for_run(&mut self, pattern: &str) -> Result<String, String> {
         let p = pattern.trim();
         if p.is_empty() {
@@ -106,14 +108,15 @@ impl Permissions {
             self.run_deny_edit = true;
             return Ok("--deny edit (the project's files)".into());
         }
-        if is_tool_name(p) {
-            return Err(format!(
-                "--deny {p:?}: that is a tool's name, and --deny refuses nothing by tool. \
-                 --deny takes a command pattern or edit; to refuse edits say edit"
-            ));
-        }
         if !self.run_deny.iter().any(|d| d == p) {
             self.run_deny.push(p.to_string());
+        }
+        if is_tool_name(p) {
+            let tool = p.to_ascii_lowercase();
+            return Ok(format!(
+                "--deny \"{p}\" (commands; Ryter's own {tool} tool isn't refused by --deny: \
+                 to refuse edits say edit)"
+            ));
         }
         Ok(format!("--deny \"{p}\" (commands)"))
     }
@@ -216,10 +219,18 @@ mod tests {
             "--deny edit (the project's files)"
         );
         assert!(q.run_deny_edit && q.run_deny.is_empty());
-        // A bare tool's name refuses nothing, so it is refused.
+        // A tool's name is a command pattern too (`patch`, `grep` are
+        // commands), and what took effect says the tool isn't refused.
         for tool in [
             "write",
             "Patch",
+            "grep",
+            "glob",
+            "test",
+            "format",
+            "check",
+            "lint",
+            "build",
             "search_replace",
             "read_file",
             "view_page",
@@ -228,13 +239,19 @@ mod tests {
             "web_search",
             "use_tool",
         ] {
-            let err = q.deny_for_run(tool).unwrap_err();
-            assert!(
-                err.contains("--deny takes a command pattern or edit; to refuse edits say edit"),
-                "{tool}: {err}"
+            let said = q.deny_for_run(tool).unwrap();
+            let low = tool.to_ascii_lowercase();
+            assert_eq!(
+                said,
+                format!(
+                    "--deny \"{tool}\" (commands; Ryter's own {low} tool isn't refused by \
+                     --deny: to refuse edits say edit)"
+                ),
             );
         }
-        assert!(q.run_deny.is_empty());
+        assert!(q.run_deny.iter().any(|d| d == "Patch"));
+        assert!(q.denied_for_run("grep"));
+        let mut q = Permissions::default();
         // `bash` is a command too, and a pattern says what took effect.
         assert_eq!(
             q.deny_for_run("bash").unwrap(),

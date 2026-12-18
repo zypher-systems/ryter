@@ -975,9 +975,12 @@ fn spec(name: &str) -> Option<ToolSpec> {
                  check a layout, a label, or what a key does. For the plan mode. The user approves it \
                  once for the project before its first run. The program does what the keys \
                  say and no gate judges them: send only keys that look, never ones that save \
-                 or delete. Keys in the usual shapes of a shell escape (a `!` other than \
-                 `:q!`, `:sh`, `:term`, `:exe`, `:call`, `system(`, Ctrl+Z) are refused; that is \
-                 not every way to a shell, so never look for one. The result names the sandbox profile the program \
+                 or delete. Keys in the usual shapes of a shell escape are refused: any `!` but the \
+                 force of `:q!` (it is a shell escape in pagers and REPLs), `:sh`, `:term`, `:so`, \
+                 `:make`, `:exe`, `:call` (also after `|` or inside `:au`, `:map`, `:norm`), \
+                 `system(`, Ctrl+Z; in a `:` line type the command out whole, since history and \
+                 completion keys there can't be checked. That is not every way to a shell, so \
+                 never look for one. The result names the sandbox profile the program \
                  ran under, and says when it is off. Not while the product Ryter started is \
                  running. ",
                 "Text is typed as it is. Keys go in braces: {Enter}, {Tab}, \

@@ -2024,7 +2024,14 @@ fn export_cmd(
     let session = Session::find(&home, Some(&cwd), id)?;
     match output {
         Some(path) => {
-            rewind::export_to(&session, format, path, force)?;
+            let if_there = if force {
+                rewind::IfThere::WriteOver
+            } else {
+                rewind::IfThere::Refuse {
+                    hint: rewind::FORCE_HINT,
+                }
+            };
+            rewind::export_to(&session, format, path, if_there)?;
             eprintln!("exported {} to {}", session.meta.id, path.display());
             eprintln!("{}", rewind::EXPORT_WARNING);
         }
