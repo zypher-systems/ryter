@@ -176,6 +176,10 @@ pub struct TurnControls {
     /// connection: what a ping sends again. Held only while keeping warm
     /// is on.
     warm_req: Option<(Arc<dyn Provider>, CompletionRequest, String)>,
+    /// What the catalogs said of whether a model reasons, by connection
+    /// and model ([`crate::llm::effort::reasons`]): read once, since the
+    /// price catalog is megabytes and a turn is many rounds.
+    reasons: std::sync::Mutex<std::collections::HashMap<(String, String), Option<bool>>>,
 }
 
 /// What skills do to the agent's turns.
@@ -232,6 +236,7 @@ async fn scout_rounds(
             tools: call.tools.clone(),
             max_tokens: Some(Agent::output_allowance(call.window).min(call.max_output)),
             reasoning: call.reasoning.clone(),
+            reasons: call.reasons,
             ..Default::default()
         };
         crate::compact::ensure_fits(&req, call.window)?;
@@ -411,6 +416,9 @@ struct ScoutCall {
     tools: Vec<crate::llm::ToolSpec>,
     cfg: crate::config::ScoutConfig,
     reasoning: Option<String>,
+    /// Whether the catalogs say the model reasons: what `reasoning` is
+    /// fitted to.
+    reasons: Option<bool>,
     /// Which kind of call its rows are: a scout's or a side question's.
     kind: crate::session::CallKind,
 }
@@ -1293,6 +1301,8 @@ impl Agent {
                 reader = Some(model.clone());
             }
 
+            let turn_reasoning = self.turn_reasoning(&model);
+            let reasons = self.model_reasons(&connection, &model, turn_reasoning.as_deref());
             let req = CompletionRequest {
                 model: model.clone(),
                 system: Some(system.clone()),
@@ -1315,7 +1325,8 @@ impl Agent {
                 // spent the whole budget drafting code in its reasoning and
                 // returned nothing.
                 max_tokens: Some(output),
-                reasoning: self.turn_reasoning(&model),
+                reasoning: turn_reasoning,
+                reasons,
                 cache_key: Some(self.session.meta.id.to_string()),
                 cache_ttl: self.cache_ttl(),
             };
@@ -5008,6 +5019,7 @@ impl Agent {
             tools: Vec::new(),
             max_tokens: Some(max_tokens),
             reasoning: Some("low".into()),
+            reasons: self.model_reasons(&self.connection, &self.model, Some("low")),
             ..Default::default()
         };
         crate::compact::ensure_fits(&req, self.model_window(&self.model, &self.connection))?;
@@ -5543,6 +5555,7 @@ impl Agent {
         let (provider, model, connection) = self.scout_stack(&cfg);
         let window = self.model_window(&model, &connection);
         let reasoning = crate::config::reasoning_effort(self.cfg.as_ref(), self.role, &model);
+        let reasons = self.model_reasons(&connection, &model, reasoning.as_deref());
         let call = ScoutCall {
             who: "the scout's",
             rounds_note: " ([scout] rounds in config.toml)",
@@ -5563,6 +5576,7 @@ impl Agent {
             tools: crate::tools::scout_specs(),
             cfg,
             reasoning,
+            reasons,
             kind: crate::session::CallKind::Scout,
         };
         let mut run = ScoutRun::default();
@@ -5654,6 +5668,8 @@ impl Agent {
         self.ensure_project_map();
         let (provider, model, connection) = self.hat_stack();
         let window = self.model_window(&model, &connection);
+        let reasoning = crate::config::reasoning_effort(self.cfg.as_ref(), self.role, &model);
+        let reasons = self.model_reasons(&connection, &model, reasoning.as_deref());
         let cfg = crate::config::ScoutConfig {
             rounds: BTW_ROUNDS,
             ..crate::config::ScoutConfig::default()
@@ -5690,7 +5706,8 @@ impl Agent {
             system: self.system_prompt()?,
             tools: self.offered_specs(),
             cfg,
-            reasoning: crate::config::reasoning_effort(self.cfg.as_ref(), self.role, &model),
+            reasoning,
+            reasons,
             kind: crate::session::CallKind::Btw,
         };
         let mut run = ScoutRun {
@@ -5827,6 +5844,28 @@ impl Agent {
             reason: StopReason::Cancelled,
             text,
         })
+    }
+
+    /// What the catalogs say of whether `model` on `connection` reasons,
+    /// when an effort is to be sent (`reasoning`): the request's effort is
+    /// fitted to the same levels the screens offer. Read once per
+    /// connection and model.
+    fn model_reasons(
+        &self,
+        connection: &str,
+        model: &str,
+        reasoning: Option<&str>,
+    ) -> Option<bool> {
+        reasoning?;
+        let key = (connection.to_string(), model.to_string());
+        let mut memo = self
+            .controls
+            .reasons
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *memo
+            .entry(key)
+            .or_insert_with(|| crate::llm::effort::reasons(&self.home, connection, model))
     }
 
     /// The effort a turn's call on `model` sends: the one chosen for this

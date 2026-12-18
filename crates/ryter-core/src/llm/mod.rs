@@ -257,6 +257,11 @@ pub struct CompletionRequest {
     /// How long the cache marks ask to be kept, where the wire marks
     /// (Anthropic, and Claude through OpenRouter).
     pub cache_ttl: CacheTtl,
+    /// What the catalogs say of whether the model reasons
+    /// ([`effort::reasons`]): `reasoning` is fitted to
+    /// [`effort::levels_on`] with it, the same levels the screens offer.
+    /// `Some(false)`: no level is sent.
+    pub reasons: Option<bool>,
 }
 
 /// An entry from `GET /models`.

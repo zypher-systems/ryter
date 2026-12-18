@@ -229,6 +229,18 @@ pub fn levels_for(conn: &ConnectionConfig, model: &str) -> Vec<Level> {
     levels_on(Wire::of(conn), model, None)
 }
 
+/// What the catalogs say of whether `model` on the connection called
+/// `connection` reasons: the connection's cached model list (OpenRouter's
+/// `supported_parameters`), else models.dev's `reasoning`. `None`: neither
+/// says. The screens offer, and the request body is fitted to,
+/// [`levels_on`] with this, so the two never differ.
+pub fn reasons(home: &std::path::Path, connection: &str, model: &str) -> Option<bool> {
+    crate::llm::model_cache::load(home, connection)
+        .and_then(|(models, _)| models.into_iter().find(|m| m.id == model))
+        .and_then(|m| m.reasoning)
+        .or_else(|| crate::prices::load(home).and_then(|c| c.reasons(model)))
+}
+
 /// [`levels_for`] on a wire, with what a catalog said of the model:
 /// `reasons` is OpenRouter's `supported_parameters` naming `reasoning`, or
 /// models.dev's `reasoning`. `Some(false)` offers nothing.

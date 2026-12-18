@@ -225,3 +225,22 @@ fn an_hours_writes_are_priced_as_an_hour() {
         .unwrap();
     assert!((other - five).abs() < 1e-9);
 }
+
+/// The turn's request carries what the connection's model list says of
+/// whether the model reasons: the body is fitted to the levels the screens
+/// offer with it, not to the family's guess.
+#[tokio::test]
+async fn a_turn_carries_what_the_model_list_says_of_reasoning() {
+    let provider = Warmable::new(std::time::Duration::from_secs(300));
+    let (home, _cwd, mut agent) = with(provider.clone(), false);
+    let info: crate::ModelInfo =
+        serde_json::from_value(serde_json::json!({"id": agent.model, "reasoning": false})).unwrap();
+    crate::llm::model_cache::save(home.path(), &agent.connection, &[info]);
+    agent.turn("one").await.unwrap();
+    // `auto` with nothing to send: no catalog is read, nothing is said.
+    agent.set_effort(crate::llm::effort::Scope::Session, Some("default".into()));
+    agent.turn("two").await.unwrap();
+    let sent = provider.sent.lock().unwrap().clone();
+    assert_eq!(sent[0].reasons, Some(false), "{:?}", sent[0].reasoning);
+    assert_eq!(sent[1].reasons, None);
+}

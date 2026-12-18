@@ -26,11 +26,7 @@ pub fn levels(home: &Path, cfg: &Config, connection: &str, model: &str) -> Vec<L
     if matches!(wire, Wire::Other | Wire::SpaceXsi) {
         return effort::levels_on(wire, model, None);
     }
-    let said = ryter_core::llm::model_cache::load(home, connection)
-        .and_then(|(models, _)| models.into_iter().find(|m| m.id == model))
-        .and_then(|m| m.reasoning)
-        .or_else(|| ryter_core::prices::load(home).and_then(|c| c.reasons(model)));
-    effort::levels_on(wire, model, said)
+    effort::levels_on(wire, model, effort::reasons(home, connection, model))
 }
 
 /// The choice after `current` in the `/models` `Tab` cycle and the

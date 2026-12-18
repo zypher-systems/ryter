@@ -125,7 +125,8 @@ pub fn cache_ttl_note(value: &str) -> &'static str {
 pub fn keep_warm_note(on: bool) -> String {
     if on {
         format!(
-            "while idle, a cache read just before the TTL runs out (up to {} in a row);              each is spend, shown as cache warm; Claude only",
+            "while idle, a cache read just before the TTL runs out (up to {} in a row); \
+             each is spend, shown as cache warm; Claude only",
             ryter_core::warm::PINGS
         )
     } else {
@@ -558,6 +559,13 @@ mod tests {
         assert!(why.contains("5m, 1h"), "{why}");
         assert_ne!(cache_ttl_note("1h"), cache_ttl_note("5m"));
         assert!(keep_warm_note(true).contains("cache warm"));
+        // One sentence as both screens show it: no run of spaces from a
+        // broken line continuation.
+        for on in [true, false] {
+            let note = keep_warm_note(on);
+            assert!(!note.contains("  "), "{note:?}");
+        }
+        assert!(keep_warm_note(true).contains("in a row); each is spend"));
     }
 
     /// A project's own file can't turn keeping warm on: it is a cost.

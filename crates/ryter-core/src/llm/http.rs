@@ -273,7 +273,10 @@ impl HttpProvider {
             .as_deref()
             .and_then(Level::parse)
             .and_then(|l| {
-                crate::llm::effort::fit(l, &crate::llm::effort::levels_on(wire, &req.model, None))
+                crate::llm::effort::fit(
+                    l,
+                    &crate::llm::effort::levels_on(wire, &req.model, req.reasons),
+                )
             });
         match (wire, level) {
             // OpenRouter normalizes one reasoning setting across its models,

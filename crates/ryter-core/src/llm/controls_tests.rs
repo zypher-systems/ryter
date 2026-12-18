@@ -326,3 +326,39 @@ fn the_responses_wire_asks_for_no_encrypted_reasoning_until_134() {
         "{body}"
     );
 }
+
+#[test]
+fn the_body_fits_the_effort_to_the_levels_the_screens_offer() {
+    use super::effort::{Wire, fit, levels_on};
+    let c = conn("openrouter", "http://127.0.0.1:9/v1");
+    let p = super::HttpProvider::new(&c, "k".into());
+    let model = "z-ai/glm-5.3";
+    // The catalog says it reasons: every level the screens offer for it
+    // goes out as chosen, `none` and `xhigh` included.
+    let offered = levels_on(Wire::of(&c), model, Some(true));
+    assert!(offered.contains(&Level::None) && offered.contains(&Level::XHigh));
+    for level in Level::ALL {
+        let mut req = request(model);
+        req.reasoning = Some(level.as_str().into());
+        req.reasons = Some(true);
+        let body = p.body(&req);
+        let want = fit(level, &offered).unwrap();
+        assert_eq!(body["reasoning"]["effort"], want.as_str(), "{level}");
+    }
+    let mut req = request(model);
+    req.reasoning = Some("none".into());
+    req.reasons = Some(true);
+    assert_eq!(p.body(&req)["reasoning"]["effort"], "none");
+    // The catalog says it doesn't: the screens offer nothing and say none
+    // is sent, so none is, whatever the mode's default.
+    assert!(levels_on(Wire::of(&c), model, Some(false)).is_empty());
+    let mut req = request(model);
+    req.reasoning = Some("high".into());
+    req.reasons = Some(false);
+    let body = p.body(&req);
+    assert!(body.get("reasoning").is_none(), "{body}");
+    // Nothing said: the levels every reasoning model there takes.
+    let mut req = request(model);
+    req.reasoning = Some("none".into());
+    assert_eq!(p.body(&req)["reasoning"]["effort"], "low");
+}
