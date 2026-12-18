@@ -3848,6 +3848,7 @@ name = "ryter-app"
 version = "0.61.4"
 dependencies = [
  "ryter-core",
+ "serde_json",
  "tempfile",
  "tokio",
 ]

@@ -1448,11 +1448,14 @@ impl Agent {
                     // Esc while a command ran. Every call still gets its
                     // answer, or the provider rejects the transcript.
                     Err(Error::Cancelled) => {
-                        self.answer_unrun(&call_list[i..], "cancelled by the user")?;
+                        self.answer_unrun(&call_list[i..], crate::session::CANCELLED)?;
                         return self.finish_cancelled(last_text).await;
                     }
                     Err(e) => {
-                        self.answer_unrun(&call_list[i..], &format!("not run: {e}"))?;
+                        self.answer_unrun(
+                            &call_list[i..],
+                            &format!("{} {e}", crate::session::NOT_RUN),
+                        )?;
                         return Err(e);
                     }
                 };
@@ -1527,7 +1530,10 @@ impl Agent {
                     reasoning_details: None,
                 })?;
                 if stuck {
-                    self.answer_unrun(&call_list[i + 1..], "not run: the turn was stopped")?;
+                    self.answer_unrun(
+                        &call_list[i + 1..],
+                        &format!("{} the turn was stopped", crate::session::NOT_RUN),
+                    )?;
                     self.emit(AgentEvent::Notice {
                         message: format!(
                             "stopped: the model made the same call ({}) {REPEAT_STOP} times and \
@@ -2748,8 +2754,8 @@ impl Agent {
             Ok(out) => out,
             Err(e) => {
                 let output = match &e {
-                    Error::Cancelled => "cancelled by the user".to_string(),
-                    e => format!("not run: {e}"),
+                    Error::Cancelled => crate::session::CANCELLED.to_string(),
+                    e => format!("{} {e}", crate::session::NOT_RUN),
                 };
                 self.emit(AgentEvent::ToolResult {
                     id,

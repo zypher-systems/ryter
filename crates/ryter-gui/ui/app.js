@@ -546,8 +546,11 @@ function answer(id, value) {
 function card(c) {
   if (S.cards.has(c.id)) return;
   let node;
+  // A yes waits for the card's end to have been on screen, where the TUI's
+  // does (`readFirst`); a no never does.
+  const yes = (value) => () => { const e = S.cards.get(c.id); if (e && readFirst(e)) return; answer(c.id, value); };
   const btn = (label, cls, value, key) =>
-    el("button", { type: "button", class: "btn " + cls, onclick: () => answer(c.id, value) }, label, key ? el("span", { class: "kbd" }, key) : null);
+    el("button", { type: "button", class: "btn " + cls, onclick: cls === "btn-yes" ? yes(value) : () => answer(c.id, value) }, label, key ? el("span", { class: "kbd" }, key) : null);
   if (c.kind === "permission") {
     const title = c.tool + (c.reads_only ? " · only reads" : "");
     const risk = c.strict
@@ -563,7 +566,7 @@ function card(c) {
         btn("Yes", "btn-yes", "allow", "Enter"),
         btn("No", "btn-no", "deny", "N"),
         c.scope && !c.strict
-          ? el("button", { type: "button", class: "linkish card-always", onclick: () => answer(c.id, "always") },
+          ? el("button", { type: "button", class: "linkish card-always", onclick: yes("always") },
             "Yes, " + c.scope + " this session", el("span", { class: "kbd" }, "⇧Enter"))
           : null));
   } else if (c.kind === "plan" || c.kind === "run") {
@@ -609,15 +612,79 @@ function card(c) {
   node.setAttribute("role", "alertdialog");
   node.setAttribute("aria-label", cardLabel(c));
   node.tabIndex = -1;
-  S.cards.set(c.id, { card: c, node, row: waitingRow(c), shown: performance.now() });
+  // What has to be read to its end before a yes: a run file's rows, or a
+  // change this card is the only view of. `read` stays once it was.
+  const scroller = c.kind === "run" ? node.querySelector(".run-rows")
+    : c.kind === "permission" && c.whole ? node.querySelector(".diff") : null;
+  const entry = { card: c, node, row: waitingRow(c), shown: performance.now(), scroller, read: false, from: null };
+  if (scroller) {
+    scroller.addEventListener("scroll", () => { if (atEnd(scroller)) entry.read = true; });
+    // ↓ PgDn and the rest move through it while the card has the keys,
+    // as the TUI's do; the hint names them.
+    node.addEventListener("keydown", (e) => {
+      if (e.target !== node) return;
+      const page = Math.max(40, scroller.clientHeight - 24);
+      const by = { ArrowDown: 40, ArrowUp: -40, PageDown: page, PageUp: -page, End: scroller.scrollHeight, Home: -scroller.scrollHeight }[e.key];
+      if (by == null) return;
+      e.preventDefault();
+      scroller.scrollBy({ top: by });
+    });
+  }
+  S.cards.set(c.id, entry);
   push(node);
   scrollDown();
   drawBusy();
-  // The card takes the keys, as the TUI's does, unless something is being
-  // typed in another field. sudo's password card takes them always, as it
-  // did before cards took focus.
+  // The card takes the keys, as the TUI's does, when nothing else has them:
+  // not from a sheet, a menu or the chooser over it (Enter and N would
+  // answer a card that can't be seen), and not from a field with something
+  // typed in it. sudo's password card takes them from a typed field too, as
+  // it did before cards took focus.
+  if (covered()) return;
   const a = document.activeElement;
-  if (c.kind === "password" || !(a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA") && a.value)) focusCard(node);
+  const under = a && a.closest ? a.closest(".card") : null;
+  const free = !a || a === document.body || (a.id === "input" && !a.value) || !!under;
+  if (!free && c.kind !== "password") return;
+  // Where the keys go back to once it's answered: where they were, or,
+  // taken from another card, where that one took them from.
+  const prev = under ? [...S.cards.values()].find((e) => e.node === under) : null;
+  entry.from = prev ? prev.from : a && a !== document.body ? a : null;
+  focusCard(node);
+}
+
+// Something is open over the conversation: a sheet (the palette, Settings,
+// a dialog), the model menu, a small menu, or the project chooser. A card
+// under it neither takes the keys nor answers them.
+function covered() {
+  return !$("overlay").hidden || !$("model-menu").hidden || !!document.querySelector(".pop")
+    || $("app").classList.contains("choosing");
+}
+
+function atEnd(sc) {
+  return sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 2;
+}
+
+// The TUI's words when a yes comes before the end was on screen: a run
+// file's commands run without another question (panel/plan.rs), and a
+// change the card is the only view of is agreed to whole (panel/modal.rs).
+const READ_FIRST = {
+  run: "there is more below: scroll to the end (↓) first",
+  permission: "There's more of this change below: read to its end (↓ PgDn), then ⏎",
+};
+
+// Whether a yes to this card has to wait: if its end hasn't been on screen,
+// move it a page on and say why, instead of answering.
+function readFirst(entry) {
+  const sc = entry.scroller;
+  if (!sc || entry.read) return false;
+  if (atEnd(sc)) { entry.read = true; return false; }
+  sc.scrollBy({ top: Math.max(40, sc.clientHeight - 24) });
+  let note = entry.node.querySelector(".card-nudge");
+  if (!note) {
+    note = el("div", { class: "card-note card-nudge", role: "status" });
+    entry.node.querySelector(".card-actions").before(note);
+  }
+  note.textContent = READ_FIRST[entry.card.kind];
+  return true;
 }
 
 // A card's own field takes the keys where it has one (an answer, sudo's
@@ -655,10 +722,13 @@ function cardDone(id) {
   const had = c.node.contains(document.activeElement);
   c.node.remove(); if (c.row) c.row.classList.remove("waiting"); S.cards.delete(id); drawBusy();
   // The keys go back where they were before the card took them: to the
-  // card still open under it, else to the message box.
+  // card still open under it, else to where they came from (the message
+  // box when that's gone).
   if (had) {
     const next = [...S.cards.values()].pop();
-    if (next) focusCard(next.node); else $("input").focus();
+    if (next) focusCard(next.node);
+    else if (c.from && c.from.isConnected) c.from.focus();
+    else $("input").focus();
   }
 }
 
@@ -679,6 +749,9 @@ const CARD_GUARD_MS = 500;
 // Enter as a click.
 document.addEventListener("keydown", (e) => {
   if (composing(e)) return;
+  // A sheet or menu over the conversation has the keys: its Enter and N
+  // are not answers to a card it hides.
+  if (covered()) return;
   const t = e.target;
   if (t && (t.tagName === "INPUT" || (t.tagName === "TEXTAREA" && (t.id !== "input" || t.value)))) return;
   if (e.key === "Enter" && t && t.tagName === "BUTTON" && t.closest(".card")) return;
@@ -695,6 +768,7 @@ document.addEventListener("keydown", (e) => {
   // A held key, or one pressed as the card appeared, is no answer: the
   // TUI's guard, where a browser says a held key outright.
   if (e.repeat || performance.now() - top.shown < CARD_GUARD_MS) return;
+  if (!no && readFirst(top)) return;
   answer(top.card.id, always ? "always" : yes ? keys.yes : keys.no);
 }, true);
 
@@ -823,10 +897,11 @@ function showHistory(items) {
         toolResult({ id: it.id, is_error: it.outcome === "failed", output: it.output });
         t.node.open = false;
       } else {
-        // No result was saved: the turn stopped before it came.
+        // It never ran, or never came back: the turn stopped first. Not
+        // running and not failed, as the TUI's resumed row says it.
         t.stat.className = "tool-stat";
-        t.stat.textContent = "◌ no result";
-        t.stat.title = "The session stopped before this call returned";
+        t.stat.textContent = "– not run";
+        t.stat.title = it.output || "The session stopped before this call returned";
       }
     }
   }

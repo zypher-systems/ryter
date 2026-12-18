@@ -71,6 +71,9 @@ pub enum ToolStatus {
     Ok,
     /// Returned an error payload.
     Error,
+    /// Never ran, or never came back: a resumed session's call the turn
+    /// stopped before.
+    Stopped,
 }
 
 /// Severity of a system message.
@@ -213,6 +216,7 @@ impl Message {
                 ToolStatus::Running => "◌ ",
                 ToolStatus::Ok => "· ",
                 ToolStatus::Error => "! ",
+                ToolStatus::Stopped => "– ",
             },
             MessageKind::System { level } => match level {
                 SystemLevel::Info => "· ",

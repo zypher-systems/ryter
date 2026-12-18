@@ -235,7 +235,13 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
   padding: 14px 16px; display: flex; flex-direction: column; gap: 10px;
   box-shadow: 0 0 0 4px color-mix(in srgb, var(--mode) 12%, transparent);
 }
-.card:focus { outline: none; }
+/* The card holding the keys says so, quietly: Enter and N go to it. */
+.card:focus { outline: 2px solid color-mix(in srgb, var(--mode) 55%, transparent); outline-offset: 3px; }
+.card.strict:focus { outline-color: color-mix(in srgb, var(--warn) 55%, transparent); }
+/* What a yes has to have seen scrolls in the card, so its end can be. */
+.card .diff { max-height: 320px; overflow-y: auto; }
+.card .run-rows { max-height: 260px; overflow-y: auto; }
+.card-nudge { color: var(--warn); }
 .card.strict { border-color: var(--warn); box-shadow: 0 0 0 4px rgba(226,181,109,.12); }
 .card-title { display: flex; align-items: baseline; gap: 10px; font-weight: 600; }
 .card-tag { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--mode); }
