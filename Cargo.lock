@@ -3891,9 +3891,11 @@ dependencies = [
  "ryter-core",
  "serde",
  "serde_json",
+ "syntect",
  "tempfile",
  "tokio",
  "toml 0.8.23",
+ "two-face",
 ]
 
 [[package]]
@@ -3986,12 +3988,10 @@ dependencies = [
  "ryter-core",
  "serde",
  "serde_json",
- "syntect",
  "tachyonfx",
  "tempfile",
  "tokio",
  "toml 0.8.23",
- "two-face",
  "unicode-segmentation",
  "unicode-width",
 ]

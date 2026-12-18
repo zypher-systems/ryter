@@ -11,6 +11,14 @@ pub(crate) mod policy;
 pub(crate) mod secret;
 /// Whether a project path is one the gate holds secret, for the map.
 pub(crate) use secret::is_secret as secret_path;
+
+/// Whether a path is one the gate holds secret (`.env`, a key, `.ssh/`,
+/// a credentials file, `~/.ryter/`): project-relative, or absolute when it
+/// is outside the project. For the screens' "open" actions, which refuse
+/// what the model may not read.
+pub fn is_secret_path(path: &std::path::Path) -> bool {
+    secret::is_secret(path)
+}
 pub(crate) mod shell;
 mod web;
 

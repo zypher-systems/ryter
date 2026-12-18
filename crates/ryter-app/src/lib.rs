@@ -9,9 +9,11 @@
 #![forbid(unsafe_code)]
 
 pub mod diag;
+pub mod highlight;
 pub mod host;
 pub mod launch;
 pub mod models;
+pub mod open;
 pub mod overrides;
 pub mod queue;
 pub mod rules;

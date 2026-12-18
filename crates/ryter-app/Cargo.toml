@@ -12,6 +12,8 @@ description = "What every Ryter front end shares: session start, the worker, the
 ryter-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+syntect.workspace = true
+two-face.workspace = true
 toml.workspace = true
 tokio.workspace = true
 

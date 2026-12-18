@@ -1,18 +1,14 @@
-//! Syntax highlighting: syntect parses, the Ryter palette colors (`R-SYN-*`).
-//!
-//! Bundled TextMate themes are deliberately unused; scope stacks map onto
-//! theme slots so highlighting always obeys the user's palette.
+//! Syntax highlighting: ryter-app's shared highlighter picks each run's
+//! palette slot (`R-SYN-*`), and the theme colours it. The window colours
+//! the same slots from its stylesheet, so both screens agree.
 
-use std::sync::OnceLock;
-
-use ratatui::style::{Color, Modifier, Style};
-use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
+use ratatui::style::{Modifier, Style};
+use ryter_app::highlight::{self as shared, Slot};
 
 use super::wrap::Chunk;
 use crate::theme::Theme;
 
-/// Blocks at or over this many lines render unhighlighted (`R-SYN-06`).
-pub const SKIP_LINES: usize = 2000;
+pub use shared::{SKIP_LINES, lang_from_path};
 
 /// Result of highlighting one code block.
 #[derive(Debug, Clone, PartialEq)]
@@ -25,100 +21,27 @@ pub struct Highlighted {
     pub lang: Option<String>,
 }
 
-static SYNTAXES: OnceLock<SyntaxSet> = OnceLock::new();
-
-/// The extended syntax set, loaded on first use.
-pub fn syntax_set() -> &'static SyntaxSet {
-    SYNTAXES.get_or_init(two_face::syntax::extra_newlines)
-}
-
-/// Find a syntax by fence token or file extension (case-insensitive).
-pub fn resolve_lang(token: &str) -> Option<&'static SyntaxReference> {
-    let t = token.trim().trim_start_matches('.');
-    if t.is_empty() {
-        return None;
-    }
-    let ss = syntax_set();
-    let lower = t.to_ascii_lowercase();
-    let alias = match lower.as_str() {
-        "rs" => "rust",
-        "py" => "python",
-        "sh" | "shell" | "zsh" => "bash",
-        "js" => "javascript",
-        "ts" => "typescript",
-        "yml" => "yaml",
-        "md" => "markdown",
-        "txt" | "text" | "plain" => return None,
-        other => other,
-    };
-    ss.find_syntax_by_token(alias)
-        .or_else(|| ss.find_syntax_by_extension(alias))
-        .or_else(|| ss.find_syntax_by_token(t))
-}
-
-/// Language token from a path (`src/main.rs` → `rs`), for `R-SYN-04`.
-pub fn lang_from_path(path: &str) -> Option<String> {
-    let name = path.rsplit('/').next()?;
-    let ext = name.rsplit_once('.').map(|(_, e)| e)?;
-    if ext.is_empty() || ext.len() > 12 {
-        return None;
-    }
-    Some(ext.to_ascii_lowercase())
-}
-
-/// Style for the innermost mapped scope on the stack (`R-SYN-03`).
-pub fn scope_style(stack: &[Scope], theme: Theme) -> Style {
+/// The theme's style for a palette slot (`R-SYN-03`, `R-SYN-07`).
+pub fn slot_style(slot: Slot, theme: Theme) -> Style {
     let base = theme.code();
-    for scope in stack.iter().rev() {
-        let s = scope.build_string();
-        if let Some(style) = map_scope(&s, theme, base) {
-            return style;
-        }
+    match slot {
+        Slot::Code => base,
+        Slot::Comment => base.fg(theme.syn_comment).add_modifier(Modifier::ITALIC),
+        Slot::String => base.fg(theme.syn_string),
+        Slot::Number => base.fg(theme.syn_number),
+        Slot::Keyword => base.fg(theme.syn_keyword).add_modifier(Modifier::BOLD),
+        Slot::Function => base.fg(theme.syn_function),
+        Slot::Type => base.fg(theme.syn_type),
+        Slot::Variable => base.fg(theme.syn_variable),
+        Slot::Punct => base.fg(theme.syn_punct),
+        Slot::Attr => base.fg(theme.syn_attr),
+        Slot::Invalid => base.fg(theme.error),
+        Slot::DiffMeta => base.fg(theme.dim).add_modifier(Modifier::BOLD),
+        Slot::DiffHunk => base.fg(theme.accent),
+        Slot::DiffAdd => base.fg(theme.success),
+        Slot::DiffDel => base.fg(theme.error),
+        Slot::DiffContext => base.fg(theme.dim),
     }
-    base
-}
-
-fn map_scope(scope: &str, theme: Theme, base: Style) -> Option<Style> {
-    // (prefix, slot). Longest matching prefix wins within one scope.
-    let table: &[(&str, Color, Modifier)] = &[
-        ("comment", theme.syn_comment, Modifier::ITALIC),
-        ("string", theme.syn_string, Modifier::empty()),
-        ("constant.character", theme.syn_string, Modifier::empty()),
-        ("constant.numeric", theme.syn_number, Modifier::empty()),
-        ("constant.language", theme.syn_number, Modifier::empty()),
-        ("keyword", theme.syn_keyword, Modifier::BOLD),
-        ("storage", theme.syn_keyword, Modifier::BOLD),
-        ("storage.type", theme.syn_type, Modifier::empty()),
-        (
-            "entity.name.function",
-            theme.syn_function,
-            Modifier::empty(),
-        ),
-        ("support.function", theme.syn_function, Modifier::empty()),
-        ("entity.name.type", theme.syn_type, Modifier::empty()),
-        ("entity.name.class", theme.syn_type, Modifier::empty()),
-        ("support.type", theme.syn_type, Modifier::empty()),
-        ("variable.parameter", theme.syn_variable, Modifier::empty()),
-        (
-            "variable.other.member",
-            theme.syn_variable,
-            Modifier::empty(),
-        ),
-        ("punctuation", theme.syn_punct, Modifier::empty()),
-        ("meta.brace", theme.syn_punct, Modifier::empty()),
-        ("entity.name.tag", theme.syn_attr, Modifier::empty()),
-        ("meta.attribute", theme.syn_attr, Modifier::empty()),
-        ("meta.annotation", theme.syn_attr, Modifier::empty()),
-        ("invalid", theme.error, Modifier::empty()),
-    ];
-    let mut best: Option<(usize, Color, Modifier)> = None;
-    for (prefix, color, m) in table {
-        let hit = scope == *prefix || scope.starts_with(&format!("{prefix}."));
-        if hit && best.is_none_or(|(len, _, _)| prefix.len() > len) {
-            best = Some((prefix.len(), *color, *m));
-        }
-    }
-    best.map(|(_, color, m)| base.fg(color).add_modifier(m))
 }
 
 /// Highlight a block. `lang` is the fence token; `hint` is a file extension
@@ -129,117 +52,35 @@ pub fn highlight(
     lines: &[String],
     theme: Theme,
 ) -> Highlighted {
-    let base = theme.code();
-    if lines.len() >= SKIP_LINES {
-        return Highlighted {
-            rows: lines
-                .iter()
-                .map(|l| vec![Chunk::new(l.clone(), base)])
-                .collect(),
-            skipped: true,
-            lang: lang.map(str::to_string),
-        };
-    }
-    let token = lang.map(str::trim).filter(|s| !s.is_empty());
-    if matches!(token, Some("diff" | "patch" | "udiff")) {
-        return Highlighted {
-            rows: lines.iter().map(|l| vec![diff_line(l, theme)]).collect(),
-            skipped: false,
-            lang: Some("diff".into()),
-        };
-    }
-    let syntax = token
-        .and_then(resolve_lang)
-        .or_else(|| hint.and_then(resolve_lang));
-    let Some(syntax) = syntax else {
-        return Highlighted {
-            rows: lines
-                .iter()
-                .map(|l| vec![Chunk::new(l.clone(), base)])
-                .collect(),
-            skipped: false,
-            lang: None,
-        };
-    };
-    let ss = syntax_set();
-    let mut state = ParseState::new(syntax);
-    let mut stack = ScopeStack::new();
-    let mut rows = Vec::with_capacity(lines.len());
-    for line in lines {
-        let mut with_nl = line.clone();
-        with_nl.push('\n');
-        let ops = match state.parse_line(&with_nl, ss) {
-            Ok(ops) => ops,
-            Err(_) => {
-                rows.push(vec![Chunk::new(line.clone(), base)]);
-                continue;
+    let h = shared::highlight(lang, hint, lines);
+    let rows = h
+        .rows
+        .into_iter()
+        .map(|row| {
+            let mut out: Vec<Chunk> = Vec::with_capacity(row.len());
+            for span in row {
+                let style = slot_style(span.slot, theme);
+                // Two slots one theme colours alike (sixteen colours) are
+                // one run.
+                match out.last_mut() {
+                    Some(c) if c.style == style => c.text.push_str(&span.text),
+                    _ => out.push(Chunk::new(span.text, style)),
+                }
             }
-        };
-        let mut row: Vec<Chunk> = Vec::new();
-        let mut last = 0usize;
-        for (idx, op) in &ops {
-            let idx = (*idx).min(line.len());
-            if idx > last {
-                push_run(
-                    &mut row,
-                    &line[last..idx],
-                    scope_style(stack.as_slice(), theme),
-                );
-                last = idx;
-            }
-            let _ = stack.apply(op);
-        }
-        if last < line.len() {
-            push_run(
-                &mut row,
-                &line[last..],
-                scope_style(stack.as_slice(), theme),
-            );
-        }
-        if row.is_empty() {
-            row.push(Chunk::new(String::new(), base));
-        }
-        rows.push(row);
-    }
+            out
+        })
+        .collect();
     Highlighted {
         rows,
-        skipped: false,
-        lang: Some(syntax.name.to_ascii_lowercase()),
+        skipped: h.skipped,
+        lang: h.lang,
     }
-}
-
-fn push_run(row: &mut Vec<Chunk>, text: &str, style: Style) {
-    if text.is_empty() {
-        return;
-    }
-    match row.last_mut() {
-        Some(c) if c.style == style => c.text.push_str(text),
-        _ => row.push(Chunk::new(text, style)),
-    }
-}
-
-/// `R-SYN-07`: diff coloring independent of syntect.
-fn diff_line(line: &str, theme: Theme) -> Chunk {
-    let base = theme.code();
-    let style = if line.starts_with("+++") || line.starts_with("---") {
-        base.fg(theme.dim).add_modifier(Modifier::BOLD)
-    } else if line.starts_with("@@") {
-        base.fg(theme.accent)
-    } else if line.starts_with('+') {
-        base.fg(theme.success)
-    } else if line.starts_with('-') {
-        base.fg(theme.error)
-    } else if line.starts_with("diff ") || line.starts_with("index ") {
-        base.fg(theme.dim).add_modifier(Modifier::BOLD)
-    } else {
-        base.fg(theme.dim)
-    };
-    Chunk::new(line, style)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratatui::style::Color;
     use std::collections::HashSet;
 
     fn lines(s: &str) -> Vec<String> {
@@ -297,16 +138,15 @@ mod tests {
     }
 
     #[test]
-    fn scope_mapping_prefers_longest_prefix() {
+    fn slots_take_the_theme_slots() {
         let t = Theme::truecolor_dark();
-        let s = Scope::new("storage.type.rust").unwrap();
-        assert_eq!(scope_style(&[s], t).fg, Some(t.syn_type));
-        let s = Scope::new("storage.modifier.rust").unwrap();
-        assert_eq!(scope_style(&[s], t).fg, Some(t.syn_keyword));
-        assert_eq!(
-            lang_from_path("crates/x/src/main.rs").as_deref(),
-            Some("rs")
+        assert_eq!(slot_style(Slot::Type, t).fg, Some(t.syn_type));
+        assert_eq!(slot_style(Slot::Keyword, t).fg, Some(t.syn_keyword));
+        assert!(
+            slot_style(Slot::Keyword, t)
+                .add_modifier
+                .contains(Modifier::BOLD)
         );
-        assert_eq!(lang_from_path("Makefile"), None);
+        assert_eq!(slot_style(Slot::Code, t), t.code());
     }
 }
