@@ -130,6 +130,32 @@ pub fn mcp_server_allow_key(server: &str) -> String {
     format!("mcp-server:{server}")
 }
 
+/// Drop the session's yeses for MCP servers whose settings changed or
+/// were removed between `old` and `new`: a yes was given to the program
+/// that ran then, not to whatever the name points at now. The yeses for
+/// servers left as they were stay.
+pub fn forget_mcp_allows(
+    allowed: &Mutex<std::collections::HashSet<String>>,
+    old: &std::collections::BTreeMap<String, crate::config::McpServerConfig>,
+    new: &std::collections::BTreeMap<String, crate::config::McpServerConfig>,
+) {
+    let changed = |server: &str| old.get(server) != new.get(server);
+    let mut allowed = allowed.lock().unwrap_or_else(|e| e.into_inner());
+    allowed.retain(|key| {
+        let server = if let Some(rest) = key.strip_prefix("mcp-server:") {
+            rest
+        } else if let Some(rest) = key.strip_prefix("mcp:") {
+            match crate::mcp::split_key(rest) {
+                Some((server, _)) => server,
+                None => return true,
+            }
+        } else {
+            return true;
+        };
+        !changed(server)
+    });
+}
+
 /// Whether the session's allows already answer this MCP call: its tool by
 /// name, or its server as a whole for a tool not marked destructive.
 fn mcp_allowed(args: &Value, ctx: &ToolContext) -> bool {
@@ -228,6 +254,10 @@ pub struct ToolContext {
     pub cancel: Arc<crate::cancel::Cancel>,
     /// TUI permission / ask_user prompts. Headless is `None` (Ask fails closed).
     pub user_io: Option<crate::user_io::UserIo>,
+    /// An inbound MCP server's own run (`ryter serve`, `ryter mcp serve`):
+    /// nobody can be asked and no flag allows an MCP tool, so every MCP
+    /// call is refused, read-only or not.
+    pub served: bool,
     /// Kinds of action the user allowed for this session with `a` (edits
     /// to project files, `cargo test`, …); see [`allow_scope`].
     pub allowed: Arc<Mutex<std::collections::HashSet<String>>>,
@@ -1635,8 +1665,42 @@ fn gate_and_run(
     }
 }
 
+/// What the model is told of an MCP call the gate refused: a tool no
+/// server lists, a run that serves inbound MCP (where nothing allows one),
+/// or the plan mode's limit to read-only tools.
+fn mcp_refusal(args: &Value, ctx: &ToolContext) -> String {
+    let key = args.get("name").and_then(Value::as_str).unwrap_or("?");
+    if ctx.mcp.is_none() {
+        return format!("denied: use_tool {key} — no MCP servers connected in this session");
+    }
+    if policy::mcp_tool(args, ctx).is_none() {
+        return format!(
+            "denied: use_tool {key} — no connected MCP server lists a tool by that name. \
+             Find the tool's full name (server__tool) with search_tool, and call only one it \
+             lists"
+        );
+    }
+    if ctx.served {
+        return format!(
+            "denied: use_tool {key} — this run is Ryter serving MCP to another program, where \
+             nobody can be asked, and nothing here allows an MCP server's tool, read-only or \
+             not. Don't retry it: carry on without it, and tell the user it runs only where \
+             a person can answer for it, in Ryter's own screen"
+        );
+    }
+    // The plan mode looks: it calls only the MCP tools their server marks
+    // read-only.
+    format!(
+        "denied: use_tool {key} — the {} mode calls only MCP tools their server marks \
+         read-only (readOnlyHint), and this one isn't marked so. Don't retry it: tell the \
+         user, who can press Tab for build, where it is asked about.",
+        ctx.role
+    )
+}
+
 /// What a headless run says of an MCP call nobody allowed: which flag
 /// allows it. --always-approve doesn't: the server acts outside the project.
+/// Read-only or not, only the flag allows it.
 fn mcp_headless_refusal(args: &Value, ctx: &ToolContext) -> String {
     let key = args.get("name").and_then(Value::as_str).unwrap_or("?");
     let flag = match crate::mcp::split_key(key) {
@@ -1647,6 +1711,11 @@ fn mcp_headless_refusal(args: &Value, ctx: &ToolContext) -> String {
         Some(t) if t.destructive => format!(
             " ({} is marked destructive, so only its own name allows it)",
             t.name
+        ),
+        Some(t) if t.read_only => format!(
+            " (or --allow-mcp {} for its server's tools; a read-only tool needs it too, \
+             with nobody to ask)",
+            t.server
         ),
         Some(t) => format!(" (or --allow-mcp {} for its server's tools)", t.server),
         None => String::new(),
@@ -1686,17 +1755,7 @@ fn refuse(name: &str, args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
             }))
         }
         _ if name == "view_page" => Ok(ToolOutput::err(view_page_refused(ctx.role))),
-        // The plan mode looks: it calls only the MCP tools their server
-        // marks read-only.
-        _ if name == "use_tool" => {
-            let key = args.get("name").and_then(Value::as_str).unwrap_or("?");
-            Ok(ToolOutput::err(format!(
-                "denied: use_tool {key} — the {} mode calls only MCP tools their server marks \
-                 read-only (readOnlyHint), and this one isn't marked so. Don't retry it: tell \
-                 the user, who can press Tab for build, where it is asked about.",
-                ctx.role
-            )))
-        }
+        _ if name == "use_tool" => Ok(ToolOutput::err(mcp_refusal(args, ctx))),
         // The looking hats ask after dependencies; the hats that build and
         // document do not, and are told who does.
         _ if name == "check_package" => Ok(ToolOutput::err(format!(
@@ -1970,6 +2029,7 @@ mod tests {
             hooks: None,
             cancel: crate::cancel::Cancel::new(),
             user_io: None,
+            served: false,
             allowed: Default::default(),
             web: false,
             cwd: Default::default(),

@@ -138,18 +138,27 @@ pub fn decide(name: &str, args: &Value, ctx: &ToolContext) -> Decision {
     }
 }
 
-/// An MCP tool call (`use_tool`, D11). A tool its server marks read-only
-/// (`readOnlyHint`) runs in every mode without a question. Any other is
-/// refused in plan and asked about in build (auto mode works as one of the
-/// two): the card offers a yes for the session for that one tool, unless
-/// the server marks it destructive. A call that names no known tool is let
-/// through, and the call itself says what is wrong with it.
+/// An MCP tool call (`use_tool`, D11). Where a person can be asked (the
+/// screens), a tool its server marks read-only (`readOnlyHint`) runs in
+/// every mode without a question; any other is refused in plan and asked
+/// about in build (auto mode works as one of the two): the card offers a
+/// yes for the session for that one tool, unless the server marks it
+/// destructive. Where nobody can be asked, a read-only tool is asked about
+/// too, so that only an explicit allow (`ryter -p --allow-mcp`) runs it;
+/// an inbound server's own run (`ryter serve`) has no such allow and
+/// refuses every MCP call. A call that names no listed tool is refused.
 fn decide_mcp(args: &Value, ctx: &ToolContext) -> Decision {
-    match mcp_tool(args, ctx) {
-        None => Decision::Allow,
-        Some(tool) if tool.read_only => Decision::Allow,
-        Some(_) if ctx.role == Role::Plan => Decision::Deny,
-        Some(_) => Decision::Ask,
+    let Some(tool) = mcp_tool(args, ctx) else {
+        return Decision::Deny;
+    };
+    if ctx.served {
+        return Decision::Deny;
+    }
+    let attended = ctx.user_io.is_some();
+    match () {
+        _ if ctx.role == Role::Plan && !tool.read_only => Decision::Deny,
+        _ if tool.read_only && attended => Decision::Allow,
+        _ => Decision::Ask,
     }
 }
 
@@ -9789,6 +9798,7 @@ mod tests {
             hooks: None,
             cancel: Cancel::new(),
             user_io: None,
+            served: false,
             allowed: Default::default(),
             web: false,
             cwd: Default::default(),

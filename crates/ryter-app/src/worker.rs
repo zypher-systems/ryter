@@ -890,8 +890,12 @@ pub fn run(init: WorkerInit) {
             Ok(Work::SetMcp { servers }) => {
                 // The worker's copy too: an agent rebuilt later (a provider
                 // switch) and a reconnect start from it.
-                cfg.mcp_servers = servers.clone();
+                let old = std::mem::replace(&mut cfg.mcp_servers, servers.clone());
                 if let Some(a) = &mut agent {
+                    // A yes for the session was given to the program a
+                    // server ran then: a server repointed or removed asks
+                    // again.
+                    ryter_core::tools::forget_mcp_allows(&a.ctx.allowed, &old, &servers);
                     if let Some(c) = &mut a.cfg {
                         c.mcp_servers = servers.clone();
                     }
@@ -1849,6 +1853,7 @@ fn build_agent(b: BuildAgent<'_>) -> Agent {
             },
             cancel: b.cancel,
             user_io: Some(b.user_io),
+            served: false,
             allowed: Default::default(),
             web: b.cfg.features.web,
             cwd: Default::default(),

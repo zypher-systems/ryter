@@ -221,16 +221,64 @@ fn use_tool(key: &str) -> Reply {
 }
 
 #[test]
-fn a_headless_run_connects_the_homes_servers_and_calls_a_read_only_tool() {
+fn a_headless_run_connects_the_homes_servers_and_calls_a_read_only_tool_it_allows() {
     let (base, seen) = stand_in(vec![use_tool("home__look"), Reply::Text("ok")]);
     let place = Place::new(&base);
-    let out = place.run(&["-p", "look"]);
+    let out = place.run(&["-p", "look", "--allow-mcp", "home:look"]);
     assert_eq!(code(&out), 0, "{}", err(&out));
     let sent = seen.lock().unwrap();
     assert!(sent[0].contains("## MCP servers"), "{}", sent[0]);
     assert!(sent[0].contains("- home: change, look"), "{}", sent[0]);
     assert!(sent[1].contains("MCP-DID-look"), "{}", sent[1]);
     assert_eq!(place.called("home"), "look\n");
+}
+
+/// Nobody can be asked headless: a tool its server marks read-only needs
+/// an allow too, in either mode.
+#[test]
+fn a_read_only_tool_is_refused_headless_unless_allow_mcp_names_it() {
+    let (base, seen) = stand_in(
+        [use_tool("home__look"), Reply::Text("ok")]
+            .into_iter()
+            .cycle()
+            .take(4)
+            .collect(),
+    );
+    let place = Place::new(&base);
+    for mode in ["build", "plan"] {
+        let out = place.run(&["-p", "look", "--mode", mode]);
+        assert_eq!(code(&out), 8, "{mode}: {}", err(&out));
+        let sent = seen.lock().unwrap();
+        let told = sent.last().unwrap();
+        assert!(told.contains("--allow-mcp home:look"), "{mode}: {told}");
+        assert!(
+            told.contains("a read-only tool needs it too"),
+            "{mode}: {told}"
+        );
+    }
+    assert_eq!(place.called("home"), "");
+}
+
+/// A server mcp.toml turns off can't be allowed: said before anything is
+/// spent.
+#[test]
+fn allow_mcp_refuses_a_disabled_server_before_anything_is_sent() {
+    let (base, seen) = stand_in(vec![use_tool("home__look"), Reply::Text("ok")]);
+    let place = Place::new(&base);
+    let toml = place.user.path().join("ryter-home/mcp.toml");
+    let table = std::fs::read_to_string(&toml).unwrap();
+    std::fs::write(&toml, format!("{table}enabled = false\n")).unwrap();
+    for allow in ["home", "home:look"] {
+        let out = place.run(&["-p", "look", "--allow-mcp", allow]);
+        assert_eq!(code(&out), 1, "{allow}: {}", err(&out));
+        assert!(
+            err(&out).contains("home is disabled (enabled = false)"),
+            "{}",
+            err(&out)
+        );
+    }
+    assert!(seen.lock().unwrap().is_empty());
+    assert_eq!(place.called("home"), "");
 }
 
 /// A resource named in the prompt is attached, as in the TUI: the user
@@ -277,7 +325,14 @@ fn mcp_config_connects_that_files_servers_instead() {
     let place = Place::new(&base);
     let file = place.user.path().join("servers.toml");
     std::fs::write(&file, mcp_table("alt", &place.calls("alt"))).unwrap();
-    let out = place.run(&["-p", "look", "--mcp-config", file.to_str().unwrap()]);
+    let out = place.run(&[
+        "-p",
+        "look",
+        "--mcp-config",
+        file.to_str().unwrap(),
+        "--allow-mcp",
+        "alt:look",
+    ]);
     assert_eq!(code(&out), 0, "{}", err(&out));
     let sent = seen.lock().unwrap();
     assert!(sent[0].contains("- alt: change, look"), "{}", sent[0]);

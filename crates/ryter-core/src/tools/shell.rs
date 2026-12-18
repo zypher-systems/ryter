@@ -660,6 +660,7 @@ mod tests {
             hooks: None,
             cancel: cancel.clone(),
             user_io: None,
+            served: false,
             allowed: Default::default(),
             web: false,
             cwd: Default::default(),

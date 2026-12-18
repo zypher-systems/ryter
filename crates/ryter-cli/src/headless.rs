@@ -436,8 +436,9 @@ pub fn event_line(ev: &ryter_core::AgentEvent) -> Option<String> {
 
 /// The session allows `--allow-mcp` sets, each `server` or
 /// `server:tool`: a server's tools, or one tool by name. A server the run's
-/// MCP servers don't name is refused, with the ones it has. A server as a
-/// whole leaves out the tools it marks destructive; naming one allows it.
+/// MCP servers don't name is refused, with the ones it has, and so is one
+/// they name but turn off (`enabled = false`). A server as a whole leaves
+/// out the tools it marks destructive; naming one allows it.
 pub fn mcp_allows(
     given: &[String],
     servers: &std::collections::BTreeMap<String, ryter_core::config::McpServerConfig>,
@@ -452,6 +453,12 @@ pub fn mcp_allows(
             return Err(format!(
                 "--allow-mcp {g:?}: name a server, or a server and one of its tools \
                  (github, github:create_issue)"
+            ));
+        }
+        if servers.get(server).is_some_and(|s| !s.enabled) {
+            return Err(format!(
+                "--allow-mcp {g}: the MCP server {server} is disabled (enabled = false), so \
+                 this run doesn't connect it. Turn it on in mcp.toml, or drop the flag"
             ));
         }
         if !servers.contains_key(server) {
@@ -630,6 +637,14 @@ mod tests {
                 .unwrap_err()
                 .contains("it has none")
         );
+        // A server the file turns off is refused, saying so, by itself or
+        // with one of its tools.
+        let mut off = servers.clone();
+        off.get_mut("gh").unwrap().enabled = false;
+        for given in ["gh", "gh:create_issue"] {
+            let said = mcp_allows(&[given.into()], &off).unwrap_err();
+            assert!(said.contains("gh is disabled (enabled = false)"), "{said}");
+        }
     }
 
     #[test]

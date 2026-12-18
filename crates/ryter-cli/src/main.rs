@@ -68,8 +68,9 @@ struct Cli {
 
     /// Let an MCP tool run without a person's yes, for this run (with `-p`;
     /// repeatable): `server:tool` for one tool, `server` for its tools but
-    /// the ones it marks destructive. Nothing else answers an MCP tool's
-    /// question headless; --always-approve doesn't, --yolo does.
+    /// the ones it marks destructive. Headless, a tool its server marks
+    /// read-only needs it too. Nothing else answers an MCP tool's question
+    /// headless; --always-approve doesn't, --yolo does.
     #[arg(
         long = "allow-mcp",
         value_name = "SERVER[:TOOL]",
@@ -937,6 +938,7 @@ async fn run_prompt(
             },
             cancel,
             user_io: None,
+            served: false,
             allowed: Arc::new(std::sync::Mutex::new(mcp_allowed.into_iter().collect())),
             web: cfg.features.web,
             cwd: Default::default(),
@@ -1851,6 +1853,7 @@ fn mcp_serve() -> ryter_core::Result<()> {
             },
             cancel: ryter_core::Cancel::new(),
             user_io: None,
+            served: true,
             allowed: Default::default(),
             web: cfg.features.web,
             cwd: Default::default(),
@@ -2001,6 +2004,7 @@ fn serve_host_from_config(
             },
             cancel: cancel.clone(),
             user_io: None,
+            served: true,
             allowed: Default::default(),
             web: cfg.features.web,
             cwd: Default::default(),

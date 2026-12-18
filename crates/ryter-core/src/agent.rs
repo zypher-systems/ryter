@@ -6828,6 +6828,7 @@ mod tests {
             hooks: None,
             cancel: crate::cancel::Cancel::new(),
             user_io: None,
+            served: false,
             allowed: Default::default(),
             web: false,
             cwd: Default::default(),

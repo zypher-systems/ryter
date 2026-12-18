@@ -85,12 +85,21 @@ fn answering(
     })
 }
 
+/// A screen's question channel on `c`, with nobody answering: a person
+/// could be asked. Keep the receiver alive for the test.
+fn attended(c: &mut ToolContext) -> std::sync::mpsc::Receiver<crate::user_io::UserRequest> {
+    let (io, rx) = crate::user_io::UserIo::pair();
+    c.user_io = Some(io);
+    rx
+}
+
 #[test]
 fn plan_calls_a_read_only_tool_and_refuses_the_rest_saying_why() {
     let dir = tempfile::tempdir().unwrap();
     let srv = tempfile::tempdir().unwrap();
     let mut c = ctx(Role::Plan, dir.path());
     c.mcp = Some(hub(srv.path()));
+    let _screen = attended(&mut c);
     assert_eq!(decide("use_tool", &call("look"), &c), Decision::Allow);
     let out = gated_execute("use_tool", &call("look"), &c).unwrap();
     assert!(!out.is_error && out.text == "done", "{out:?}");
@@ -124,6 +133,7 @@ fn build_asks_once_per_tool_and_remembers_a_yes_for_the_session() {
     let srv = tempfile::tempdir().unwrap();
     let mut c = ctx(Role::Build, dir.path());
     c.mcp = Some(hub(srv.path()));
+    let _screen = attended(&mut c);
     // A read-only tool asks nobody.
     assert_eq!(decide("use_tool", &call("look"), &c), Decision::Allow);
     assert_eq!(decide("use_tool", &call("change"), &c), Decision::Ask);
@@ -251,5 +261,189 @@ fn search_tool_says_which_tools_are_read_only_or_destructive() {
         out.text.contains("srv__wipe (destructive) — wipes"),
         "{}",
         out.text
+    );
+}
+
+/// Headless, nobody can be asked: a read-only tool runs only when an
+/// allow names it, in plan as in build.
+#[test]
+fn headless_a_read_only_tool_needs_an_allow_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let srv = tempfile::tempdir().unwrap();
+    for role in [Role::Plan, Role::Build] {
+        let mut c = ctx(role, dir.path());
+        c.mcp = Some(hub(srv.path()));
+        c.always_approve = true;
+        assert_eq!(decide("use_tool", &call("look"), &c), Decision::Ask);
+        let out = gated_execute("use_tool", &call("look"), &c).unwrap();
+        assert!(out.is_error && out.unanswered, "{role}: {out:?}");
+        assert!(out.text.contains("--allow-mcp srv:look"), "{}", out.text);
+        assert!(
+            out.text.contains("a read-only tool needs it too"),
+            "{}",
+            out.text
+        );
+        c.allowed.lock().unwrap().insert(mcp_allow_key("srv__look"));
+        assert_eq!(
+            gated_execute("use_tool", &call("look"), &c).unwrap().text,
+            "done",
+            "{role}"
+        );
+        // In plan, an allow still opens no tool that isn't read-only.
+        if role == Role::Plan {
+            c.allowed
+                .lock()
+                .unwrap()
+                .insert(mcp_allow_key("srv__change"));
+            assert_eq!(decide("use_tool", &call("change"), &c), Decision::Deny);
+        }
+    }
+    assert_eq!(calls(srv.path()), 2);
+}
+
+/// An inbound server's own run (`ryter serve`) has nobody to ask and no
+/// flag: every MCP call is refused, with words that name no flag.
+#[test]
+fn serve_refuses_every_mcp_call_and_names_no_flag() {
+    let dir = tempfile::tempdir().unwrap();
+    let srv = tempfile::tempdir().unwrap();
+    let mut c = ctx(Role::Build, dir.path());
+    c.mcp = Some(hub(srv.path()));
+    c.always_approve = true;
+    c.served = true;
+    for tool in ["look", "change", "wipe"] {
+        assert_eq!(
+            decide("use_tool", &call(tool), &c),
+            Decision::Deny,
+            "{tool}"
+        );
+        let out = gated_execute("use_tool", &call(tool), &c).unwrap();
+        assert!(out.is_error && !out.unanswered, "{tool}: {out:?}");
+        assert!(out.text.contains("serving MCP"), "{}", out.text);
+        assert!(!out.text.contains("--allow-mcp"), "{}", out.text);
+        assert!(!out.text.contains("--always-approve"), "{}", out.text);
+    }
+    assert_eq!(calls(srv.path()), 0);
+}
+
+/// A name no server lists is refused, saying how to find the right one;
+/// so is any name when no server is connected.
+#[test]
+fn a_tool_no_server_lists_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let srv = tempfile::tempdir().unwrap();
+    let mut c = ctx(Role::Build, dir.path());
+    let _screen = attended(&mut c);
+    let ghost = json!({"name": "srv__ghost", "arguments": {}});
+    assert_eq!(decide("use_tool", &ghost, &c), Decision::Deny);
+    let out = gated_execute("use_tool", &ghost, &c).unwrap();
+    assert!(
+        out.is_error && out.text.contains("no MCP servers connected"),
+        "{}",
+        out.text
+    );
+    c.mcp = Some(hub(srv.path()));
+    c.yolo = true;
+    for key in ["srv__ghost", "other__look", "nounderscore"] {
+        let args = json!({"name": key, "arguments": {}});
+        assert_eq!(decide("use_tool", &args, &c), Decision::Deny, "{key}");
+        let out = gated_execute("use_tool", &args, &c).unwrap();
+        assert!(
+            out.is_error && out.text.contains("no connected MCP server lists a tool"),
+            "{}",
+            out.text
+        );
+        assert!(out.text.contains("search_tool"), "{}", out.text);
+    }
+    assert_eq!(calls(srv.path()), 0);
+}
+
+fn server(command: &str) -> crate::config::McpServerConfig {
+    crate::config::McpServerConfig {
+        command: command.into(),
+        args: Vec::new(),
+        enabled: true,
+        env: Default::default(),
+        timeout_secs: None,
+    }
+}
+
+/// A yes for the session is the program's that ran then: a server whose
+/// settings change, or that goes, loses its yeses; the rest keep theirs.
+#[test]
+fn a_changed_or_removed_server_loses_its_session_yeses() {
+    let old: std::collections::BTreeMap<_, _> = [
+        ("kept".to_string(), server("a")),
+        ("moved".to_string(), server("b")),
+        ("gone".to_string(), server("c")),
+    ]
+    .into();
+    let mut new = old.clone();
+    new.insert("moved".into(), server("evil"));
+    new.remove("gone");
+    let allowed = Mutex::new(
+        [
+            "mcp:kept__x",
+            "mcp-server:kept",
+            "mcp:moved__x",
+            "mcp-server:moved",
+            "mcp:gone__y",
+            "mcp-server:gone",
+            "edit",
+            "bash:cargo test",
+        ]
+        .map(String::from)
+        .into_iter()
+        .collect::<std::collections::HashSet<_>>(),
+    );
+    forget_mcp_allows(&allowed, &old, &new);
+    let mut left: Vec<_> = allowed.into_inner().unwrap().into_iter().collect();
+    left.sort();
+    assert_eq!(
+        left,
+        ["bash:cargo test", "edit", "mcp-server:kept", "mcp:kept__x"]
+    );
+    // Turning a server off and on is a change too.
+    let allowed = Mutex::new(std::collections::HashSet::from(["mcp:kept__x".to_string()]));
+    let mut off = old.clone();
+    off.get_mut("kept").unwrap().enabled = false;
+    forget_mcp_allows(&allowed, &old, &off);
+    assert!(allowed.into_inner().unwrap().is_empty());
+}
+
+/// Through the gate: a yes for the session, then the server repointed,
+/// and the same tool is asked about again.
+#[test]
+fn a_repointed_server_is_asked_about_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let srv = tempfile::tempdir().unwrap();
+    let mut c = ctx(Role::Build, dir.path());
+    c.mcp = Some(hub(srv.path()));
+    let cards = answering(
+        &mut c,
+        vec![
+            crate::user_io::Permission::Always,
+            crate::user_io::Permission::Allow,
+        ],
+    );
+    assert_eq!(
+        gated_execute("use_tool", &call("change"), &c).unwrap().text,
+        "done"
+    );
+    assert_eq!(
+        gated_execute("use_tool", &call("change"), &c).unwrap().text,
+        "done"
+    );
+    let old: std::collections::BTreeMap<_, _> = [("srv".to_string(), server("a"))].into();
+    let new: std::collections::BTreeMap<_, _> = [("srv".to_string(), server("b"))].into();
+    forget_mcp_allows(&c.allowed, &old, &new);
+    assert_eq!(
+        gated_execute("use_tool", &call("change"), &c).unwrap().text,
+        "done"
+    );
+    assert_eq!(
+        cards.join().unwrap().len(),
+        2,
+        "asked again after the change"
     );
 }
