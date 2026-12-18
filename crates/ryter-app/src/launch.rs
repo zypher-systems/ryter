@@ -2,7 +2,7 @@
 //! route, the sandbox check, a new or resumed session in the right mode,
 //! and the worker with the threads that run beside it.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
@@ -172,6 +172,37 @@ pub fn prepare(opts: &StartOpts) -> ryter_core::Result<Prepared> {
         key,
         any_key,
     })
+}
+
+/// The session `id` (a full id or a unique prefix) names among `cwd`'s own
+/// sessions: its full id. A front end told to open one session (the
+/// window's `--resume`) opens it only in the project it belongs to. `Err`
+/// is the notice to show when it doesn't, and a new session opens instead.
+pub fn session_here(home: &Path, cwd: &Path, id: &str) -> Result<String, String> {
+    let q = id.trim();
+    let fresh = "a new session opened instead";
+    if q.is_empty() {
+        return Err(format!("No session id was given: {fresh}."));
+    }
+    let listed = Session::list(home, cwd).unwrap_or_default();
+    if let Some(hit) = listed.iter().find(|s| s.meta.id.as_str() == q) {
+        return Ok(hit.meta.id.to_string());
+    }
+    let hits: Vec<_> = listed
+        .iter()
+        .filter(|s| s.meta.id.as_str().starts_with(q))
+        .collect();
+    match hits.as_slice() {
+        [one] => Ok(one.meta.id.to_string()),
+        [] => Err(format!(
+            "Session {q} isn't one of this project's ({}): {fresh}.",
+            cwd.display()
+        )),
+        _ => Err(format!(
+            "Session id {q} matches {} of this project's sessions: {fresh}. Give more of it.",
+            hits.len()
+        )),
+    }
 }
 
 /// The config the worker runs with: the loaded one, with `--rounds` on
@@ -349,6 +380,42 @@ pub fn spawn(s: Spawn<'_>) -> Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A session opens by id only in its own project: another project's,
+    /// an unknown id and an ambiguous prefix are each said, and the caller
+    /// opens a new session.
+    #[test]
+    fn a_session_opens_by_id_only_in_its_own_project() {
+        let home = tempfile::tempdir().unwrap();
+        let here = tempfile::tempdir().unwrap();
+        let there = tempfile::tempdir().unwrap();
+        let mine = Session::create(home.path(), here.path(), "c".into(), "m".into()).unwrap();
+        let other = Session::create(home.path(), there.path(), "c".into(), "m".into()).unwrap();
+        let id = mine.meta.id.to_string();
+        assert_eq!(session_here(home.path(), here.path(), &id), Ok(id.clone()));
+        let short: String = id.chars().take(8).collect();
+        assert_eq!(
+            session_here(home.path(), here.path(), &short),
+            Ok(id.clone())
+        );
+        let said = session_here(home.path(), here.path(), other.meta.id.as_str()).unwrap_err();
+        assert!(said.contains("isn't one of this project's"), "{said}");
+        assert!(said.contains("a new session opened instead"), "{said}");
+        assert!(session_here(home.path(), here.path(), "nope").is_err());
+        assert!(session_here(home.path(), here.path(), "  ").is_err());
+        // Two of this project's: a prefix both start with is refused.
+        // (UUIDv7: made a moment apart, they share their first characters.)
+        let second = Session::create(home.path(), here.path(), "c".into(), "m".into()).unwrap();
+        let shared: String = id
+            .chars()
+            .zip(second.meta.id.as_str().chars())
+            .take_while(|(a, b)| a == b)
+            .map(|(a, _)| a)
+            .collect();
+        assert!(!shared.is_empty());
+        let said = session_here(home.path(), here.path(), &shared).unwrap_err();
+        assert!(said.contains("matches 2"), "{said}");
+    }
 
     /// `--rounds` reaches the worker and never the config a save writes.
     #[test]

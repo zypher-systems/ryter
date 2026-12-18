@@ -617,7 +617,9 @@ pub fn act(s: &mut Session, app: &AppHandle, v: &Value) {
             }
         }
         "doctor" => {
-            let mut report = ryter_core::doctor::run(ryter_core::doctor::DoctorOpts {
+            // The same report as the TUI's /doctor and `ryter doctor`
+            // (ryter-app's doctor), drawn by the sheet.
+            let mut report = ryter_app::doctor::report(&ryter_app::doctor::Opts {
                 home: &s.home,
                 cwd: &s.cwd,
                 trusted: s.trusted,
@@ -626,23 +628,21 @@ pub fn act(s: &mut Session, app: &AppHandle, v: &Value) {
                     .sandbox
                     .profile()
                     .unwrap_or(ryter_core::sandbox::SandboxProfile::Off),
+                connection: &s.connection,
             });
             // The active connection is reached on a thread of its own, as
             // the TUI does: its row waits, the rest show at once, and the
             // whole report comes again when it answers.
-            report
-                .checks
-                .push(ryter_core::doctor::reach_pending(&s.connection));
-            let _ = app.emit(DOCTOR_EVENT, &doctor_view(&report));
+            let _ = app.emit(DOCTOR_EVENT, &ryter_app::doctor::json(&report));
             let cfg = s.cfg.clone();
             let connection = s.connection.clone();
             let app = app.clone();
             std::thread::spawn(move || {
-                let answered = ryter_core::doctor::reach(&cfg, &connection);
-                if let Some(row) = report.checks.iter_mut().find(|c| c.name == answered.name) {
-                    *row = answered;
-                }
-                let _ = app.emit(DOCTOR_EVENT, &doctor_view(&report));
+                ryter_app::doctor::answer(
+                    &mut report,
+                    ryter_core::doctor::reach(&cfg, &connection),
+                );
+                let _ = app.emit(DOCTOR_EVENT, &ryter_app::doctor::json(&report));
             });
             return;
         }
@@ -1228,17 +1228,6 @@ fn read_sidecar(cfg: &config::Config, v: &Value) -> ryter_app::SidecarSettings {
     out
 }
 
-/// The doctor's report as the sheet draws it: each row's status is `ok`,
-/// `warn`, `fail`, or `pending` while it is still being checked.
-fn doctor_view(report: &ryter_core::doctor::Report) -> Value {
-    let rows: Vec<Value> = report
-        .checks
-        .iter()
-        .map(|c| json!({ "name": c.name, "status": format!("{:?}", c.status).to_lowercase(), "detail": c.detail }))
-        .collect();
-    json!({ "checks": rows, "failed": report.failed() })
-}
-
 /// The sheet's two update choices, into `update`; what's wrong, if one
 /// doesn't read.
 fn read_update(update: &mut config::UpdateConfig, v: &Value) -> Result<(), &'static str> {
@@ -1603,7 +1592,7 @@ mod tests {
         let report = ryter_core::doctor::Report {
             checks: vec![ryter_core::doctor::reach_pending("openrouter")],
         };
-        let v = doctor_view(&report);
+        let v = ryter_app::doctor::json(&report);
         assert_eq!(v["checks"][0]["status"], "pending");
         assert_eq!(v["checks"][0]["name"], "reach openrouter");
     }

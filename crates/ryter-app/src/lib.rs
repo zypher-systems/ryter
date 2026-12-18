@@ -10,6 +10,7 @@
 
 pub mod attach;
 pub mod diag;
+pub mod doctor;
 pub mod highlight;
 pub mod host;
 pub mod launch;

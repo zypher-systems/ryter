@@ -5,7 +5,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::mpsc;
 
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 
 mod headless;
 use ryter_core::config::{self, resolve_secret};
@@ -16,6 +16,8 @@ use ryter_core::session::Session;
 use ryter_core::spend::{PriceBook, format_usd};
 use ryter_core::tools::ToolContext;
 use ryter_core::{Agent, AgentEvent, Error, HookSet, Provider, Role, VERSION};
+
+mod json_out;
 
 #[derive(Parser)]
 #[command(
@@ -133,6 +135,9 @@ enum Command {
         /// This project (its git repository) across every session.
         #[arg(long)]
         project: bool,
+        /// One JSON object on stdout (docs/guide.md, "JSON output").
+        #[arg(long)]
+        json: bool,
     },
     /// MCP: inbound server or echo helper.
     Mcp {
@@ -154,8 +159,14 @@ enum Command {
         #[arg(long = "i-mean-it")]
         i_mean_it: bool,
     },
-    /// Check tty, keys, spend catalog, Landlock. No network.
-    Doctor,
+    /// Check tty, keys, spend catalog, Landlock, and whether the
+    /// connection a session starts on answers (one request, no key).
+    Doctor {
+        /// One JSON object on stdout: the report the window's Doctor
+        /// sheet draws (docs/guide.md, "JSON output").
+        #[arg(long)]
+        json: bool,
+    },
     /// Trust this directory's `.ryter/` overlay (skills, hooks, project config).
     Trust,
     /// Run the bench's tasks on a model and report tasks solved per dollar.
@@ -209,12 +220,20 @@ enum Command {
     },
     /// List sessions for this directory, or export one.
     Sessions {
+        /// The list as one JSON object on stdout (docs/guide.md, "JSON
+        /// output").
+        #[arg(long)]
+        json: bool,
         #[command(subcommand)]
         cmd: Option<SessionsCmd>,
     },
     /// What Ryter keeps for this project, and what each cleanup would
     /// remove. Reads only: `/storage` in the TUI does the cleanup.
-    Storage,
+    Storage {
+        /// One JSON object on stdout (docs/guide.md, "JSON output").
+        #[arg(long)]
+        json: bool,
+    },
     /// Open the TUI on a saved session (`latest` if omitted).
     Resume {
         /// Session id or unique prefix.
@@ -222,6 +241,10 @@ enum Command {
     },
     /// List or configure BYOK connections.
     Connections {
+        /// The list as one JSON object on stdout (docs/guide.md, "JSON
+        /// output").
+        #[arg(long)]
+        json: bool,
         #[command(subcommand)]
         cmd: Option<ConnCmd>,
     },
@@ -229,7 +252,19 @@ enum Command {
     Models {
         /// Connection name.
         connection: Option<String>,
+        /// One JSON object on stdout (docs/guide.md, "JSON output").
+        #[arg(long)]
+        json: bool,
     },
+    /// Print a completion script for a shell: bash, zsh, fish, elvish or
+    /// powershell. docs/guide.md says where each goes.
+    Completions {
+        /// The shell.
+        shell: clap_complete::Shell,
+    },
+    /// Print Ryter's manual page (roff), for `man`:
+    /// `ryter man > ~/.local/share/man/man1/ryter.1`.
+    Man,
 }
 
 #[derive(Subcommand)]
@@ -378,14 +413,18 @@ fn main() -> ExitCode {
                 }
             }
         }
-        Some(Command::Spend { project: true, .. }) => match project_spend_cmd() {
+        Some(Command::Spend {
+            project: true,
+            json,
+            ..
+        }) => match project_spend_cmd(json) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("{e}");
                 ExitCode::from(1)
             }
         },
-        Some(Command::Spend { session, .. }) => match spend_cmd(session.as_deref()) {
+        Some(Command::Spend { session, json, .. }) => match spend_cmd(session.as_deref(), json) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("{e}");
@@ -411,14 +450,15 @@ fn main() -> ExitCode {
                 ExitCode::from(1)
             }
         },
-        Some(Command::Connections { cmd }) => match connections_cmd(cmd) {
+        Some(Command::Connections { json, cmd }) => match connections_cmd(cmd, json) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("{e}");
                 ExitCode::from(1)
             }
         },
-        Some(Command::Models { connection }) => match models_cmd(connection.as_deref()) {
+        Some(Command::Models { connection, json }) => match models_cmd(connection.as_deref(), json)
+        {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("{e}");
@@ -426,7 +466,15 @@ fn main() -> ExitCode {
             }
         },
         Some(Command::Sessions {
+            json: true,
+            cmd: Some(_),
+        }) => {
+            eprintln!("ryter sessions: --json is for the list; an export takes --format json");
+            ExitCode::from(1)
+        }
+        Some(Command::Sessions {
             cmd: Some(SessionsCmd::Export { id, format, output }),
+            ..
         }) => match export_cmd(&id, &format, output.as_deref()) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
@@ -434,14 +482,14 @@ fn main() -> ExitCode {
                 ExitCode::from(1)
             }
         },
-        Some(Command::Sessions { cmd: None }) => match sessions_cmd() {
+        Some(Command::Sessions { cmd: None, json }) => match sessions_cmd(json) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("{e}");
                 ExitCode::from(1)
             }
         },
-        Some(Command::Storage) => match storage_cmd() {
+        Some(Command::Storage { json }) => match storage_cmd(json) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("{e}");
@@ -514,7 +562,15 @@ fn main() -> ExitCode {
         Some(Command::BenchLead { command }) => {
             ExitCode::from(u8::try_from(ryter_bench::lead(&command, io::stdin())).unwrap_or(1))
         }
-        Some(Command::Doctor) => match doctor_cmd() {
+        Some(Command::Completions { shell }) => print_out("ryter completions", &completions(shell)),
+        Some(Command::Man) => match man_page() {
+            Ok(page) => print_out("ryter man", &page),
+            Err(e) => {
+                eprintln!("ryter man: {e}");
+                ExitCode::from(1)
+            }
+        },
+        Some(Command::Doctor { json }) => match doctor_cmd(json) {
             Ok(ok) => {
                 if ok {
                     ExitCode::SUCCESS
@@ -1020,11 +1076,22 @@ fn stop_on_ctrl_c(cancel: Arc<ryter_core::Cancel>) {
     });
 }
 
-fn connections_cmd(cmd: Option<ConnCmd>) -> ryter_core::Result<()> {
+fn connections_cmd(cmd: Option<ConnCmd>, json: bool) -> ryter_core::Result<()> {
     let cwd = std::env::current_dir().map_err(|e| Error::Io(e.to_string()))?;
     let trusted = config::is_trusted(&cwd);
     let cfg = config::load(Some(&cwd), trusted)?;
+    if json && cmd.is_some() {
+        return Err(Error::Config(
+            "--json is for the list: `ryter connections --json`".into(),
+        ));
+    }
     match cmd {
+        None if json => {
+            json_out::print(&json_out::connections(&cfg, |c| {
+                config::has_secret(&cfg, c)
+            }));
+            Ok(())
+        }
         None => {
             for (name, c) in &cfg.connections {
                 let key = if config::has_secret(&cfg, name) {
@@ -1096,11 +1163,11 @@ fn connections_cmd(cmd: Option<ConnCmd>) -> ryter_core::Result<()> {
             println!("removed {name}");
             Ok(())
         }
-        Some(ConnCmd::Test { name }) => models_cmd(Some(&name)),
+        Some(ConnCmd::Test { name }) => models_cmd(Some(&name), false),
     }
 }
 
-fn models_cmd(connection: Option<&str>) -> ryter_core::Result<()> {
+fn models_cmd(connection: Option<&str>, json: bool) -> ryter_core::Result<()> {
     let cwd = std::env::current_dir().map_err(|e| Error::Io(e.to_string()))?;
     let trusted = config::is_trusted(&cwd);
     let cfg = config::load(Some(&cwd), trusted)?;
@@ -1120,6 +1187,10 @@ fn models_cmd(connection: Option<&str>) -> ryter_core::Result<()> {
         .build()
         .map_err(|e| Error::Io(e.to_string()))?;
     let models = rt.block_on(provider.list_models())?;
+    if json {
+        json_out::print(&json_out::models(&conn_name, &models));
+        return Ok(());
+    }
     if models.is_empty() {
         println!("{conn_name}: no models returned");
         return Ok(());
@@ -1385,7 +1456,7 @@ fn update_cmd(check_only: bool) -> ryter_core::Result<()> {
     Ok(())
 }
 
-fn doctor_cmd() -> ryter_core::Result<bool> {
+fn doctor_cmd(json: bool) -> ryter_core::Result<bool> {
     let cwd = std::env::current_dir().map_err(|e| Error::Io(e.to_string()))?;
     let home = config::home_dir();
     let trusted = config::is_trusted(&cwd);
@@ -1394,25 +1465,64 @@ fn doctor_cmd() -> ryter_core::Result<bool> {
         .as_ref()
         .and_then(|c| c.sandbox.profile().ok())
         .unwrap_or(SandboxProfile::Off);
-    let mut report = ryter_core::doctor::run(ryter_core::doctor::DoctorOpts {
+    // The connection a session starts on, reached with the network
+    // settings: one request, no key.
+    let connection = cfg.as_ref().map(|cfg| {
+        config::load_last_route(&home)
+            .map(|r| r.connection)
+            .filter(|c| cfg.connections.contains_key(c))
+            .unwrap_or_else(|| cfg.default_connection.clone())
+    });
+    // The report both screens' Doctor views build (ryter-app's doctor).
+    let mut report = ryter_app::doctor::report(&ryter_app::doctor::Opts {
         home: &home,
         cwd: &cwd,
         trusted,
         sandbox,
+        connection: connection.as_deref().unwrap_or_default(),
     });
-    // The connection a session starts on, reached with the network
-    // settings: one request, no key.
-    if let Some(cfg) = &cfg {
-        let connection = config::load_last_route(&home)
-            .map(|r| r.connection)
-            .filter(|c| cfg.connections.contains_key(c))
-            .unwrap_or_else(|| cfg.default_connection.clone());
-        report
+    match (&cfg, &connection) {
+        (Some(cfg), Some(connection)) => {
+            ryter_app::doctor::answer(&mut report, ryter_core::doctor::reach(cfg, connection));
+        }
+        // No config, no connection to reach: the waiting row goes.
+        _ => report
             .checks
-            .push(ryter_core::doctor::reach(cfg, &connection));
+            .retain(|c| c.status != ryter_core::doctor::CheckStatus::Pending),
     }
-    print!("{}", report.render());
+    if json {
+        json_out::print(&ryter_app::doctor::json(&report));
+    } else {
+        print!("{}", report.render());
+    }
     Ok(!report.failed())
+}
+
+/// `ryter completions <shell>`: the script.
+fn completions(shell: clap_complete::Shell) -> Vec<u8> {
+    let mut out = Vec::new();
+    clap_complete::generate(shell, &mut Cli::command(), "ryter", &mut out);
+    out
+}
+
+/// `ryter man`: the manual page, in roff.
+fn man_page() -> io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    clap_mangen::Man::new(Cli::command()).render(&mut out)?;
+    Ok(out)
+}
+
+/// `bytes` on stdout. A reader that stops early (`| head`) is no failure.
+fn print_out(what: &str, bytes: &[u8]) -> ExitCode {
+    let mut out = io::stdout().lock();
+    match out.write_all(bytes).and_then(|()| out.flush()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{what}: {e}");
+            ExitCode::from(1)
+        }
+    }
 }
 
 fn mcp_cmd(cmd: McpCmd) -> ryter_core::Result<()> {
@@ -1759,9 +1869,13 @@ fn serve_host_from_config(
     Ok(ServeHost::new(agent, rt))
 }
 
-fn project_spend_cmd() -> ryter_core::Result<()> {
+fn project_spend_cmd(json: bool) -> ryter_core::Result<()> {
     let cwd = std::env::current_dir().map_err(|e| Error::Io(e.to_string()))?;
     let p = ryter_core::project::project_spend(&config::home_dir(), &cwd)?;
+    if json {
+        json_out::print(&json_out::project_spend(&p));
+        return Ok(());
+    }
     let unpriced = if p.unpriced_calls > 0 {
         format!(
             "  ({} of {} calls unpriced or incomplete; total is a lower bound)",
@@ -1812,7 +1926,7 @@ fn project_spend_cmd() -> ryter_core::Result<()> {
     Ok(())
 }
 
-fn spend_cmd(id: Option<&str>) -> ryter_core::Result<()> {
+fn spend_cmd(id: Option<&str>, json: bool) -> ryter_core::Result<()> {
     let cwd = std::env::current_dir().map_err(|e| Error::Io(e.to_string()))?;
     let home = config::home_dir();
     let session = if let Some(id) = id {
@@ -1821,6 +1935,13 @@ fn spend_cmd(id: Option<&str>) -> ryter_core::Result<()> {
         Session::latest(&home, &cwd)?
             .ok_or_else(|| Error::Config("no session in this directory".into()))?
     };
+    if json {
+        json_out::print(&json_out::session_spend(
+            &session.meta,
+            &session.spend_log()?,
+        ));
+        return Ok(());
+    }
     println!(
         "session {}  model {}  total {}",
         session.meta.id,
@@ -1850,10 +1971,14 @@ fn spend_cmd(id: Option<&str>) -> ryter_core::Result<()> {
     Ok(())
 }
 
-fn sessions_cmd() -> ryter_core::Result<()> {
+fn sessions_cmd(json: bool) -> ryter_core::Result<()> {
     let cwd = std::env::current_dir().map_err(|e| Error::Io(e.to_string()))?;
     let home = config::home_dir();
     let list = Session::list(&home, &cwd)?;
+    if json {
+        json_out::print(&json_out::sessions(&cwd, &list));
+        return Ok(());
+    }
     if list.is_empty() {
         println!("no sessions in this directory");
         return Ok(());
@@ -1895,7 +2020,7 @@ fn export_cmd(id: &str, format: &str, output: Option<&std::path::Path>) -> ryter
     Ok(())
 }
 
-fn storage_cmd() -> ryter_core::Result<()> {
+fn storage_cmd(json: bool) -> ryter_core::Result<()> {
     use ryter_core::storage;
     let cwd = std::env::current_dir().map_err(|e| Error::Io(e.to_string()))?;
     let home = config::home_dir();
@@ -1904,6 +2029,10 @@ fn storage_cmd() -> ryter_core::Result<()> {
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
     let report = storage::report(&home, &cwd, now)?;
+    if json {
+        json_out::print(&json_out::storage(&report));
+        return Ok(());
+    }
     println!("project {}", report.root.display());
     for (what, value) in report.rows() {
         println!("  {what:<16} {value}");

@@ -684,18 +684,17 @@ fn open_panel(view: &mut View, cx: &mut Ctx, id: PanelId) {
 }
 
 fn run_doctor(view: &View, cx: &mut Ctx) {
-    let mut report = ryter_core::doctor::run(ryter_core::doctor::DoctorOpts {
+    // The same report as the window's Doctor sheet and `ryter doctor`
+    // (ryter-app's doctor). The active connection is reached on a thread
+    // of its own: its row waits, and the rest are there at once.
+    let connection = view.connection.clone();
+    let report = ryter_app::doctor::report(&ryter_app::doctor::Opts {
         home: &cx.home,
         cwd: &cx.workspace,
         trusted: cx.trusted,
         sandbox: cx.sandbox,
+        connection: &connection,
     });
-    // The active connection is reached on a thread of its own: its row
-    // waits, and the rest are there at once.
-    let connection = view.connection.clone();
-    report
-        .checks
-        .push(ryter_core::doctor::reach_pending(&connection));
     let rows = report
         .checks
         .iter()

@@ -16,6 +16,25 @@ cargo build -p ryter-cli
 
 Put the `ryter` binary on your `PATH` if you want. Data lives in `~/.ryter/` (`RYTER_HOME` overrides).
 
+### Shell completions and the manual page
+
+`ryter completions <shell>` prints a completion script for `bash`, `zsh`, `fish`, `elvish` or `powershell`, and `ryter man` prints the manual page (roff). Both come from the same flag list `ryter --help` prints, so they match the binary that wrote them; write them again after an update.
+
+```sh
+# bash
+mkdir -p ~/.local/share/bash-completion/completions
+ryter completions bash > ~/.local/share/bash-completion/completions/ryter
+# zsh: a folder on your $fpath, before compinit runs in ~/.zshrc
+mkdir -p ~/.zfunc && ryter completions zsh > ~/.zfunc/_ryter
+#   and in ~/.zshrc:  fpath=(~/.zfunc $fpath); autoload -Uz compinit; compinit
+# fish
+ryter completions fish > ~/.config/fish/completions/ryter.fish
+# the manual page: `man ryter` afterwards
+mkdir -p ~/.local/share/man/man1 && ryter man > ~/.local/share/man/man1/ryter.1
+```
+
+To read the page without installing it: `ryter man | man -l -`.
+
 ### Updates
 
 The bootstrap installer authenticates `SHA256SUMS.sig` with the same pinned Ed25519 release key as the updater before checking or extracting the archive. A download mirror cannot supply a different key. It requires OpenSSL 3+; on a Mac with Homebrew OpenSSL, use `RYTER_INSTALL_OPENSSL="$(brew --prefix openssl@3)/bin/openssl"` when running the script. It refuses unsigned releases, including releases from before signing was introduced. Failed verification preserves an existing installation.
@@ -60,7 +79,10 @@ It needs glibc 2.35 or newer and WebKitGTK 4.1, which most desktops already have
 ```sh
 ryter-gui ~/code/myproject              # a new session there
 ryter-gui --continue ~/code/myproject   # its latest session
+ryter-gui --resume 0193f2c4 ~/code/myproject   # that session (its id, or a unique start of it)
 ```
+
+`--resume` opens only a session of the project it opens: an id from another project, one that matches nothing, or a start that matches more than one opens a new session instead, with a line at the top saying why. `ryter sessions` (or `ryter sessions --json`) lists the ids. Given with no project, from somewhere that isn't one (your home folder), it says to name the project and opens nothing.
 
 Started from the applications menu (or anywhere outside a project, such as your home folder), it opens on a project chooser: your recent projects, newest first, or a folder you type or pick with *Browse*. Each project opens in a window of its own, and *Open project* in the palette (`Ctrl+K`, then `open`) opens another one.
 
@@ -906,7 +928,7 @@ At 85%, compaction keeps your last four messages and everything after them, and 
 
 ## Doctor and sandbox
 
-`ryter doctor` (and the `/doctor` panel, which can save the report with `c`, and the window's *Settings* → *Doctor*) checks OS, tty, home, config, the built-in connections (key set/missing, never printed), the TLS roots and the proxy in use (see [Corporate networks](#corporate-networks-a-ca-file-and-a-proxy)), the price catalog (how many models, how old), spend catalog, git, Landlock, sandbox profile, and whether `.ryter/` is trusted. One check uses the network: *reach* sends one request, without a key, to the active connection's address (the TUI's and the window's session's; `ryter doctor` takes the connection the last session used), with the CA file and proxy in use. Any HTTP answer counts, a 401 included; a failure is said with its cause, and a certificate signed by an unknown CA says to set the CA file. In the panel and the window the row shows *checking…* until it answers (8 seconds at most). Nothing else leaves the machine.
+`ryter doctor` (and the `/doctor` panel, which can save the report with `c`, and the window's *Settings* → *Doctor*) checks OS, tty, home, config, the built-in connections (key set/missing, never printed), the TLS roots and the proxy in use (see [Corporate networks](#corporate-networks-a-ca-file-and-a-proxy)), the price catalog (how many models, how old), spend catalog, git, Landlock, sandbox profile, and whether `.ryter/` is trusted. One check uses the network: *reach* sends one request, without a key, to the active connection's address (the TUI's and the window's session's; `ryter doctor` takes the connection the last session used), with the CA file and proxy in use. Any HTTP answer counts, a 401 included; a failure is said with its cause, and a certificate signed by an unknown CA says to set the CA file. In the panel and the window the row shows *checking…* until it answers (8 seconds at most). Nothing else leaves the machine. `ryter doctor --json` prints the same report as the window's sheet reads it (see [JSON output](#json-output)); either way it exits 1 when a check failed.
 
 ### Logs, crash files and bug reports
 
@@ -999,6 +1021,31 @@ A project can keep **why** on disk, not only in a conversation:
 When these files exist, the model **reads** them on every turn, and is told to update them as work changes and to add a short entry to `DECISIONS.md` when it makes a non-obvious decision. When you ask why something is a certain way, it should quote `DECISIONS.md` and open the files it names. Ryter doesn't create them: a project that has none gets none until you or the model writes one. The plan and build modes may write these files.
 
 The prompt carries at most 48,000 bytes of them, shared out: a third each for the roadmap, the decisions and the notes, a file that needs less leaving the rest to the others. A roadmap that does not fit gives up its `## Done` section first, so Now, Next, Later and Blocked arrive whole; a note that does not fit is left out whole. What was cut is named at the end of the memory, so the model knows to `read` the file for the rest.
+
+## JSON output
+
+`ryter sessions`, `ryter spend` (with or without `--project`), `ryter models`, `ryter connections`, `ryter storage` and `ryter doctor` take `--json`: one JSON object on one line of stdout, for scripts and `jq`. These are not on a screen of their own: the TUI and the window show the same figures in their panels.
+
+Every object has `"schema": 1`. Fields are only added under it; a field renamed or removed raises the number. Money is USD as a number, sizes are bytes, times are milliseconds since the Unix epoch, and what isn't known is `null` (a price never reads as `0`). Errors go to stderr with exit code 1, as without `--json`.
+
+```sh
+ryter sessions --json | jq -r '.sessions[0].id'          # the newest session here
+ryter spend --project --json | jq .total_usd
+ryter models openrouter --json | jq -r '.models[].id'
+ryter doctor --json | jq -r '.checks[] | select(.status != "ok") | .name'
+```
+
+| Command | Fields |
+| --- | --- |
+| `sessions --json` | `cwd`; `sessions`: newest first, each `id`, `title`, `preview` (the title, or the first words you sent), `mode`, `auto`, `connection`, `model`, `created_ms`, `updated_ms`, `messages`, `spend_usd`, `spend_lower_bound` (some calls had no price or were cut off, so `spend_usd` is a floor) |
+| `spend [<id>] --json` | `session`, `model`, `total_usd`, `lower_bound`; `calls`: oldest first, each `ts_ms`, `mode`, `connection`, `model`, `input_tokens`, `cached_tokens`, `cache_write_tokens`, `output_tokens`, `usd`, `host`, `incomplete`, `scout`, `forked` |
+| `spend --project --json` | `project`, `total_usd`, `this_month_usd`, `calls`, `unpriced_calls`, `lower_bound`, `sessions`, `by_mode`, `by_model`, `by_month` (`YYYY-MM`; each an object of name → USD) |
+| `models [<connection>] --json` | `connection`; `models`: each `id`, `context_length`, `input_per_million`, `output_per_million`, `cached_per_million`, `cache_write_per_million` |
+| `connections --json` | `default`; `connections`: each `name`, `kind`, `base_url`, `model`, `key_set` (whether a key is stored; the key itself never is), `default` |
+| `storage --json` | `project`; `sessions` {`count`, `bytes`, `oldest_used_ms`}; `copies` {`count`, `bytes`}; `checkpoints` {`count`, `bytes`, `in_use`, `recent`, `working`, `unreached`}, or `null` outside a repository, with `no_checkpoints_because`; `all_projects` {`sessions`, `bytes`}; `cleanups`: each `key` (`unreachable`, `older`, `copies`), `days`, `label`, `sessions`, `checkpoints`, `copies`, `file_bytes`, `checkpoint_bytes`. It reads only, as `ryter storage` does |
+| `doctor --json` | `failed`; `checks`: each `name`, `status` (`ok`, `warn`, `fail`), `detail`. The window's Doctor sheet reads this same object, where a row still being checked is `pending` |
+
+`ryter -p … --json` is the other kind: a stream of events, one a line (see [Sessions](#sessions)).
 
 ## Sessions
 
