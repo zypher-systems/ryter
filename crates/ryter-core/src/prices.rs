@@ -187,7 +187,7 @@ pub fn save(home: &Path, catalog: &Catalog) -> Result<()> {
 
 /// Pull `url` and save it. Returns how many models were priced.
 pub fn refresh_from(home: &Path, url: &str) -> Result<usize> {
-    let client = reqwest::blocking::Client::builder()
+    let client = crate::net::blocking()
         .user_agent(format!("ryter/{}", crate::update::Version::current()))
         .connect_timeout(Duration::from_secs(10))
         .timeout(TIMEOUT)

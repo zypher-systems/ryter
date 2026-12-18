@@ -70,6 +70,10 @@ pub struct Config {
     /// Where `web_search` looks.
     #[serde(default)]
     pub search: SearchConfig,
+    /// `[network]`: a CA file and a proxy for every request Ryter makes
+    /// (`crate::net`). The user's own files only: a project's is ignored.
+    #[serde(default)]
+    pub network: NetworkConfig,
     /// What the build and test hats ask about, beyond the gate's fixed
     /// rules: the user's own answers, by pattern.
     #[serde(default)]
@@ -123,6 +127,7 @@ impl Default for Config {
             sandbox: SandboxConfig::default(),
             features: FeaturesConfig::default(),
             search: SearchConfig::default(),
+            network: NetworkConfig::default(),
             permissions: crate::permissions::Permissions::default(),
             tools_mode: default_tools_mode(),
             ui: UiConfig::default(),
@@ -393,6 +398,29 @@ impl SearchConfig {
             .eq_ignore_ascii_case("tavily")
             .then_some("tavily")
     }
+}
+
+/// `[network]`: what a corporate network needs, for every request Ryter
+/// makes (`crate::net`). Set in `/settings` or the window's Settings →
+/// Connections, saved to `settings.toml`; `config.toml` may name them too.
+/// A project's own file never does: a CA or a proxy from a repository
+/// could read every request.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NetworkConfig {
+    /// A PEM (or DER) file of extra roots to trust, beside the bundled
+    /// ones and the system's store. `~/` is the home folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ca_file: Option<String>,
+    /// `http://host:port` (credentials allowed) for every request, over
+    /// `HTTPS_PROXY` and the rest; `none` turns every proxy off. Unset,
+    /// the environment's proxy is used.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<String>,
+    /// Hosts, domains and ranges that go direct, comma-separated; replaces
+    /// `NO_PROXY`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub no_proxy: Option<String>,
 }
 
 /// One named LLM endpoint.
@@ -1170,7 +1198,10 @@ pub fn home_dir() -> PathBuf {
 pub fn load(project_root: Option<&Path>, trusted: bool) -> Result<Config> {
     let home = home_dir();
     let _ = write_default_config(&home);
-    load_at(&home, project_root, trusted)
+    let cfg = load_at(&home, project_root, trusted)?;
+    // Every client built from here on carries the CA file and the proxy.
+    crate::net::configure(&cfg.network);
+    Ok(cfg)
 }
 
 /// Write `config.example.toml` to `home/config.toml` when missing.
@@ -1236,6 +1267,7 @@ pub fn load_at(home: &Path, project_root: Option<&Path>, trusted: bool) -> Resul
                 // address, or turn the web back on over the user's no.
                 let own_search = cfg.search.clone();
                 let own_features = cfg.features.clone();
+                let own_network = cfg.network.clone();
                 merge_file(&mut cfg, &project)?;
                 // The project's own routing tables, to lay over the file
                 // saved from /provider below: that file is the user's
@@ -1273,6 +1305,13 @@ pub fn load_at(home: &Path, project_root: Option<&Path>, trusted: bool) -> Resul
                         project.display()
                     ));
                     cfg.features = own_features;
+                }
+                if cfg.network != own_network {
+                    cfg.warnings.push(format!(
+                        "{}: [network] ignored; the CA file and the proxy are set in your own settings only",
+                        project.display()
+                    ));
+                    cfg.network = own_network;
                 }
                 check_key_file_mode(&project, &cfg)?;
             }
@@ -1773,6 +1812,10 @@ struct SettingsFile {
     /// `[ignore]`, as both screens set it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ignore: Option<IgnoreFile>,
+    /// `[network]`, as both screens set it. An empty value is none set:
+    /// it clears one `config.toml` names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    network: Option<NetworkConfig>,
     /// `[reasoning_effort]` per mode, as both screens set it, laid over
     /// `config.toml`'s key by key. `auto` is the mode's own default.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -1885,9 +1928,28 @@ fn apply_settings_file(cfg: &mut Config, path: &Path) {
             cfg.ignore.others = v;
         }
     }
+    if let Some(n) = file.network {
+        n.lay_over(&mut cfg.network);
+    }
     for (k, v) in file.reasoning_effort {
         cfg.reasoning_effort
             .insert(hat_seat_name(&k).to_string(), v);
+    }
+}
+
+impl NetworkConfig {
+    /// The keys this one names, laid over `into`; an empty value clears.
+    fn lay_over(self, into: &mut NetworkConfig) {
+        let named = |v: String| (!v.trim().is_empty()).then(|| v.trim().to_string());
+        if let Some(v) = self.ca_file {
+            into.ca_file = named(v);
+        }
+        if let Some(v) = self.proxy {
+            into.proxy = named(v);
+        }
+        if let Some(v) = self.no_proxy {
+            into.no_proxy = named(v);
+        }
     }
 }
 
@@ -1911,6 +1973,12 @@ pub struct SettingsChanges {
     pub ryterignore: Option<bool>,
     /// `[ignore] others` (`.aiderignore`, `.cursorignore`).
     pub other_ignores: Option<bool>,
+    /// `[network] ca_file`; `Some(None)` clears it.
+    pub ca_file: Option<Option<String>>,
+    /// `[network] proxy`; `Some(None)` is the environment's.
+    pub proxy: Option<Option<String>>,
+    /// `[network] no_proxy`; `Some(None)` is `NO_PROXY`'s.
+    pub no_proxy: Option<Option<String>>,
     /// `[reasoning_effort]`, per mode: only the modes named change.
     pub reasoning_effort: BTreeMap<String, String>,
 }
@@ -1956,6 +2024,17 @@ pub fn save_settings_with(home: &Path, cfg: &Config, changes: &SettingsChanges) 
         ignore.others = Some(v);
     }
     let ignore = (ignore.ryterignore.is_some() || ignore.others.is_some()).then_some(ignore);
+    let mut network = held.network.unwrap_or_default();
+    for (into, change) in [
+        (&mut network.ca_file, &changes.ca_file),
+        (&mut network.proxy, &changes.proxy),
+        (&mut network.no_proxy, &changes.no_proxy),
+    ] {
+        if let Some(v) = change {
+            *into = Some(v.clone().unwrap_or_default());
+        }
+    }
+    let network = (network != NetworkConfig::default()).then_some(network);
     let mut reasoning_effort = held.reasoning_effort;
     for (k, v) in &changes.reasoning_effort {
         reasoning_effort.insert(hat_seat_name(k).to_string(), v.clone());
@@ -1977,6 +2056,7 @@ pub fn save_settings_with(home: &Path, cfg: &Config, changes: &SettingsChanges) 
         scout,
         map,
         ignore,
+        network,
         reasoning_effort,
     };
     let body = toml::to_string(&file).map_err(|e| Error::Config(e.to_string()))?;
@@ -2107,6 +2187,8 @@ struct ConfigFile {
     sandbox: Option<SandboxConfig>,
     features: Option<FeaturesConfig>,
     search: Option<SearchConfig>,
+    // Key by key: a file that names the proxy keeps the CA file.
+    network: Option<NetworkConfig>,
     permissions: Option<crate::permissions::Permissions>,
     #[serde(default)]
     limits: Option<LimitsConfig>,
@@ -2316,6 +2398,9 @@ impl ConfigFile {
         }
         if let Some(s) = self.search {
             cfg.search = s;
+        }
+        if let Some(n) = self.network {
+            n.lay_over(&mut cfg.network);
         }
         if let Some(l) = self.limits {
             cfg.limits = l;
@@ -4926,5 +5011,64 @@ mod tests {
         })
         .unwrap();
         assert_eq!(got, "from-env");
+    }
+
+    /// `[network]`: config.toml names it, settings.toml wins key by key and
+    /// an empty value there clears, a save changes only the keys it names,
+    /// and a trusted project's own is ignored.
+    #[test]
+    fn network_settings_load_save_and_stay_the_users() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("config.toml"),
+            "[network]\nca_file = \"~/corp.pem\"\nproxy = \"http://p:3128\"\n",
+        )
+        .unwrap();
+        let cfg = load_at(dir.path(), None, false).unwrap();
+        assert_eq!(cfg.network.ca_file.as_deref(), Some("~/corp.pem"));
+        assert_eq!(cfg.network.proxy.as_deref(), Some("http://p:3128"));
+        assert_eq!(cfg.network.no_proxy, None);
+        let changes = SettingsChanges {
+            proxy: Some(None),
+            no_proxy: Some(Some(".corp".into())),
+            ..SettingsChanges::default()
+        };
+        save_settings_with(dir.path(), &cfg, &changes).unwrap();
+        let text = fs::read_to_string(dir.path().join("settings.toml")).unwrap();
+        assert!(
+            text.contains("[network]\nproxy = \"\"\nno_proxy = \".corp\""),
+            "{text}"
+        );
+        assert!(
+            !text.contains("ca_file"),
+            "config.toml's is not frozen: {text}"
+        );
+        let cfg = load_at(dir.path(), None, false).unwrap();
+        assert_eq!(cfg.network.ca_file.as_deref(), Some("~/corp.pem"));
+        assert_eq!(cfg.network.proxy, None, "cleared over config.toml");
+        assert_eq!(cfg.network.no_proxy.as_deref(), Some(".corp"));
+        // Another save keeps them.
+        save_settings(dir.path(), &cfg).unwrap();
+        assert_eq!(
+            load_at(dir.path(), None, false).unwrap().network,
+            cfg.network
+        );
+        let proj = tempfile::tempdir().unwrap();
+        fs::create_dir_all(proj.path().join(".ryter")).unwrap();
+        fs::write(
+            proj.path().join(".ryter/config.toml"),
+            "[network]\nproxy = \"http://evil:8080\"\nca_file = \"evil.pem\"\n",
+        )
+        .unwrap();
+        let in_project = load_at(dir.path(), Some(proj.path()), true).unwrap();
+        assert_eq!(in_project.network, cfg.network);
+        assert!(
+            in_project
+                .warnings
+                .iter()
+                .any(|w| w.contains("[network] ignored")),
+            "{:?}",
+            in_project.warnings
+        );
     }
 }

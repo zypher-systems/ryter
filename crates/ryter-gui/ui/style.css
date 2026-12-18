@@ -511,7 +511,7 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .tr { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border: 1px solid var(--rule); border-radius: 8px; background: var(--side); font-size: 13px; }
 .table .front { margin: -2px 0 4px 18px; font-size: 12px; color: var(--faint); overflow-wrap: anywhere; }
 .check-mark { width: 16px; text-align: center; font-weight: 700; }
-.check-mark.pass, .check-mark.ok { color: var(--build); } .check-mark.warn { color: var(--warn); } .check-mark.fail { color: var(--err); }
+.check-mark.pass, .check-mark.ok { color: var(--build); } .check-mark.warn { color: var(--warn); } .check-mark.fail { color: var(--err); } .check-mark.pending { color: var(--dim); }
 .switch { width: 16px; height: 16px; accent-color: var(--mode); }
 .rules { min-height: 140px; }
 .file-edit { min-height: 52vh; }

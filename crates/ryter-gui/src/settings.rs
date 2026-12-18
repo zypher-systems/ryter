@@ -515,7 +515,7 @@ pub fn act(s: &mut Session, app: &AppHandle, v: &Value) {
             }
         }
         "doctor" => {
-            let report = ryter_core::doctor::run(ryter_core::doctor::DoctorOpts {
+            let mut report = ryter_core::doctor::run(ryter_core::doctor::DoctorOpts {
                 home: &s.home,
                 cwd: &s.cwd,
                 trusted: s.trusted,
@@ -525,15 +525,23 @@ pub fn act(s: &mut Session, app: &AppHandle, v: &Value) {
                     .profile()
                     .unwrap_or(ryter_core::sandbox::SandboxProfile::Off),
             });
-            let rows: Vec<Value> = report
+            // The active connection is reached on a thread of its own, as
+            // the TUI does: its row waits, the rest show at once, and the
+            // whole report comes again when it answers.
+            report
                 .checks
-                .iter()
-                .map(|c| json!({ "name": c.name, "status": format!("{:?}", c.status).to_lowercase(), "detail": c.detail }))
-                .collect();
-            let _ = app.emit(
-                DOCTOR_EVENT,
-                &json!({ "checks": rows, "failed": report.failed() }),
-            );
+                .push(ryter_core::doctor::reach_pending(&s.connection));
+            let _ = app.emit(DOCTOR_EVENT, &doctor_view(&report));
+            let cfg = s.cfg.clone();
+            let connection = s.connection.clone();
+            let app = app.clone();
+            std::thread::spawn(move || {
+                let answered = ryter_core::doctor::reach(&cfg, &connection);
+                if let Some(row) = report.checks.iter_mut().find(|c| c.name == answered.name) {
+                    *row = answered;
+                }
+                let _ = app.emit(DOCTOR_EVENT, &doctor_view(&report));
+            });
             return;
         }
         "storage" => {
@@ -1056,7 +1064,33 @@ fn read_sidecar(cfg: &config::Config, v: &Value) -> ryter_app::SidecarSettings {
     if let Some(b) = x.get("other_ignores").and_then(Value::as_bool) {
         out.other_ignores = b;
     }
+    // The network rows: an empty one (or null) is none set; the save
+    // checks and tidies them.
+    for (key, into) in [
+        ("ca_file", &mut out.ca_file),
+        ("proxy", &mut out.proxy),
+        ("no_proxy", &mut out.no_proxy),
+    ] {
+        if let Some(v) = x.get(key) {
+            *into = v
+                .as_str()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string);
+        }
+    }
     out
+}
+
+/// The doctor's report as the sheet draws it: each row's status is `ok`,
+/// `warn`, `fail`, or `pending` while it is still being checked.
+fn doctor_view(report: &ryter_core::doctor::Report) -> Value {
+    let rows: Vec<Value> = report
+        .checks
+        .iter()
+        .map(|c| json!({ "name": c.name, "status": format!("{:?}", c.status).to_lowercase(), "detail": c.detail }))
+        .collect();
+    json!({ "checks": rows, "failed": report.failed() })
 }
 
 /// The sheet's two update choices, into `update`; what's wrong, if one
@@ -1349,6 +1383,41 @@ mod tests {
     /// `sidecar`; what isn't sent keeps its value. Saved through
     /// ryter-app, it loads back as the TUI's /settings reads it, and
     /// config.toml is the same to the byte.
+    #[test]
+    fn the_network_rows_are_read_as_the_tui_sends_them() {
+        let cfg = config::Config::default();
+        let sent = read_sidecar(
+            &cfg,
+            &json!({ "sidecar": { "ca_file": " ~/corp.pem ", "proxy": "proxy.corp:3128", "no_proxy": "" } }),
+        );
+        assert_eq!(sent.ca_file.as_deref(), Some("~/corp.pem"));
+        assert_eq!(sent.proxy.as_deref(), Some("proxy.corp:3128"));
+        assert_eq!(sent.no_proxy, None, "empty is none set");
+        // What the save makes of the proxy, the CA file left out.
+        let mut p = sent.clone();
+        p.ca_file = None;
+        assert_eq!(
+            p.checked(&cfg).unwrap().proxy.as_deref(),
+            Some("http://proxy.corp:3128")
+        );
+        // Not sent: kept.
+        let mut with = cfg.clone();
+        with.network.proxy = Some("none".into());
+        assert_eq!(
+            read_sidecar(&with, &json!({ "sidecar": { "colors": "16" } }))
+                .proxy
+                .as_deref(),
+            Some("none")
+        );
+        // The doctor's rows, a waiting one included, as the sheet reads them.
+        let report = ryter_core::doctor::Report {
+            checks: vec![ryter_core::doctor::reach_pending("openrouter")],
+        };
+        let v = doctor_view(&report);
+        assert_eq!(v["checks"][0]["status"], "pending");
+        assert_eq!(v["checks"][0]["name"], "reach openrouter");
+    }
+
     #[test]
     fn the_sidecar_settings_are_read_and_saved() {
         let home = tempfile::TempDir::new().unwrap();

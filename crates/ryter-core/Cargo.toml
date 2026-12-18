@@ -17,6 +17,9 @@ dirs.workspace = true
 keyring.workspace = true
 tokio.workspace = true
 reqwest.workspace = true
+rustls-native-certs.workspace = true
+rustls.workspace = true
+webpki-roots.workspace = true
 futures-util.workspace = true
 async-trait.workspace = true
 bytes.workspace = true
@@ -40,6 +43,8 @@ landlock.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+rcgen.workspace = true
+rustls = { workspace = true, features = ["ring"] }
 
 [lints]
 workspace = true

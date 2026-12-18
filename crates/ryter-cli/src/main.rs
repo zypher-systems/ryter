@@ -1054,16 +1054,28 @@ fn doctor_cmd() -> ryter_core::Result<bool> {
     let cwd = std::env::current_dir().map_err(|e| Error::Io(e.to_string()))?;
     let home = config::home_dir();
     let trusted = config::is_trusted(&cwd);
-    let sandbox = config::load(Some(&cwd), trusted)
-        .ok()
+    let cfg = config::load(Some(&cwd), trusted).ok();
+    let sandbox = cfg
+        .as_ref()
         .and_then(|c| c.sandbox.profile().ok())
         .unwrap_or(SandboxProfile::Off);
-    let report = ryter_core::doctor::run(ryter_core::doctor::DoctorOpts {
+    let mut report = ryter_core::doctor::run(ryter_core::doctor::DoctorOpts {
         home: &home,
         cwd: &cwd,
         trusted,
         sandbox,
     });
+    // The connection a session starts on, reached with the network
+    // settings: one request, no key.
+    if let Some(cfg) = &cfg {
+        let connection = config::load_last_route(&home)
+            .map(|r| r.connection)
+            .filter(|c| cfg.connections.contains_key(c))
+            .unwrap_or_else(|| cfg.default_connection.clone());
+        report
+            .checks
+            .push(ryter_core::doctor::reach(cfg, &connection));
+    }
     print!("{}", report.render());
     Ok(!report.failed())
 }

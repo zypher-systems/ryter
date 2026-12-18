@@ -22,6 +22,18 @@ pub struct Row {
     pub detail: String,
 }
 
+/// A check's status as a row holds it: `ok`, `warn`, `fail`, or `wait`
+/// while it is still being checked.
+pub fn status_word(s: ryter_core::doctor::CheckStatus) -> &'static str {
+    use ryter_core::doctor::CheckStatus;
+    match s {
+        CheckStatus::Ok => "ok",
+        CheckStatus::Warn => "warn",
+        CheckStatus::Fail => "fail",
+        CheckStatus::Pending => "wait",
+    }
+}
+
 /// Diagnostics.
 #[derive(Debug, Clone)]
 pub struct Doctor {
@@ -105,6 +117,7 @@ impl Panel for Doctor {
             let (glyph, color) = match r.status.as_str() {
                 "ok" => ("✓", theme.success),
                 "warn" => ("!", theme.warn),
+                "wait" => ("…", theme.dim),
                 _ => ("✕", theme.error),
             };
             let sel = i == self.selected;
@@ -178,6 +191,17 @@ impl Panel for Doctor {
                     .collect();
                 self.running = false;
                 self.selected = self.rows.iter().position(|r| r.status != "ok").unwrap_or(0);
+            }
+            Notice::DoctorRow(c) => {
+                let row = Row {
+                    name: c.name.clone(),
+                    status: status_word(c.status).to_string(),
+                    detail: c.detail.clone(),
+                };
+                match self.rows.iter_mut().find(|r| r.name == row.name) {
+                    Some(r) => *r = row,
+                    None => self.rows.push(row),
+                }
             }
             Notice::Exported(p) => self.saved = Some(p.clone()),
             _ => {}
