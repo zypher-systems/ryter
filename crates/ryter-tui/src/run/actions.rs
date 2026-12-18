@@ -621,34 +621,44 @@ fn open_panel(view: &mut View, cx: &mut Ctx, id: PanelId) {
         PanelId::Theme => {
             cx.theme_before_preview = Some((view.theme_name.clone(), cx.theme));
         }
-        PanelId::Doctor => run_doctor(cx),
+        PanelId::Doctor => run_doctor(view, cx),
         // A local runtime's state: is it up, and what has it loaded.
         PanelId::Providers => probe_runtimes(view, cx),
         _ => {}
     }
 }
 
-fn run_doctor(cx: &mut Ctx) {
-    let report = ryter_core::doctor::run(ryter_core::doctor::DoctorOpts {
+fn run_doctor(view: &View, cx: &mut Ctx) {
+    let mut report = ryter_core::doctor::run(ryter_core::doctor::DoctorOpts {
         home: &cx.home,
         cwd: &cx.workspace,
         trusted: cx.trusted,
         sandbox: cx.sandbox,
     });
+    // The active connection is reached on a thread of its own: its row
+    // waits, and the rest are there at once.
+    let connection = view.connection.clone();
+    report
+        .checks
+        .push(ryter_core::doctor::reach_pending(&connection));
     let rows = report
         .checks
         .iter()
         .map(|c| {
-            let status = match c.status {
-                ryter_core::doctor::CheckStatus::Ok => "ok",
-                ryter_core::doctor::CheckStatus::Warn => "warn",
-                ryter_core::doctor::CheckStatus::Fail => "fail",
-            };
+            let status = crate::panel::doctor::status_word(c.status);
             (c.name.clone(), status.to_string(), c.detail.clone())
         })
         .collect();
     cx.last_doctor = Some(report);
     cx.notice(Notice::Doctor(rows));
+    let cfg = cx.cfg.clone();
+    let tx = cx.notice_tx.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(Notice::DoctorRow(ryter_core::doctor::reach(
+            &cfg,
+            &connection,
+        )));
+    });
 }
 
 // -- sessions -------------------------------------------------------------------

@@ -843,7 +843,7 @@ fn gui_target() -> Option<&'static str> {
 }
 
 fn client(timeout: Duration) -> Result<reqwest::blocking::Client> {
-    reqwest::blocking::Client::builder()
+    crate::net::blocking()
         .user_agent(format!("ryter/{}", Version::current()))
         .connect_timeout(Duration::from_secs(10))
         .timeout(timeout)

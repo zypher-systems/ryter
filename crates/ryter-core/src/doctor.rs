@@ -29,6 +29,8 @@ pub enum CheckStatus {
     Warn,
     /// Will block a run.
     Fail,
+    /// Still being checked: [`reach`] answers it.
+    Pending,
 }
 
 impl CheckStatus {
@@ -37,6 +39,7 @@ impl CheckStatus {
             Self::Ok => "ok  ",
             Self::Warn => "warn",
             Self::Fail => "fail",
+            Self::Pending => "... ",
         }
     }
 }
@@ -141,6 +144,7 @@ pub fn run(opts: DoctorOpts<'_>) -> Report {
 
     if let Some(cfg) = &cfg {
         connection_checks(&mut checks, cfg, opts.home);
+        checks.extend(network_checks(cfg));
         spend_checks(&mut checks, cfg, opts.home);
     }
 
@@ -187,6 +191,97 @@ fn connection_checks(checks: &mut Vec<Check>, cfg: &Config, home: &Path) {
             status,
             detail: format!("{}  {model}  {key_bit}", conn.api_backend),
         });
+    }
+}
+
+/// The roots trusted and the proxy in use (`crate::net`), from `cfg`'s
+/// `[network]` and this process's environment. No network.
+pub fn network_checks(cfg: &Config) -> Vec<Check> {
+    let net = crate::net::Net::from_config(&cfg.network);
+    let (roots_ok, roots) = net.roots_line();
+    let (proxy_ok, proxy) = net.proxy_line();
+    vec![
+        Check {
+            name: "tls roots".into(),
+            status: if roots_ok {
+                CheckStatus::Ok
+            } else {
+                CheckStatus::Fail
+            },
+            detail: roots,
+        },
+        Check {
+            name: "proxy".into(),
+            status: if proxy_ok {
+                CheckStatus::Ok
+            } else {
+                CheckStatus::Warn
+            },
+            detail: proxy,
+        },
+    ]
+}
+
+/// The name of the row [`reach`] fills for `connection`.
+pub fn reach_name(connection: &str) -> String {
+    format!("reach {connection}")
+}
+
+/// The row a screen shows while [`reach`] runs.
+pub fn reach_pending(connection: &str) -> Check {
+    Check {
+        name: reach_name(connection),
+        status: CheckStatus::Pending,
+        detail: "checking…".into(),
+    }
+}
+
+/// How long the doctor waits on the active connection.
+pub const REACH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// One request to `connection`'s address, with the CA file and proxy in
+/// `cfg` and no key: whether it answers. Any answer counts (a 401 or 404
+/// still crossed the network and its TLS); what stopped it is said, with
+/// what to do when the failure says. Blocks for up to [`REACH_TIMEOUT`].
+pub fn reach(cfg: &Config, connection: &str) -> Check {
+    let name = reach_name(connection);
+    let Some(conn) = cfg.connections.get(connection) else {
+        return Check {
+            name,
+            status: CheckStatus::Warn,
+            detail: format!("no connection called {connection}"),
+        };
+    };
+    let url = conn.base_url.trim().to_string();
+    if url.is_empty() {
+        return Check {
+            name,
+            status: CheckStatus::Warn,
+            detail: "the connection has no address".into(),
+        };
+    }
+    let net = crate::net::Net::from_config(&cfg.network);
+    let via = if net.proxied() {
+        " · through the proxy"
+    } else {
+        ""
+    };
+    match crate::net::reach(&net, &url, REACH_TIMEOUT) {
+        Ok((status, ms)) => Check {
+            name,
+            status: CheckStatus::Ok,
+            detail: format!("{url} answered in {ms} ms (HTTP {status}){via}"),
+        },
+        Err(why) => {
+            let hint = crate::net::hint(&why)
+                .map(|h| format!(" · {h}"))
+                .unwrap_or_default();
+            Check {
+                name,
+                status: CheckStatus::Fail,
+                detail: format!("{url}: {why}{via}{hint}"),
+            }
+        }
     }
 }
 
@@ -399,5 +494,68 @@ mod tests {
         let text = r.render();
         assert!(text.contains("untrusted"), "{text}");
         assert!(!r.failed(), "{text}");
+    }
+
+    /// The roots and the proxy are reported, and a CA file that can't be
+    /// read fails its row.
+    #[test]
+    fn the_network_rows_say_what_is_in_use() {
+        let home = TempDir::new().unwrap();
+        let cwd = TempDir::new().unwrap();
+        std::fs::write(
+            home.path().join("settings.toml"),
+            "[network]\nca_file = \"/nowhere/ca.pem\"\nproxy = \"none\"\n",
+        )
+        .unwrap();
+        let r = run(DoctorOpts {
+            home: home.path(),
+            cwd: cwd.path(),
+            trusted: false,
+            sandbox: SandboxProfile::Off,
+        });
+        let row = |n: &str| r.checks.iter().find(|c| c.name == n).cloned().unwrap();
+        let roots = row("tls roots");
+        assert_eq!(roots.status, CheckStatus::Fail, "{roots:?}");
+        assert!(roots.detail.starts_with("bundled "), "{roots:?}");
+        assert!(roots.detail.contains("CA file not used"), "{roots:?}");
+        let proxy = row("proxy");
+        assert_eq!(proxy.status, CheckStatus::Ok);
+        assert!(proxy.detail.starts_with("off (settings)"), "{proxy:?}");
+    }
+
+    /// The active connection is reached without its key: any answer is
+    /// an answer, and a refused one is said.
+    #[test]
+    fn the_active_connection_is_reached() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 2048];
+            let n = s.read(&mut buf).unwrap();
+            let _ = s.write_all(
+                b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+            );
+            String::from_utf8_lossy(&buf[..n]).to_string()
+        });
+        let mut cfg = Config::default();
+        cfg.network.proxy = Some("none".into());
+        let mut conn = cfg.connections["openrouter"].clone();
+        conn.base_url = format!("http://127.0.0.1:{port}/v1");
+        cfg.connections.insert("here".into(), conn);
+        assert_eq!(reach_pending("here").status, CheckStatus::Pending);
+        let c = reach(&cfg, "here");
+        assert_eq!(c.status, CheckStatus::Ok, "{c:?}");
+        assert!(c.detail.contains("(HTTP 401)"), "{c:?}");
+        let head = seen.join().unwrap();
+        assert!(
+            !head.to_ascii_lowercase().contains("authorization"),
+            "no key: {head}"
+        );
+        // Nothing listens there now.
+        let c = reach(&cfg, "here");
+        assert_eq!(c.status, CheckStatus::Fail, "{c:?}");
+        assert!(reach(&cfg, "nowhere").detail.contains("no connection"));
     }
 }

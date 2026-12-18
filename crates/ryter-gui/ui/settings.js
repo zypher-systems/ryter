@@ -149,6 +149,26 @@ function diagParts(s) {
   ];
 }
 
+// A company network's CA file and proxy, for every request Ryter makes:
+// the TUI's /settings → network rows, saved by the same code. Empty is none
+// set; the save checks the file and the address, and Doctor says what's in
+// use.
+function networkRows(sc) {
+  const n = { ca_file: sc.ca_file || "", proxy: sc.proxy || "", no_proxy: sc.no_proxy || "" };
+  const save = () => act({ do: "save_settings", sidecar: { ...n } });
+  const input = (k, ph) => text(n[k], ph, { oninput: (e) => { n[k] = e.target.value; }, onkeydown: (e) => { if (e.key === "Enter" && !composing(e)) { e.preventDefault(); save(); } } });
+  return [
+    h("Network", "Empty proxy: HTTPS_PROXY's · none: no proxy. For every request Ryter makes; Doctor shows what's in use."),
+    el("div", { class: "grid2" },
+      field("CA file", input("ca_file", "~/corp-ca.pem"), "Extra roots to trust (PEM), beside the bundled ones and the system's"),
+      field("Proxy", input("proxy", "http://proxy.corp:3128, or none")),
+      field("No proxy", input("no_proxy", "localhost, .corp.example"), "Hosts that go direct; replaces NO_PROXY")),
+    el("div", { class: "row" },
+      el("button", { type: "button", class: "btn btn-sm", onclick: save }, "Save"),
+      el("button", { type: "button", class: "btn btn-sm", onclick: () => { ST.doctor = null; openSettings("doctor"); act({ do: "doctor" }); } }, "Check in Doctor")),
+  ];
+}
+
 const DRAW = {
   connections(s) {
     const rows = s.connections.map((c) => {
@@ -191,6 +211,7 @@ const DRAW = {
         field("Provider", select([["", "Off"], ["tavily", "Tavily"], ["searxng", "SearXNG"]], sp.provider, (v) => act({ do: "set_search", provider: v, url: sp.url }))),
         sp.provider === "searxng" ? field("SearXNG address", text(sp.url, "http://localhost:8080", { onchange: (e) => act({ do: "set_search", provider: "searxng", url: e.target.value }) })) : null,
         sp.provider === "tavily" ? field("Tavily key", el("div", { class: "row" }, spKey, el("button", { type: "button", class: "btn btn-sm", onclick: () => { const k = spKey.value; spKey.value = ""; if (k.trim()) act({ do: "set_key", name: "tavily", key: k }); } }, sp.has_key ? "Replace" : "Save")), sp.has_key ? "Key set" : "No key yet") : null),
+      ...networkRows(s.sidecar),
     ];
   },
 
@@ -538,7 +559,7 @@ const DRAW = {
 
   doctor(s) {
     const d = ST.doctor;
-    const mark = { pass: "✓", ok: "✓", warn: "!", fail: "✗", info: "·" };
+    const mark = { pass: "✓", ok: "✓", warn: "!", fail: "✗", info: "·", pending: "…" };
     const checks = !d ? [h("Doctor"), el("div", { class: "muted" }, "Checking…")] : [
       h("Doctor", d.failed ? "Something failed: see the ✗ rows." : "Environment, keys, sandbox and provider checks."),
       el("div", { class: "table" }, d.checks.map((c) => el("div", { class: "tr" },

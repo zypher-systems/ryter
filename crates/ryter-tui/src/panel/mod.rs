@@ -162,6 +162,9 @@ pub enum Notice {
     },
     /// `/doctor` finished.
     Doctor(Vec<(String, String, String)>),
+    /// One `/doctor` row answered later (the active connection's reach):
+    /// it takes the place of the row with its name.
+    DoctorRow(ryter_core::doctor::Check),
     /// A file export finished (`/spend e`, `/doctor c`).
     Exported(String),
     /// A bug report was saved (its line), or why not.

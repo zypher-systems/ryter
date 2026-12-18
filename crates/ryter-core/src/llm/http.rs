@@ -80,9 +80,26 @@ fn jitter_ms() -> u16 {
     (nanos % 250) as u16
 }
 
+/// A provider's client, with the network settings (`crate::net`). A
+/// streamed turn has no useful total deadline: a long agentic turn is
+/// legitimate, a stalled socket is not. Bound the gap between chunks
+/// instead of the whole request.
+fn build_client(idle: Duration) -> reqwest::Client {
+    crate::net::client()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .read_timeout(idle)
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+}
+
 /// reqwest-backed provider for SpaceXSI, OpenRouter, and generic endpoints.
 pub struct HttpProvider {
-    client: reqwest::Client,
+    /// The client, and the network settings' generation it was built in
+    /// (`crate::net::generation`): a CA file or proxy set since makes a
+    /// new one before the next request.
+    client: std::sync::Mutex<(u64, reqwest::Client)>,
+    /// The gap allowed between streamed chunks.
+    idle: Duration,
     base_url: String,
     api_key: String,
     backend: Backend,
@@ -121,14 +138,8 @@ impl HttpProvider {
             IDLE_TIMEOUT
         };
         Self {
-            client: reqwest::Client::builder()
-                // A streamed turn has no useful total deadline: a long agentic
-                // turn is legitimate, a stalled socket is not. Bound the gap
-                // between chunks instead of the whole request.
-                .connect_timeout(CONNECT_TIMEOUT)
-                .read_timeout(idle)
-                .build()
-                .unwrap_or_else(|_| reqwest::Client::new()),
+            client: std::sync::Mutex::new((crate::net::generation(), build_client(idle))),
+            idle,
             base_url,
             api_key,
             backend: backend_for(conn),
@@ -144,6 +155,19 @@ impl HttpProvider {
             #[cfg(test)]
             tap: None,
         }
+    }
+
+    /// The client, made again when the network settings changed since.
+    fn client(&self) -> reqwest::Client {
+        let now = crate::net::generation();
+        let mut held = self
+            .client
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if held.0 != now {
+            *held = (now, build_client(self.idle));
+        }
+        held.1.clone()
     }
 
     /// Keep every streamed reply's bytes in `tap`.
@@ -275,7 +299,7 @@ impl Provider for HttpProvider {
                 tokio::time::sleep(backoff(attempt - 1)).await;
             }
             let sent = self
-                .client
+                .client()
                 .post(self.endpoint())
                 .headers(headers.clone())
                 .json(&body)
@@ -292,10 +316,12 @@ impl Provider for HttpProvider {
                     )));
                 }
                 Err(e) if is_retryable_error(&e) && attempt < MAX_RETRIES => {
-                    last = e.to_string();
+                    last = crate::net::describe(&e);
                     continue;
                 }
-                Err(e) => return Err(Error::Provider(e.to_string())),
+                // The cause too: a certificate a network's TLS inspection
+                // signed, or a proxy that refused, is said by name.
+                Err(e) => return Err(Error::Provider(crate::net::describe(&e))),
             };
             let status = resp.status();
             if status.is_success() {
@@ -385,12 +411,12 @@ impl Provider for HttpProvider {
 impl HttpProvider {
     async fn get_models(&self, url: &str) -> Result<Vec<ModelInfo>> {
         let resp = self
-            .client
+            .client()
             .get(url)
             .headers(self.headers()?)
             .send()
             .await
-            .map_err(|e| Error::Provider(e.to_string()))?;
+            .map_err(|e| Error::Provider(crate::net::describe(&e)))?;
         let status = resp.status();
         let text = resp
             .text()

@@ -428,7 +428,7 @@ pub(crate) fn render(
 }
 
 fn client() -> Result<reqwest::blocking::Client> {
-    reqwest::blocking::Client::builder()
+    crate::net::blocking()
         .timeout(TIMEOUT)
         .redirect(reqwest::redirect::Policy::limited(3))
         .user_agent(format!(

@@ -165,6 +165,17 @@ ryter models [connection]
 
 `/settings` edits rounds a turn, check rounds, the project map's size, each mode's reasoning effort, the scout (its model picked from the models' list, and its rounds a question), sandbox, inbound MCP, `[features] web` (on by default), the colors and the rest of `[ui]`, and persists them to `~/.ryter/settings.toml`. The window's Settings saves the same values to the same file: Session has check rounds, the map, the scout; Models has each mode's reasoning effort; Appearance has the terminal colors. Sandbox changes apply on the next launch.
 
+### Corporate networks: a CA file and a proxy
+
+Every request Ryter makes (the model providers and their model lists, `web_fetch` and `web_search`, `check_package`, update checks, the models.dev price catalog, HTTP hooks) is built from one place with the same trust and the same proxy:
+
+- **Trust.** The roots bundled with Ryter, plus your system's certificate store (read in pure Rust, so the static Linux build reads it too; when `SSL_CERT_FILE` or `SSL_CERT_DIR` is set, that file or folder is read in place of the store, as OpenSSL does), plus a **CA file** you name: a PEM file (one certificate or many) or a single DER certificate. A network that inspects TLS signs every site with its own CA; name that CA's file and Ryter trusts it. `~/` is your home folder. A certificate that can't be read is left out and counted, never fatal.
+- **Proxy.** With nothing set, Ryter uses `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY` from the environment. A **proxy** you set (`http://proxy.corp:3128`, with `user:password@` if it needs them; a bare `host:port` is taken as `http://`) is used for every request instead, and `none` turns every proxy off, the environment's too. **No proxy** lists the hosts, domains (`.corp.example`), addresses and ranges that go direct, and replaces `NO_PROXY`. Only `http://` and `https://` proxies are supported. A password in the proxy is shown as `***` in both screens and in the doctor; leave it as `***` to keep the saved one. `settings.toml` is written mode 0600, owner only, since it can hold that password.
+
+Set them in the TUI's `/settings` under *network* (*CA file*, *proxy*, *no proxy*: Enter to type, Enter to apply, Ctrl+S to save), or in the window's *Settings* → *Connections* → *Network* (*Save*). Both save to `~/.ryter/settings.toml` under `[network]`, never to `config.toml`; an empty row is none set. The file is read and the address checked before anything is saved, and a save applies at once: the session's next request uses it, no restart. `config.toml` may name them too (`[network] ca_file`, `proxy`, `no_proxy`); a project's own `.ryter/config.toml` may not, since a CA or a proxy from a repository could read every request (it is ignored, and said).
+
+The doctor reports what is in use: *tls roots* (how many bundled, from the system store or `SSL_CERT_FILE`, and from the CA file, or why the CA file is not used), *proxy* (the address and where it came from, its password hidden, and what goes direct), and *reach* for the active connection.
+
 ## Talking to Ryter
 
 `ryter` on a tty opens the TUI: the workspace.
@@ -801,7 +812,7 @@ At 85%, compaction keeps your last four messages and everything after them, and 
 
 ## Doctor and sandbox
 
-`ryter doctor` (and the `/doctor` panel, which runs the checks off-thread and can save the report with `c`) checks OS, tty, home, config, the built-in connections (key set/missing, never printed), the price catalog (how many models, how old), spend catalog, git, Landlock, sandbox profile, and whether `.ryter/` is trusted. No network.
+`ryter doctor` (and the `/doctor` panel, which can save the report with `c`, and the window's *Settings* → *Doctor*) checks OS, tty, home, config, the built-in connections (key set/missing, never printed), the TLS roots and the proxy in use (see [Corporate networks](#corporate-networks-a-ca-file-and-a-proxy)), the price catalog (how many models, how old), spend catalog, git, Landlock, sandbox profile, and whether `.ryter/` is trusted. One check uses the network: *reach* sends one request, without a key, to the active connection's address (the TUI's and the window's session's; `ryter doctor` takes the connection the last session used), with the CA file and proxy in use. Any HTTP answer counts, a 401 included; a failure is said with its cause, and a certificate signed by an unknown CA says to set the CA file. In the panel and the window the row shows *checking…* until it answers (8 seconds at most). Nothing else leaves the machine.
 
 ### Logs, crash files and bug reports
 

@@ -67,6 +67,15 @@ fn select(id: &'static str, label: &str, options: &[&str], cur: &str, default: &
     .origin(origin(&cur, &default))
 }
 
+/// The network group's header: what an empty row means.
+const NETWORK_HEADER: &str = "network · empty proxy: HTTPS_PROXY's · none: no proxy";
+
+/// A `[network]` row: empty is none set.
+fn net_text(id: &'static str, label: &str, value: Option<&str>) -> Field {
+    Field::new(id, label, Kind::Text(value.unwrap_or_default().to_string()))
+        .origin(if value.is_some() { "set" } else { "default" })
+}
+
 /// What a value of `start in` means, in a line.
 fn start_hat_note(value: &str) -> &'static str {
     match value {
@@ -240,6 +249,12 @@ impl Settings {
                 view.update_window.as_str(),
                 ryter_core::config::WindowChoice::default().as_str(),
             ),
+            // A company network's CA and proxy, for every request Ryter
+            // makes; the header says what empty means.
+            Field::new("g_network", NETWORK_HEADER, Kind::Header),
+            net_text("ca_file", "CA file", sc.ca_file.as_deref()),
+            net_text("proxy", "proxy", sc.proxy.as_deref()),
+            net_text("no_proxy", "no proxy", sc.no_proxy.as_deref()),
             Field::new("g_ui", "ui", Kind::Header),
             select("theme", "theme", &theme_opts, &view.theme_name, &d.theme),
             select(
@@ -428,6 +443,18 @@ impl Settings {
         }
         if let Some(v) = sel("log_level") {
             sc.log_level = v;
+        }
+        // Checked and tidied when saved (ryter_app::sidecar_settings): an
+        // empty row is none set.
+        let set = |v: String| (!v.trim().is_empty()).then_some(v);
+        if let Some(v) = text("ca_file") {
+            sc.ca_file = set(v);
+        }
+        if let Some(v) = text("proxy") {
+            sc.proxy = set(v);
+        }
+        if let Some(v) = text("no_proxy") {
+            sc.no_proxy = set(v);
         }
     }
 }
@@ -848,6 +875,52 @@ mod tests {
         KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL)
     }
 
+    /// The network rows are typed in like any text row, and a save carries
+    /// them to the view, for the check and save both screens share.
+    #[test]
+    fn the_network_rows_are_typed_and_saved() {
+        let mut v = view();
+        let mut s = Settings::new(&v);
+        let shown = rows(&s, &v, 72, 90).join("\n");
+        for want in ["NETWORK", "CA file", "proxy", "no proxy"] {
+            assert!(shown.contains(want), "{want}: {shown}");
+        }
+        let enter = || KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        for (id, typed) in [
+            ("ca_file", "~/corp-ca.pem"),
+            ("proxy", "proxy.corp:3128"),
+            ("no_proxy", "localhost, .corp"),
+        ] {
+            s.form.selected = at(&s, id);
+            s.key(enter(), &mut v);
+            v.composer.set_text(typed);
+            s.key(enter(), &mut v);
+            assert_eq!(s.form.fields[at(&s, id)].value_text(), typed, "{id}");
+        }
+        assert!(matches!(
+            s.key(ctrl_s(), &mut v),
+            Outcome::Act(Action::SaveSettings)
+        ));
+        let sc = &v.sidecar;
+        assert_eq!(sc.ca_file.as_deref(), Some("~/corp-ca.pem"));
+        assert_eq!(sc.proxy.as_deref(), Some("proxy.corp:3128"));
+        // What the save makes of them (the CA file is checked only when
+        // saved, so it is left out here).
+        let cfg = ryter_core::config::Config::default();
+        let mut only_proxy = sc.clone();
+        only_proxy.ca_file = None;
+        let checked = only_proxy.checked(&cfg).unwrap();
+        assert_eq!(checked.proxy.as_deref(), Some("http://proxy.corp:3128"));
+        assert_eq!(checked.no_proxy.as_deref(), Some("localhost,.corp"));
+        // Emptied, a row is none set.
+        s.form.selected = at(&s, "proxy");
+        s.key(enter(), &mut v);
+        v.composer.set_text("");
+        s.key(enter(), &mut v);
+        s.key(ctrl_s(), &mut v);
+        assert_eq!(v.sidecar.proxy, None);
+    }
+
     fn at(s: &Settings, id: &str) -> usize {
         s.form.fields.iter().position(|f| f.id == id).unwrap()
     }
@@ -860,7 +933,7 @@ mod tests {
     fn the_config_only_rows_are_changed_and_saved() {
         let mut v = view();
         let mut s = Settings::new(&v);
-        let shown = rows(&s, &v, 72, 60).join("\n");
+        let shown = rows(&s, &v, 72, 70).join("\n");
         for want in [
             "check rounds (0 = off)",
             "map chars (0 = off)",
@@ -993,7 +1066,7 @@ mod tests {
             &mut v,
         );
         assert!(s.form.dirty);
-        let shown = rows(&s, &v, 72, 60).join("\n");
+        let shown = rows(&s, &v, 72, 70).join("\n");
         assert!(shown.contains("c · cheap/reader"), "{shown}");
         s.key(ctrl_s(), &mut v);
         assert_eq!(v.sidecar.scout_connection.as_deref(), Some("c"));

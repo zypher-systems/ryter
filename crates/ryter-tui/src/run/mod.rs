@@ -438,6 +438,14 @@ fn loop_ui(
                     Err(why) => view.error(format!("update: {why}")),
                 }
             }
+            // The doctor's late row goes into the report `c` saves too.
+            if let Notice::DoctorRow(c) = &n {
+                if let Some(r) = cx.last_doctor.as_mut() {
+                    if let Some(row) = r.checks.iter_mut().find(|r| r.name == c.name) {
+                        *row = c.clone();
+                    }
+                }
+            }
             if let Notice::BenchDone(report) = &n {
                 // The run's headline reaches the chat whether or not the
                 // panel is still open.
