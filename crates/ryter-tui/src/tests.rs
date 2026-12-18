@@ -5034,6 +5034,51 @@ fn ctrl_n_queues_every_message_and_sends_them_in_order() {
     assert!(frame.contains("2 queued messages dropped"), "{frame}");
 }
 
+/// #202: Alt+PgUp scrolls the reasoning pane back from the tail it was
+/// following, Alt+PgDn brings it back, and back at the tail it follows
+/// what streams next.
+#[test]
+fn alt_pgup_scrolls_back_through_long_reasoning() {
+    let mut v = mid_stream(ActivityMode::Expanded);
+    let turn = v.activity.turn;
+    let numbered: String = (1..=100).map(|i| format!("thought {i:03}\n")).collect();
+    v.reasoning.insert(turn, numbered);
+    // The numbered rows on screen, first to last.
+    let shown = |v: &View| -> Vec<u32> {
+        let frame = render_to_string(v, 160, 42);
+        frame
+            .split("thought ")
+            .skip(1)
+            .filter_map(|r| r.get(..3)?.parse().ok())
+            .collect()
+    };
+    let alt = |v: &mut View, code: KeyCode| {
+        let _ = crate::run_keys_handle(v, KeyEvent::new(code, KeyModifiers::ALT));
+    };
+    let tail = shown(&v);
+    assert_eq!(tail.last(), Some(&100), "{tail:?}");
+    assert!(!tail.contains(&1), "{tail:?}");
+    for _ in 0..3 {
+        alt(&mut v, KeyCode::PageUp);
+    }
+    let back = shown(&v);
+    assert!(!back.is_empty());
+    assert!(back[0] < tail[0], "{back:?} after {tail:?}");
+    assert_eq!(back[0], tail[0] - 12, "three steps of four rows");
+    assert!(!back.contains(&100), "{back:?}");
+    for _ in 0..3 {
+        alt(&mut v, KeyCode::PageDown);
+    }
+    assert_eq!(v.activity.scroll, None, "following the tail again");
+    assert_eq!(shown(&v), tail);
+    // Following, the pane shows what streams next.
+    v.reasoning
+        .get_mut(&turn)
+        .unwrap()
+        .push_str("thought 101\n");
+    assert_eq!(shown(&v).last(), Some(&101));
+}
+
 /// A project with Claude Code's skills and no `.ryter/` is asked about in
 /// those words (#121); the settings screen turns the reading off.
 #[test]

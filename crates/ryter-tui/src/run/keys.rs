@@ -227,15 +227,22 @@ fn secret_key(view: &mut View, key: KeyEvent) -> Action {
     }
 }
 
+/// `Alt+PgUp`/`Alt+PgDn` over the reasoning pane. Following the tail
+/// starts from the last page as last drawn, not from the end of all rows
+/// (#202): from there a step up was clamped back to the last page and the
+/// pane never moved.
 fn reasoning_scroll(view: &mut View, dir: i32) {
-    let cur = view.activity.scroll.unwrap_or(usize::MAX);
-    let next = if dir < 0 {
-        cur.saturating_sub(4)
+    let tail = view.activity.tail_start.get();
+    let cur = view.activity.scroll.unwrap_or(tail).min(tail);
+    // `None` follows the tail; any explicit value detaches. Reaching the
+    // last page going down follows it again, so new reasoning shows.
+    view.activity.scroll = if dir < 0 {
+        Some(cur.saturating_sub(4))
+    } else if cur + 4 >= tail {
+        None
     } else {
-        cur.saturating_add(4)
+        Some(cur + 4)
     };
-    // `None` means "follow the tail"; any explicit value detaches.
-    view.activity.scroll = Some(next);
 }
 
 /// What `Tab` moves to: plan, build, auto, plan.

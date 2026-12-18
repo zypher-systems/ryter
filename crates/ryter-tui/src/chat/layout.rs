@@ -399,6 +399,7 @@ fn reasoning_pane(view: &View, width: usize, cap: usize, theme: Theme) -> Vec<Li
     };
     let body_h = rows.len().min(cap.saturating_sub(1).max(1));
     let max_start = rows.len().saturating_sub(body_h);
+    a.tail_start.set(max_start);
     let start = a.scroll.map_or(max_start, |s| s.min(max_start));
     let head = format!("reasoning · {clock}   ^r close ▴");
     let mut lines = vec![Line::from(Span::styled(wrap::truncate(&head, width), dim))];
