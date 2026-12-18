@@ -286,7 +286,9 @@ function drawContextSheet(ev) {
     el("div", { class: "sheet-body" },
       el("div", { class: "ctx-rows" },
         el("span", {}, "Messages"), el("span", { class: "v" }, ev.messages),
-        rows.flatMap(([k, v]) => [el("span", {}, k), el("span", { class: "v" }, "~" + kTokens(v))]))),
+        rows.flatMap(([k, v]) => [el("span", {}, k), el("span", { class: "v" }, "~" + kTokens(v))])),
+      // How many paths .ryterignore leaves out, as the TUI's /context says it.
+      ev.ignored ? el("div", { class: "muted small" }, ev.ignored) : null),
     el("div", { class: "sheet-foot" },
       el("span", { class: "sheet-sub" }, "Compacting keeps what was said and drops the bulk of old tool output."),
       el("span", { class: "sheet-fill" }),

@@ -36,6 +36,7 @@ pub mod review;
 pub mod role;
 pub mod rules;
 pub mod run;
+pub mod ryterignore;
 pub mod sandbox;
 pub mod schema;
 pub mod session;

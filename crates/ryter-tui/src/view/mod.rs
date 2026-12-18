@@ -238,6 +238,9 @@ pub struct View {
     pub ctx_messages: Option<usize>,
     /// Per-contributor token estimates.
     pub ctx_breakdown: Vec<(String, u64)>,
+    /// What `/context` says of the ignore files: how many paths
+    /// `.ryterignore` leaves out (`ryter_core::ryterignore::context_line`).
+    pub ctx_ignored: Option<String>,
     /// `$2/M input / $6/M output` for the active model.
     pub price_label: String,
     /// Last known USD / million input.
@@ -573,6 +576,7 @@ impl View {
             ctx_window_assumed: false,
             ctx_messages: None,
             ctx_breakdown: Vec::new(),
+            ctx_ignored: None,
             price_label: String::new(),
             price_in: None,
             catalog_rates: BTreeMap::new(),

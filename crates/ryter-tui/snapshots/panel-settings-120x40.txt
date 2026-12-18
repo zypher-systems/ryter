@@ -12,7 +12,7 @@
         rounds a turn (0 = off)  ‹ 150 ›                                  default ┃     ┊ ◇ Auto  plans and builds
         check rounds (0 = off)   ‹ 3 ›                                    default ┃     ┊
         map chars (0 = off)      ‹ 12000 ›                                default ┃     ┊
-                                                                                  ┃     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                                                                                  ┆     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
        REASONING EFFORT                                                           ┆     ┊ Context
         plan                     ‹ auto ›                                 default ┆     ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
         build                    ‹ auto ›                                 default ┆     ┊ 12k of 256k               5%
@@ -26,9 +26,9 @@
         web tools                [ off ]                                  default ┆     ┊
         read ~/.claude files     [ on ]                                   default ┆     ┊
                                                                                   ┆     ┊
-       SANDBOX                                                                    ┆     ┊
-        profile                  ‹ off ›                                  default ┆     ┊
-                                                                                  ┆     ┊
+       IGNORE FILES · NOT A SECURITY BOUNDARY                                     ┆     ┊
+        .ryterignore             [ on ]                                   default ┆     ┊
+        .aider/.cursorignore     [ off ]                                  default ┆     ┊
        ↑↓ move   space/←→ change   enter edit   esc done                          ┆     ┊
      ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘     ┊
                                                                                         ┊

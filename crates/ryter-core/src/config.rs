@@ -42,6 +42,10 @@ pub struct Config {
     /// `[map]`: the project map put in front of the model at a session's start.
     #[serde(default)]
     pub map: MapConfig,
+    /// `[ignore]`: the ignore files that narrow the map, grep, glob and
+    /// list_dir (`.ryterignore`). Not a security boundary.
+    #[serde(default)]
+    pub ignore: IgnoreConfig,
     /// Per-model USD rates; always wins over shipped / catalog prices.
     #[serde(default)]
     pub pricing: BTreeMap<String, PriceOverride>,
@@ -110,6 +114,7 @@ impl Default for Config {
             limits: LimitsConfig::default(),
             scout: ScoutConfig::default(),
             map: MapConfig::default(),
+            ignore: IgnoreConfig::default(),
             pricing: BTreeMap::new(),
             context_windows: BTreeMap::new(),
             mcp: McpSettings::default(),
@@ -725,6 +730,29 @@ impl Default for MapConfig {
     fn default() -> Self {
         Self {
             chars: crate::map::DEFAULT_CHARS,
+        }
+    }
+}
+
+/// `[ignore]`: the ignore files Ryter reads beside `.gitignore`. They
+/// narrow what the map, `grep`, `glob` and `list_dir` show the model, in
+/// gitignore syntax. They are not a security boundary: `read_file` and
+/// `bash` still reach every file (the gate's secrets rule is what keeps
+/// files back).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IgnoreConfig {
+    /// Read `.ryterignore` files.
+    pub ryterignore: bool,
+    /// Read `.aiderignore` and `.cursorignore` files too.
+    pub others: bool,
+}
+
+impl Default for IgnoreConfig {
+    fn default() -> Self {
+        Self {
+            ryterignore: true,
+            others: false,
         }
     }
 }
@@ -1742,6 +1770,9 @@ struct SettingsFile {
     /// `[map] chars`, as both screens set it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     map: Option<MapFile>,
+    /// `[ignore]`, as both screens set it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ignore: Option<IgnoreFile>,
     /// `[reasoning_effort]` per mode, as both screens set it, laid over
     /// `config.toml`'s key by key. `auto` is the mode's own default.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -1758,6 +1789,16 @@ struct ScoutFile {
     model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     rounds: Option<u32>,
+}
+
+/// `settings.toml`'s `[ignore]`: only the keys present win.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct IgnoreFile {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ryterignore: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    others: Option<bool>,
 }
 
 /// `settings.toml`'s `[map]`.
@@ -1836,6 +1877,14 @@ fn apply_settings_file(cfg: &mut Config, path: &Path) {
     if let Some(v) = file.map.and_then(|m| m.chars) {
         cfg.map.chars = v;
     }
+    if let Some(i) = file.ignore {
+        if let Some(v) = i.ryterignore {
+            cfg.ignore.ryterignore = v;
+        }
+        if let Some(v) = i.others {
+            cfg.ignore.others = v;
+        }
+    }
     for (k, v) in file.reasoning_effort {
         cfg.reasoning_effort
             .insert(hat_seat_name(&k).to_string(), v);
@@ -1858,6 +1907,10 @@ pub struct SettingsChanges {
     pub scout_rounds: Option<u32>,
     /// `[map] chars`.
     pub map_chars: Option<usize>,
+    /// `[ignore] ryterignore`.
+    pub ryterignore: Option<bool>,
+    /// `[ignore] others` (`.aiderignore`, `.cursorignore`).
+    pub other_ignores: Option<bool>,
     /// `[reasoning_effort]`, per mode: only the modes named change.
     pub reasoning_effort: BTreeMap<String, String>,
 }
@@ -1895,6 +1948,14 @@ pub fn save_settings_with(home: &Path, cfg: &Config, changes: &SettingsChanges) 
         .map_chars
         .or(held.map.and_then(|m| m.chars))
         .map(|chars| MapFile { chars: Some(chars) });
+    let mut ignore = held.ignore.unwrap_or_default();
+    if let Some(v) = changes.ryterignore {
+        ignore.ryterignore = Some(v);
+    }
+    if let Some(v) = changes.other_ignores {
+        ignore.others = Some(v);
+    }
+    let ignore = (ignore.ryterignore.is_some() || ignore.others.is_some()).then_some(ignore);
     let mut reasoning_effort = held.reasoning_effort;
     for (k, v) in &changes.reasoning_effort {
         reasoning_effort.insert(hat_seat_name(k).to_string(), v.clone());
@@ -1915,6 +1976,7 @@ pub fn save_settings_with(home: &Path, cfg: &Config, changes: &SettingsChanges) 
         check_rounds: changes.check_rounds.or(held.check_rounds),
         scout,
         map,
+        ignore,
         reasoning_effort,
     };
     let body = toml::to_string(&file).map_err(|e| Error::Config(e.to_string()))?;
@@ -2050,6 +2112,7 @@ struct ConfigFile {
     limits: Option<LimitsConfig>,
     scout: Option<ScoutConfig>,
     map: Option<MapConfig>,
+    ignore: Option<IgnoreConfig>,
     ui: Option<UiFile>,
     update: Option<UpdateConfig>,
     reasoning_effort: BTreeMap<String, String>,
@@ -2260,6 +2323,9 @@ impl ConfigFile {
         }
         if let Some(m) = self.map {
             cfg.map = m;
+        }
+        if let Some(i) = self.ignore {
+            cfg.ignore = i;
         }
         // Rules add up across files; a later file's answer for the same
         // pattern replaces an earlier one's.

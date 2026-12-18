@@ -776,6 +776,21 @@ mod tests {
         );
     }
 
+    /// `/init` starts a turn with the built-in skill, read by ryter-app's
+    /// `slash` as the window reads it, and the palette lists it.
+    #[test]
+    fn init_runs_the_built_in_skill() {
+        let home = tempfile::TempDir::new().unwrap();
+        let mut v = View::new("c".into(), "m".into(), "/tmp".into());
+        v.catalog = ryter_core::load_catalog(home.path(), None, false);
+        let Action::Submit(prompt) = run_command(&mut v, "/init") else {
+            panic!("a turn is started");
+        };
+        assert!(prompt.starts_with("# Skill: init"), "{prompt}");
+        assert!(v.busy);
+        assert!(crate::palette::entries(&v).iter().any(|e| e.name == "init"));
+    }
+
     /// A slash line whose first word is no command's name is a message, as
     /// every other way in reads it; a name that is no command is unknown.
     #[test]

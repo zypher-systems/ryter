@@ -98,6 +98,15 @@ catalog = true
 # [map]
 # chars = 12000
 
+# Ignore files read beside .gitignore, in gitignore syntax: .ryterignore,
+# and .aiderignore and .cursorignore when `others` is on. They narrow the
+# map, grep, glob and list_dir. Not a security boundary: read_file and bash
+# still reach every file. Also /settings → ignore files and Settings →
+# Session in the window; /context says how many paths they leave out.
+# [ignore]
+# ryterignore = true
+# others = false
+
 # How hard each mode's model reasons: low | medium | high, or "default" to
 # send nothing. Unset, plan is high and build medium. A level chosen for a
 # model in /models wins. Also /settings → reasoning effort and

@@ -66,12 +66,24 @@ struct Dir {
 }
 
 /// The map of the project at `root`, within `chars` characters; `None`
-/// for a root that is not a folder or holds no files.
+/// for a root that is not a folder or holds no files. `.ryterignore` is
+/// read, as a session reads it by default.
 pub fn build(root: &Path, chars: usize) -> Option<String> {
+    build_with(root, chars, crate::ryterignore::Ignores::default())
+}
+
+/// [`build`], reading the ignore files `ignores` names beside
+/// `.gitignore`.
+pub fn build_with(
+    root: &Path,
+    chars: usize,
+    ignores: crate::ryterignore::Ignores,
+) -> Option<String> {
     if chars == 0 || !root.is_dir() {
         return None;
     }
     let mut walker = ignore::WalkBuilder::new(root);
+    ignores.apply(&mut walker);
     walker
         .hidden(true)
         .git_ignore(true)
@@ -746,6 +758,33 @@ mod tests {
         let lines: Vec<&str> = map.lines().collect();
         assert_eq!(lines.len(), 2, "{map}");
         assert_eq!(lines[1], "  app.py: def add(a, b)");
+    }
+
+    /// `.ryterignore` keeps what it names off the map; turned off, or
+    /// for `.aiderignore` until asked, it doesn't.
+    #[test]
+    fn ryterignore_keeps_paths_off_the_map() {
+        use crate::ryterignore::Ignores;
+        let d = TempDir::new().unwrap();
+        put(d.path(), "src/lib.rs", "pub fn kept() {}\n");
+        put(d.path(), "gen/out.rs", "pub fn generated() {}\n");
+        put(d.path(), "old.rs", "pub fn aider() {}\n");
+        put(d.path(), ".ryterignore", "gen/\n");
+        put(d.path(), ".aiderignore", "old.rs\n");
+        let map = build(d.path(), DEFAULT_CHARS).unwrap();
+        assert!(map.contains("kept") && map.contains("aider"), "{map}");
+        assert!(!map.contains("generated") && !map.contains("gen/"), "{map}");
+        let both = Ignores {
+            ryterignore: true,
+            others: true,
+        };
+        let map = build_with(d.path(), DEFAULT_CHARS, both).unwrap();
+        assert!(
+            !map.contains("aider") && !map.contains("generated"),
+            "{map}"
+        );
+        let map = build_with(d.path(), DEFAULT_CHARS, Ignores::NONE).unwrap();
+        assert!(map.contains("generated") && map.contains("aider"), "{map}");
     }
 
     #[test]

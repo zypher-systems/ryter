@@ -492,6 +492,16 @@ pub fn list_dir(args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
     let mut names = std::collections::BTreeSet::new();
     let mut limited = false;
     let mut hidden = 0usize;
+    // What `.ryterignore` names is left out of the listing and counted.
+    // The folder may come back resolved through a link the project's own
+    // path goes through: match against whichever spelling it starts with.
+    let top = if path.starts_with(&ctx.workspace) {
+        ctx.workspace.clone()
+    } else {
+        fs::canonicalize(&ctx.workspace).unwrap_or_else(|_| ctx.workspace.clone())
+    };
+    let mut ignore = ctx.ignores.matcher(&top);
+    let mut left_out = 0usize;
     let rd = fs::read_dir(&path).map_err(|e| Error::Config(e.to_string()))?;
     for ent in rd.flatten() {
         if ctx.cancel.is_cancelled() {
@@ -502,7 +512,12 @@ pub fn list_dir(args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
             hidden += 1;
             continue;
         }
-        let suffix = if ent.path().is_dir() { "/" } else { "" };
+        let is_dir = ent.path().is_dir();
+        if ignore.ignored(&ent.path(), is_dir) {
+            left_out += 1;
+            continue;
+        }
+        let suffix = if is_dir { "/" } else { "" };
         names.insert(format!("{name}{suffix}"));
         if names.len() > 1_000 {
             names.pop_last();
@@ -512,16 +527,31 @@ pub fn list_dir(args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
     // Nothing listed is said, not left blank: a model handed an empty
     // answer for a new project's folder took it for a listing that had
     // failed, and went looking another way.
+    let ignored_note = (left_out > 0).then(|| {
+        format!(
+            "… {left_out} more left out by {}",
+            ctx.ignores.names().join(", ")
+        )
+    });
     if names.is_empty() {
-        return Ok(ToolOutput::ok(match hidden {
+        let mut out = match hidden {
             0 => "(empty folder)".to_string(),
             1 => "(empty but for 1 hidden entry, whose name starts with `.`)".to_string(),
             n => format!("(empty but for {n} hidden entries, whose names start with `.`)"),
-        }));
+        };
+        if let Some(note) = ignored_note {
+            out.push('\n');
+            out.push_str(&note);
+        }
+        return Ok(ToolOutput::ok(out));
     }
     let mut out = names.into_iter().collect::<Vec<_>>().join("\n");
     if limited {
         out.push_str("\n… first 1000 names; narrow the directory or use glob");
+    }
+    if let Some(note) = ignored_note {
+        out.push('\n');
+        out.push_str(&note);
     }
     Ok(ToolOutput::ok(out))
 }
@@ -683,6 +713,9 @@ pub fn grep(args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
     };
     let mut builder = ignore::WalkBuilder::new(&root);
     builder.hidden(false).git_ignore(true);
+    // `.ryterignore` narrows the search too (not a security boundary: a
+    // file it names is still read when asked for by name).
+    ctx.ignores.apply(&mut builder);
     if let Some(include) = args.get("include").and_then(Value::as_str) {
         let mut ov = ignore::overrides::OverrideBuilder::new(&root);
         ov.add(include)
@@ -1027,6 +1060,10 @@ pub fn glob_files(args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
         if !ignored {
             builder.ignore(false).git_exclude(false).git_global(false);
         }
+        // What `.ryterignore` names stays out of both walks: the user left
+        // it out of what the model is shown, so it isn't offered as what
+        // `.gitignore` hides either.
+        ctx.ignores.apply(&mut builder);
         let options = glob::MatchOptions {
             case_sensitive: true,
             require_literal_separator: true,

@@ -523,6 +523,14 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
     {
         v["line"] = json!(ryter_app::wording::model_unusable(seat, model, why));
     }
+    // The Context sheet's ignore files line, from the code the TUI's
+    // /context uses.
+    if let AgentEvent::Context { .. } = &ev {
+        v["ignored"] = json!(ryter_core::ryterignore::context_line(
+            &s.cwd,
+            ryter_core::ryterignore::Ignores::from_config(&s.cfg.ignore),
+        ));
+    }
     // A saved output is named in the TUI's words.
     if let AgentEvent::ToolOutputSaved { bytes, .. } = &ev {
         v["line"] = json!(ryter_app::wording::saved_output(*bytes));
@@ -1279,6 +1287,46 @@ mod tests {
         let typed = &pal[pal.find("const runTyped").unwrap()..];
         let typed = &typed[..typed.find("};").unwrap()];
         assert!(typed.contains("runSlash(text)") && typed.contains("call(\"send\""));
+    }
+
+    /// Settings > Rules' "Draft one" (shown while the project has no
+    /// RYTER.md or AGENTS.md) runs `/init` as the message box would: it is
+    /// no window command, so it goes to the session, which reads it with
+    /// ryter-app's `slash` as the TUI does, to the built-in skill.
+    #[test]
+    fn draft_one_sends_init_to_the_session() {
+        let js = include_str!("../ui/settings.js");
+        let rules = &js[js.find("  rules(s) {").unwrap()..];
+        let rules = &rules[..rules.find("\n  },\n").unwrap()];
+        assert!(
+            rules.contains("s.rules_missing ? el(\"button\"")
+                && rules.contains("runSlash(\"/init\")")
+                && rules.contains("\"Draft one\""),
+            "{rules}"
+        );
+        let panels = include_str!("../ui/panels.js");
+        let own = &panels[panels.find("function commands()").unwrap()..];
+        let own = &own[..own.find("].map(").unwrap()];
+        assert!(
+            !own.contains("\"init\""),
+            "init is the session's, not the window's"
+        );
+        let home = tempfile::TempDir::new().unwrap();
+        let cat = ryter_app::CatalogAt {
+            home: home.path().to_path_buf(),
+            ..Default::default()
+        }
+        .load();
+        let ryter_app::slash::Slash::Run(e) = ryter_app::slash::resolve(&cat, "/init") else {
+            panic!("the built-in skill");
+        };
+        assert!(e.prompt.starts_with("# Skill: init"));
+        assert!(
+            ryter_app::slash::entries(&cat)
+                .iter()
+                .any(|e| e.name == "init"),
+            "the palette's row"
+        );
     }
 
     /// The window's own commands, and the TUI aliases it takes, are in the

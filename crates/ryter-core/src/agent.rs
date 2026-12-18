@@ -4930,10 +4930,11 @@ impl Agent {
             .cfg
             .as_ref()
             .map_or(crate::map::DEFAULT_CHARS, |c| c.map.chars);
+        let ignores = self.ctx.ignores;
         let map = self
             .project_root
             .as_deref()
-            .and_then(|root| crate::map::build(root, chars));
+            .and_then(|root| crate::map::build_with(root, chars, ignores));
         self.project_map = Some(map.unwrap_or_default());
         let id = self.session.meta.id.to_string();
         let observed = self
@@ -5273,6 +5274,7 @@ mod tests {
             sessions: Vec::new(),
             search: Default::default(),
             seen: Default::default(),
+            ignores: Default::default(),
         };
         Agent {
             provider: Arc::new(provider),

@@ -701,6 +701,10 @@ pub fn run(init: WorkerInit) {
                 if let Some(c) = agent.as_mut().and_then(|a| a.cfg.as_mut()) {
                     saved.apply(c);
                 }
+                // The tools read the ignore files from the next call on.
+                if let Some(a) = agent.as_mut() {
+                    a.ctx.ignores = saved.ignores();
+                }
             }
             Ok(Work::ListAllModels) => {
                 let book = PriceBook::load(&cfg, &home);
@@ -1284,6 +1288,7 @@ fn build_agent(b: BuildAgent<'_>) -> Agent {
             sessions: Vec::new(),
             search: ryter_core::tools::Search::from_config(&b.cfg.search),
             seen: Default::default(),
+            ignores: ryter_core::ryterignore::Ignores::from_config(&b.cfg.ignore),
         },
         connection: b.conn_name,
         model: b.model,
