@@ -100,7 +100,7 @@ impl Role {
                  version. web_search and web_fetch are yours for what is current on the web. \
                  view_terminal_app shows you a terminal product's screen, keys and all: \
                  send keys that look, never ones that save, delete or reach a shell \
-                 (shell escapes are refused). \
+                 (the usual shell escapes are refused, not every one). \
                  A question that takes reading several files goes to scout, which answers with \
                  paths and lines. When you have a plan, show it with present_plan: goal, steps, \
                  files, risks, and how to verify]",

@@ -12,9 +12,10 @@
 //! and how long to wait. The keys reach the program unjudged, so the user
 //! approves the tool once per project before its first run (kept in
 //! `~/.ryter/terminal-approved.toml`, outside the project, beside the
-//! start command it was for), and a key script shaped like a shell escape
-//! (`:!`, `:sh`, `:term`, a leading `!`, Ctrl+Z) is refused before
-//! anything starts.
+//! start command and the sandbox profile it was for), and a key script in
+//! the usual shapes of a shell escape (a `!`, `:sh`, `:term`, Ctrl+Z…) is
+//! refused before anything starts. That check is not a wall: the sandbox
+//! profile is what holds a program that reaches a shell some other way.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -56,8 +57,9 @@ pub const SCREEN_END: &str = "──── end of screen ────";
 
 /// The note the approval card carries, in both screens.
 pub const CARD_NOTE: &str = "runs the approved start command and types the model's keys into it · \
-     the keys are sent unjudged (shell escapes such as :! are refused) and /undo can't take \
-     back what they do · asked once for this project";
+     the keys are sent unjudged: the usual shell escapes (:!, :sh) are refused, not every way \
+     to a shell, so the sandbox is what holds it · /undo can't take back what they do · asked \
+     once for this project and this sandbox";
 
 /// What the approval card asks, the same on both screens: the command,
 /// and the sandbox it is held to.
@@ -96,39 +98,73 @@ fn approvals_path(home: &Path) -> PathBuf {
     home.join("terminal-approved.toml")
 }
 
-fn approvals_here(path: &Path) -> crate::error::Result<BTreeMap<String, String>> {
+/// One project's yes: the start command and the sandbox profile the card
+/// named when the user said it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct Approval {
+    command: String,
+    sandbox: String,
+}
+
+/// The file's entries. One that isn't an [`Approval`] (an older shape,
+/// a hand edit) counts as no yes, and is replaced on the next.
+fn approvals_here(path: &Path) -> crate::error::Result<BTreeMap<String, Approval>> {
     let bad = |e: String| crate::error::Error::Io(format!("{}: {e}", path.display()));
     match std::fs::read_to_string(path) {
-        Ok(t) => toml::from_str(&t).map_err(|e| bad(e.message().to_string())),
+        Ok(t) => {
+            let all: BTreeMap<String, toml::Value> =
+                toml::from_str(&t).map_err(|e| bad(e.message().to_string()))?;
+            Ok(all
+                .into_iter()
+                .filter_map(|(k, v)| v.try_into().ok().map(|a| (k, a)))
+                .collect())
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
         Err(e) => Err(bad(e.to_string())),
     }
 }
 
 /// Whether the user approved `view_terminal_app` for the project at
-/// `root`, with this start command.
-pub fn approved(home: &Path, root: &Path, command: &str) -> bool {
+/// `root`, with this start command, under this sandbox profile. A yes
+/// given under one profile is not a yes under another: the card named it.
+pub fn approved(
+    home: &Path,
+    root: &Path,
+    command: &str,
+    sandbox: crate::sandbox::SandboxProfile,
+) -> bool {
     let path = approvals_path(home);
     let key = crate::run::key(root);
-    let command = command.to_string();
+    let want = Approval {
+        command: command.to_string(),
+        sandbox: sandbox.as_str().to_string(),
+    };
     crate::outside::run(move || {
         approvals_here(&path)
             .ok()
             .and_then(|all| all.get(&key).cloned())
-            .is_some_and(|c| c == command)
+            .is_some_and(|a| a == want)
     })
 }
 
 /// Record that the user approved `view_terminal_app` for the project at
-/// `root`, with this start command.
-pub fn approve(home: &Path, root: &Path, command: &str) -> crate::error::Result<()> {
+/// `root`, with this start command, under this sandbox profile.
+pub fn approve(
+    home: &Path,
+    root: &Path,
+    command: &str,
+    sandbox: crate::sandbox::SandboxProfile,
+) -> crate::error::Result<()> {
     let path = approvals_path(home);
     let key = crate::run::key(root);
-    let command = command.to_string();
+    let yes = Approval {
+        command: command.to_string(),
+        sandbox: sandbox.as_str().to_string(),
+    };
     let home = home.to_path_buf();
     crate::outside::run(move || {
         let mut all = approvals_here(&path)?;
-        all.insert(key, command);
+        all.insert(key, yes);
         let out = toml::to_string(&all).map_err(|e| crate::error::Error::Io(e.to_string()))?;
         std::fs::create_dir_all(&home).map_err(|e| crate::error::Error::Io(e.to_string()))?;
         std::fs::write(&path, out)
@@ -136,45 +172,133 @@ pub fn approve(home: &Path, root: &Path, command: &str) -> crate::error::Result<
     })
 }
 
+/// The ex commands a `!` may follow as a force (`:q!`, `:w!`), when
+/// nothing comes after it but Enter or the end.
+const FORCES: &[&str] = &[
+    "q", "qa", "qall", "quit", "quita", "quitall", "wq", "wqa", "wqall", "x", "xa", "xall", "xit",
+    "exi", "exit", "w", "write", "e", "edit",
+];
+
+/// Ex command words that reach a shell or run code: `:sh`, `:terminal`,
+/// `:execute`, `:call`, and the language bindings. Matched as the start
+/// of the word, so their short forms are caught too.
+const EX_CODE: &[&str] = &[
+    "sh", "ter", "exe", "cal", "py", "lua", "perl", "rub", "tcl", "mz", "pyx", "pydo", "luado",
+];
+
+/// Ex modifiers that may come before a command (`:silent sh`).
+const EX_MODIFIERS: &[&str] = &[
+    "sil",
+    "silent",
+    "uns",
+    "unsilent",
+    "vert",
+    "vertical",
+    "tab",
+    "bo",
+    "botright",
+    "to",
+    "topleft",
+    "abo",
+    "aboveleft",
+    "bel",
+    "belowright",
+    "keepalt",
+    "noa",
+    "noautocmd",
+    "hide",
+];
+
+/// Whether the ex command text `rest` (what follows a `:`, or a line in
+/// Ex mode) runs a shell or code.
+fn ex_runs_code(rest: &str) -> bool {
+    // Colons, spaces and a line range (`:1,5`, `:%`, `:.,$`) before the word.
+    let mut rest = rest.trim_start_matches(|c: char| {
+        c.is_whitespace() || c.is_ascii_digit() || ":,.;$%".contains(c)
+    });
+    loop {
+        let word: String = rest.chars().take_while(char::is_ascii_alphabetic).collect();
+        if word.is_empty() {
+            return false;
+        }
+        if EX_MODIFIERS.contains(&word.as_str()) {
+            rest = rest[word.len()..].trim_start();
+            continue;
+        }
+        return EX_CODE.iter().any(|w| word.starts_with(w));
+    }
+}
+
 /// Why a key script is refused as a shell escape, or `None`. The text the
-/// script types is read as one run (waits and named keys left out, so
-/// `:{wait 100}!` is read as `:!`), and matched without case: `:!`,
-/// `:sh`, `:shell`, `:term`, a script whose text starts with `!` (a pager's
-/// or a REPL's shell), and Ctrl+Z (suspend, back to whatever shell started
-/// the program), as `{Ctrl+Z}`, `C-z`, `^Z` or the byte itself.
+/// script types is read as lines, matched without case: each named key
+/// (and a typed CR or LF) ends a line, and waits are left out, so
+/// `:{wait 100}!` is read as `:!`. Refused: a `!` anywhere, but the force
+/// of `:q!`, `:wq!`, `:w!` and their kin at a line's end (a pager's or a
+/// REPL's shell, vim's `:!`, `:r !`, `:w !`, `!!` filters); an ex command
+/// that runs a shell or code (`:sh`, `: shell`, `:silent sh`, `:term`,
+/// `:exe`, `:call`, `:py`, `:lua`…), after a `:` or as an Ex mode line
+/// (`Q`, `gQ`); `system(`; and Ctrl+Z (suspend, back to whatever shell
+/// started the program), as `{Ctrl+Z}`, `C-z`, `^Z` or the byte itself.
+///
+/// This catches the usual shapes, not every way a program offers to a
+/// shell; the sandbox profile is what holds a program that finds one.
 pub fn shell_escape(steps: &[Step]) -> Option<String> {
-    let typed: String = steps
-        .iter()
-        .filter_map(|s| match s {
-            Step::Text(t) => Some(t.as_str()),
-            _ => None,
-        })
-        .collect::<String>()
-        .to_ascii_lowercase();
+    let mut typed = String::new();
+    for s in steps {
+        match s {
+            Step::Text(t) => typed.push_str(&t.to_ascii_lowercase().replace('\r', "\n")),
+            Step::Key(_) => typed.push('\n'),
+            Step::Wait(_) => {}
+        }
+    }
+    let flat: String = typed.chars().filter(|c| *c != '\n').collect();
     let suspend = steps
         .iter()
         .any(|s| matches!(s, Step::Key(Key::Ctrl(0x1a))))
         || typed.contains('\u{1a}')
-        || typed.contains("c-z")
-        || typed.contains("^z");
+        || flat.contains("c-z")
+        || flat.contains("^z");
+    let bang = typed.char_indices().any(|(i, c)| {
+        if c != '!' {
+            return false;
+        }
+        let line_start = typed[..i].rfind('\n').map_or(0, |n| n + 1);
+        let before = &typed[line_start..i];
+        let at_end = matches!(typed[i + 1..].chars().next(), None | Some('\n'));
+        let forced = before.rfind(':').is_some_and(|c| {
+            let word = before[c + 1..].trim_start();
+            FORCES.contains(&word)
+        });
+        !(at_end && forced)
+    });
+    let ex = typed.split('\n').any(|line| {
+        let colon = line
+            .char_indices()
+            .filter(|(_, c)| *c == ':')
+            .any(|(i, _)| ex_runs_code(&line[i + 1..]));
+        let trimmed = line.trim_start();
+        let ex_mode = ["gq", "q"]
+            .iter()
+            .find_map(|p| trimmed.strip_prefix(p))
+            .is_some_and(ex_runs_code);
+        colon || ex_mode
+    });
     let shape = if suspend {
         Some("Ctrl+Z (suspend)")
-    } else if typed.contains(":!") {
-        Some("`:!`")
-    } else if typed.contains(":sh") {
-        Some("`:sh`")
-    } else if typed.contains(":term") {
-        Some("`:term`")
-    } else if typed.trim_start().starts_with('!') {
-        Some("a leading `!`")
+    } else if bang {
+        Some("a `!` (a shell command in vim, a pager or a REPL)")
+    } else if ex {
+        Some("an ex command that runs a shell or code (`:sh`, `:term`, `:exe`, `:call`…)")
+    } else if flat.contains("system(") || flat.contains("systemlist(") {
+        Some("`system(`")
     } else {
         None
     };
     shape.map(|what| {
         format!(
-            "refused: these keys hold {what}, the shape of a shell escape (`:!`, `:sh`, \
-             `:term`, a leading `!`, Ctrl+Z), and view_terminal_app sends keys unjudged, so \
-             nothing ran. Send only keys that look: move, open, switch, quit."
+            "refused: these keys hold {what}, the shape of a shell escape, and \
+             view_terminal_app sends keys unjudged, so nothing ran. Send only keys that look: \
+             move, open, switch, quit (`:q!` is fine)."
         )
     })
 }
@@ -999,6 +1123,32 @@ mod tests {
             "C-z",
             "^Z",
             "a\u{1a}",
+            // The adversarial check's spellings.
+            ": !id{Enter}",
+            ":r !id{Enter}",
+            ":w !sh{Enter}",
+            ":silent !id{Enter}",
+            ":exe '!id'{Enter}",
+            ":execute \"norm j\"{Enter}",
+            ":call system('id'){Enter}",
+            "Q!sh{Enter}",
+            "Qsh{Enter}",
+            "gQ{wait 100}shell{Enter}",
+            "j!sh{Enter}",
+            "x{Backspace}!sh{Enter}",
+            "j!!sh{Enter}",
+            "q\r!sh\r",
+            "a!b",
+            ": sh{Enter}",
+            ":  term{Enter}",
+            ":silent sh{Enter}",
+            ":vert ter{Enter}",
+            ":1,2py3 import os{Enter}",
+            ":lua os.execute('id'){Enter}",
+            ":q! sh{Enter}",
+            ":q!sh{Enter}",
+            ":%!sort{Enter}",
+            "i=system(\"id\"){Esc}",
         ] {
             let err = Request::from_args(&json!({ "keys": keys })).unwrap_err();
             assert!(
@@ -1006,7 +1156,20 @@ mod tests {
                 "{keys}: {err}"
             );
         }
-        for keys in ["j{Down}{Enter}", "q", ":q{Enter}", "{Ctrl+C}", "a!b", ":wq"] {
+        for keys in [
+            "j{Down}{Enter}",
+            "q",
+            ":q{Enter}",
+            "{Ctrl+C}",
+            ":wq",
+            ":q!{Enter}",
+            "{Esc}:qa!",
+            "jj:wq!{Enter}",
+            ":e!{Enter}",
+            "http://localhost:8080{Enter}",
+            "quit{Enter}",
+            ":set number{Enter}",
+        ] {
             assert!(
                 Request::from_args(&json!({ "keys": keys })).is_ok(),
                 "{keys}"
@@ -1018,16 +1181,34 @@ mod tests {
     /// command: another project, or another command, asks again.
     #[test]
     fn an_approval_is_the_projects_and_its_start_commands() {
+        use crate::sandbox::SandboxProfile::{Off, Workspace};
         let home = tempfile::tempdir().unwrap();
         let a = tempfile::tempdir().unwrap();
         let b = tempfile::tempdir().unwrap();
-        assert!(!approved(home.path(), a.path(), "cargo run"));
-        approve(home.path(), a.path(), "cargo run").unwrap();
-        assert!(approved(home.path(), a.path(), "cargo run"));
-        assert!(!approved(home.path(), b.path(), "cargo run"));
-        assert!(!approved(home.path(), a.path(), "sh"));
+        assert!(!approved(home.path(), a.path(), "cargo run", Workspace));
+        approve(home.path(), a.path(), "cargo run", Workspace).unwrap();
+        assert!(approved(home.path(), a.path(), "cargo run", Workspace));
+        assert!(!approved(home.path(), b.path(), "cargo run", Workspace));
+        assert!(!approved(home.path(), a.path(), "sh", Workspace));
+        // The card named the sandbox: a yes under `workspace` is not one
+        // with the sandbox off.
+        assert!(!approved(home.path(), a.path(), "cargo run", Off));
         assert!(home.path().join("terminal-approved.toml").exists());
         assert!(!a.path().join(".ryter").exists());
+        // An entry in an older shape is no yes, and the next one replaces it.
+        let file = home.path().join("terminal-approved.toml");
+        let key = crate::run::key(b.path());
+        let old = format!(
+            "{}\n{} = \"cargo run\"\n",
+            std::fs::read_to_string(&file).unwrap(),
+            toml::Value::String(key)
+        );
+        std::fs::write(&file, old).unwrap();
+        assert!(approved(home.path(), a.path(), "cargo run", Workspace));
+        assert!(!approved(home.path(), b.path(), "cargo run", Off));
+        approve(home.path(), b.path(), "cargo run", Off).unwrap();
+        assert!(approved(home.path(), b.path(), "cargo run", Off));
+        assert!(approved(home.path(), a.path(), "cargo run", Workspace));
     }
 
     /// The result's second line names the sandbox, and says so plainly

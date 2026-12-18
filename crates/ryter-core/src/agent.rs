@@ -3490,7 +3490,7 @@ impl Agent {
             "view_terminal_app",
             "denied by user: view_terminal_app may not type keys into the product. Don't \
              ask again: carry on without it, or tell the user what you wanted to see.",
-            || crate::termview::approve(&home, root, command),
+            || crate::termview::approve(&home, root, command, sandbox),
         )
     }
 
@@ -4010,18 +4010,19 @@ impl Agent {
             )));
         };
         let root = self.root();
-        // The keys go to the program unjudged: the user says yes to that
-        // once for the project (and its start command) before the first.
-        if !crate::termview::approved(&self.home, &root, &command) {
-            if let Some(refused) = self.ask_terminal(&root, &command)? {
-                return Ok(refused);
-            }
-        }
         let sandbox = self
             .ctx
             .sandbox
             .as_ref()
             .map_or(crate::sandbox::SandboxProfile::Off, |s| s.profile);
+        // The keys go to the program unjudged: the user says yes to that
+        // once for the project, its start command and the sandbox the card
+        // named, before the first. A change of either asks again.
+        if !crate::termview::approved(&self.home, &root, &command, sandbox) {
+            if let Some(refused) = self.ask_terminal(&root, &command)? {
+                return Ok(refused);
+            }
+        }
         let cancel = self.ctx.cancel.clone();
         let seen = self
             .ctx
@@ -8554,7 +8555,8 @@ mod tests {
         assert!(!crate::termview::approved(
             &agent.home,
             cwd.path(),
-            "sh app.sh"
+            "sh app.sh",
+            crate::sandbox::SandboxProfile::Off
         ));
         assert_eq!(
             crate::termview::screen_of(&out.text).as_deref(),
@@ -8656,7 +8658,8 @@ mod tests {
         assert!(crate::termview::approved(
             &agent.home,
             cwd.path(),
-            "sh app.sh"
+            "sh app.sh",
+            crate::sandbox::SandboxProfile::Off
         ));
         let (asked, again) = ask(&mut agent, Permission::Deny(None));
         assert!(asked.is_empty(), "{asked:?}");
