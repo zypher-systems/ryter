@@ -996,6 +996,7 @@ function onInit(init) {
   S.toolsMode = init.tools_mode || "ask";
   S.checkpoint = !!init.checkpoint;
   S.wording = init.wording || S.wording;
+  S.contextWindows = init.context_windows || {};
   S.slash = init.slash || [];
   $("tools-mode").textContent = toolsWords(S.toolsMode).short;
   drawBanner(init);
@@ -1074,6 +1075,23 @@ function ctxLabel(n) {
   if (n >= 1e6) return (n % 1e6 === 0 ? n / 1e6 : (n / 1e6).toFixed(1)) + "M";
   if (n >= 1e3) return (n % 1e3 === 0 ? n / 1e3 : (n / 1e3).toFixed(1)) + "k";
   return String(n);
+}
+
+// A model's window in the model menu, as the TUI's /models shows it: your
+// own (models.toml or [context_windows]) wins and carries no mark, as it
+// wins for the session; a local runtime's is marked "live", its line saying
+// where it came from; else what the list says. `cell` is the column,
+// `line` the tooltip's words (none for a plain listed window).
+function menuWindow(m) {
+  const own = S.contextWindows && S.contextWindows[m.id];
+  if (own > 0) return { cell: ctxLabel(own), line: ctxLabel(own) + " ctx (yours)" };
+  if (m.runtime && m.context_length != null) {
+    return {
+      cell: ctxLabel(m.context_length) + " " + ((S.wording && S.wording.runtime_mark) || "live"),
+      line: ctxLabel(m.context_length) + " ctx (" + m.runtime.note + ")",
+    };
+  }
+  return { cell: ctxLabel(m.context_length), line: "" };
 }
 
 // A price per million as the TUI's picker shows it: a router's -1 is
@@ -1167,13 +1185,14 @@ function openModels() {
       if (r.group) { nodes.push(place(el("div", { class: "menu-group menu-abs" }, r.group))); continue; }
       const m = r.m, g = r.g;
       const price = m.input_per_million != null || m.output_per_million != null ? perM(m.input_per_million) + " / " + perM(m.output_per_million) : "?";
+      const ctx = menuWindow(m);
       nodes.push(place(el("button", {
         type: "button", tabindex: "-1",
         class: "menu-item menu-abs" + (m.id === seat.model && g === seat.connection ? " on" : "") + (i === at ? " cur" : "") + (m.tools === false ? " dim" : ""),
-        title: g + " · " + m.id + (m.tools === false ? " · can't call tools" : "") + (m.runtime ? " · " + ctxLabel(m.context_length) + " ctx (" + m.runtime.note + ")" : ""),
+        title: g + " · " + m.id + (m.tools === false ? " · can't call tools" : "") + (ctx.line ? " · " + ctx.line : ""),
         onmousedown: keepFocus,
         onclick: () => choose(g, m.id),
-      }, el("span", { class: "mid" }, m.id), el("span", { class: "ctx" }, ctxLabel(m.context_length) + (m.runtime ? " " + ((S.wording && S.wording.runtime_mark) || "live") : "")), el("span", { class: "price" }, price))));
+      }, el("span", { class: "mid" }, m.id), el("span", { class: "ctx" }, ctx.cell), el("span", { class: "price" }, price))));
     }
     spacer.replaceChildren(...nodes);
     typed.classList.toggle("cur", onTyped());

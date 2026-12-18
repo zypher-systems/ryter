@@ -67,8 +67,10 @@ impl LocalRuntime {
 pub struct RuntimeFacts {
     /// The runtime's name (`Ollama`).
     pub runtime: String,
-    /// The field it was read from: `num_ctx`, `context_length`,
-    /// `loaded_context_length`, `max_context_length` or `n_ctx`.
+    /// Where it was read from: `ps` (the length Ollama's `/api/ps` says a
+    /// loaded model runs at), `num_ctx`, `loaded_context_length` or `n_ctx`.
+    /// Only a length the model really runs at: never a model's trained
+    /// maximum, which a runtime does not run it at unless told to.
     pub source: String,
     /// Whether the model is loaded now, where the runtime says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -259,18 +261,24 @@ impl Asker {
         (None, reachable)
     }
 
-    /// Ollama's loaded models, from `/api/ps`.
-    async fn ollama_loaded(&self) -> Option<Vec<String>> {
+    /// Ollama's loaded models, from `/api/ps`: each name, with the length
+    /// it runs at where Ollama says (`context_length`, newer versions).
+    async fn ollama_loaded(&self) -> Option<Vec<(String, Option<u64>)>> {
         let v = self.get("/api/ps").await.ok()?;
         Some(
             v.get("models")?
                 .as_array()?
                 .iter()
                 .filter_map(|m| {
-                    m.get("name")
+                    let name = m
+                        .get("name")
                         .or_else(|| m.get("model"))
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
+                        .and_then(Value::as_str)?;
+                    let ctx = m
+                        .get("context_length")
+                        .and_then(Value::as_u64)
+                        .filter(|n| *n > 0);
+                    Some((name.to_string(), ctx))
                 })
                 .collect(),
         )
@@ -292,8 +300,10 @@ fn is_shape(r: LocalRuntime, v: &Value) -> bool {
 }
 
 /// Ollama's window for a model, from its `/api/show`: the `num_ctx` its
-/// parameters set (what Ollama runs it at), else the model's own
-/// `*.context_length`.
+/// parameters set, which is what Ollama runs it at. Without one Ollama runs
+/// it at the server's default (`OLLAMA_CONTEXT_LENGTH`, often 4096), which
+/// no API says, not at the model's own `*.context_length`: that is only the
+/// most it was trained for, so it is not taken as the window.
 pub(crate) fn ollama_window(show: &Value) -> Option<(u64, &'static str)> {
     let num_ctx = show
         .get("parameters")
@@ -310,38 +320,25 @@ pub(crate) fn ollama_window(show: &Value) -> Option<(u64, &'static str)> {
             })
         })
         .filter(|n| *n > 0);
-    if let Some(n) = num_ctx {
-        return Some((n, "num_ctx"));
-    }
-    show.get("model_info")
-        .and_then(Value::as_object)
-        .and_then(|info| {
-            info.iter()
-                .find(|(k, _)| k.ends_with(".context_length"))
-                .and_then(|(_, v)| v.as_u64())
-        })
-        .filter(|n| *n > 0)
-        .map(|n| (n, "context_length"))
+    num_ctx.map(|n| (n, "num_ctx"))
 }
 
 /// LM Studio's window for a row of `/api/v0/models`: the length it is
-/// loaded at, else the most it can take; and whether it is loaded.
+/// loaded at, and whether it is loaded. A model that is not loaded has no
+/// window yet: LM Studio loads it at its own default length when asked,
+/// not at `max_context_length`, the most it can take.
 pub(crate) fn lmstudio_window(row: &Value) -> Option<(u64, &'static str, Option<bool>)> {
     let loaded = row
         .get("state")
         .and_then(Value::as_str)
         .map(|s| s == "loaded");
-    if let Some(n) = row
-        .get("loaded_context_length")
-        .and_then(Value::as_u64)
-        .filter(|n| *n > 0)
-    {
-        return Some((n, "loaded_context_length", loaded));
+    if loaded == Some(false) {
+        return None;
     }
-    row.get("max_context_length")
+    row.get("loaded_context_length")
         .and_then(Value::as_u64)
         .filter(|n| *n > 0)
-        .map(|n| (n, "max_context_length", loaded))
+        .map(|n| (n, "loaded_context_length", loaded))
 }
 
 /// llama-server's window, from `/props`.
@@ -355,8 +352,10 @@ pub(crate) fn llamacpp_window(props: &Value) -> Option<u64> {
 }
 
 /// Fill each listed model's window from its runtime, where `conn` is a
-/// local runtime that says. A model the runtime says nothing about keeps
-/// what the list said. Nothing is asked of a connection that is not local.
+/// local runtime that says what it runs the model at. A model the runtime
+/// does not say that of keeps what the list said, and its window stays the
+/// assumed one until it does (an Ollama model once it is loaded, through
+/// `/api/ps`). Nothing is asked of a connection that is not local.
 pub async fn inspect(conn: &ConnectionConfig, api_key: &str, models: &mut [ModelInfo]) {
     if models.is_empty() || !may_be_local(conn) {
         return;
@@ -379,14 +378,22 @@ pub async fn inspect(conn: &ConnectionConfig, api_key: &str, models: &mut [Model
             )
             .await;
             for (m, show) in models.iter_mut().zip(shows) {
-                let Some((n, source)) = show.ok().as_ref().and_then(ollama_window) else {
-                    continue;
-                };
-                let is_loaded = loaded.as_ref().map(|l| {
-                    l.iter()
-                        .any(|x| x == &m.id || x.strip_suffix(":latest") == Some(&m.id))
+                let running = loaded.as_ref().map(|l| {
+                    l.iter().find(|(x, _)| {
+                        x == &m.id
+                            || x.strip_suffix(":latest") == Some(&m.id)
+                            || m.id.strip_suffix(":latest") == Some(x)
+                    })
                 });
-                set(m, n, source, is_loaded);
+                let is_loaded = running.map(|r| r.is_some());
+                // Loaded: the length Ollama says it runs at, first.
+                if let Some(n) = running.flatten().and_then(|(_, ctx)| *ctx) {
+                    set(m, n, "ps", Some(true));
+                    continue;
+                }
+                if let Some((n, source)) = show.ok().as_ref().and_then(ollama_window) {
+                    set(m, n, source, is_loaded);
+                }
             }
         }
         LocalRuntime::LmStudio => {
@@ -436,7 +443,13 @@ pub async fn state(conn: &ConnectionConfig, api_key: &str) -> Option<RuntimeStat
         ),
         Some((r, first)) => {
             let loaded = match r {
-                LocalRuntime::Ollama => ask.ollama_loaded().await.unwrap_or_default(),
+                LocalRuntime::Ollama => ask
+                    .ollama_loaded()
+                    .await
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(name, _)| name)
+                    .collect(),
                 LocalRuntime::LmStudio => first
                     .get("data")
                     .and_then(Value::as_array)
@@ -560,7 +573,9 @@ pub(crate) mod fake {
     }
 
     /// An Ollama: `qwen3:8b` with `num_ctx 8192` set over a 40k model,
-    /// loaded; `llama3:70b` with no num_ctx, its own 128k.
+    /// loaded (an older Ollama's `/api/ps`, with no length); `llama3:70b`
+    /// with no num_ctx over its own 128k, not loaded; `gemma3:4b` with no
+    /// num_ctx, loaded at the server's default 4096, which `/api/ps` says.
     pub(crate) fn ollama() -> (String, Seen) {
         serve(
             vec![
@@ -568,12 +583,12 @@ pub(crate) mod fake {
                 (
                     "GET",
                     "/api/ps",
-                    r#"{"models":[{"name":"qwen3:8b","model":"qwen3:8b","size":1}]}"#.into(),
+                    r#"{"models":[{"name":"qwen3:8b","model":"qwen3:8b","size":1},{"name":"gemma3:4b","model":"gemma3:4b","size":1,"context_length":4096}]}"#.into(),
                 ),
                 (
                     "GET",
                     "/v1/models",
-                    r#"{"object":"list","data":[{"id":"qwen3:8b","object":"model"},{"id":"llama3:70b","object":"model"}]}"#.into(),
+                    r#"{"object":"list","data":[{"id":"qwen3:8b","object":"model"},{"id":"llama3:70b","object":"model"},{"id":"gemma3:4b","object":"model"}]}"#.into(),
                 ),
             ],
             vec![
@@ -584,6 +599,10 @@ pub(crate) mod fake {
                 (
                     "llama3:70b",
                     r#"{"parameters":"stop \"<|eot_id|>\"","model_info":{"llama.context_length":131072}}"#.into(),
+                ),
+                (
+                    "gemma3:4b",
+                    r#"{"parameters":"stop \"<end_of_turn>\"","model_info":{"gemma3.context_length":131072}}"#.into(),
                 ),
             ],
         )
@@ -604,8 +623,12 @@ mod tests {
         ids.iter().map(|id| ModelInfo::named(*id, None)).collect()
     }
 
+    /// Ollama runs a model at its `num_ctx`; without one, at the server's
+    /// default, which `/api/show` does not say. The model's own
+    /// `context_length` is the most it was trained for, not what it runs at,
+    /// so it is never the window (#222's review).
     #[test]
-    fn ollama_prefers_num_ctx_to_the_models_own_length() {
+    fn ollama_takes_num_ctx_and_never_the_trained_length() {
         let show = json!({
             "parameters": "num_ctx                        8192\nstop \"x\"",
             "model_info": {"qwen3.context_length": 40960}
@@ -613,22 +636,23 @@ mod tests {
         assert_eq!(ollama_window(&show), Some((8192, "num_ctx")));
         let show =
             json!({"parameters": "stop \"x\"", "model_info": {"llama.context_length": 131072}});
-        assert_eq!(ollama_window(&show), Some((131_072, "context_length")));
+        assert_eq!(ollama_window(&show), None);
         assert_eq!(ollama_window(&json!({})), None);
     }
 
+    /// LM Studio says the length a loaded model runs at. One not loaded has
+    /// none yet: it loads at LM Studio's default, not at its most.
     #[test]
-    fn lmstudio_prefers_the_loaded_length() {
+    fn lmstudio_says_only_the_loaded_length() {
         let row = json!({"id":"m","state":"loaded","max_context_length":32768,"loaded_context_length":4096});
         assert_eq!(
             lmstudio_window(&row),
             Some((4096, "loaded_context_length", Some(true)))
         );
         let row = json!({"id":"m","state":"not-loaded","max_context_length":32768});
-        assert_eq!(
-            lmstudio_window(&row),
-            Some((32768, "max_context_length", Some(false)))
-        );
+        assert_eq!(lmstudio_window(&row), None);
+        let row = json!({"id":"m","state":"loaded","max_context_length":32768});
+        assert_eq!(lmstudio_window(&row), None, "loaded, but at no said length");
     }
 
     #[test]
@@ -660,21 +684,27 @@ mod tests {
     #[tokio::test]
     async fn an_ollama_model_takes_its_num_ctx() {
         let (base, seen) = fake::ollama();
-        let mut models = listed(&["qwen3:8b", "llama3:70b", "gone:1b"]);
+        let mut models = listed(&["qwen3:8b", "llama3:70b", "gone:1b", "gemma3:4b"]);
         inspect(&local(&base), "", &mut models).await;
         assert_eq!(models[0].context_length, Some(8192));
         let f = models[0].runtime.as_ref().unwrap();
         assert_eq!(f.runtime, "Ollama");
         assert_eq!(f.loaded, Some(true));
         assert_eq!(f.note, "from Ollama's num_ctx · loaded");
-        assert_eq!(models[1].context_length, Some(131_072));
-        assert_eq!(
-            models[1].runtime.as_ref().unwrap().note,
-            "from Ollama's context_length · not loaded"
-        );
+        // No num_ctx and not loaded: Ollama will run it at its server
+        // default, which it does not say. Not its trained 128k: the window
+        // stays unsaid, and so assumed.
+        assert_eq!(models[1].context_length, None);
+        assert!(models[1].runtime.is_none());
         // One the runtime says nothing of keeps what the list said.
         assert_eq!(models[2].context_length, None);
         assert!(models[2].runtime.is_none());
+        // Loaded with no num_ctx: /api/ps says the length it runs at.
+        assert_eq!(models[3].context_length, Some(4096));
+        assert_eq!(
+            models[3].runtime.as_ref().unwrap().note,
+            "from Ollama's ps · loaded"
+        );
         let seen = seen.lock().unwrap();
         assert!(
             seen.iter()
@@ -701,7 +731,9 @@ mod tests {
             models[0].runtime.as_ref().unwrap().note,
             "from LM Studio's loaded_context_length · loaded"
         );
-        assert_eq!(models[1].context_length, Some(16_384));
+        // Not loaded: no window yet, not its most (16k).
+        assert_eq!(models[1].context_length, None);
+        assert!(models[1].runtime.is_none());
         let st = state(&c, "").await.unwrap();
         assert_eq!(st.line, "LM Studio · running · qwen2.5-7b loaded");
     }
@@ -733,8 +765,11 @@ mod tests {
         let st = state(&local(&base), "").await.unwrap();
         assert!(st.reachable);
         assert_eq!(st.runtime.as_deref(), Some("Ollama"));
-        assert_eq!(st.loaded, vec!["qwen3:8b".to_string()]);
-        assert_eq!(st.line, "Ollama · running · qwen3:8b loaded");
+        assert_eq!(
+            st.loaded,
+            vec!["qwen3:8b".to_string(), "gemma3:4b".to_string()]
+        );
+        assert_eq!(st.line, "Ollama · running · 2 models loaded");
         // A server that is none of the three answers, and is said to.
         let (other, _) = fake::serve(vec![], vec![]);
         let st = state(&local(&other), "").await.unwrap();

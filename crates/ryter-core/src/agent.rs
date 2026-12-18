@@ -11668,6 +11668,15 @@ mod tests {
         agent.model = "qwen3:8b".into();
         let (model, connection) = (agent.model.clone(), agent.connection.clone());
         assert_eq!(agent.stated_window(&model, &connection), (8192, true));
+        // A model Ollama runs at its server default (no num_ctx, not
+        // loaded) is not given its trained 128k as a stated window: the
+        // window stays the assumed one, and is said to be.
+        assert_eq!(
+            agent.stated_window("llama3:70b", &connection),
+            (crate::compact::ASSUMED_WINDOW, false)
+        );
+        // Loaded, /api/ps says the length it runs at.
+        assert_eq!(agent.stated_window("gemma3:4b", &connection), (4096, true));
         for i in 0..10 {
             agent
                 .session

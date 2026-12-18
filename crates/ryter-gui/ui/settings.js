@@ -684,6 +684,11 @@ function drawFile(f) {
 listen("settings", (e) => {
   if (e.payload.token_shown) { ST.token = e.payload.token_shown; redraw(); return; }
   ST.snap = e.payload;
+  // Your windows, for the model menu (app.js), which they win in.
+  if (e.payload.overrides) {
+    S.contextWindows = e.payload.overrides.context_windows || {};
+    if (!$("model-menu").hidden && S.redrawModels) S.redrawModels();
+  }
   if (e.payload.settings && typeof e.payload.settings.updating === "boolean") ST.updating = e.payload.settings.updating;
   redraw();
 });

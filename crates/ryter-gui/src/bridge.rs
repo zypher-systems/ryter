@@ -431,6 +431,9 @@ fn send_init(s: &Session, app: &AppHandle) {
         "receipts": s.cfg.ui.receipts,
         "checkpoint": s.checkpoint.is_some(),
         "connections": s.cfg.connections.keys().collect::<Vec<_>>(),
+        // Your own windows, which win over a listed or a runtime's one in
+        // the model menu as in the TUI's /models (Settings keeps it fresh).
+        "context_windows": s.cfg.context_windows,
         "version": env!("CARGO_PKG_VERSION"),
         // Your commands and skills, for the palette.
         "slash": ryter_app::slash::entries(&commands(s).load()),
