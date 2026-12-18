@@ -9,8 +9,15 @@
 //!
 //! It is not a shell: the only command it runs is the run file's `start`,
 //! which the user approved. What the model chooses is the size, the keys,
-//! and how long to wait.
+//! and how long to wait. The keys reach the program unjudged, so the user
+//! approves the tool once per project before its first run (kept in
+//! `~/.ryter/terminal-approved.toml`, outside the project, beside the
+//! start command it was for), and a key script shaped like a shell escape
+//! (`:!`, `:sh`, `:term`, a leading `!`, Ctrl+Z) is refused before
+//! anything starts.
 
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -46,6 +53,131 @@ const STOP_GRACE: Duration = Duration::from_secs(3);
 /// screens find them there.
 pub const SCREEN_START: &str = "──── screen ────";
 pub const SCREEN_END: &str = "──── end of screen ────";
+
+/// The note the approval card carries, in both screens.
+pub const CARD_NOTE: &str = "runs the approved start command and types the model's keys into it · \
+     the keys are sent unjudged (shell escapes such as :! are refused) and /undo can't take \
+     back what they do · asked once for this project";
+
+/// What the approval card asks, the same on both screens: the command,
+/// and the sandbox it is held to.
+pub fn card_summary(command: &str, sandbox: crate::sandbox::SandboxProfile) -> String {
+    format!(
+        "type keys into `{}` · sandbox: {}",
+        one_line(command),
+        sandbox_words(sandbox)
+    )
+}
+
+/// The sandbox a view runs under, in words for the card and the result.
+pub fn sandbox_words(sandbox: crate::sandbox::SandboxProfile) -> String {
+    use crate::sandbox::SandboxProfile;
+    match sandbox {
+        SandboxProfile::Off => "off (the program runs with your own access to this machine)".into(),
+        p => format!("the `{p}` profile"),
+    }
+}
+
+/// The result as the model reads it, with the sandbox the run was held to
+/// on its second line.
+pub fn with_sandbox(text: String, sandbox: crate::sandbox::SandboxProfile) -> String {
+    let line = format!("Sandbox: {}.\n", sandbox_words(sandbox));
+    match text.find('\n') {
+        Some(i) => format!("{}{line}{}", &text[..=i], &text[i + 1..]),
+        None => format!("{text}\n{line}"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The user's yes, kept per project
+// ---------------------------------------------------------------------------
+
+fn approvals_path(home: &Path) -> PathBuf {
+    home.join("terminal-approved.toml")
+}
+
+fn approvals_here(path: &Path) -> crate::error::Result<BTreeMap<String, String>> {
+    let bad = |e: String| crate::error::Error::Io(format!("{}: {e}", path.display()));
+    match std::fs::read_to_string(path) {
+        Ok(t) => toml::from_str(&t).map_err(|e| bad(e.message().to_string())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(e) => Err(bad(e.to_string())),
+    }
+}
+
+/// Whether the user approved `view_terminal_app` for the project at
+/// `root`, with this start command.
+pub fn approved(home: &Path, root: &Path, command: &str) -> bool {
+    let path = approvals_path(home);
+    let key = crate::run::key(root);
+    let command = command.to_string();
+    crate::outside::run(move || {
+        approvals_here(&path)
+            .ok()
+            .and_then(|all| all.get(&key).cloned())
+            .is_some_and(|c| c == command)
+    })
+}
+
+/// Record that the user approved `view_terminal_app` for the project at
+/// `root`, with this start command.
+pub fn approve(home: &Path, root: &Path, command: &str) -> crate::error::Result<()> {
+    let path = approvals_path(home);
+    let key = crate::run::key(root);
+    let command = command.to_string();
+    let home = home.to_path_buf();
+    crate::outside::run(move || {
+        let mut all = approvals_here(&path)?;
+        all.insert(key, command);
+        let out = toml::to_string(&all).map_err(|e| crate::error::Error::Io(e.to_string()))?;
+        std::fs::create_dir_all(&home).map_err(|e| crate::error::Error::Io(e.to_string()))?;
+        std::fs::write(&path, out)
+            .map_err(|e| crate::error::Error::Io(format!("{}: {e}", path.display())))
+    })
+}
+
+/// Why a key script is refused as a shell escape, or `None`. The text the
+/// script types is read as one run (waits and named keys left out, so
+/// `:{wait 100}!` is read as `:!`), and matched without case: `:!`,
+/// `:sh`, `:shell`, `:term`, a script whose text starts with `!` (a pager's
+/// or a REPL's shell), and Ctrl+Z (suspend, back to whatever shell started
+/// the program), as `{Ctrl+Z}`, `C-z`, `^Z` or the byte itself.
+pub fn shell_escape(steps: &[Step]) -> Option<String> {
+    let typed: String = steps
+        .iter()
+        .filter_map(|s| match s {
+            Step::Text(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let suspend = steps
+        .iter()
+        .any(|s| matches!(s, Step::Key(Key::Ctrl(0x1a))))
+        || typed.contains('\u{1a}')
+        || typed.contains("c-z")
+        || typed.contains("^z");
+    let shape = if suspend {
+        Some("Ctrl+Z (suspend)")
+    } else if typed.contains(":!") {
+        Some("`:!`")
+    } else if typed.contains(":sh") {
+        Some("`:sh`")
+    } else if typed.contains(":term") {
+        Some("`:term`")
+    } else if typed.trim_start().starts_with('!') {
+        Some("a leading `!`")
+    } else {
+        None
+    };
+    shape.map(|what| {
+        format!(
+            "refused: these keys hold {what}, the shape of a shell escape (`:!`, `:sh`, \
+             `:term`, a leading `!`, Ctrl+Z), and view_terminal_app sends keys unjudged, so \
+             nothing ran. Send only keys that look: move, open, switch, quit."
+        )
+    })
+}
 
 /// A key the script names in braces: `{Enter}`, `{Ctrl+C}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -309,6 +441,9 @@ impl Request {
             .unwrap_or("")
             .to_string();
         let keys = parse_keys(&keys_text)?;
+        if let Some(why) = shell_escape(&keys) {
+            return Err(why);
+        }
         let wait_for = args
             .get("wait_for")
             .and_then(Value::as_str)
@@ -845,6 +980,71 @@ fn stop(child: &mut std::process::Child, pgid: u32) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A key script shaped like a shell escape is refused before anything
+    /// runs; keys that only look go through.
+    #[test]
+    fn shell_escapes_in_the_keys_are_refused() {
+        for keys in [
+            ":!sh{Enter}",
+            "{Esc}:!rm -rf .{Enter}",
+            ":{wait 100}!id{Enter}",
+            ":SH{Enter}",
+            ":shell{Enter}",
+            ":term{Enter}",
+            "!ls{Enter}",
+            "  !ls",
+            "{Ctrl+Z}",
+            "{ctrl-z}",
+            "C-z",
+            "^Z",
+            "a\u{1a}",
+        ] {
+            let err = Request::from_args(&json!({ "keys": keys })).unwrap_err();
+            assert!(
+                err.starts_with("refused:") && err.contains("shell escape"),
+                "{keys}: {err}"
+            );
+        }
+        for keys in ["j{Down}{Enter}", "q", ":q{Enter}", "{Ctrl+C}", "a!b", ":wq"] {
+            assert!(
+                Request::from_args(&json!({ "keys": keys })).is_ok(),
+                "{keys}"
+            );
+        }
+    }
+
+    /// The yes is kept outside the project, for the project and its start
+    /// command: another project, or another command, asks again.
+    #[test]
+    fn an_approval_is_the_projects_and_its_start_commands() {
+        let home = tempfile::tempdir().unwrap();
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        assert!(!approved(home.path(), a.path(), "cargo run"));
+        approve(home.path(), a.path(), "cargo run").unwrap();
+        assert!(approved(home.path(), a.path(), "cargo run"));
+        assert!(!approved(home.path(), b.path(), "cargo run"));
+        assert!(!approved(home.path(), a.path(), "sh"));
+        assert!(home.path().join("terminal-approved.toml").exists());
+        assert!(!a.path().join(".ryter").exists());
+    }
+
+    /// The result's second line names the sandbox, and says so plainly
+    /// when it is off.
+    #[test]
+    fn the_result_names_the_sandbox() {
+        use crate::sandbox::SandboxProfile;
+        let off = with_sandbox("Screen 80×24 of `x`.\nrest".into(), SandboxProfile::Off);
+        assert_eq!(
+            off.lines().nth(1),
+            Some("Sandbox: off (the program runs with your own access to this machine).")
+        );
+        assert!(off.starts_with("Screen 80×24") && off.ends_with("rest"));
+        let ws = with_sandbox("Screen\n".into(), SandboxProfile::Workspace);
+        assert!(ws.contains("Sandbox: the `workspace` profile."), "{ws}");
+        assert!(card_summary("sh app.sh", SandboxProfile::Off).contains("sandbox: off"));
+    }
 
     #[test]
     fn keys_read_text_keys_and_waits() {

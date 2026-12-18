@@ -972,10 +972,13 @@ fn spec(name: &str) -> Option<ToolSpec> {
                  own, cols×rows (80×24 by default), waits for the screen to settle, types \
                  `keys`, waits again, and returns the screen as plain text with the cursor's \
                  place, then stops the program. For a terminal (TUI or CLI) product: to \
-                 check a layout, a label, or what a key does. For the plan mode. The program does \
-                 what the keys say and no gate judges them: send only keys that look, never \
-                 ones that save, delete or reach a shell (`:!`, `!`). Not while the product \
-                 Ryter started is running. ",
+                 check a layout, a label, or what a key does. For the plan mode. The user approves it \
+                 once for the project before its first run. The program does what the keys \
+                 say and no gate judges them: send only keys that look, never ones that save \
+                 or delete. Keys shaped like a shell escape (`:!`, `:sh`, `:term`, a leading \
+                 `!`, Ctrl+Z) are refused. The result names the sandbox profile the program \
+                 ran under, and says when it is off. Not while the product Ryter started is \
+                 running. ",
                 "Text is typed as it is. Keys go in braces: {Enter}, {Tab}, \
                  {Shift+Tab}, {Esc}, {Backspace}, {Delete}, {Up}, {Down}, {Left}, {Right}, {Home}, {End}, \
                  {PageUp}, {PageDown}, {F1}…{F12}, {Ctrl+C} (Ctrl and any letter), and {wait 500} to \
@@ -1017,6 +1020,17 @@ fn spec(name: &str) -> Option<ToolSpec> {
         description: description.to_string(),
         parameters,
     })
+}
+
+/// What a yes on a tool's approval card runs, where both screens say it
+/// in the same words: the browser's (`view_page`) and the terminal
+/// viewer's (`view_terminal_app`). `None`: the card says nothing extra.
+pub fn card_note(tool: &str) -> Option<&'static str> {
+    match tool {
+        "view_page" => Some(crate::browser::CARD_NOTE),
+        "view_terminal_app" => Some(crate::termview::CARD_NOTE),
+        _ => None,
+    }
 }
 
 /// Tools this role may be offered at all.

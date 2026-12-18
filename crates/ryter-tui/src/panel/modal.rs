@@ -335,7 +335,12 @@ impl PermissionModal {
                 false,
             ),
             "propose_edit" => ("edits a file; your yes is the sign-off".into(), false),
-            "view_page" => (ryter_core::browser::CARD_NOTE.into(), false),
+            tool @ ("view_page" | "view_terminal_app") => (
+                ryter_core::tools::card_note(tool)
+                    .unwrap_or_default()
+                    .into(),
+                tool == "view_terminal_app",
+            ),
             _ => (String::new(), false),
         }
     }
@@ -1620,6 +1625,11 @@ mod tests {
         assert_eq!(
             card("view_page", false, true),
             (ryter_core::browser::CARD_NOTE.to_string(), false)
+        );
+        // The terminal viewer's says the keys go in unjudged, with a warning.
+        assert_eq!(
+            card("view_terminal_app", false, true),
+            (ryter_core::termview::CARD_NOTE.to_string(), true)
         );
     }
 

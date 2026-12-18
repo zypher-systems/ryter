@@ -74,6 +74,46 @@ fn a_session_exports_as_json_or_markdown() {
         assert_eq!(mode & 0o077, 0);
     }
 
+    // A file already there is refused and left as it was; --force writes
+    // over it.
+    std::fs::write(&file, "mine").unwrap();
+    let out = ryter(
+        &home,
+        user.path(),
+        project.path(),
+        &["sessions", "export", &id, "-o", file.to_str().unwrap()],
+    );
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{err}");
+    assert!(
+        err.contains("is already there, so nothing was written"),
+        "{err}"
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine");
+    let out = ryter(
+        &home,
+        user.path(),
+        project.path(),
+        &[
+            "sessions",
+            "export",
+            &id,
+            "-o",
+            file.to_str().unwrap(),
+            "--force",
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        std::fs::read_to_string(&file)
+            .unwrap()
+            .contains("fix the parser")
+    );
+
     let out = ryter(
         &home,
         user.path(),

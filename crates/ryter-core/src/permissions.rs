@@ -90,19 +90,40 @@ impl Permissions {
     /// `edit` refuses the build mode's edits of the project's files; any
     /// other pattern refuses the commands it matches, in every mode. Nothing
     /// here can allow what the rules ask about or refuse.
-    pub fn deny_for_run(&mut self, pattern: &str) -> Result<(), String> {
+    ///
+    /// `Ok` is what took effect, for the run to say before its turn:
+    /// `--deny "git push*" (commands)`, `--deny edit (the project's
+    /// files)`. `edit` is read without case or the spaces around it. A
+    /// bare tool's name (`write`, `web_fetch`) is refused: no pattern is
+    /// matched against tool names, so it would refuse nothing.
+    pub fn deny_for_run(&mut self, pattern: &str) -> Result<String, String> {
         let p = pattern.trim();
         if p.is_empty() {
             return Err("--deny needs a pattern".into());
         }
-        if p == "edit" {
+        if p.eq_ignore_ascii_case("edit") {
             self.edit = Some(Answer::Deny);
             self.run_deny_edit = true;
-        } else if !self.run_deny.iter().any(|d| d == p) {
+            return Ok("--deny edit (the project's files)".into());
+        }
+        if is_tool_name(p) {
+            return Err(format!(
+                "--deny {p:?}: that is a tool's name, and --deny refuses nothing by tool. \
+                 --deny takes a command pattern or edit; to refuse edits say edit"
+            ));
+        }
+        if !self.run_deny.iter().any(|d| d == p) {
             self.run_deny.push(p.to_string());
         }
-        Ok(())
+        Ok(format!("--deny \"{p}\" (commands)"))
     }
+}
+
+/// Whether `word` is a built-in tool's name (any case), and not also a
+/// command a pattern would name: `bash` is both, and stays a pattern.
+fn is_tool_name(word: &str) -> bool {
+    let low = word.to_ascii_lowercase();
+    low != "bash" && crate::tools::tools_for(crate::role::Role::Build).contains(&low.as_str())
 }
 
 /// `text` with each run of whitespace made one space, and none at the ends.
@@ -188,6 +209,41 @@ mod tests {
         assert_eq!(p.edit, Some(Answer::Deny));
         assert!(p.run_deny_edit);
         assert!(p.deny_for_run("  ").is_err());
+        // `edit` in any case, with spaces round it.
+        let mut q = Permissions::default();
+        assert_eq!(
+            q.deny_for_run("  Edit ").unwrap(),
+            "--deny edit (the project's files)"
+        );
+        assert!(q.run_deny_edit && q.run_deny.is_empty());
+        // A bare tool's name refuses nothing, so it is refused.
+        for tool in [
+            "write",
+            "Patch",
+            "search_replace",
+            "read_file",
+            "view_page",
+            "view_terminal_app",
+            "web_fetch",
+            "web_search",
+            "use_tool",
+        ] {
+            let err = q.deny_for_run(tool).unwrap_err();
+            assert!(
+                err.contains("--deny takes a command pattern or edit; to refuse edits say edit"),
+                "{tool}: {err}"
+            );
+        }
+        assert!(q.run_deny.is_empty());
+        // `bash` is a command too, and a pattern says what took effect.
+        assert_eq!(
+            q.deny_for_run("bash").unwrap(),
+            "--deny \"bash\" (commands)"
+        );
+        assert_eq!(
+            q.deny_for_run(" git push* ").unwrap(),
+            "--deny \"git push*\" (commands)"
+        );
         // Spaces count as one, in the command and in the pattern.
         assert!(p.denied_for_run("git   push\torigin"));
         p.deny_for_run("curl  -X *").unwrap();

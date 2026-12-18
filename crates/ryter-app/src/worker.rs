@@ -705,7 +705,10 @@ pub fn run(init: WorkerInit) {
                     if let Some(dir) = path.parent() {
                         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
                     }
-                    ryter_core::rewind::export_to(s, format, &path).map_err(|e| e.to_string())?;
+                    // A screen's name is new each time; a path given is not
+                    // written over.
+                    ryter_core::rewind::export_to(s, format, &path, false)
+                        .map_err(|e| e.to_string())?;
                     Ok(path)
                 });
                 let _ = ev_tx.send(match written {

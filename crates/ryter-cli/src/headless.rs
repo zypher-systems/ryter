@@ -425,13 +425,41 @@ pub fn result_line(summary: &Summary) -> String {
 /// One event as a `--json` line: as `events.jsonl` has it, `kind` first,
 /// with the `schema` at its end.
 pub fn event_line(ev: &ryter_core::AgentEvent) -> Option<String> {
-    let mut line = serde_json::to_string(ev).ok()?;
-    if line.ends_with('}') {
-        line.truncate(line.len() - 1);
-        let sep = if line.ends_with('{') { "" } else { "," };
-        line.push_str(&format!("{sep}\"schema\":{EVENT_SCHEMA}}}"));
+    line_with_schema(ev)
+}
+
+/// `value` as one `--json` line with the line's `schema` last. An object
+/// keeps its own fields in their order, and the `schema` is added beside
+/// them, never spliced into its text. One that is not an object, or that
+/// has a `schema` of its own, goes whole under `event`, so the line's
+/// `schema` is never doubled or lost.
+fn line_with_schema<T: Serialize>(value: &T) -> Option<String> {
+    #[derive(Serialize)]
+    struct Flat<'a, T: Serialize> {
+        #[serde(flatten)]
+        event: &'a T,
+        schema: u32,
     }
-    Some(line)
+    #[derive(Serialize)]
+    struct Nested<'a> {
+        kind: &'a str,
+        event: &'a Value,
+        schema: u32,
+    }
+    let as_value = serde_json::to_value(value).ok()?;
+    match &as_value {
+        Value::Object(fields) if !fields.contains_key("schema") => serde_json::to_string(&Flat {
+            event: value,
+            schema: EVENT_SCHEMA,
+        })
+        .ok(),
+        other => serde_json::to_string(&Nested {
+            kind: other.get("kind").and_then(Value::as_str).unwrap_or("event"),
+            event: other,
+            schema: EVENT_SCHEMA,
+        })
+        .ok(),
+    }
 }
 
 /// A check's outcome as the record says it.
@@ -583,6 +611,29 @@ mod tests {
         assert_eq!(line, "{\"kind\":\"cancelled\",\"schema\":1}");
         let line = event_line(&ryter_core::AgentEvent::Token { text: "}".into() }).unwrap();
         assert_eq!(line, "{\"kind\":\"token\",\"text\":\"}\",\"schema\":1}");
+        // A value with a `schema` of its own, or not an object, can't
+        // break the line: it goes whole under `event`.
+        #[derive(Serialize)]
+        struct Own {
+            kind: &'static str,
+            schema: u32,
+        }
+        let line = line_with_schema(&Own {
+            kind: "x",
+            schema: 7,
+        })
+        .unwrap();
+        assert_eq!(
+            line,
+            "{\"kind\":\"x\",\"event\":{\"kind\":\"x\",\"schema\":7},\"schema\":1}"
+        );
+        let line = line_with_schema(&"text}").unwrap();
+        assert_eq!(
+            line,
+            "{\"kind\":\"event\",\"event\":\"text}\",\"schema\":1}"
+        );
+        let line = line_with_schema(&serde_json::json!({})).unwrap();
+        assert_eq!(line, "{\"schema\":1}");
         let summary = Summary {
             reason: "completed".into(),
             ..Default::default()

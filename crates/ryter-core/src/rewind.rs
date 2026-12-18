@@ -736,19 +736,33 @@ pub fn export(session: &Session, format: ExportFormat) -> Result<String> {
 }
 
 /// Write [`export`] to `path`, readable by the user alone (it may hold
-/// secrets), over a file already there.
-pub fn export_to(session: &Session, format: ExportFormat, path: &Path) -> Result<()> {
+/// secrets). A file already there is refused, and left as it was, unless
+/// `force` says to write over it.
+pub fn export_to(session: &Session, format: ExportFormat, path: &Path, force: bool) -> Result<()> {
     let text = export(session, format)?;
     let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true);
+    if force {
+        options.create(true).truncate(true);
+    } else {
+        // Made here or not at all: nothing between a look and the write.
+        options.create_new(true);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut f = options
-        .open(path)
-        .map_err(|e| Error::Io(format!("{}: {e}", path.display())))?;
+    let mut f = options.open(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            Error::Io(format!(
+                "{} is already there, so nothing was written. --force writes over it.",
+                path.display()
+            ))
+        } else {
+            Error::Io(format!("{}: {e}", path.display()))
+        }
+    })?;
     // The mode above only holds for a file made here: one already there
     // keeps its own until it is set.
     #[cfg(unix)]
@@ -1195,8 +1209,21 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o644)).unwrap();
         }
-        export_to(&s, ExportFormat::Md, &out).unwrap();
+        // Refused without force, and left as it was.
+        let err = export_to(&s, ExportFormat::Md, &out, false)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("is already there, so nothing was written. --force writes over it."),
+            "{err}"
+        );
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "old");
+        export_to(&s, ExportFormat::Md, &out, true).unwrap();
         assert_eq!(std::fs::read_to_string(&out).unwrap(), md);
+        // A new file is written without force.
+        let fresh = s.dir.join("fresh.md");
+        export_to(&s, ExportFormat::Md, &fresh, false).unwrap();
+        assert_eq!(std::fs::read_to_string(&fresh).unwrap(), md);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

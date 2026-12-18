@@ -427,6 +427,12 @@ fn deny_narrows_even_under_yolo() {
     let out = place.run(&["-p", "make it", "--json", "--yolo", "--deny", "touch *"]);
     assert_eq!(code(&out), 0, "{}", String::from_utf8_lossy(&out.stderr));
     assert!(!place.project.path().join("made.txt").exists());
+    // What took effect is said on stderr before the turn.
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("ryter: --deny \"touch *\" (commands)"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let (all, _) = lines(&out);
     let result = all
         .iter()
@@ -443,9 +449,23 @@ fn deny_narrows_even_under_yolo() {
         Reply::Text("done"),
     ]);
     let place = Place::new(&base);
-    let out = place.run(&["-p", "write", "--json", "--deny", "edit"]);
+    let out = place.run(&["-p", "write", "--json", "--deny", " Edit "]);
     assert_eq!(code(&out), 0, "{}", String::from_utf8_lossy(&out.stderr));
     assert!(!place.project.path().join("b.txt").exists());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("ryter: --deny edit (the project's files)"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // A tool's name refuses nothing, so it is refused before anything runs.
+    let out = place.run(&["-p", "write", "--json", "--deny", "write"]);
+    assert_eq!(code(&out), 1, "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains("--deny takes a command pattern or edit; to refuse edits say edit"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     // Without -p it is refused.
     assert_ne!(code(&place.run(&["--deny", "x"])), 0);
 

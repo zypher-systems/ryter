@@ -852,8 +852,9 @@ fn card_of(req: UserRequest) -> (Value, Pending) {
                 "preview": preview, "strict": strict, "scope": scope, "whole": whole,
                 "asks": asks, "reads_only": reads_only, "no_undo": no_undo,
                 // What a yes runs, where the TUI's card says it in its own
-                // words: the browser's (view_page).
-                "risk": (tool == "view_page").then_some(ryter_core::browser::CARD_NOTE),
+                // words: the browser's (view_page), the terminal viewer's
+                // (view_terminal_app).
+                "risk": ryter_core::tools::card_note(&tool),
             }),
             Pending::Permission(reply),
         ),
@@ -2565,6 +2566,10 @@ mod tests {
         assert_eq!(
             ask("view_page", None, "run the browser /usr/bin/chromium")["risk"],
             json!(ryter_core::browser::CARD_NOTE)
+        );
+        assert_eq!(
+            ask("view_terminal_app", None, "type keys into `sh app.sh`")["risk"],
+            json!(ryter_core::termview::CARD_NOTE)
         );
         assert_eq!(ask("bash", None, "ls")["risk"], Value::Null);
     }
