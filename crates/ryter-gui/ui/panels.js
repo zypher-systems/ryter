@@ -519,7 +519,34 @@ function spendTable(cols, g) {
   return el("table", { class: "spend-table" }, el("thead", {}, head), el("tbody", {}, body));
 }
 
-function drawSpendSheet(v) {
+// Where an open Spend sheet is: how far its body is scrolled and which of
+// its controls has focus. A call's spend redraws the sheet while a turn
+// runs, and the redraw puts both back, so a long table read mid-turn
+// stays where it was.
+function spendPlace() {
+  if (P.open !== "spend") return null;
+  const o = $("overlay");
+  const body = o.querySelector(".spend-body");
+  const f = document.activeElement;
+  return {
+    top: body ? body.scrollTop : 0,
+    left: body ? body.scrollLeft : 0,
+    focus: f && o.contains(f) && f.dataset ? f.dataset.place || null : null,
+  };
+}
+
+function restoreSpendPlace(place) {
+  if (!place) return;
+  const o = $("overlay");
+  const body = o.querySelector(".spend-body");
+  if (body) { body.scrollTop = place.top; body.scrollLeft = place.left; }
+  if (place.focus) {
+    const f = [...o.querySelectorAll("[data-place]")].find((x) => x.dataset.place === place.focus);
+    if (f) f.focus({ preventScroll: true });
+  }
+}
+
+function drawSpendSheet(v, newTab) {
   if (v.error) {
     showSheet("spend", el("div", { class: "sheet narrow", role: "dialog", "aria-label": "Spend" },
       sheetHead("Spend"),
@@ -531,9 +558,9 @@ function drawSpendSheet(v) {
   const g = groupings.find((x) => x.key === P.spendKey) || { rows: [] };
   const tabs = el("div", { class: "seg spend-tabs", role: "tablist", "aria-label": "Group by" },
     groupings.map((x) => el("button", {
-      type: "button", role: "tab", class: "seg-btn" + (x.key === P.spendKey ? " on-plain" : ""),
+      type: "button", role: "tab", class: "seg-btn" + (x.key === P.spendKey ? " on-plain" : ""), "data-place": "tab:" + x.key,
       "aria-selected": x.key === P.spendKey ? "true" : "false",
-      onclick: () => { P.spendKey = x.key; drawSpendSheet(v); },
+      onclick: () => { P.spendKey = x.key; drawSpendSheet(v, true); },
     }, x.title.replace(/^by /, ""))));
   const body = el("div", { class: "sheet-body pad-body spend-body" },
     v.line ? el("div", { class: "spend-line" }, v.line) : null,
@@ -545,14 +572,18 @@ function drawSpendSheet(v) {
   const ex = P.spendExported;
   const where = ex && ex.path
     ? [el("span", { class: "sheet-sub spend-where", title: ex.path }, "wrote " + ex.path),
-      el("button", { type: "button", class: "btn btn-sm", onclick: () => copyText(ex.path) }, "Copy")]
+      el("button", { type: "button", class: "btn btn-sm", "data-place": "copy", onclick: () => copyText(ex.path) }, "Copy")]
     : ex && ex.error ? [el("span", { class: "sheet-sub" }, ex.error)]
     : [el("span", { class: "sheet-sub" }, "CSV of every grouping, to ~/.ryter/exports")];
+  // A tab picked starts its table at the top; a call's redraw keeps it.
+  const place = spendPlace();
+  if (place && newTab) { place.top = 0; place.left = 0; }
   showSheet("spend", el("div", { class: "sheet", role: "dialog", "aria-label": "Spend" },
     sheetHead("Spend", `${v.total} · ${v.calls} call${v.calls === 1 ? "" : "s"}`),
     body,
     el("div", { class: "sheet-foot" }, ...where, el("span", { class: "sheet-fill" }),
-      el("button", { type: "button", class: "btn", disabled: v.calls ? null : true, onclick: () => call("spend_export") }, "Export CSV"))));
+      el("button", { type: "button", class: "btn", "data-place": "export", disabled: v.calls ? null : true, onclick: () => call("spend_export") }, "Export CSV"))));
+  restoreSpendPlace(place);
 }
 
 // A file the prompt holds, opened from the Context sheet: read only, as the
@@ -669,7 +700,7 @@ function commands() {
 }
 
 // The TUI's aliases for the commands the window has.
-const ALIASES = { "?": "help", resume: "sessions", cleanup: "storage", model: "models", providers: "provider", connections: "provider", bench: "benchmark", diff: "changes" };
+const ALIASES = { "?": "help", budget: "spend", resume: "sessions", cleanup: "storage", model: "models", providers: "provider", connections: "provider", bench: "benchmark", diff: "changes" };
 
 // Your commands and user-invocable skills, as the palette lists them: the
 // rows the TUI's palette has (ryter-app's slash::entries), each sent to the

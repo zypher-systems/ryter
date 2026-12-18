@@ -3887,7 +3887,7 @@ mod tests {
         assert_eq!(cache_miss_note(home.path(), cwd.path(), ""), None);
     }
 
-    /// The spend chip and `/spend` open the Spend sheet; it asks the
+    /// The spend chip, `/spend` and `/budget` open the Spend sheet; it asks the
     /// session, draws what comes back, exports through the session and
     /// offers Copy on the path; a call's spend redraws it while it is open;
     /// the Context sheet shows the cache note.
@@ -3900,7 +3900,7 @@ mod tests {
         assert!(panels.contains("[\"Context\", \"spend\", "));
         assert!(panels.contains("listen(\"spend_view\""));
         assert!(panels.contains("listen(\"spend_exported\""));
-        let draw = &panels[panels.find("function drawSpendSheet(v)").unwrap()..];
+        let draw = &panels[panels.find("function drawSpendSheet(v, newTab)").unwrap()..];
         let draw = &draw[..draw.find("\n}\n").unwrap()];
         assert!(draw.contains("call(\"spend_export\")"));
         assert!(draw.contains("copyText(ex.path)"));
@@ -3912,6 +3912,27 @@ mod tests {
         assert!(
             agent.contains("case \"spend\":\n      if (P.open === \"spend\") call(\"spend\");")
         );
+        // That redraw keeps the body's scroll and the focused control, so
+        // a long table read mid-turn is not sent back to the top; a tab
+        // picked starts at the top.
+        assert!(draw.contains("const place = spendPlace();"));
+        assert!(draw.contains("if (place && newTab) { place.top = 0; place.left = 0; }"));
+        assert!(draw.trim_end().ends_with("restoreSpendPlace(place);"));
+        assert!(draw.contains("drawSpendSheet(v, true)"));
+        for place in [
+            "\"tab:\" + x.key",
+            "\"data-place\": \"copy\"",
+            "\"data-place\": \"export\"",
+        ] {
+            assert!(draw.contains(place), "{place}");
+        }
+        let keep = &panels[panels.find("function spendPlace()").unwrap()..];
+        let keep = &keep[..keep.find("function drawSpendSheet(").unwrap()];
+        assert!(keep.contains("if (P.open !== \"spend\") return null;"));
+        assert!(keep.contains("body.scrollTop = place.top"));
+        assert!(keep.contains("f.focus({ preventScroll: true })"));
+        // `/budget` opens the sheet, as it opens /spend in the TUI.
+        assert!(panels.contains("budget: \"spend\""));
         let ctx = &panels[panels.find("function drawContextSheet(ev)").unwrap()..];
         let ctx = &ctx[..ctx.find("\n}\n").unwrap()];
         assert!(ctx.contains("ev.cache_miss"));
