@@ -1552,6 +1552,9 @@ mod tests {
     fn a_resumed_call_ends_as_it_did() {
         use crate::chat::ToolStatus;
         use ryter_app::saved::Logged;
+        use ryter_core::AgentEvent;
+        let looks_bad = "error: none found\n";
+        let looks_fine = "all good";
         let missing = "read_file failed: No such file or directory (os error 2)";
         let tool = |id: &str, content: &str| ryter_core::Message {
             role: "tool".into(),
@@ -1584,6 +1587,8 @@ mod tests {
                     call("b", "bash", r#"{"command":"ls"}"#),
                     call("c", "bash", r#"{"command":"pwd"}"#),
                     call("d", "bash", r#"{"command":"true"}"#),
+                    call("e", "bash", r#"{"command":"grep x"}"#),
+                    call("f", "bash", r#"{"command":"make"}"#),
                 ]),
                 messages_blocks: None,
                 reasoning_details: None,
@@ -1591,19 +1596,33 @@ mod tests {
             tool("a", missing),
             tool("b", ryter_core::session::CANCELLED),
             tool("c", ryter_core::session::UNANSWERED),
+            tool("e", looks_bad),
+            tool("f", looks_fine),
         ];
-        let log = [
-            Logged {
-                id: "a".into(),
-                output: missing.into(),
-                is_error: true,
-            },
-            Logged {
-                id: "b".into(),
-                output: ryter_core::session::CANCELLED.into(),
-                is_error: true,
-            },
-        ];
+        // The log as the session writes it, read the way resume reads it.
+        let dir = tempfile::TempDir::new().unwrap();
+        let events: String = [
+            ("a", missing, true),
+            ("b", ryter_core::session::CANCELLED, true),
+            ("e", looks_bad, false),
+            ("f", looks_fine, true),
+        ]
+        .iter()
+        .map(|(id, output, is_error)| {
+            let line = serde_json::to_string(&AgentEvent::ToolResult {
+                id: (*id).into(),
+                output: (*output).into(),
+                is_error: *is_error,
+                duration_ms: Some(1),
+                diff: None,
+            })
+            .unwrap();
+            format!("{line}\n")
+        })
+        .collect();
+        std::fs::write(dir.path().join(ryter_core::session::EVENTS_FILE), events).unwrap();
+        let log = ryter_app::saved::logged(dir.path());
+        assert_eq!(log.len(), 4);
         let status = |log: &[Logged]| {
             let mut v = View::new("c".into(), "m".into(), "/tmp".into());
             fill_chat(&mut v, &messages, "m", log);
@@ -1615,14 +1634,16 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        let want = [
-            ToolStatus::Error,
-            ToolStatus::Stopped,
-            ToolStatus::Stopped,
-            ToolStatus::Stopped,
-        ];
+        let stops = [ToolStatus::Error, ToolStatus::Stopped, ToolStatus::Stopped];
+        // Where the log and the text disagree, the log wins: `error: …`
+        // logged as done is done, plain text logged as an error failed.
+        let mut want = stops.to_vec();
+        want.extend([ToolStatus::Stopped, ToolStatus::Ok, ToolStatus::Error]);
         assert_eq!(status(&log), want);
-        // Without the log, the text alone says the same.
+        // Without the log, the stand-ins and the tool's failure read the
+        // same from the text, and the disagreeing two the other way.
+        let mut want = stops.to_vec();
+        want.extend([ToolStatus::Stopped, ToolStatus::Error, ToolStatus::Ok]);
         assert_eq!(status(&[]), want);
     }
 
