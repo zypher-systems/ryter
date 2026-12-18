@@ -270,11 +270,19 @@ If nobody answers for five minutes, the call ends with **timed out waiting for u
 | `Shift+↑` / `Shift+↓` | scroll one row |
 | `Ctrl+Home` / `Ctrl+End` | top / bottom (re-engages follow) |
 | `Ctrl+↑` / `Ctrl+↓` | previous / next turn |
+| `Alt+↑` / `Alt+↓` | pick an edit row in the conversation (marked `▶─`), newer to older; `Esc` lets go |
+| `Alt+E` | open the picked edit's file (the newest edit's when none is picked) in your editor at its first changed line |
 | `F1` | `/help` |
 
 Inside a panel: `↑↓` move, `PgUp`/`PgDn` page, `Enter` activate, `Tab` next field, `Space` or `←→` change a toggle/select, `Esc` back. `Esc` on a form with changes (`/settings`) asks whether to save them; `^s` still saves at once. Each panel’s legend line names its own extra keys (`t` test a connection, `d` remove, `c` compact, and so on). Wherever a panel asks before removing something (a connection, an MCP server, a skill, a hook, a rule, a session), the question is the same: `Enter` removes, `n` keeps.
 
 Mouse: wheel scrolls the chat, clicking a card opens its panel, clicking the status row under the model, or the reasoning pane's header, toggles the pane.
+
+**Links.** A link in a reply, and a web address (`http://` or `https://`) in a tool's output or a notice, is an OSC 8 hyperlink: in a terminal that supports them (kitty, WezTerm, iTerm2, GNOME Terminal and other VTE terminals, Konsole, foot, Windows Terminal, Ghostty, and `tmux` 3.4+ with `set -as terminal-features ",*:hyperlinks"`), a click opens it. While Ryter has the mouse, most terminals want a modifier held for that (`Shift`, or `Ctrl`, as yours has it), or release the mouse with `^g`. An address that wraps opens whole from any of its rows. A terminal without them shows the same text and nothing else. Other kinds of address (`file:`, `javascript:`) stay plain text.
+
+**Opening a file in your editor.** `Alt+↑` picks the newest edit row in the conversation (a write or an edit, marked `▶─`), again the one before it, `Alt+↓` the one after; `Alt+E` opens that file in `$VISUAL` (or `$EDITOR`, or `vi`) at the edit's first changed line, and Ryter's screen comes back when the editor exits. The line goes in the form the editor reads: `+LINE file` for vi, Vim, Neovim, Emacs, nano, micro and kak; `-g file:LINE` for VS Code and its forks; `file:LINE` for Sublime Text, Zed and Helix; `-l LINE file` for Kate. Any other editor gets the file alone, at its top. In `/changes`, `e` does the same for the selected file at the selected change; paths there run from the repository's top folder, so started in a subfolder, a change outside that subfolder is outside the project and is not opened. A file outside the project, or one Ryter holds secret (`.env`, keys, credentials), is not opened, and the chat says why. Edits in a folded turn can't be picked until `^o` shows it whole.
+
+**Copying a reply.** `/copy` puts the model's last reply on the clipboard as it wrote it (markdown and all), `/copy 2` the one before it, and so on; the chat says which and how many lines (`copied the last reply · 12 lines`). It goes the same way a selection does (below).
 
 **Selecting text.** Hold the left button and drag: what you drag over is highlighted, and letting go copies it to the clipboard. The last row says so for a moment (`copied 9 lines`). A click without a drag copies nothing, and does what a click did: it acts when you let go, in the cell you pressed, since a press may be the start of a drag.
 
@@ -531,6 +539,7 @@ Keys:
 - `↑↓` picks a file, `←→` (or `[` `]`) picks one of its changes, and `PgUp`/`PgDn` scroll the diff.
 - `x` drops the selected change alone: those lines go back to how they were at that point, and the file's other changes stay. It asks first: `Enter` drops it, `n` keeps it. A binary file, or one that is gone, has nothing to take apart, so `x` asks about the file.
 - `X` puts the whole file back as it was at that point, deleting it if the file is new. The same question.
+- `e` opens the selected file in `$VISUAL`/`$EDITOR` at the selected change's first line (see [Keys](#keys)); `r` reads the files again after.
 - `c` opens `/commit`; `r` reads the files again.
 
 Ryter snapshots first, so `/undo` brings a dropped change or a file back; with no model connected there is no snapshot, and the chat line says so. A link, or a file that is not text, has no lines to take apart either: `x` there asks about the file. The panel updates when a turn finishes. You can open it while a turn is running, but dropping a change, undoing a file and committing wait for the turn to finish.
@@ -600,7 +609,7 @@ Cancelled or failed streams keep any reported usage and estimated cost as a lowe
 
 ## Slash commands
 
-Type `/` to open the palette; every built-in has a one-line description there. Configuration commands open panels: `/settings` `/provider` `/models` `/mcp` `/skills` `/rules` `/hooks` `/sessions` `/storage` `/spend` `/theme` `/tools` `/permissions` `/context` `/doctor` `/benchmark` `/help`. `/changes` and `/commit` open panels too (see [Review and commit](#review-and-commit)). Direct commands act immediately: `/undo [force]` `/redo [force]` `/new` `/rename <title>` `/compact` `/cancel` `/update` `/quit`. Near-duplicates are hidden aliases (`/resume` → `/sessions`, `/model` → `/models`, `/connections` → `/provider`); `/delete [id]` stays as a hidden direct command.
+Type `/` to open the palette; every built-in has a one-line description there. Configuration commands open panels: `/settings` `/provider` `/models` `/mcp` `/skills` `/rules` `/hooks` `/sessions` `/storage` `/spend` `/theme` `/tools` `/permissions` `/context` `/doctor` `/benchmark` `/help`. `/changes` and `/commit` open panels too (see [Review and commit](#review-and-commit)). Direct commands act immediately: `/undo [force]` `/redo [force]` `/copy [n]` `/new` `/rename <title>` `/compact` `/cancel` `/update` `/quit`. Near-duplicates are hidden aliases (`/resume` → `/sessions`, `/model` → `/models`, `/connections` → `/provider`); `/delete [id]` stays as a hidden direct command.
 
 User-invocable skills and `~/.ryter/commands/*.md` join the palette under **skills**. Built-ins win on a name clash.
 
