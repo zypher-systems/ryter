@@ -835,7 +835,10 @@ fn spec(name: &str) -> Option<ToolSpec> {
                  own, cols×rows (80×24 by default), waits for the screen to settle, types \
                  `keys`, waits again, and returns the screen as plain text with the cursor's \
                  place, then stops the program. For a terminal (TUI or CLI) product: to \
-                 check a layout, a label, or what a key does. For the plan mode. ",
+                 check a layout, a label, or what a key does. For the plan mode. The program does \
+                 what the keys say and no gate judges them: send only keys that look, never \
+                 ones that save, delete or reach a shell (`:!`, `!`). Not while the product \
+                 Ryter started is running. ",
                 "Text is typed as it is. Keys go in braces: {Enter}, {Tab}, \
                  {Shift+Tab}, {Esc}, {Backspace}, {Delete}, {Up}, {Down}, {Left}, {Right}, {Home}, {End}, \
                  {PageUp}, {PageDown}, {F1}…{F12}, {Ctrl+C} (Ctrl and any letter), and {wait 500} to \
@@ -844,7 +847,7 @@ fn spec(name: &str) -> Option<ToolSpec> {
             json!({"type":"object","properties":{
                 "keys":{"type":"string","description":"what to type once the screen has settled, e.g. \"j{Down}{Enter}\"; none to see the first screen"},
                 "cols":{"type":"integer","description":"terminal width, 20 to 300 (80 by default)"},
-                "rows":{"type":"integer","description":"terminal height, 5 to 100 (24 by default)"},
+                "rows":{"type":"integer","description":"terminal height, 5 to 100 (24 by default); at most 8000 cells in all, so a wide screen gets fewer rows (300 columns: 26)"},
                 "wait_for":{"type":"string","description":"text the screen must show before the keys go, for a program that takes a while to start (a build first)"},
                 "settle_ms":{"type":"integer","description":"how long nothing may be drawn for the screen to count as settled, 100 to 10000 (500 by default)"},
                 "timeout_secs":{"type":"integer","description":"the most the whole view may take, 1 to 120 (30 by default)"}

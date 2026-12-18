@@ -3709,6 +3709,23 @@ impl Agent {
             Ok(r) => r,
             Err(why) => return Ok(ToolOutput::err(why)),
         };
+        // A product Ryter already started is not started a second time:
+        // the copy would die on its port, or (a foreground compose) its
+        // stop would take down the stack Ryter's record says is running.
+        let up = self
+            .product
+            .as_ref()
+            .map(crate::run::Started::note)
+            .or_else(|| crate::run::remembered(&self.home, &self.root()));
+        if let Some(up) = up {
+            return Ok(ToolOutput::err(format!(
+                "the product is already running: Ryter started it at {}{}. \
+                 view_terminal_app starts its own copy and stops it after, which would clash \
+                 with that one, so it ran nothing. Ask the user to stop it (`/stop`) first.",
+                up.at,
+                up.address.map(|a| format!(", at {a}")).unwrap_or_default()
+            )));
+        }
         let run = match self.approved_run()? {
             Ok(run) => run,
             Err(reply) => return Ok(reply),
@@ -8067,6 +8084,27 @@ mod tests {
             crate::tools::decide("view_terminal_app", &args, &agent.ctx),
             crate::tools::Decision::Deny
         );
+        // A product Ryter already runs (started by the build mode) is not
+        // started a second time.
+        std::fs::write(cwd.path().join("app.sh"), "sleep 30\n").unwrap();
+        let started = agent
+            .run_project(&serde_json::json!({"action": "start"}))
+            .unwrap();
+        assert!(agent.product.is_some(), "{started:?}");
+        agent.role = Role::Plan;
+        agent.ctx.role = Role::Plan;
+        std::fs::write(
+            cwd.path().join("app.sh"),
+            "echo second > second; sleep 30\n",
+        )
+        .unwrap();
+        let twice = agent.view_terminal_app(&serde_json::json!({})).unwrap();
+        assert!(
+            twice.is_error && twice.text.contains("already running"),
+            "{twice:?}"
+        );
+        assert!(!cwd.path().join("second").exists());
+        assert!(agent.stop_product().unwrap().is_ok());
         // Listed for every mode exactly as web_fetch is: one list, the
         // gate deciding.
         for role in [Role::Plan, Role::Build] {

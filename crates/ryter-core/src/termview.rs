@@ -22,6 +22,9 @@ pub const DEFAULT_ROWS: u16 = 24;
 /// The smallest and largest screens a call may ask for.
 const COLS: (u16, u16) = (20, 300);
 const ROWS: (u16, u16) = (5, 100);
+/// The most cells a screen may have, rows cut to fit: at three bytes a
+/// cell (box drawing) its rows still come in under the tool result's cap.
+pub const MAX_CELLS: u32 = 8_000;
 /// How long the screen must go unchanged to count as settled.
 pub const DEFAULT_SETTLE: Duration = Duration::from_millis(500);
 const SETTLE_MS: (u64, u64) = (100, 10_000);
@@ -268,10 +271,25 @@ fn size_of(args: &Value) -> (u16, u16) {
             u16::try_from(n.clamp(u64::from(lo), u64::from(hi))).unwrap_or(hi)
         })
     };
-    (
-        num("cols", DEFAULT_COLS, COLS),
-        num("rows", DEFAULT_ROWS, ROWS),
-    )
+    let cols = num("cols", DEFAULT_COLS, COLS);
+    let rows = num("rows", DEFAULT_ROWS, ROWS);
+    // A wide screen gets fewer rows, so the whole of it fits a result.
+    let most = u16::try_from(MAX_CELLS / u32::from(cols)).unwrap_or(ROWS.1);
+    (cols, rows.min(most).max(ROWS.0))
+}
+
+/// Text from the model on one line, as written: a newline or another
+/// control character in it shows as its escape.
+fn one_line(text: &str) -> String {
+    text.chars()
+        .flat_map(|c| {
+            if c.is_control() {
+                c.escape_default().collect::<Vec<_>>()
+            } else {
+                vec![c]
+            }
+        })
+        .collect()
 }
 
 impl Request {
@@ -359,7 +377,10 @@ impl Snapshot {
         if req.keys_text.is_empty() {
             out.push_str(", with no keys sent.\n");
         } else {
-            out.push_str(&format!(", after the keys `{}`.\n", req.keys_text));
+            out.push_str(&format!(
+                ", after the keys `{}`.\n",
+                one_line(&req.keys_text)
+            ));
         }
         out.push_str(&match self.ended {
             Ended::Settled => format!(
@@ -397,9 +418,30 @@ impl Snapshot {
             Some((r, c)) => out.push_str(&format!("Cursor at row {r}, column {c}.\n")),
             None => out.push_str("The cursor is hidden.\n"),
         }
+        // Rows past the budget are left out whole, and the model told,
+        // rather than the result being cut through its middle.
+        // Room for the markers and the line saying rows were left out.
+        let budget = crate::tools::MAX_TOOL_OUTPUT_BYTES
+            .saturating_sub(out.len() + SCREEN_START.len() + SCREEN_END.len() + 200);
+        let mut used = 0;
+        let fit = self
+            .lines
+            .iter()
+            .take_while(|l| {
+                used += l.len() + 1;
+                used <= budget
+            })
+            .count();
+        if fit < self.lines.len() {
+            out.push_str(&format!(
+                "The screen is too large to send whole: its last {} rows are left out. Ask \
+                 again with fewer cols or rows to see them.\n",
+                self.lines.len() - fit
+            ));
+        }
         out.push_str(SCREEN_START);
         out.push('\n');
-        for l in &self.lines {
+        for l in &self.lines[..fit] {
             out.push_str(l);
             out.push('\n');
         }
@@ -419,7 +461,19 @@ pub fn screen_of(output: &str) -> Option<String> {
 /// What a result says beside its row, the same words on both screens:
 /// `settled`, `still changing`, `not ready`, `exited 1`.
 pub fn result_note(output: &str) -> Option<String> {
-    let line = output.lines().nth(1)?;
+    // The state line, found by its words: never past the screen's rows,
+    // which are the program's text.
+    let head = output.split(SCREEN_START).next()?;
+    let line = head.lines().find(|l| {
+        [
+            "It settled",
+            "It was still changing",
+            "It never showed",
+            "The program exited (",
+        ]
+        .iter()
+        .any(|p| l.starts_with(p))
+    })?;
     if line.starts_with("It settled") {
         Some("settled".into())
     } else if line.starts_with("It was still changing") {
@@ -544,6 +598,9 @@ pub fn view(
         }
         for step in &req.keys {
             if exited.is_some() || Instant::now() >= deadline {
+                // Cut short by the clock: the screen was read mid-script,
+                // never settled after the keys sent.
+                timed_out = exited.is_none();
                 return Ok(());
             }
             match step {
@@ -818,6 +875,12 @@ mod tests {
         assert!(err.contains("takes no command"), "{err}");
         let r = Request::from_args(&json!({"cols": 1000, "rows": 1})).unwrap();
         assert_eq!((r.cols, r.rows), (300, 5));
+        // The widest screen gets the rows that fit the result, no more.
+        let r = Request::from_args(&json!({"cols": 300, "rows": 100})).unwrap();
+        assert_eq!((r.cols, r.rows), (300, 26));
+        assert!(u32::from(r.cols) * u32::from(r.rows) <= MAX_CELLS);
+        let r = Request::from_args(&json!({"cols": 80, "rows": 100})).unwrap();
+        assert_eq!((r.cols, r.rows), (80, 100));
         assert_eq!(size_words(&json!({})), "screen 80×24");
         assert_eq!(
             size_words(&json!({"cols": 100, "rows": 30})),
@@ -942,6 +1005,96 @@ sleep 30
         assert_eq!(snap.ended, Ended::Exited(Some(3)));
         let text = snap.text("x", &req);
         assert_eq!(result_note(&text).as_deref(), Some("exited 3"));
+        assert!(text.contains("Not every key was sent"), "{text}");
+    }
+
+    /// The largest screen, every cell a three-byte box character, still
+    /// comes back whole under the tool result's cap; one past any budget
+    /// leaves its last rows out and says so, never cut in the middle.
+    #[test]
+    fn the_largest_screen_fits_the_result() {
+        let req = Request::from_args(&json!({"cols": 300, "rows": 100, "keys": "x"})).unwrap();
+        let full = Snapshot {
+            cols: req.cols,
+            rows: req.rows,
+            lines: vec!["│".repeat(usize::from(req.cols)); usize::from(req.rows)],
+            cursor: None,
+            ended: Ended::Settled,
+            keys_sent: true,
+            missed: None,
+            took: Duration::from_secs(1),
+        };
+        let text = full.text("sh app.sh", &req);
+        assert!(
+            text.len() <= crate::tools::MAX_TOOL_OUTPUT_BYTES,
+            "{}",
+            text.len()
+        );
+        assert_eq!(
+            screen_of(&text).unwrap().lines().count(),
+            usize::from(req.rows)
+        );
+        let huge = Snapshot {
+            lines: vec!["│".repeat(300); 100],
+            ..full
+        };
+        let text = huge.text("sh app.sh", &req);
+        assert!(
+            text.len() <= crate::tools::MAX_TOOL_OUTPUT_BYTES,
+            "{}",
+            text.len()
+        );
+        assert!(text.contains("too large to send whole"), "{text}");
+        let rows = screen_of(&text).unwrap();
+        assert!(rows.lines().all(|l| l == "│".repeat(300)));
+        assert_eq!(result_note(&text).as_deref(), Some("settled"));
+    }
+
+    /// Keys with a newline in them stay on the header's one line, and the
+    /// note beside the row is still found.
+    #[test]
+    fn keys_with_a_newline_keep_the_note() {
+        let req = Request::from_args(&json!({"keys": "milk\n"})).unwrap();
+        let snap = Snapshot {
+            cols: 80,
+            rows: 24,
+            lines: vec!["It settled, says the product".into()],
+            cursor: Some((1, 1)),
+            ended: Ended::TimedOut,
+            keys_sent: true,
+            missed: None,
+            took: Duration::from_secs(1),
+        };
+        let text = snap.text("sh app.sh", &req);
+        assert!(
+            text.lines()
+                .next()
+                .unwrap()
+                .ends_with("after the keys `milk\\n`."),
+            "{text}"
+        );
+        assert_eq!(result_note(&text).as_deref(), Some("still changing"));
+    }
+
+    /// The time running out partway through the keys is said as such,
+    /// not as a screen that settled after them.
+    #[test]
+    fn the_time_running_out_mid_keys_is_not_settled() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(
+            dir.path().join("app.sh"),
+            "printf 'ready\\r\\n'; sleep 30\n",
+        )
+        .unwrap();
+        let req = Request::from_args(&json!({
+            "keys": "{wait 3000}x", "timeout_secs": 1, "settle_ms": 100
+        }))
+        .unwrap();
+        let snap = view("sh app.sh", dir.path(), &req, &crate::cancel::Cancel::new()).unwrap();
+        assert_eq!(snap.ended, Ended::TimedOut);
+        assert!(!snap.keys_sent);
+        let text = snap.text("sh app.sh", &req);
+        assert_eq!(result_note(&text).as_deref(), Some("still changing"));
         assert!(text.contains("Not every key was sent"), "{text}");
     }
 }
