@@ -6,8 +6,9 @@
 //! what was typed; Ryter adds a short block after it that names each file
 //! mentioned ([`expand`]). `@path#L20-45` names lines. `@+path` also
 //! attaches the file's contents: read through the gate as the model's own
-//! `read_file` is, so a secret is refused and the read counts as seen for
-//! the rule that a file is read before it is rewritten.
+//! `read_file` is, hooks included, so a secret is refused, a hook can deny
+//! it, and the read counts as seen for the rule that a file is read before
+//! it is rewritten.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -171,12 +172,32 @@ pub fn complete(text: &str, typing: &Typing, path: &str) -> (String, usize) {
 /// `.gitignore` names out, here even outside a git repository), with
 /// `.git` and the gate's secret files left out. At most [`MAX_INDEX`].
 pub fn index(root: &Path) -> Vec<String> {
+    walk(root, None, MAX_INDEX).0
+}
+
+/// [`index`], of the whole project or only of the files under the folder
+/// `under` (relative to `root`, `/`-separated), cut at `cap` files; and
+/// whether it was cut. A folder's walk still starts at `root` and goes down
+/// only the folders on the way to it, so `.gitignore` is read as for the
+/// whole walk, and nothing outside the project (`..`, a link) is reached.
+fn walk(root: &Path, under: Option<&str>, cap: usize) -> (Vec<String>, bool) {
     let mut walk = ignore::WalkBuilder::new(root);
     walk.hidden(false)
         .git_ignore(true)
         .require_git(false)
-        .sort_by_file_name(|a, b| a.cmp(b))
-        .filter_entry(|d| d.file_name() != ".git");
+        .sort_by_file_name(|a, b| a.cmp(b));
+    let keep_root = root.to_path_buf();
+    let under = under.map(|u| std::path::PathBuf::from(u.trim_matches('/')));
+    walk.filter_entry(move |d| {
+        if d.file_name() == ".git" {
+            return false;
+        }
+        let (Some(under), Ok(rel)) = (&under, d.path().strip_prefix(&keep_root)) else {
+            return true;
+        };
+        // On the way down to the folder, or in it.
+        under.starts_with(rel) || rel.starts_with(under)
+    });
     let mut out = Vec::new();
     for dent in walk.build().flatten() {
         if !dent.file_type().is_some_and(|t| t.is_file()) {
@@ -188,46 +209,212 @@ pub fn index(root: &Path) -> Vec<String> {
         if crate::tools::secret::is_secret(rel) {
             continue;
         }
-        let rel = rel.to_string_lossy().replace('\\', "/");
-        out.push(rel);
-        if out.len() >= MAX_INDEX {
-            break;
+        if out.len() >= cap {
+            return (out, true);
         }
+        out.push(rel.to_string_lossy().replace('\\', "/"));
     }
-    out
+    (out, false)
 }
 
-/// A project's files, walked once and kept for [`FRESH_FOR`].
+/// The files a [`FileIndex`] offers for a query, and whether a walk that
+/// may change them is still running.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Matches {
+    /// Best first.
+    pub files: Vec<String>,
+    /// A walk of the project is running: the list may change when it ends.
+    pub reading: bool,
+}
+
+/// A project's files, walked on a thread of their own and kept for
+/// [`FRESH_FOR`]; a screen asking never waits for a walk. An old list is
+/// offered while it is walked again. When the project's walk was cut at
+/// [`MAX_INDEX`], the folder a query names (`kernel/sched/` in
+/// `kernel/sched/co`) is walked too, so a file the whole walk did not reach
+/// is still offered when its path is typed. Clones share the walks.
 #[derive(Debug, Clone)]
 pub struct FileIndex {
-    root: std::path::PathBuf,
-    files: Vec<String>,
-    built: Instant,
+    shared: std::sync::Arc<Shared>,
+}
+
+#[derive(Debug)]
+struct Shared {
+    state: std::sync::Mutex<State>,
+    changed: std::sync::Condvar,
+    cap: usize,
+}
+
+#[derive(Debug, Default)]
+struct State {
+    /// The project's walk (`""`) and each folder's, by root.
+    walks: std::collections::HashMap<(std::path::PathBuf, String), Walked>,
+    /// Counts the walks that have ended.
+    generation: u64,
+}
+
+#[derive(Debug, Default)]
+struct Walked {
+    files: std::sync::Arc<Vec<String>>,
+    cut: bool,
+    built: Option<Instant>,
+    walking: bool,
+}
+
+/// Folder walks kept besides the project's.
+const FOLDERS_KEPT: usize = 8;
+
+impl Default for FileIndex {
+    fn default() -> Self {
+        Self::with_cap(MAX_INDEX)
+    }
 }
 
 impl FileIndex {
-    /// Walk `root` now.
-    pub fn build(root: &Path) -> Self {
+    /// An index that walks nothing until it is asked.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn with_cap(cap: usize) -> Self {
         Self {
-            root: root.to_path_buf(),
-            files: index(root),
-            built: Instant::now(),
+            shared: std::sync::Arc::new(Shared {
+                state: std::sync::Mutex::new(State::default()),
+                changed: std::sync::Condvar::new(),
+                cap,
+            }),
         }
     }
 
-    /// The files, walked again first when the index is old or of another
-    /// folder.
-    pub fn files(&mut self, root: &Path) -> &[String] {
-        if self.root != root || self.built.elapsed() > FRESH_FOR {
-            *self = Self::build(root);
-        }
-        &self.files
+    /// Counts the walks that have ended: a screen whose list was made at
+    /// another count asks again.
+    pub fn generation(&self) -> u64 {
+        self.lock().generation
     }
 
-    /// The best `limit` files for `query` ([`rank`]).
-    pub fn matches(&mut self, root: &Path, query: &str, limit: usize) -> Vec<String> {
-        rank(self.files(root), query, limit)
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.shared
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
+
+    /// The best `limit` files for `query` ([`rank`]), from the walks there
+    /// are now. A walk that is missing or old is started, and not waited
+    /// for.
+    pub fn matches(&self, root: &Path, query: &str, limit: usize) -> Matches {
+        let mut st = self.lock();
+        st.walks.retain(|(r, _), _| r == root);
+        let (whole, mut reading) = self.ensure(&mut st, root, "");
+        let mut files: Vec<String> = whole.files.to_vec();
+        if whole.cut {
+            if let Some(folder) = folder_of(query) {
+                let (more, walking) = self.ensure(&mut st, root, &folder);
+                reading |= walking;
+                let have: std::collections::HashSet<&String> = whole.files.iter().collect();
+                let extra: Vec<String> = more
+                    .files
+                    .iter()
+                    .filter(|f| !have.contains(f))
+                    .cloned()
+                    .collect();
+                files.extend(extra);
+            }
+        }
+        drop(st);
+        Matches {
+            files: rank(&files, query, limit),
+            reading,
+        }
+    }
+
+    /// The walk of `under` in `root` as it stands, a fresh one started when
+    /// it is missing or old; and whether one is running.
+    fn ensure(&self, st: &mut State, root: &Path, under: &str) -> (Snapshot, bool) {
+        let key = (root.to_path_buf(), under.to_string());
+        if !st.walks.contains_key(&key) && !under.is_empty() {
+            // Keep a few folders: drop the oldest that is not being walked.
+            let folders = st.walks.keys().filter(|(_, u)| !u.is_empty()).count();
+            if folders >= FOLDERS_KEPT {
+                let oldest = st
+                    .walks
+                    .iter()
+                    .filter(|((_, u), w)| !u.is_empty() && !w.walking)
+                    .min_by_key(|(_, w)| w.built)
+                    .map(|(k, _)| k.clone());
+                if let Some(k) = oldest {
+                    st.walks.remove(&k);
+                }
+            }
+        }
+        let w = st.walks.entry(key.clone()).or_default();
+        let old = w.built.is_none_or(|b| b.elapsed() > FRESH_FOR);
+        if old && !w.walking {
+            w.walking = true;
+            let shared = std::sync::Arc::clone(&self.shared);
+            let started = std::thread::Builder::new()
+                .name("ryter-mention-index".into())
+                .spawn(move || {
+                    let (root, under) = key;
+                    let (files, cut) =
+                        walk(&root, (!under.is_empty()).then_some(&*under), shared.cap);
+                    let mut st = shared
+                        .state
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if let Some(w) = st.walks.get_mut(&(root, under)) {
+                        w.files = std::sync::Arc::new(files);
+                        w.cut = cut;
+                        w.built = Some(Instant::now());
+                        w.walking = false;
+                    }
+                    st.generation += 1;
+                    drop(st);
+                    shared.changed.notify_all();
+                });
+            if started.is_err() {
+                w.walking = false;
+            }
+        }
+        (
+            Snapshot {
+                files: std::sync::Arc::clone(&w.files),
+                cut: w.cut,
+            },
+            w.walking,
+        )
+    }
+
+    /// Wait up to `timeout` for every walk running to end; whether they
+    /// did.
+    pub fn wait(&self, timeout: Duration) -> bool {
+        let st = self.lock();
+        let (st, _) = self
+            .shared
+            .changed
+            .wait_timeout_while(st, timeout, |st| st.walks.values().any(|w| w.walking))
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        !st.walks.values().any(|w| w.walking)
+    }
+}
+
+struct Snapshot {
+    files: std::sync::Arc<Vec<String>>,
+    cut: bool,
+}
+
+/// The folder a query names, up to its last `/`: `kernel/sched` for
+/// `kernel/sched/co`. None when it names none, or climbs out (`..`).
+fn folder_of(query: &str) -> Option<String> {
+    let q = query.trim().trim_start_matches("./");
+    let (folder, _) = q.rsplit_once('/')?;
+    let folder = folder.trim_matches('/');
+    let ok = !folder.is_empty()
+        && !q.starts_with('/')
+        && folder
+            .split('/')
+            .all(|p| !p.is_empty() && p != "." && p != "..");
+    ok.then(|| folder.to_string())
 }
 
 /// The files that match `query`, best first, at most `limit`. Ranked: the
@@ -309,7 +496,8 @@ enum Outcome {
 /// contents of each `@+` one. A mention of a file the gate keeps secret is
 /// said to be refused, and nothing of it is read. A word that names no
 /// file (`@channel`) is left as a word. Contents are read with the model's
-/// own `read_file`, decided by the gate first, so the file counts as seen.
+/// own `read_file`, decided by the gate and run under the project's hooks
+/// as the model's is, so the file counts as seen.
 pub fn expand(text: &str, ctx: &ToolContext) -> String {
     let mentions = parse(text);
     if mentions.is_empty() {
@@ -388,7 +576,10 @@ fn outcome(m: &Mention, ctx: &ToolContext) -> Option<Outcome> {
         args["offset"] = json!(a);
         args["limit"] = json!(b.map_or(1, |b| b - a + 1));
     }
-    match crate::tools::execute("read_file", &args, ctx) {
+    // As the model's own read: decided again, then run under the
+    // project's hooks, so a PreToolUse hook that denies the read denies
+    // the mention's too, and PostToolUse sees it.
+    match crate::tools::gated_execute("read_file", &args, ctx) {
         Ok(o) if !o.is_error => Some(Outcome::Attached(reference, o.text)),
         Ok(o) => Some(Outcome::Unread(reference, o.text)),
         Err(e) => Some(Outcome::Unread(reference, e.to_string())),
@@ -606,5 +797,103 @@ mod tests {
         assert!(sent.contains("refused (outside the project)"), "{sent}");
         let sent = expand("@src", &c);
         assert!(sent.ends_with("- src (a folder)"), "{sent}");
+    }
+
+    /// A PreToolUse hook that denies `read_file` denies a mention's read
+    /// too: nothing of the file goes to the model and it is not seen. A
+    /// PostToolUse hook sees an allowed one.
+    #[test]
+    fn a_hook_that_denies_the_read_denies_the_mention() {
+        let dir = project();
+        let deny = dir.path().join("deny.sh");
+        crate::testing::write_executable(&deny, "#!/bin/sh\necho no-customers\nexit 2\n", 0o755);
+        let hook = |event: &str, script: &Path| crate::config::HookConfig {
+            event: event.into(),
+            command: Some(script.to_string_lossy().into_owned()),
+            url: None,
+            matcher: Some("read_file".into()),
+        };
+        let mut c = ctx(dir.path());
+        c.hooks = Some(std::sync::Arc::new(crate::hooks::HookSet::from_config(&[
+            hook("PreToolUse", &deny),
+        ])));
+        let sent = expand("look @+src/main.rs", &c);
+        assert!(sent.contains("hook denied: no-customers"), "{sent}");
+        assert!(!sent.contains("line 1"), "{sent}");
+        assert!(c.seen.lock().unwrap().is_empty());
+
+        let marker = dir.path().join("post-ran");
+        let post = dir.path().join("post.sh");
+        crate::testing::write_executable(
+            &post,
+            &format!("#!/bin/sh\ncat > '{}'\n", marker.display()),
+            0o755,
+        );
+        let mut c = ctx(dir.path());
+        c.hooks = Some(std::sync::Arc::new(crate::hooks::HookSet::from_config(&[
+            hook("PostToolUse", &post),
+        ])));
+        let sent = expand("look @+src/main.rs#L1", &c);
+        assert!(sent.contains("   1|line 1"), "{sent}");
+        let seen_by_hook = std::fs::read_to_string(&marker).unwrap();
+        assert!(seen_by_hook.contains("src/main.rs"), "{seen_by_hook}");
+    }
+
+    /// Asking never waits for a walk: the first ask starts one and says it
+    /// is reading; the files come once it ends.
+    #[test]
+    fn the_index_is_walked_off_the_asking_thread() {
+        let dir = project();
+        let ix = FileIndex::new();
+        let first = ix.matches(dir.path(), "src/ma", 5);
+        assert!(first.reading && first.files.is_empty(), "{first:?}");
+        let g = ix.generation();
+        assert!(ix.wait(Duration::from_secs(10)));
+        assert!(ix.generation() > g);
+        let got = ix.matches(dir.path(), "src/ma", 5);
+        assert_eq!(
+            got,
+            Matches {
+                files: vec!["src/main.rs".into()],
+                reading: false
+            }
+        );
+    }
+
+    /// A project past the cap: a file the walk did not reach is offered
+    /// when its folder is typed, and a typed folder never leads outside
+    /// the project or into what `.gitignore` names.
+    #[test]
+    fn a_file_past_the_cap_is_offered_when_its_folder_is_typed() {
+        let dir = project();
+        let p = dir.path();
+        std::fs::create_dir_all(p.join("a")).unwrap();
+        for n in 0..5 {
+            std::fs::write(p.join(format!("a/{n}.txt")), "x").unwrap();
+        }
+        std::fs::create_dir_all(p.join("zz/deep")).unwrap();
+        std::fs::write(p.join("zz/deep/core.c"), "x").unwrap();
+        std::fs::write(p.join("zz/deep/.env"), "x").unwrap();
+        let (whole, cut) = walk(p, None, 4);
+        assert!(
+            cut && !whole.iter().any(|f| f.starts_with("zz/")),
+            "{whole:?}"
+        );
+        let ix = FileIndex::with_cap(4);
+        let _ = ix.matches(p, "zz/deep/co", 5);
+        assert!(ix.wait(Duration::from_secs(10)));
+        let _ = ix.matches(p, "zz/deep/co", 5);
+        assert!(ix.wait(Duration::from_secs(10)));
+        let got = ix.matches(p, "zz/deep/co", 5);
+        assert_eq!(got.files, ["zz/deep/core.c"], "{got:?}");
+        // The folder's walk keeps the gate's and .gitignore's rules.
+        assert_eq!(walk(p, Some("zz/deep"), 100).0, ["zz/deep/core.c"]);
+        assert!(walk(p, Some("target/debug"), 100).0.is_empty());
+        // A folder that climbs out names nothing to walk.
+        assert_eq!(folder_of("../etc/pa"), None);
+        assert_eq!(folder_of("/etc/pa"), None);
+        assert_eq!(folder_of("zz/./x"), None);
+        assert_eq!(folder_of("./zz/deep/co").as_deref(), Some("zz/deep"));
+        assert!(walk(p, Some("../"), 100).0.is_empty());
     }
 }

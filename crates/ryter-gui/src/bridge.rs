@@ -173,8 +173,12 @@ struct Session {
     trusted: bool,
     /// A benchmark run in progress: what stops it.
     bench: std::sync::Arc<std::sync::Mutex<Option<ryter_bench::Cancel>>>,
-    /// The project's files for `@` mentions, walked when first asked for.
-    mention_index: Option<ryter_core::mention::FileIndex>,
+    /// The project's files for `@` mentions, walked on a thread of its own
+    /// when first asked for, so a Stop or a Send never waits behind a walk.
+    mention_index: ryter_core::mention::FileIndex,
+    /// The last `@` query answered while a walk ran, and the index's count
+    /// of ended walks then: it is answered again when a walk ends.
+    mention_waiting: Option<(String, u64)>,
 }
 
 /// Whether a product Ryter started is running: the window asks before it
@@ -330,7 +334,8 @@ fn start(p: Prepared, opts: StartOpts) -> Session {
         tools_mode,
         trusted,
         bench: Default::default(),
-        mention_index: None,
+        mention_index: ryter_core::mention::FileIndex::new(),
+        mention_waiting: None,
     }
 }
 
@@ -350,6 +355,13 @@ fn run(s: &mut Session, app: &AppHandle, cmds: &Receiver<Cmd>) {
             Ok(c) => on_cmd(s, app, c),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
+        }
+        // A walk of the project for an `@` list ended: answer it again.
+        if let Some((query, generation)) = &s.mention_waiting {
+            if *generation != s.mention_index.generation() {
+                let query = query.clone();
+                on_cmd(s, app, Cmd::Mentions(query));
+            }
         }
     }
     let _ = config::save_route(
@@ -815,10 +827,10 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
             let _ = s.engine.work.send(Work::RevertHunk { base, path, hunk });
         }
         Cmd::Mentions(query) => {
-            let _ = app.emit(
-                MENTIONS_EVENT,
-                &mention_matches(&mut s.mention_index, &s.cwd, &query),
-            );
+            let generation = s.mention_index.generation();
+            let found = mention_matches(&s.mention_index, &s.cwd, &query);
+            s.mention_waiting = (found["reading"] == true).then_some((query, generation));
+            let _ = app.emit(MENTIONS_EVENT, &found);
         }
         Cmd::CommitOpen => {
             let base = ryter_core::review::head_base(&s.cwd);
@@ -1168,16 +1180,17 @@ fn clip(text: &str, max: usize) -> String {
 
 /// The files the page lists under an `@` mention, best first, as the
 /// TUI's list has them (`ryter_core::mention`), with the query they are for
-/// and the hint the TUI shows under its list.
-fn mention_matches(
-    index: &mut Option<ryter_core::mention::FileIndex>,
-    cwd: &Path,
-    query: &str,
-) -> Value {
-    let files = index
-        .get_or_insert_with(|| ryter_core::mention::FileIndex::build(cwd))
-        .matches(cwd, query, 50);
-    json!({ "query": query, "files": files, "hint": ryter_core::mention::HINT })
+/// and the hint the TUI shows under its list. `reading`: a walk of the
+/// project is running, and the page is sent the list again when it ends.
+/// Never waits for the walk.
+fn mention_matches(index: &ryter_core::mention::FileIndex, cwd: &Path, query: &str) -> Value {
+    let found = index.matches(cwd, query, 50);
+    json!({
+        "query": query,
+        "files": found.files,
+        "reading": found.reading,
+        "hint": ryter_core::mention::HINT,
+    })
 }
 
 /// A saved user message without the mode note Ryter puts in front of it.
@@ -1209,14 +1222,20 @@ mod tests {
         std::fs::write(p.join(".env"), "TOKEN=x").unwrap();
         std::fs::write(p.join(".gitignore"), "out.log\n").unwrap();
         std::fs::write(p.join("out.log"), "x").unwrap();
-        let mut index = None;
-        let got = mention_matches(&mut index, p, "src/ma");
+        let index = ryter_core::mention::FileIndex::new();
+        // The first ask starts the walk and does not wait for it.
+        let first = mention_matches(&index, p, "src/ma");
+        assert_eq!(first["reading"], true);
+        assert_eq!(first["files"], json!([]));
+        assert!(index.wait(std::time::Duration::from_secs(10)));
+        let got = mention_matches(&index, p, "src/ma");
+        assert_eq!(got["reading"], false);
         assert_eq!(got["files"], json!(["src/main.rs"]));
         assert_eq!(got["query"], "src/ma");
-        let all = mention_matches(&mut index, p, "");
+        let all = mention_matches(&index, p, "");
         assert_eq!(all["files"], json!([".gitignore", "src/main.rs"]));
         assert!(
-            mention_matches(&mut index, p, ".env")["files"]
+            mention_matches(&index, p, ".env")["files"]
                 .as_array()
                 .unwrap()
                 .is_empty()

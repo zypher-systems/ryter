@@ -8,6 +8,8 @@
 const M = {
   typing: null,   // { start, end, attach, query } under the caret, or null
   files: [],      // the files that match it, best first
+  filesFor: null, // the query M.files answers: until it is M.typing's, no key completes from them
+  reading: false, // the session is walking the project: the list may change
   pick: 0,        // the highlighted row
   closed: null,   // where the mention starts whose list Esc closed
   hint: "",
@@ -99,19 +101,28 @@ function mentionRefresh() {
   M.closed = null;
   const same = M.typing && M.typing.start === t.start && M.typing.query === t.query;
   M.typing = t;
-  if (!same) call("mentions", { query: t.query });
+  if (!same) {
+    call("mentions", { query: t.query });
+    // An open list says it is looking rather than offer the last query's
+    // files to the arrows and Tab.
+    if (!mentionMenu().hidden) mentionDraw();
+  }
 }
 
 function mentionDraw() {
   const menu = mentionMenu();
   if (!M.typing) { menu.hidden = true; return; }
-  const rows = M.files.length
+  const fresh = M.filesFor === M.typing.query;
+  const empty = !fresh ? "looking…"
+    : M.reading ? "reading the project's files…"
+    : `no file matches "${M.typing.query}"`;
+  const rows = fresh && M.files.length
     ? M.files.slice(0, 8).map((f, i) => el("button", {
         type: "button",
         class: "menu-item" + (i === M.pick ? " cur" : ""),
         onmousedown: (e) => { e.preventDefault(); M.pick = i; mentionComplete(); },
       }, "@" + f))
-    : [el("div", { class: "mention-empty" }, `no file matches "${M.typing.query}"`)];
+    : [el("div", { class: "mention-empty" }, empty)];
   menu.replaceChildren(...rows,
     el("div", { class: "mention-hint" }, "tab/enter complete · esc close", el("br"), M.hint));
   menu.hidden = false;
@@ -120,8 +131,10 @@ function mentionDraw() {
 function mentionComplete() {
   const input = $("input");
   const t = M.typing;
-  const path = M.files[M.pick];
   if (!t) return;
+  // Files for an older query are not this mention's: wait for its own.
+  if (M.filesFor !== t.query) return;
+  const path = M.files[M.pick];
   if (path === undefined) { mentionClose(); return; }
   const mention = "@" + (t.attach ? "+" : "") + path + " ";
   const rest = input.value.slice(t.end).replace(/^ +/, "");
@@ -146,7 +159,7 @@ function mentionWire() {
   // mode, Esc stops the turn) while the list is open.
   $("composer").addEventListener("keydown", (e) => {
     if (e.target !== input || !M.typing || mentionMenu().hidden || composing(e)) return;
-    const n = Math.min(M.files.length, 8);
+    const n = M.filesFor === M.typing.query ? Math.min(M.files.length, 8) : 0;
     let done = true;
     if (e.key === "ArrowDown" && n) M.pick = (M.pick + 1) % n;
     else if (e.key === "ArrowUp" && n) M.pick = (M.pick + n - 1) % n;
@@ -162,9 +175,13 @@ function mentionWire() {
   listen("mentions", (e) => {
     const p = e.payload;
     if (!M.typing || p.query !== M.typing.query) return;
+    // A list sent again when a walk ends keeps the highlighted row.
+    const again = M.filesFor === p.query;
     M.files = p.files || [];
+    M.filesFor = p.query;
+    M.reading = !!p.reading;
     M.hint = p.hint || "";
-    M.pick = 0;
+    M.pick = again ? Math.min(M.pick, Math.max(M.files.length, 1) - 1) : 0;
     mentionDraw();
   });
 }

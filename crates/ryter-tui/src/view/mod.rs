@@ -163,7 +163,8 @@ pub struct View {
     pub mention: Option<crate::mention::Popup>,
     /// Where the mention starts whose list Esc closed: it stays closed.
     pub mention_closed: Option<usize>,
-    /// The project's files for that list, walked when it first opens.
+    /// The project's files for that list, walked on a thread of its own
+    /// when it first opens.
     pub mention_index: Option<ryter_core::mention::FileIndex>,
     /// Popouts.
     pub panels: PanelStack,

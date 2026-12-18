@@ -26,6 +26,10 @@ pub struct Popup {
     pub matches: Vec<String>,
     /// Highlighted row.
     pub selected: usize,
+    /// The project is being walked: the matches may change.
+    pub reading: bool,
+    /// The index's count of ended walks when the matches were made.
+    pub generation: u64,
 }
 
 /// Open, move or close the list after an edit or a cursor move.
@@ -49,11 +53,14 @@ pub fn refresh(view: &mut View) {
         return;
     }
     view.mention_closed = None;
-    // A list opening walks the project afresh when the last walk is old.
+    // The walk runs on a thread of its own: the keys never wait for it.
+    // An old list is offered while it is walked again.
     let index = view
         .mention_index
-        .get_or_insert_with(|| mention::FileIndex::build(&root));
-    let matches = index.matches(&root, &typing.query, 50);
+        .get_or_insert_with(mention::FileIndex::new);
+    let generation = index.generation();
+    let found = index.matches(&root, &typing.query, 50);
+    let matches = found.files;
     let selected = match &view.mention {
         Some(p) if p.typing.query == typing.query && p.typing.start == typing.start => {
             p.selected.min(matches.len().saturating_sub(1))
@@ -64,7 +71,22 @@ pub fn refresh(view: &mut View) {
         typing,
         matches,
         selected,
+        reading: found.reading,
+        generation,
     });
+}
+
+/// The list again when a walk of the project has ended since it was made;
+/// whether it was. The loop calls this between keys.
+pub fn poll(view: &mut View) -> bool {
+    let (Some(p), Some(index)) = (&view.mention, &view.mention_index) else {
+        return false;
+    };
+    if p.generation == index.generation() {
+        return false;
+    }
+    refresh(view);
+    true
 }
 
 /// Move the highlight.
@@ -141,8 +163,13 @@ pub fn draw(frame: &mut Frame, ground: Rect, composer_top: u16, view: &View, the
     let first = (p.selected + 1).saturating_sub(vis.min(ROWS));
     let mut lines: Vec<Line> = Vec::new();
     if p.matches.is_empty() {
+        let empty = if p.reading {
+            " reading the project's files…".to_string()
+        } else {
+            format!(" no file matches \"{}\"", p.typing.query)
+        };
         lines.push(Line::from(Span::styled(
-            wrap::truncate(&format!(" no file matches \"{}\"", p.typing.query), w),
+            wrap::truncate(&empty, w),
             theme.panel_muted(),
         )));
     }
@@ -226,6 +253,14 @@ mod tests {
         }
     }
 
+    /// Wait for the walk the list started, then let the loop's poll show
+    /// its files.
+    fn settle(v: &mut View) {
+        let ix = v.mention_index.clone().expect("a walk was started");
+        assert!(ix.wait(std::time::Duration::from_secs(10)));
+        poll(v);
+    }
+
     fn key(v: &mut View, code: KeyCode) -> crate::action::Action {
         crate::run_keys_handle(v, KeyEvent::new(code, KeyModifiers::NONE))
     }
@@ -235,6 +270,12 @@ mod tests {
         let dir = project();
         let mut v = view(dir.path());
         typed(&mut v, "look at @src/ma");
+        // The first walk is running: the list says so, and waits for it.
+        let p = v.mention.as_ref().expect("the list is open");
+        assert!(p.reading && p.matches.is_empty(), "{p:?}");
+        let s = crate::draw::render_to_string(&v, 100, 30);
+        assert!(s.contains("reading the project's files"), "{s}");
+        settle(&mut v);
         let p = v.mention.as_ref().expect("the list is open");
         assert_eq!(p.matches, ["src/main.rs"]);
         let s = crate::draw::render_to_string(&v, 100, 30);
@@ -255,6 +296,7 @@ mod tests {
         let dir = project();
         let mut v = view(dir.path());
         typed(&mut v, "@");
+        settle(&mut v);
         let all = v.mention.as_ref().unwrap().matches.clone();
         assert!(all.contains(&"src/main.rs".to_string()), "{all:?}");
         assert!(
@@ -276,6 +318,7 @@ mod tests {
         let dir = project();
         let mut v = view(dir.path());
         typed(&mut v, "@+sr");
+        settle(&mut v);
         assert!(v.mention.is_some());
         key(&mut v, KeyCode::Down);
         key(&mut v, KeyCode::Esc);
