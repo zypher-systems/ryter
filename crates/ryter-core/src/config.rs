@@ -1679,6 +1679,75 @@ pub fn cycle_reasoning_for(
     )
 }
 
+/// Whether `name` can name an outbound MCP server: letters, digits, `-`
+/// and `_`, and no `__`, which splits a tool's key (`server__tool`) and a
+/// prompt's command (`mcp__server__prompt`).
+pub fn mcp_server_name_ok(name: &str) -> std::result::Result<(), String> {
+    let ok = !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        && !name.contains("__")
+        && !name.starts_with('_')
+        && !name.ends_with('_');
+    if ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "{name:?} can't name an MCP server: use letters, digits, - and _, with no __ and \
+             no _ at either end"
+        ))
+    }
+}
+
+/// A server from a command line (`ryter mcp add`): the command and its
+/// arguments, and `KEY=VALUE` env pairs.
+pub fn mcp_server_from_args(
+    command: &[String],
+    env: &[String],
+    timeout_secs: Option<u64>,
+    enabled: bool,
+) -> std::result::Result<McpServerConfig, String> {
+    let (cmd, args) = command
+        .split_first()
+        .ok_or_else(|| "give the server's command after --".to_string())?;
+    let mut vars = BTreeMap::new();
+    for pair in env {
+        let (k, v) = pair
+            .split_once('=')
+            .filter(|(k, _)| !k.trim().is_empty())
+            .ok_or_else(|| format!("--env takes KEY=VALUE, not {pair:?}"))?;
+        vars.insert(k.trim().to_string(), v.to_string());
+    }
+    Ok(McpServerConfig {
+        command: cmd.clone(),
+        args: args.to_vec(),
+        enabled,
+        env: vars,
+        timeout_secs,
+    })
+}
+
+/// A server in a line, as `ryter mcp list` prints it: its name, on or
+/// off, its command line, and the names of its env variables.
+pub fn mcp_server_line(name: &str, s: &McpServerConfig) -> String {
+    let mut line = format!(
+        "{name:16}  {}  {}",
+        if s.enabled { "on " } else { "off" },
+        std::iter::once(s.command.as_str())
+            .chain(s.args.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    if !s.env.is_empty() {
+        line.push_str(&format!(
+            "  env: {}",
+            s.env.keys().cloned().collect::<Vec<_>>().join(", ")
+        ));
+    }
+    line
+}
+
 /// Live MCP UI file (`~/.ryter/mcp.toml`). Overlays inbound flags and outbound servers.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct McpFile {

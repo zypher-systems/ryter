@@ -4,6 +4,11 @@
 //! can wait with a deadline and a cancel, and pick its reply out by id.
 //! Reading the next line and calling it the reply hung forever on a server
 //! that never answered, and a notification shifted every later result by one.
+//!
+//! From 0.79.0 a server's resources and prompts are listed beside its tools
+//! (every page of each, `nextCursor`), listed again when it says one of its
+//! lists changed (`notifications/…/list_changed`), and a server may ask the
+//! user to fill in a form during a call (`elicitation/create`).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufReader, Read, Write};
@@ -19,6 +24,7 @@ use serde_json::{Value, json};
 use crate::cancel::Cancel;
 use crate::config::McpServerConfig;
 use crate::error::{Error, Result};
+use crate::form::{Form, FormReply};
 use crate::mcp::rpc::{Frame, RpcRequest, RpcResponse, read_frame};
 
 /// How long a server has to start and list its tools. `npx` fetching a
@@ -39,6 +45,16 @@ const MAX_LINE: usize = if cfg!(test) {
 /// stdout between calls waits on its pipe instead of filling memory.
 const QUEUED_LINES: usize = 64;
 
+/// The MCP version Ryter asks for. A server that speaks an older one says
+/// so in its answer, and Ryter goes on in that.
+pub const PROTOCOL_VERSION: &str = "2025-06-18";
+/// Most pages of one list Ryter reads from a server. A server whose
+/// `nextCursor` never ends would otherwise hold its start for good.
+const MAX_PAGES: usize = 100;
+/// Most tool names the system prompt lists for one server; the rest are
+/// counted, and `search_tool` finds them.
+pub const PROMPT_TOOLS_PER_SERVER: usize = 60;
+
 /// A tool discovered on a connected server.
 #[derive(Debug, Clone)]
 pub struct RemoteTool {
@@ -52,6 +68,104 @@ pub struct RemoteTool {
     pub description: String,
     /// The tool's arguments, `name: type` (`?` when optional).
     pub args: Vec<String>,
+}
+
+/// A resource a server offers: `@server:uri` (or its name) attaches it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpResource {
+    /// The server's name in `mcp.toml`.
+    pub server: String,
+    /// Its address on the server.
+    pub uri: String,
+    /// Its name.
+    pub name: String,
+    /// What it is, when the server says.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// Its media type, when the server says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+}
+
+impl McpResource {
+    /// `server:uri`: what a mention names it by.
+    pub fn mention(&self) -> String {
+        format!("{}:{}", self.server, self.uri)
+    }
+}
+
+/// A prompt a server offers: both palettes list it as
+/// `/mcp__server__prompt` ([`McpPrompt::command`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpPrompt {
+    /// The server's name in `mcp.toml`.
+    pub server: String,
+    /// Its name on the server.
+    pub name: String,
+    /// What it does, when the server says.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// The arguments it takes, in its order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub arguments: Vec<McpPromptArg>,
+}
+
+impl McpPrompt {
+    /// `mcp__server__prompt`: its palette command, without the `/`.
+    pub fn command(&self) -> String {
+        prompt_command(&self.server, &self.name)
+    }
+}
+
+/// `mcp__server__prompt`, the command for `prompt` on `server`.
+pub fn prompt_command(server: &str, prompt: &str) -> String {
+    format!("mcp__{server}__{prompt}")
+}
+
+/// One argument of an MCP prompt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpPromptArg {
+    /// Its name.
+    pub name: String,
+    /// What it is, when the server says.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// The prompt needs it.
+    #[serde(default)]
+    pub required: bool,
+}
+
+/// A server asking the user to fill in a form during a call
+/// (`elicitation/create`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Elicitation {
+    /// The server's name in `mcp.toml`.
+    pub server: String,
+    /// What it asks, in its words.
+    pub message: String,
+    /// The fields.
+    pub form: Form,
+}
+
+/// The title a server's form is shown under, on both screens:
+/// `github asks`.
+pub fn elicit_title(server: &str) -> String {
+    format!("{server} asks")
+}
+
+/// Who answers a server's form: the user, through a screen. A call made
+/// with none declines every form.
+pub type Elicit<'a> = &'a (dyn Fn(Elicitation) -> FormReply + Sync);
+
+/// What one server offers: its tools, resources and prompts.
+#[derive(Debug, Clone, Default)]
+pub struct Listing {
+    /// Its tools.
+    pub tools: Vec<RemoteTool>,
+    /// Its resources.
+    pub resources: Vec<McpResource>,
+    /// Its prompts.
+    pub prompts: Vec<McpPrompt>,
 }
 
 /// Where one outbound server stands. Both screens show it, in the words
@@ -104,6 +218,12 @@ pub struct McpServerStatus {
     /// [`McpServerState::text`], so every screen says the same.
     #[serde(default)]
     pub text: String,
+    /// The resources it offers, while it is up: the `@` lists offer them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resources: Vec<McpResource>,
+    /// The prompts it offers, while it is up: the palettes list them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prompts: Vec<McpPrompt>,
 }
 
 impl McpServerStatus {
@@ -113,6 +233,8 @@ impl McpServerStatus {
             name: name.to_string(),
             text: state.text(),
             state,
+            resources: Vec::new(),
+            prompts: Vec::new(),
         }
     }
 }
@@ -135,22 +257,61 @@ pub fn mcp_summary(servers: &[McpServerStatus]) -> Option<String> {
 /// saw the change.
 pub type StatusSink = Arc<dyn Fn(Vec<McpServerStatus>) + Send + Sync>;
 
-/// The servers' states, shared with the threads that watch them.
+/// The servers' states and what each running one offers, shared with the
+/// threads that watch them.
 #[derive(Clone, Default)]
 struct Board {
     states: Arc<Mutex<BTreeMap<String, McpServerState>>>,
+    /// Each running server's listing, with the serial of the instance that
+    /// listed it: an old instance's late relist never overwrites a new one.
+    lists: Arc<Mutex<BTreeMap<String, (u64, Listing)>>>,
     sink: Option<StatusSink>,
 }
 
 impl Board {
     fn list(&self) -> Vec<McpServerStatus> {
+        let lists = self.lists.lock().map(|l| l.clone()).unwrap_or_default();
         self.states
             .lock()
             .map(|m| {
                 m.iter()
-                    .map(|(n, s)| McpServerStatus::new(n, s.clone()))
+                    .map(|(n, s)| {
+                        let mut status = McpServerStatus::new(n, s.clone());
+                        if let (true, Some((_, l))) = (s.is_up(), lists.get(n)) {
+                            status.resources = l.resources.clone();
+                            status.prompts = l.prompts.clone();
+                        }
+                        status
+                    })
                     .collect()
             })
+            .unwrap_or_default()
+    }
+
+    /// Put in what a server instance offers. `false`: another instance has
+    /// taken the name since, and this listing is dropped.
+    fn listed(&self, name: &str, serial: u64, listing: Listing, fresh: bool) -> bool {
+        let Ok(mut lists) = self.lists.lock() else {
+            return false;
+        };
+        if !fresh && lists.get(name).is_none_or(|(s, _)| *s != serial) {
+            return false;
+        }
+        lists.insert(name.to_string(), (serial, listing));
+        true
+    }
+
+    fn unlist(&self, name: &str) {
+        if let Ok(mut lists) = self.lists.lock() {
+            lists.remove(name);
+        }
+    }
+
+    /// Every running server's tools, in server order.
+    fn tools(&self) -> Vec<RemoteTool> {
+        self.lists
+            .lock()
+            .map(|l| l.values().flat_map(|(_, l)| l.tools.clone()).collect())
             .unwrap_or_default()
     }
 
@@ -197,7 +358,6 @@ impl Board {
 #[derive(Default)]
 pub struct McpHub {
     servers: BTreeMap<String, Arc<Mutex<LiveServer>>>,
-    tools: Vec<RemoteTool>,
     board: Board,
 }
 
@@ -205,10 +365,13 @@ impl std::fmt::Debug for McpHub {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("McpHub")
             .field("servers", &self.servers.keys().collect::<Vec<_>>())
-            .field("tools", &self.tools.len())
+            .field("tools", &self.board.tools().len())
             .finish_non_exhaustive()
     }
 }
+
+/// Tells each server instance apart, for [`Board::listed`].
+static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// One running server. Its lock is held for a call; the hub's is not, so a
 /// slow server doesn't stall calls to the others.
@@ -229,6 +392,24 @@ pub struct LiveServer {
     stopped_for: Arc<Mutex<Option<String>>>,
     next_id: i64,
     timeout: Duration,
+    /// Which instance this is ([`Board::listed`]).
+    serial: u64,
+    /// What it said it offers at `initialize`: which lists to read.
+    offers: Offers,
+    /// Told when the server says one of its lists changed; taken by the
+    /// thread that lists it again.
+    changed: Option<Receiver<()>>,
+    /// The server said a list changed, and it has not been listed since.
+    stale: Arc<AtomicBool>,
+    /// Where a new listing goes, once the hub has taken the server in.
+    board: Option<Board>,
+}
+
+/// The lists a server said it has, at `initialize`.
+#[derive(Debug, Clone, Copy, Default)]
+struct Offers {
+    resources: bool,
+    prompts: bool,
 }
 
 impl std::fmt::Debug for LiveServer {
@@ -281,7 +462,7 @@ impl McpHub {
         hub.board.tell();
         for (name, cfg) in servers.iter().filter(|(_, c)| c.enabled) {
             match start(name, cfg) {
-                Ok((live, tools)) => hub.admit(live, tools),
+                Ok((live, listing)) => hub.admit(live, listing),
                 Err(e) => hub.board.set(
                     name,
                     McpServerState::Down {
@@ -293,14 +474,86 @@ impl McpHub {
         Ok(hub)
     }
 
-    /// Take a started server in: its tools, its state, and a watch on it.
-    fn admit(&mut self, live: LiveServer, tools: Vec<RemoteTool>) {
+    /// Take a started server in: its listing, its state, a watch on it,
+    /// and a thread that lists it again when it says its lists changed.
+    fn admit(&mut self, mut live: LiveServer, listing: Listing) {
         let name = live.name.clone();
-        self.board
-            .set(&name, McpServerState::Up { tools: tools.len() });
+        let tools = listing.tools.len();
+        self.board.listed(&name, live.serial, listing, true);
+        self.board.set(&name, McpServerState::Up { tools });
         watch(&live, self.board.clone());
-        self.tools.extend(tools);
-        self.servers.insert(name, Arc::new(Mutex::new(live)));
+        let changed = live.changed.take();
+        live.board = Some(self.board.clone());
+        let live = Arc::new(Mutex::new(live));
+        if let Some(changed) = changed {
+            relist_on_change(Arc::downgrade(&live), changed);
+        }
+        self.servers.insert(name, live);
+    }
+
+    /// The tools of every running server.
+    pub fn tools(&self) -> Vec<RemoteTool> {
+        self.board.tools()
+    }
+
+    /// The resources of every running server, in server order.
+    pub fn resources(&self) -> Vec<McpResource> {
+        self.listing(|l| l.resources.clone())
+    }
+
+    /// The prompts of every running server, in server order.
+    pub fn prompts(&self) -> Vec<McpPrompt> {
+        self.listing(|l| l.prompts.clone())
+    }
+
+    fn listing<T>(&self, of: impl Fn(&Listing) -> Vec<T>) -> Vec<T> {
+        self.board
+            .lists
+            .lock()
+            .map(|l| l.values().flat_map(|(_, l)| of(l)).collect())
+            .unwrap_or_default()
+    }
+
+    /// A running server, to call without holding the hub.
+    pub fn server(&self, name: &str) -> Option<Arc<Mutex<LiveServer>>> {
+        self.servers.get(name).cloned()
+    }
+
+    /// Whether `name` is a configured server's name, running or not.
+    pub fn knows(&self, name: &str) -> bool {
+        self.board.states.lock().is_ok_and(|m| m.contains_key(name))
+    }
+
+    /// What the system prompt says of the running servers: each one's
+    /// tool names, sorted, so the text is the same until a server or a tool
+    /// comes or goes (the prompt's cache holds). Descriptions and arguments
+    /// stay with `search_tool`. `None` when no server has a tool.
+    pub fn prompt_section(&self) -> Option<String> {
+        let lists = self.board.lists.lock().ok()?;
+        let mut rows = Vec::new();
+        for (server, (_, l)) in lists.iter() {
+            let mut names: Vec<&str> = l.tools.iter().map(|t| t.name.as_str()).collect();
+            if names.is_empty() {
+                continue;
+            }
+            names.sort_unstable();
+            names.dedup();
+            let more = names.len().saturating_sub(PROMPT_TOOLS_PER_SERVER);
+            names.truncate(PROMPT_TOOLS_PER_SERVER);
+            let mut row = format!("- {server}: {}", names.join(", "));
+            if more > 0 {
+                row.push_str(&format!(" (and {more} more)"));
+            }
+            rows.push(row);
+        }
+        if rows.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "\n## MCP servers\nTools on the user's MCP servers, by server. search_tool gives a \
+             tool's description and arguments; use_tool calls it as server__tool.\n{}\n",
+            rows.join("\n")
+        ))
     }
 
     /// Every server's state, in name order.
@@ -328,7 +581,7 @@ impl McpHub {
             let Ok(mut h) = hub.lock() else {
                 return;
             };
-            h.tools.retain(|t| t.server != name);
+            h.board.unlist(name);
             (h.servers.remove(name), h.board.clone())
         };
         // Stopped before the new one starts: a server that holds a lock
@@ -345,8 +598,8 @@ impl McpHub {
         }
         board.set(name, McpServerState::Connecting);
         match start(name, cfg) {
-            Ok((live, tools)) => match hub.lock() {
-                Ok(mut h) => h.admit(live, tools),
+            Ok((live, listing)) => match hub.lock() {
+                Ok(mut h) => h.admit(live, listing),
                 Err(_) => board.set(
                     name,
                     McpServerState::Down {
@@ -364,8 +617,8 @@ impl McpHub {
     }
 }
 
-/// Spawn one server, initialize it and list its tools.
-fn start(name: &str, cfg: &McpServerConfig) -> Result<(LiveServer, Vec<RemoteTool>)> {
+/// Spawn one server, initialize it and list what it offers.
+fn start(name: &str, cfg: &McpServerConfig) -> Result<(LiveServer, Listing)> {
     let mut cmd = Command::new(&cfg.command);
     cmd.args(&cfg.args)
         .stdin(Stdio::piped())
@@ -391,12 +644,26 @@ fn start(name: &str, cfg: &McpServerConfig) -> Result<(LiveServer, Vec<RemoteToo
         .take()
         .ok_or_else(|| Error::Io("mcp stdout".into()))?;
     let (tx, lines) = sync_channel(QUEUED_LINES);
+    // One waiting signal is enough: a relist reads every list afresh.
+    let (changed_tx, changed) = sync_channel(1);
+    let stale = Arc::new(AtomicBool::new(false));
+    let saw_change = stale.clone();
     let stdout_done = Arc::new(AtomicBool::new(false));
     let out_done = stdout_done.clone();
     std::thread::spawn(move || {
         let mut stdout = BufReader::new(stdout);
         while let Ok(Some(frame)) = read_frame(&mut stdout, MAX_LINE) {
             let over = frame == Frame::TooLong;
+            // Seen here, as it arrives: between calls nobody reads the
+            // queue, and the next request would skip it.
+            if let Frame::Line(l) = &frame {
+                if is_list_changed(l) {
+                    // Before the lines after it are passed on: a call whose
+                    // reply follows lists the server again before it ends.
+                    saw_change.store(true, Ordering::Release);
+                    let _ = changed_tx.try_send(());
+                }
+            }
             if tx.send(frame).is_err() || over {
                 break;
             }
@@ -438,45 +705,206 @@ fn start(name: &str, cfg: &McpServerConfig) -> Result<(LiveServer, Vec<RemoteToo
         stopped_for: Arc::new(Mutex::new(None)),
         next_id: 1,
         timeout: Duration::from_secs(cfg.timeout_secs.unwrap_or(CALL_TIMEOUT_SECS)),
+        serial: SERIAL.fetch_add(1, Ordering::Relaxed),
+        offers: Offers::default(),
+        changed: Some(changed),
+        stale,
+        board: None,
     };
-    live.request(
+    let init = live.request(
         "initialize",
         Some(json!({
-            "protocolVersion": "2024-11-05",
-            "capabilities": {},
+            "protocolVersion": PROTOCOL_VERSION,
+            // A server may ask the user for a form during a call.
+            "capabilities": { "elicitation": {} },
             "clientInfo": { "name": "ryter", "version": crate::VERSION }
         })),
         START_TIMEOUT,
         None,
+        None,
     )?;
+    let caps = init.get("capabilities");
+    live.offers = Offers {
+        resources: caps.and_then(|c| c.get("resources")).is_some(),
+        prompts: caps.and_then(|c| c.get("prompts")).is_some(),
+    };
     live.send(&RpcRequest {
         jsonrpc: "2.0".into(),
         id: None,
         method: "notifications/initialized".into(),
         params: None,
     })?;
-    let listed = live.request("tools/list", None, START_TIMEOUT, None)?;
-    let mut tools = Vec::new();
-    if let Some(arr) = listed.get("tools").and_then(Value::as_array) {
-        for t in arr {
+    let listing = live.list_all(START_TIMEOUT)?;
+    Ok((live, listing))
+}
+
+/// A server's line says one of its lists changed.
+fn is_list_changed(line: &str) -> bool {
+    if !line.contains("list_changed") {
+        return false;
+    }
+    let Ok(msg) = serde_json::from_str::<Value>(line.trim()) else {
+        return false;
+    };
+    msg.get("id").is_none()
+        && matches!(
+            msg.get("method").and_then(Value::as_str),
+            Some(
+                "notifications/tools/list_changed"
+                    | "notifications/resources/list_changed"
+                    | "notifications/prompts/list_changed"
+            )
+        )
+}
+
+/// List a server again each time it says a list changed, for as long as
+/// it runs, unless a call to it did so first ([`LiveServer::relist_if_stale`]).
+fn relist_on_change(server: std::sync::Weak<Mutex<LiveServer>>, changed: Receiver<()>) {
+    std::thread::spawn(move || {
+        // Ends when the server's output closes (its reader drops the
+        // sender) or the hub lets the server go.
+        while changed.recv().is_ok() {
+            let Some(live) = server.upgrade() else {
+                return;
+            };
+            if let Ok(mut l) = live.lock() {
+                l.relist_if_stale();
+            } else {
+                return;
+            }
+        }
+    });
+}
+
+impl LiveServer {
+    /// List the server again if it said a list changed since it was last
+    /// listed, and tell its state with the new count: the screens hear of
+    /// it as of any change, and the agent's next request has the new tools.
+    /// A list that fails leaves the last one standing; its watch says so if
+    /// the server fell.
+    fn relist_if_stale(&mut self) {
+        if !self.stale.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        let Ok(listing) = self.list_all(START_TIMEOUT) else {
+            return;
+        };
+        let tools = listing.tools.len();
+        if let Some(board) = &self.board {
+            if board.listed(&self.name, self.serial, listing, false) {
+                board.set(&self.name, McpServerState::Up { tools });
+            }
+        }
+    }
+
+    /// Every page of `method`'s list (`tools/list`, …): the items under
+    /// `key`, following `nextCursor` until there is none, a cursor comes
+    /// round again, or [`MAX_PAGES`].
+    fn list_paged(&mut self, method: &str, key: &str, timeout: Duration) -> Result<Vec<Value>> {
+        let mut items = Vec::new();
+        let mut cursor: Option<String> = None;
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..MAX_PAGES {
+            let params = cursor.as_ref().map(|c| json!({ "cursor": c }));
+            let page = self.request(method, params, timeout, None, None)?;
+            if let Some(arr) = page.get(key).and_then(Value::as_array) {
+                items.extend(arr.iter().cloned());
+            }
+            match page.get("nextCursor").and_then(Value::as_str) {
+                Some(next) if !next.is_empty() && seen.insert(next.to_string()) => {
+                    cursor = Some(next.to_string());
+                }
+                _ => break,
+            }
+        }
+        Ok(items)
+    }
+
+    /// The server's tools, and its resources and prompts when it said it
+    /// has them. A server that fails to list its tools fails; one that
+    /// fails to list its resources or prompts is taken without them.
+    fn list_all(&mut self, timeout: Duration) -> Result<Listing> {
+        let name = self.name.clone();
+        let mut listing = Listing::default();
+        for t in self.list_paged("tools/list", "tools", timeout)? {
             let raw = t.get("name").and_then(Value::as_str).unwrap_or("");
-            if raw.is_empty() {
+            if raw.is_empty() || listing.tools.iter().any(|x| x.name == raw) {
                 continue;
             }
-            tools.push(RemoteTool {
+            listing.tools.push(RemoteTool {
                 key: format!("{name}__{raw}"),
-                server: name.to_string(),
+                server: name.clone(),
                 name: raw.to_string(),
-                description: t
-                    .get("description")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
+                description: str_of(&t, "description"),
                 args: arg_list(t.get("inputSchema")),
             });
         }
+        if self.offers.resources {
+            for r in self
+                .list_paged("resources/list", "resources", timeout)
+                .unwrap_or_default()
+            {
+                let uri = str_of(&r, "uri");
+                if uri.is_empty() {
+                    continue;
+                }
+                listing.resources.push(McpResource {
+                    server: name.clone(),
+                    name: Some(str_of(&r, "name"))
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or_else(|| uri.clone()),
+                    uri,
+                    description: str_of(&r, "description"),
+                    mime_type: r
+                        .get("mimeType")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                });
+            }
+        }
+        if self.offers.prompts {
+            for p in self
+                .list_paged("prompts/list", "prompts", timeout)
+                .unwrap_or_default()
+            {
+                let pname = str_of(&p, "name");
+                if pname.is_empty() {
+                    continue;
+                }
+                let arguments = p
+                    .get("arguments")
+                    .and_then(Value::as_array)
+                    .map(|args| {
+                        args.iter()
+                            .filter_map(|a| {
+                                let n = str_of(a, "name");
+                                (!n.is_empty()).then(|| McpPromptArg {
+                                    name: n,
+                                    description: str_of(a, "description"),
+                                    required: a.get("required").and_then(Value::as_bool)
+                                        == Some(true),
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                listing.prompts.push(McpPrompt {
+                    server: name.clone(),
+                    name: pname,
+                    description: str_of(&p, "description"),
+                    arguments,
+                });
+            }
+        }
+        Ok(listing)
     }
-    Ok((live, tools))
+}
+
+fn str_of(v: &Value, key: &str) -> String {
+    v.get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
 }
 
 /// How often a running server is looked at for having stopped.
@@ -570,14 +998,15 @@ impl McpHub {
     /// Tools whose key or description has every word of `query`
     /// (case-insensitive). A whole-phrase match found nothing for
     /// "simulated logging" when the tool was `toggle-simulated-logging`.
-    pub fn search(&self, query: &str) -> Vec<&RemoteTool> {
+    pub fn search(&self, query: &str) -> Vec<RemoteTool> {
         let words: Vec<String> = query
             .split(|c: char| c.is_whitespace() || c == '-' || c == '_')
             .filter(|w| !w.is_empty())
             .map(str::to_ascii_lowercase)
             .collect();
-        self.tools
-            .iter()
+        self.board
+            .tools()
+            .into_iter()
             .filter(|t| {
                 let hay = format!("{} {}", t.key, t.description).to_ascii_lowercase();
                 words.iter().all(|w| hay.contains(w.as_str()))
@@ -589,10 +1018,10 @@ impl McpHub {
     /// call can be made without holding the hub.
     pub fn route(&self, key: &str) -> Result<(RemoteTool, Arc<Mutex<LiveServer>>)> {
         let tool = self
-            .tools
-            .iter()
+            .board
+            .tools()
+            .into_iter()
             .find(|t| t.key == key)
-            .cloned()
             .ok_or_else(|| Error::Mcp(format!("unknown MCP tool {key}; search_tool lists them")))?;
         let server =
             self.servers.get(&tool.server).cloned().ok_or_else(|| {
@@ -606,6 +1035,129 @@ impl McpHub {
         let (tool, server) = self.route(key)?;
         call_tool(&server, &tool, arguments, None)
     }
+
+    /// The running server called `name`, or why there is none.
+    pub fn need(&self, name: &str) -> Result<Arc<Mutex<LiveServer>>> {
+        self.server(name).ok_or_else(|| {
+            Error::Mcp(if self.knows(name) {
+                format!("MCP server {name} is not running; `/mcp` reconnects it")
+            } else {
+                format!("no MCP server is called {name}")
+            })
+        })
+    }
+}
+
+/// Read `uri` from `server` (`resources/read`): its text, and its images
+/// as parts. Other binary contents are a line saying what was left out.
+pub fn read_resource(
+    server: &Mutex<LiveServer>,
+    uri: &str,
+    cancel: Option<&Cancel>,
+) -> Result<(String, Vec<crate::media::Part>)> {
+    let mut live = server
+        .lock()
+        .map_err(|_| Error::Mcp("an MCP server failed mid-call".into()))?;
+    let timeout = live.timeout;
+    let result = live.request(
+        "resources/read",
+        Some(json!({ "uri": uri })),
+        timeout,
+        cancel,
+        None,
+    )?;
+    let mut parts = Vec::new();
+    let mut texts = Vec::new();
+    for c in result
+        .get("contents")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(t) = c.get("text").and_then(Value::as_str) {
+            texts.push(t.to_string());
+            continue;
+        }
+        let Some(blob) = c.get("blob").and_then(Value::as_str) else {
+            continue;
+        };
+        let kind = c
+            .get("mimeType")
+            .and_then(Value::as_str)
+            .unwrap_or("application/octet-stream");
+        if kind.starts_with("image/") || kind == "application/pdf" {
+            match crate::media::from_base64("", kind, blob) {
+                Ok(part) => parts.push(part),
+                Err(why) => texts.push(format!("[{kind} not attached: {why}]")),
+            }
+        } else {
+            let bytes = blob.len() / 4 * 3;
+            texts.push(format!(
+                "[{kind}, about {} KB, not attached: Ryter attaches text, images and PDFs]",
+                bytes.div_ceil(1024)
+            ));
+        }
+    }
+    Ok((texts.join("\n"), parts))
+}
+
+/// Get `prompt` from `server` with `arguments` (`prompts/get`): its
+/// messages' text, joined, and their images as parts.
+pub fn get_prompt(
+    server: &Mutex<LiveServer>,
+    prompt: &str,
+    arguments: &BTreeMap<String, String>,
+    cancel: Option<&Cancel>,
+) -> Result<(String, Vec<crate::media::Part>)> {
+    let mut live = server
+        .lock()
+        .map_err(|_| Error::Mcp("an MCP server failed mid-call".into()))?;
+    let timeout = live.timeout;
+    let result = live.request(
+        "prompts/get",
+        Some(json!({ "name": prompt, "arguments": arguments })),
+        timeout,
+        cancel,
+        None,
+    )?;
+    let mut texts = Vec::new();
+    let mut parts = Vec::new();
+    for m in result
+        .get("messages")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(c) = m.get("content") else { continue };
+        match c.get("type").and_then(Value::as_str) {
+            Some("text") => texts.push(str_of(c, "text")),
+            Some("image") => {
+                let kind = c.get("mimeType").and_then(Value::as_str).unwrap_or("?");
+                match crate::media::from_base64("", kind, &str_of(c, "data")) {
+                    Ok(part) => parts.push(part),
+                    Err(why) => texts.push(format!("[image not sent: {why}]")),
+                }
+            }
+            Some("resource") => {
+                if let Some(t) = c
+                    .get("resource")
+                    .and_then(|r| r.get("text"))
+                    .and_then(Value::as_str)
+                {
+                    texts.push(t.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    let text = texts.join("\n\n");
+    if text.trim().is_empty() && parts.is_empty() {
+        return Err(Error::Mcp(format!(
+            "MCP server {} gave prompt {prompt} with nothing in it",
+            live.name
+        )));
+    }
+    Ok((text, parts))
 }
 
 /// Run `tool` on `server`, until it answers, its timeout, or `cancel`.
@@ -636,6 +1188,19 @@ pub fn call_tool_parts(
     arguments: Value,
     cancel: Option<&Cancel>,
 ) -> Result<(String, Vec<crate::media::Part>)> {
+    call_tool_with(server, tool, arguments, cancel, None)
+}
+
+/// [`call_tool_parts`], with `elicit` to answer a form the server asks
+/// the user to fill in while the tool runs. Without it, a form is
+/// declined.
+pub fn call_tool_with(
+    server: &Mutex<LiveServer>,
+    tool: &RemoteTool,
+    arguments: Value,
+    cancel: Option<&Cancel>,
+    elicit: Option<Elicit<'_>>,
+) -> Result<(String, Vec<crate::media::Part>)> {
     let mut live = server
         .lock()
         .map_err(|_| Error::Mcp(format!("MCP server {} failed mid-call", tool.server)))?;
@@ -645,7 +1210,12 @@ pub fn call_tool_parts(
         Some(json!({ "name": tool.name, "arguments": arguments })),
         timeout,
         cancel,
-    )?;
+        elicit,
+    );
+    // A tool that changed the server's tools (it said so before its reply)
+    // is listed again before the call ends: the next request has them.
+    live.relist_if_stale();
+    let result = result?;
     let mut parts = Vec::new();
     let text = match result.get("content").and_then(Value::as_array) {
         Some(arr) => arr
@@ -713,13 +1283,17 @@ impl LiveServer {
 
     /// Send a request and wait for the reply with its id. Notifications and
     /// replies to earlier, abandoned requests are skipped; requests from the
-    /// server are answered, since some servers wait on them.
+    /// server are answered, since some servers wait on them. A form the
+    /// server asks for (`elicitation/create`) goes to `elicit`, and the
+    /// wait starts again once it is answered: the user's time is not the
+    /// server's.
     fn request(
         &mut self,
         method: &str,
         params: Option<Value>,
         timeout: Duration,
         cancel: Option<&Cancel>,
+        elicit: Option<Elicit<'_>>,
     ) -> Result<Value> {
         let id = self.next_id;
         self.next_id += 1;
@@ -729,7 +1303,7 @@ impl LiveServer {
             method: method.into(),
             params,
         })?;
-        let deadline = Instant::now() + timeout;
+        let mut deadline = Instant::now() + timeout;
         loop {
             if cancel.is_some_and(Cancel::is_cancelled) {
                 self.abandon(id, "cancelled");
@@ -780,6 +1354,10 @@ impl LiveServer {
                 if let Some(rid) = msg.get("id") {
                     let reply = if m == "ping" {
                         RpcResponse::ok(rid.clone(), json!({}))
+                    } else if m == "elicitation/create" {
+                        let reply = self.elicited(rid.clone(), &msg, line.trim(), elicit);
+                        deadline = Instant::now() + timeout;
+                        reply
                     } else {
                         RpcResponse::err(rid.clone(), -32601, format!("ryter doesn't support {m}"))
                     };
@@ -801,6 +1379,36 @@ impl LiveServer {
             }
             return Ok(resp.result.unwrap_or(json!({})));
         }
+    }
+
+    /// Answer a server's `elicitation/create`: the form read from its
+    /// schema goes to `elicit`, and what came of it back to the server. A
+    /// schema Ryter can't show is refused, with why.
+    fn elicited(
+        &self,
+        id: Value,
+        msg: &Value,
+        raw: &str,
+        elicit: Option<Elicit<'_>>,
+    ) -> RpcResponse {
+        let params = msg.get("params").cloned().unwrap_or(json!({}));
+        let schema = params.get("requestedSchema").cloned().unwrap_or(json!({}));
+        let form = match Form::from_schema(&schema) {
+            Ok(f) => f.ordered(&crate::form::keys_in_order(
+                raw,
+                &["params", "requestedSchema", "properties"],
+            )),
+            Err(why) => return RpcResponse::err(id, -32602, why),
+        };
+        let reply = match elicit {
+            Some(answer) => answer(Elicitation {
+                server: self.name.clone(),
+                message: str_of(&params, "message"),
+                form,
+            }),
+            None => FormReply::Decline,
+        };
+        RpcResponse::ok(id, reply.to_mcp())
     }
 
     /// Tell the server Ryter stopped waiting on `id`. Its late reply, if any,
@@ -1216,14 +1824,22 @@ mod tests {
 
     #[test]
     fn search_matches_every_word_anywhere() {
-        let mut hub = McpHub::new();
-        hub.tools.push(RemoteTool {
-            key: "everything__toggle-simulated-logging".into(),
-            server: "everything".into(),
-            name: "toggle-simulated-logging".into(),
-            description: "Toggles simulated, random-leveled logging on or off.".into(),
-            args: Vec::new(),
-        });
+        let hub = McpHub::new();
+        hub.board.listed(
+            "everything",
+            0,
+            Listing {
+                tools: vec![RemoteTool {
+                    key: "everything__toggle-simulated-logging".into(),
+                    server: "everything".into(),
+                    name: "toggle-simulated-logging".into(),
+                    description: "Toggles simulated, random-leveled logging on or off.".into(),
+                    args: Vec::new(),
+                }],
+                ..Listing::default()
+            },
+            true,
+        );
         for q in [
             "simulated logging",
             "everything logging",
@@ -1233,5 +1849,303 @@ mod tests {
             assert_eq!(hub.search(q).len(), 1, "{q}");
         }
         assert!(hub.search("simulated weather").is_empty());
+    }
+
+    use crate::mcp::fake;
+
+    /// Every page of each list is read: tools, resources and prompts each
+    /// come in two pages joined by `nextCursor`.
+    #[test]
+    fn every_page_of_each_list_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let arms = [
+            fake::init(true, true),
+            fake::arm(
+                &format!("{}'\"cursor\":\"t2\"'*", fake::method("tools/list")),
+                &fake::answer(&format!(r#"{{"tools":[{}]}}"#, fake::tool("third"))),
+            ),
+            fake::arm(
+                &fake::method("tools/list"),
+                &fake::answer(&format!(
+                    r#"{{"tools":[{},{}],"nextCursor":"t2"}}"#,
+                    fake::tool("first"),
+                    fake::tool("second")
+                )),
+            ),
+            fake::arm(
+                &format!("{}'\"cursor\":\"r2\"'*", fake::method("resources/list")),
+                &fake::answer(r#"{"resources":[{"uri":"file:///b.txt","name":"b"}]}"#),
+            ),
+            fake::arm(
+                &fake::method("resources/list"),
+                &fake::answer(
+                    r#"{"resources":[{"uri":"file:///a.txt","name":"a","mimeType":"text/plain"}],"nextCursor":"r2"}"#,
+                ),
+            ),
+            fake::arm(
+                &format!("{}'\"cursor\":\"p2\"'*", fake::method("prompts/list")),
+                &fake::answer(r#"{"prompts":[{"name":"two"}]}"#),
+            ),
+            // A cursor that comes round again ends the list.
+            fake::arm(
+                &fake::method("prompts/list"),
+                &fake::answer(
+                    r#"{"prompts":[{"name":"one","arguments":[{"name":"pr","required":true}]}],"nextCursor":"p2"}"#,
+                ),
+            ),
+        ]
+        .concat();
+        let cfg = fake::server(dir.path(), &arms);
+        let hub = McpHub::connect(&[("fake".to_string(), cfg)].into()).unwrap();
+        assert_eq!(hub.state("fake"), Some(McpServerState::Up { tools: 3 }));
+        let names: Vec<String> = hub.tools().into_iter().map(|t| t.name).collect();
+        assert_eq!(names, ["first", "second", "third"]);
+        let uris: Vec<String> = hub.resources().iter().map(McpResource::mention).collect();
+        assert_eq!(uris, ["fake:file:///a.txt", "fake:file:///b.txt"]);
+        let prompts = hub.prompts();
+        assert_eq!(prompts.len(), 2);
+        assert_eq!(prompts[0].command(), "mcp__fake__one");
+        assert!(prompts[0].arguments[0].required);
+        // The status the screens get carries them.
+        let status = &hub.status()[0];
+        assert_eq!(status.resources.len(), 2);
+        assert_eq!(status.prompts.len(), 2);
+        assert_eq!(
+            hub.prompt_section().unwrap(),
+            "\n## MCP servers\nTools on the user's MCP servers, by server. search_tool gives a \
+             tool's description and arguments; use_tool calls it as server__tool.\n- fake: \
+             first, second, third\n"
+        );
+        let seen = fake::seen_with(dir.path(), "prompts/list");
+        assert!(
+            seen.contains(r#""protocolVersion":"2025-06-18""#)
+                && seen.contains(r#""capabilities":{"elicitation":{}}"#),
+            "{seen}"
+        );
+    }
+
+    /// A server that adds a tool mid-session says so, and the hub lists
+    /// it again: the status event tells the new count, and the tool is
+    /// found and named in the prompt's section.
+    #[test]
+    fn a_tool_added_mid_session_is_picked_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let arms = [
+            fake::init(false, false),
+            fake::arm(
+                &fake::method("tools/list"),
+                &format!(
+                    "      if [ -n \"$added\" ]; then\n{}\n      else\n{}\n      fi",
+                    fake::answer(&format!(
+                        r#"{{"tools":[{},{}]}}"#,
+                        fake::tool("add"),
+                        fake::tool("weather")
+                    )),
+                    fake::answer(&format!(r#"{{"tools":[{}]}}"#, fake::tool("add"))),
+                ),
+            ),
+            fake::arm(
+                &fake::method("tools/call"),
+                &format!(
+                    "      added=1\n{}\n{}",
+                    fake::answer(r#"{"content":[{"type":"text","text":"added"}]}"#),
+                    fake::say(r#"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#),
+                ),
+            ),
+        ]
+        .concat();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sink: StatusSink = Arc::new(move |s| {
+            let _ = tx.send(s);
+        });
+        let hub = McpHub::connect_watched(
+            &[("fake".to_string(), fake::server(dir.path(), &arms))].into(),
+            Some(sink),
+        )
+        .unwrap();
+        wait_for(&rx, |s| *s == McpServerState::Up { tools: 1 });
+        let before = hub.prompt_section().unwrap();
+        assert!(before.ends_with("- fake: add\n"), "{before}");
+        assert!(hub.search("weather").is_empty());
+        assert_eq!(use_tool(&hub, "fake__add", json!({})).unwrap(), "added");
+        wait_for(&rx, |s| *s == McpServerState::Up { tools: 2 });
+        assert_eq!(hub.search("weather").len(), 1);
+        assert!(hub.route("fake__weather").is_ok());
+        let after = hub.prompt_section().unwrap();
+        assert!(after.ends_with("- fake: add, weather\n"), "{after}");
+        assert_eq!(
+            hub.prompt_section().unwrap(),
+            after,
+            "the same text until it changes"
+        );
+    }
+
+    /// The elicitation fields for the round trips below: a choice, a
+    /// whole number and a yes/no, written in that order.
+    const ELICIT: &str = r#"{"jsonrpc":"2.0","id":"e1","method":"elicitation/create","params":{"message":"How should I deploy?","requestedSchema":{"type":"object","properties":{"region":{"type":"string","title":"Region","enum":["eu","us"],"enumNames":["Europe","America"]},"replicas":{"type":"integer","minimum":1,"maximum":9},"dry":{"type":"boolean","default":true}},"required":["region"]}}}"#;
+
+    fn eliciting(dir: &std::path::Path) -> McpServerConfig {
+        let arms = [
+            fake::init(false, false),
+            fake::arm(
+                &fake::method("tools/list"),
+                &fake::answer(&format!(r#"{{"tools":[{}]}}"#, fake::tool("deploy"))),
+            ),
+            fake::arm(
+                &fake::method("tools/call"),
+                &format!("      callid=$id\n{}", fake::say(ELICIT)),
+            ),
+            fake::arm(
+                "*'\"id\":\"e1\"'*",
+                &fake::answer_to(
+                    "$callid",
+                    r#"{"content":[{"type":"text","text":"deploy answered"}]}"#,
+                ),
+            ),
+        ]
+        .concat();
+        fake::server(dir, &arms)
+    }
+
+    /// A server asks for a form mid-call: its fields arrive in order with
+    /// their kinds, and what the user filled in goes back as the result.
+    #[test]
+    fn an_elicitation_goes_to_the_user_and_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = McpHub::connect(&[("fake".to_string(), eliciting(dir.path()))].into()).unwrap();
+        let (tool, server) = hub.route("fake__deploy").unwrap();
+        let asked = Mutex::new(None);
+        let answer = |e: Elicitation| {
+            *asked.lock().unwrap() = Some(e.clone());
+            let typed = json!({"region": "America", "replicas": "3", "dry": false});
+            crate::form::FormReply::Accept(e.form.check(typed.as_object().unwrap()).unwrap())
+        };
+        let (text, _) = call_tool_with(&server, &tool, json!({}), None, Some(&answer)).unwrap();
+        assert_eq!(text, "deploy answered");
+        let e = asked.lock().unwrap().clone().unwrap();
+        assert_eq!(e.server, "fake");
+        assert_eq!(e.message, "How should I deploy?");
+        let fields: Vec<(&str, &str)> = e
+            .form
+            .fields
+            .iter()
+            .map(|f| {
+                (
+                    f.name.as_str(),
+                    match f.kind {
+                        crate::form::FieldKind::Choice { .. } => "choice",
+                        crate::form::FieldKind::Number { integer: true, .. } => "integer",
+                        crate::form::FieldKind::Boolean { .. } => "boolean",
+                        _ => "other",
+                    },
+                )
+            })
+            .collect();
+        assert_eq!(
+            fields,
+            [
+                ("region", "choice"),
+                ("replicas", "integer"),
+                ("dry", "boolean")
+            ]
+        );
+        let seen = fake::seen_with(dir.path(), r#""id":"e1""#);
+        let reply = seen
+            .lines()
+            .find(|l| l.contains(r#""id":"e1""#))
+            .expect("the answer was sent");
+        let reply: Value = serde_json::from_str(reply).unwrap();
+        assert_eq!(
+            reply["result"],
+            json!({"action": "accept", "content": {"region": "us", "replicas": 3, "dry": false}})
+        );
+    }
+
+    /// With nobody to ask (headless), a form is declined, and the call
+    /// goes on.
+    #[test]
+    fn an_elicitation_with_nobody_to_ask_is_declined() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = McpHub::connect(&[("fake".to_string(), eliciting(dir.path()))].into()).unwrap();
+        assert_eq!(
+            use_tool(&hub, "fake__deploy", json!({})).unwrap(),
+            "deploy answered"
+        );
+        let seen = fake::seen_with(dir.path(), r#""id":"e1""#);
+        assert!(seen.contains(r#""result":{"action":"decline"}"#), "{seen}");
+    }
+
+    /// A resource is read with `resources/read`: its text, and an image
+    /// as a part.
+    #[test]
+    fn a_resource_is_read() {
+        use base64::Engine;
+        let png = base64::engine::general_purpose::STANDARD.encode(crate::media::SAMPLE_PNG);
+        let dir = tempfile::tempdir().unwrap();
+        let arms = [
+            fake::init(true, false),
+            fake::arm(&fake::method("tools/list"), &fake::answer(r#"{"tools":[]}"#)),
+            fake::arm(
+                &fake::method("resources/list"),
+                &fake::answer(r#"{"resources":[{"uri":"file:///notes.txt","name":"notes"}]}"#),
+            ),
+            fake::arm(
+                &fake::method("resources/read"),
+                &fake::answer(&format!(
+                    r#"{{"contents":[{{"uri":"file:///notes.txt","text":"the notes"}},{{"uri":"x","mimeType":"image/png","blob":"{png}"}},{{"uri":"y","mimeType":"application/zip","blob":"AAAA"}}]}}"#
+                )),
+            ),
+        ]
+        .concat();
+        let hub = McpHub::connect(&[("fake".to_string(), fake::server(dir.path(), &arms))].into())
+            .unwrap();
+        assert_eq!(hub.state("fake"), Some(McpServerState::Up { tools: 0 }));
+        assert_eq!(
+            hub.prompt_section(),
+            None,
+            "no tools, nothing in the prompt"
+        );
+        let live = hub.need("fake").unwrap();
+        let (text, parts) = read_resource(&live, "file:///notes.txt", None).unwrap();
+        assert_eq!(
+            text,
+            "the notes\n[application/zip, about 1 KB, not attached: Ryter attaches text, images \
+             and PDFs]"
+        );
+        assert_eq!(parts.len(), 1);
+        assert!(hub.need("nobody").is_err());
+    }
+
+    /// A prompt is got with its arguments, its messages' text joined.
+    #[test]
+    fn a_prompt_is_got_with_its_arguments() {
+        let dir = tempfile::tempdir().unwrap();
+        let arms = [
+            fake::init(false, true),
+            fake::arm(&fake::method("tools/list"), &fake::answer(r#"{"tools":[]}"#)),
+            fake::arm(
+                &fake::method("prompts/list"),
+                &fake::answer(r#"{"prompts":[{"name":"review","arguments":[{"name":"pr","required":true}]}]}"#),
+            ),
+            fake::arm(
+                &fake::method("prompts/get"),
+                &fake::answer(
+                    r#"{"messages":[{"role":"user","content":{"type":"text","text":"Review the pull request."}},{"role":"user","content":{"type":"text","text":"Be brief."}}]}"#,
+                ),
+            ),
+        ]
+        .concat();
+        let hub = McpHub::connect(&[("fake".to_string(), fake::server(dir.path(), &arms))].into())
+            .unwrap();
+        let live = hub.need("fake").unwrap();
+        let args = BTreeMap::from([("pr".to_string(), "42".to_string())]);
+        let (text, parts) = get_prompt(&live, "review", &args, None).unwrap();
+        assert_eq!(text, "Review the pull request.\n\nBe brief.");
+        assert!(parts.is_empty());
+        let seen = fake::seen_with(dir.path(), "prompts/get");
+        assert!(
+            seen.contains(r#""params":{"arguments":{"pr":"42"},"name":"review"}"#),
+            "{seen}"
+        );
     }
 }

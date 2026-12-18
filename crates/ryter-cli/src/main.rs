@@ -139,7 +139,8 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// MCP: inbound server or echo helper.
+    /// MCP: the outbound servers in ~/.ryter/mcp.toml (add, list,
+    /// remove), the inbound server, or the echo helper.
     Mcp {
         #[command(subcommand)]
         cmd: McpCmd,
@@ -320,6 +321,41 @@ enum ConnCmd {
 
 #[derive(Subcommand)]
 enum McpCmd {
+    /// Add an outbound MCP server to ~/.ryter/mcp.toml (owner-only):
+    /// `ryter mcp add github --env GITHUB_TOKEN=… -- npx -y @modelcontextprotocol/server-github`.
+    /// A session started after this connects it; a running one, at `/mcp`.
+    Add {
+        /// Its name: letters, digits, `-` and `_`, no `__`.
+        name: String,
+        /// An environment variable it is started with, `KEY=VALUE`;
+        /// repeatable. API keys are not passed on otherwise.
+        #[arg(long = "env", value_name = "KEY=VALUE")]
+        env: Vec<String>,
+        /// Seconds a tool call may run (default 120).
+        #[arg(long)]
+        timeout: Option<u64>,
+        /// Add it turned off.
+        #[arg(long)]
+        disabled: bool,
+        /// Replace a server of the same name.
+        #[arg(long)]
+        replace: bool,
+        /// The command and its arguments, after `--`.
+        #[arg(last = true, required = true, num_args = 1.., value_name = "COMMAND")]
+        command: Vec<String>,
+    },
+    /// List the outbound MCP servers: name, on or off, command, and the
+    /// names of the env variables it gets (never their values).
+    List {
+        /// One JSON object on stdout (docs/guide.md, "JSON output").
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove an outbound MCP server from ~/.ryter/mcp.toml.
+    Remove {
+        /// Its name.
+        name: String,
+    },
     /// Speak MCP on stdio (other agents spawn this).
     Serve,
     /// Tiny echo MCP server for tests.
@@ -1543,6 +1579,59 @@ fn mcp_cmd(cmd: McpCmd) -> ryter_core::Result<()> {
     match cmd {
         McpCmd::Echo => ryter_core::serve_echo(),
         McpCmd::Serve => mcp_serve(),
+        McpCmd::Add {
+            name,
+            env,
+            timeout,
+            disabled,
+            replace,
+            command,
+        } => {
+            let home = config::home_dir();
+            let mut cfg = config::load_at(&home, None, false)?;
+            let server =
+                ryter_core::config::mcp_server_from_args(&command, &env, timeout, !disabled)
+                    .map_err(Error::Config)?;
+            ryter_core::config::mcp_server_name_ok(&name).map_err(Error::Config)?;
+            if cfg.mcp_servers.contains_key(&name) && !replace {
+                return Err(Error::Config(format!(
+                    "an MCP server called {name} is already set; --replace replaces it"
+                )));
+            }
+            cfg.mcp_servers.insert(name.clone(), server);
+            config::save_mcp(&home, &cfg)?;
+            println!(
+                "added MCP server {name} to {}; a new session connects it, a running one at /mcp",
+                home.join("mcp.toml").display()
+            );
+            Ok(())
+        }
+        McpCmd::List { json } => {
+            let home = config::home_dir();
+            let cfg = config::load_at(&home, None, false)?;
+            if json {
+                json_out::print(&json_out::mcp_servers(&cfg.mcp_servers));
+                return Ok(());
+            }
+            if cfg.mcp_servers.is_empty() {
+                println!("no MCP servers; add one: ryter mcp add <name> -- <command> [args…]");
+                return Ok(());
+            }
+            for (name, s) in &cfg.mcp_servers {
+                println!("{}", ryter_core::config::mcp_server_line(name, s));
+            }
+            Ok(())
+        }
+        McpCmd::Remove { name } => {
+            let home = config::home_dir();
+            let mut cfg = config::load_at(&home, None, false)?;
+            if cfg.mcp_servers.remove(&name).is_none() {
+                return Err(Error::Config(format!("no MCP server is called {name}")));
+            }
+            config::save_mcp(&home, &cfg)?;
+            println!("removed MCP server {name}");
+            Ok(())
+        }
     }
 }
 

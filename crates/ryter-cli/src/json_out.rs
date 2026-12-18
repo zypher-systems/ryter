@@ -1,5 +1,5 @@
 //! `--json` on `ryter sessions`, `spend`, `models`, `connections`,
-//! `storage` and `doctor` (0.74.0): one JSON object on stdout, for scripts.
+//! `storage` and `doctor` (0.74.0), and `mcp list` (0.79.0): one JSON object on stdout, for scripts.
 //!
 //! Every object carries `"schema": 1`. A field is only ever added under it;
 //! renaming or removing one raises the number. The fields are listed in
@@ -169,6 +169,25 @@ pub fn connections(cfg: &Config, has_key: impl Fn(&str) -> bool) -> Value {
         })
         .collect();
     json!({ "schema": SCHEMA, "default": cfg.default_connection, "connections": rows })
+}
+
+/// `ryter mcp list --json`: each outbound server, with the names of its
+/// env variables (never their values: they are often keys).
+pub fn mcp_servers(servers: &BTreeMap<String, ryter_core::config::McpServerConfig>) -> Value {
+    let rows: Vec<Value> = servers
+        .iter()
+        .map(|(name, s)| {
+            json!({
+                "name": name,
+                "command": s.command,
+                "args": s.args,
+                "enabled": s.enabled,
+                "env": s.env.keys().collect::<Vec<_>>(),
+                "timeout_secs": s.timeout_secs,
+            })
+        })
+        .collect();
+    json!({ "schema": SCHEMA, "servers": rows })
 }
 
 /// `ryter storage --json`: the figures, and what each cleanup would

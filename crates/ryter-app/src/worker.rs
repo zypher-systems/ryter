@@ -71,6 +71,16 @@ pub enum Work {
         /// Per-request cancellation when this turn came from MCP.
         inbound: Option<Arc<crate::host::InboundTurn>>,
     },
+    /// `/mcp__server__prompt`: get the prompt from its MCP server
+    /// (`prompts/get`, its words bound to the prompt's arguments) and send
+    /// its text as the message. A prompt that can't be had is the message's
+    /// own failure: an `Error` event, and no turn.
+    McpPrompt {
+        /// The prompt, and the words after it.
+        call: crate::slash::McpPromptCall,
+        /// Images and PDFs sent with it.
+        attachments: Vec<ryter_core::media::Part>,
+    },
     /// `/btw`: a side question on the conversation, answered by the
     /// current mode's own model with read tools only. It comes back as
     /// [`AgentEvent::Btw`] and never enters the conversation. The screens
@@ -585,6 +595,30 @@ pub fn run(init: WorkerInit) {
                     });
                     if let Some(reply) = reply {
                         let _ = reply.send(String::new());
+                    }
+                }
+            }
+            Ok(Work::McpPrompt { call, attachments }) => {
+                let Some(a) = &mut agent else {
+                    let _ = ev_tx.send(AgentEvent::Error {
+                        message: "no API key — /provider set-key".into(),
+                        turn: true,
+                    });
+                    continue;
+                };
+                a.ctx.cancel.reset();
+                match mcp_prompt_text(a.ctx.mcp.as_ref(), &call, &a.ctx.cancel) {
+                    Ok((text, parts)) => {
+                        let mut all = attachments;
+                        all.extend(parts);
+                        let _ = rt.block_on(a.turn_with(&text, all));
+                        refresh_live(a, &live_status, &live_spend, &live_transcript);
+                    }
+                    Err(message) => {
+                        let _ = ev_tx.send(AgentEvent::Error {
+                            message,
+                            turn: true,
+                        });
                     }
                 }
             }
@@ -1628,6 +1662,40 @@ fn enrich(m: &mut ryter_core::ModelInfo, book: &PriceBook) {
     }
 }
 
+/// The text of the MCP prompt `call` names, from its server, with its
+/// words bound to the prompt's arguments; or what to say instead.
+pub fn mcp_prompt_text(
+    hub: Option<&Arc<Mutex<ryter_core::McpHub>>>,
+    call: &crate::slash::McpPromptCall,
+    cancel: &Cancel,
+) -> std::result::Result<(String, Vec<ryter_core::media::Part>), String> {
+    let name = ryter_core::mcp::prompt_command(&call.server, &call.prompt);
+    let hub = hub.ok_or_else(|| format!("/{name}: no MCP servers are connected"))?;
+    let (declared, live) = {
+        let h = hub
+            .lock()
+            .map_err(|_| "the session's MCP hub failed".to_string())?;
+        let declared = h
+            .prompts()
+            .into_iter()
+            .find(|p| p.server == call.server && p.name == call.prompt)
+            .map(|p| p.arguments)
+            .ok_or_else(|| {
+                if h.knows(&call.server) {
+                    format!(
+                        "MCP server {} offers no prompt {}",
+                        call.server, call.prompt
+                    )
+                } else {
+                    format!("no MCP server is called {}", call.server)
+                }
+            })?;
+        (declared, h.need(&call.server).map_err(|e| e.to_string())?)
+    };
+    let args = crate::slash::bind_prompt_args(call, &declared)?;
+    ryter_core::mcp::get_prompt(&live, &call.prompt, &args, Some(cancel)).map_err(|e| e.to_string())
+}
+
 /// Start the outbound servers, each state told as an `McpStatus` event as
 /// it changes, for as long as the hub lives.
 fn connect_mcp(
@@ -1809,6 +1877,25 @@ fn undo_event(redo: bool, out: ryter_core::UndoOutcome) -> AgentEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An MCP prompt that can't be had says why, and starts no turn.
+    #[test]
+    fn an_mcp_prompt_that_cant_be_had_says_why() {
+        let call = |line: &str| match crate::slash::resolve(&Default::default(), line) {
+            crate::slash::Slash::McpPrompt(c) => c,
+            other => panic!("{other:?}"),
+        };
+        let cancel = Cancel::new();
+        assert_eq!(
+            mcp_prompt_text(None, &call("/mcp__gh__review 1"), &cancel).unwrap_err(),
+            "/mcp__gh__review: no MCP servers are connected"
+        );
+        let hub = Arc::new(Mutex::new(ryter_core::McpHub::new()));
+        assert_eq!(
+            mcp_prompt_text(Some(&hub), &call("/mcp__gh__review"), &cancel).unwrap_err(),
+            "no MCP server is called gh"
+        );
+    }
 
     /// A routing change reaches the live provider whole, without the key
     /// being resolved again: with no key resolvable anywhere, the live

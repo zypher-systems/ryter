@@ -783,6 +783,9 @@ pub struct ReplayProvider {
     between: Option<Box<dyn Fn(usize) + Send + Sync>>,
     /// Turns served so far.
     served: std::sync::atomic::AtomicUsize,
+    /// Each request's system prompt, as served: what a test reads to see
+    /// the prompt the model was sent.
+    systems: Option<std::sync::Arc<Mutex<Vec<Option<String>>>>>,
 }
 
 impl ReplayProvider {
@@ -796,6 +799,7 @@ impl ReplayProvider {
             repeat_last: true,
             between: None,
             served: std::sync::atomic::AtomicUsize::new(0),
+            systems: None,
         }
     }
 
@@ -814,6 +818,7 @@ impl ReplayProvider {
             repeat_last: false,
             between: None,
             served: std::sync::atomic::AtomicUsize::new(0),
+            systems: None,
         }
     }
 
@@ -822,6 +827,15 @@ impl ReplayProvider {
     /// test stands in for the user editing a file.
     pub fn between(mut self, f: impl Fn(usize) + Send + Sync + 'static) -> Self {
         self.between = Some(Box::new(f));
+        self
+    }
+
+    /// Keep each request's system prompt in `systems`, in order.
+    pub fn recording_systems(
+        mut self,
+        systems: std::sync::Arc<Mutex<Vec<Option<String>>>>,
+    ) -> Self {
+        self.systems = Some(systems);
         self
     }
 
@@ -840,7 +854,12 @@ impl ReplayProvider {
 
 #[async_trait]
 impl Provider for ReplayProvider {
-    async fn stream(&self, _req: CompletionRequest) -> Result<DeltaStream> {
+    async fn stream(&self, req: CompletionRequest) -> Result<DeltaStream> {
+        if let Some(systems) = &self.systems {
+            if let Ok(mut s) = systems.lock() {
+                s.push(req.system.clone());
+            }
+        }
         if let Some(err) = &self.stream_err {
             return Err(crate::Error::Provider(err.clone()));
         }

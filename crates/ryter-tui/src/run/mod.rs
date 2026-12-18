@@ -950,6 +950,9 @@ fn drain_user_prompts(
             title, question, ..
         } => title.clone().unwrap_or_else(|| question.clone()),
         UserRequest::Password { prompt, .. } => prompt.clone(),
+        UserRequest::Form { title, message, .. } => {
+            title.clone().unwrap_or_else(|| message.clone())
+        }
     };
     match req {
         UserRequest::Permission {
@@ -1003,6 +1006,11 @@ fn drain_user_prompts(
             view.panels
                 .push(Box::new(AskModal::new(question, options).titled(title)));
         }
+        // Screens part of 0.79.0: the ask_user card gains the form's fields
+        // (ryter_app::form::FormState). Until then a form is closed unanswered.
+        UserRequest::Form { reply, .. } => {
+            let _ = reply.send(ryter_app::form::FormReply::Cancel);
+        }
         UserRequest::Password {
             prompt,
             again,
@@ -1032,7 +1040,7 @@ pub fn ask_for(req: &UserRequest) -> &'static str {
         UserRequest::Permission { .. } => "allow?",
         UserRequest::Plan { .. } => "plan?",
         UserRequest::Run { .. } => "run?",
-        UserRequest::Question { .. } => "question",
+        UserRequest::Question { .. } | UserRequest::Form { .. } => "question",
         UserRequest::Password { .. } => "password",
     }
 }

@@ -812,8 +812,21 @@ fn spec(name: &str) -> Option<ToolSpec> {
             },"required":["hat","reason"]}),
         ),
         "ask_user" => (
-            "Ask the human a question. Use options for a short multiple-choice; omit options for free text.",
-            json!({"type":"object","properties":{"question":{"type":"string"},"options":{"type":"array","items":{"type":"string"}}},"required":["question"]}),
+            "Ask the human a question. Use options for a short multiple-choice; omit options for free text. \
+             For several answers at once, send fields instead of options: the user fills in a form, \
+             and the answer comes back as JSON by field name.",
+            json!({"type":"object","properties":{
+                "question":{"type":"string"},
+                "options":{"type":"array","items":{"type":"string"}},
+                "fields":{"type":"array","description":"a form, in the order to show it","items":{"type":"object","properties":{
+                    "name":{"type":"string"},
+                    "type":{"type":"string","enum":["text","number","integer","boolean","choice"]},
+                    "title":{"type":"string"},
+                    "description":{"type":"string"},
+                    "options":{"type":"array","items":{"type":"string"},"description":"for a choice"},
+                    "required":{"type":"boolean"}
+                },"required":["name","type"]}}
+            },"required":["question"]}),
         ),
         "check_package" => (
             "A dependency's latest release and its known security advisories, from its registry \
@@ -1016,7 +1029,18 @@ fn mcp_use(args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
         Ok(r) => r,
         Err(e) => return Ok(ToolOutput::err(e.to_string())),
     };
-    match crate::mcp::call_tool_parts(&server, &tool, arguments, Some(&ctx.cancel)) {
+    // A form the server asks for while the tool runs goes to the user's
+    // screen; with no screen (headless), it is declined.
+    let elicit = |e: crate::mcp::Elicitation| match &ctx.user_io {
+        Some(io) => io.form(
+            Some(&crate::mcp::elicit_title(&e.server)),
+            &e.message,
+            e.form,
+            &ctx.cancel,
+        ),
+        None => crate::form::FormReply::Decline,
+    };
+    match crate::mcp::call_tool_with(&server, &tool, arguments, Some(&ctx.cancel), Some(&elicit)) {
         Ok((t, parts)) => {
             let mut out = ToolOutput::ok(t);
             out.parts = parts;
@@ -1046,6 +1070,29 @@ fn ask_user(args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
     let Some(io) = &ctx.user_io else {
         return Ok(ToolOutput::unanswered("ask_user needs the TUI"));
     };
+    if let Some(fields) = args.get("fields").filter(|f| !f.is_null()) {
+        let form = match crate::form::Form::from_fields(fields) {
+            Ok(f) => f,
+            Err(why) => return Ok(ToolOutput::err(format!("ask_user: {why}"))),
+        };
+        let reply = io.form(None, q, form, &ctx.cancel);
+        if ctx.cancel.is_cancelled() {
+            return Err(crate::error::Error::Cancelled);
+        }
+        return Ok(match reply {
+            crate::form::FormReply::Accept(values) => {
+                ToolOutput::ok(Value::Object(values).to_string())
+            }
+            crate::form::FormReply::Decline => ToolOutput::err(
+                "the user declined to answer. Don't ask it again: finish what you can \
+                 without it, or stop and wait for their next message",
+            ),
+            crate::form::FormReply::Cancel => ToolOutput::err(
+                "the user closed the question without answering. Don't ask it again: finish \
+                 what you can without it, or stop and wait for their next message",
+            ),
+        });
+    }
     let answer = io.ask(q, options, &ctx.cancel);
     if ctx.cancel.is_cancelled() {
         return Err(crate::error::Error::Cancelled);
@@ -3313,6 +3360,66 @@ mod tests {
         let out = gated_execute("ask_user", &json!({"question": "ok?"}), &c).unwrap();
         assert!(out.is_error);
         assert!(out.text.contains("TUI"), "{out:?}");
+    }
+
+    /// `ask_user` with fields puts a form up, in the fields' order, and
+    /// the model gets the answers as JSON by name; a declined form is a
+    /// refusal it is told not to ask again.
+    #[test]
+    fn ask_user_with_fields_is_a_form() {
+        let dir = TempDir::new().unwrap();
+        let mut c = ctx(Role::Plan, dir.path());
+        let (io, rx) = crate::user_io::UserIo::pair();
+        c.user_io = Some(io);
+        let screen = std::thread::spawn(move || {
+            let mut asked = Vec::new();
+            for answer in [true, false] {
+                let Ok(crate::user_io::UserRequest::Form {
+                    title,
+                    message,
+                    form,
+                    reply,
+                }) = rx.recv()
+                else {
+                    panic!("a form")
+                };
+                asked.push((
+                    title,
+                    message,
+                    form.fields.len(),
+                    form.fields[0].name.clone(),
+                ));
+                let r = if answer {
+                    let typed = json!({"size": "m", "count": "2"});
+                    crate::form::FormReply::Accept(form.check(typed.as_object().unwrap()).unwrap())
+                } else {
+                    crate::form::FormReply::Decline
+                };
+                reply.send(r).unwrap();
+            }
+            asked
+        });
+        let args = json!({"question": "Which?", "fields": [
+            {"name": "size", "type": "choice", "options": ["s", "m"], "required": true},
+            {"name": "count", "type": "integer"}
+        ]});
+        let out = gated_execute("ask_user", &args, &c).unwrap();
+        assert!(!out.is_error, "{out:?}");
+        assert_eq!(out.text, r#"{"count":2,"size":"m"}"#);
+        let out = gated_execute("ask_user", &args, &c).unwrap();
+        assert!(out.is_error && out.text.contains("declined"), "{out:?}");
+        let asked = screen.join().unwrap();
+        assert_eq!(
+            asked[0],
+            (None, "Which?".to_string(), 2, "size".to_string())
+        );
+        let bad = gated_execute(
+            "ask_user",
+            &json!({"question": "x", "fields": [{"name": "a", "type": "list"}]}),
+            &c,
+        )
+        .unwrap();
+        assert!(bad.is_error && bad.text.contains("type list"), "{bad:?}");
     }
 }
 

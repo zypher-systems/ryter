@@ -16,6 +16,7 @@ pub mod doctor;
 pub mod error;
 pub mod event;
 pub mod failures;
+pub mod form;
 pub mod git;
 pub mod hooks;
 pub mod ids;

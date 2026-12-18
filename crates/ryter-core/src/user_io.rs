@@ -112,6 +112,19 @@ pub enum UserRequest {
         /// Reply channel.
         reply: mpsc::Sender<String>,
     },
+    /// A form to fill in: an MCP server's elicitation, or the model's
+    /// `ask_user` with fields. Its fields are [`crate::form::Form`]'s; the
+    /// screens share their editing state in `ryter_app::form::FormState`.
+    Form {
+        /// Who asks: `github asks` for a server; `None` is the model.
+        title: Option<String>,
+        /// What it asks, in its words.
+        message: String,
+        /// The fields.
+        form: crate::form::Form,
+        /// Reply channel: accept with the values, decline, or cancel.
+        reply: mpsc::Sender<crate::form::FormReply>,
+    },
     /// sudo wants the user's password, for a command they approved to run
     /// as root. What is typed goes to sudo and nowhere else.
     Password {
@@ -408,6 +421,33 @@ impl UserIo {
         }
     }
 
+    /// Ask the user to fill in `form`. Nobody there, the wait over, or the
+    /// turn stopped is a cancel.
+    pub fn form(
+        &self,
+        title: Option<&str>,
+        message: &str,
+        form: crate::form::Form,
+        cancel: &Cancel,
+    ) -> crate::form::FormReply {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        let req = UserRequest::Form {
+            title: title.map(str::to_string),
+            message: message.to_string(),
+            form,
+            reply: reply_tx,
+        };
+        if self.send(req).is_err() {
+            return crate::form::FormReply::Cancel;
+        }
+        match wait(&reply_rx, cancel) {
+            WaitOutcome::Ready(v) => v,
+            WaitOutcome::TimedOut | WaitOutcome::Cancelled | WaitOutcome::Gone => {
+                crate::form::FormReply::Cancel
+            }
+        }
+    }
+
     /// Show the user a plan and wait for their answer. A plan takes reading,
     /// so this waits as long as they take: a prompt's five-minute limit
     /// would reject a plan the user was still on. No answer (the turn was
@@ -475,6 +515,9 @@ impl UserIo {
                 title.clone().unwrap_or_else(|| question.clone()),
             )),
             UserRequest::Plan { title, .. } => Some(("plan", title.clone())),
+            UserRequest::Form { title, message, .. } => {
+                Some(("question", title.clone().unwrap_or_else(|| message.clone())))
+            }
             UserRequest::Run { .. } => Some(("run", "how the project runs".to_string())),
             _ => None,
         };

@@ -3,7 +3,10 @@
 //! (`ryter_prompt`). The screens' own commands win (`R-PAL-18`), then the
 //! names of commands that were removed, which say what took their place,
 //! then the user's commands and skills, expanded here and nowhere else.
+//! `/mcp__server__prompt` runs a prompt from an MCP server (0.79.0): the
+//! worker gets it from the server ([`McpPromptCall`]).
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use ryter_core::SlashCatalog;
@@ -149,8 +152,164 @@ pub enum Slash {
     Removed(String),
     /// A user command or skill, ready to send.
     Run(Expansion),
+    /// A prompt from an MCP server: the worker gets its text from the
+    /// server (`Work::McpPrompt`) and sends that.
+    McpPrompt(McpPromptCall),
     /// A command name nobody knows.
     Unknown(String),
+}
+
+/// `/mcp__server__prompt args`, read: which prompt, and the words after it
+/// ([`bind_prompt_args`] binds them to its arguments).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpPromptCall {
+    /// The server's name in `mcp.toml`.
+    pub server: String,
+    /// The prompt's name on the server.
+    pub prompt: String,
+    /// The words after the command, as typed.
+    pub args: String,
+    /// What the chat shows as the user's message: the line as typed.
+    pub shown: String,
+}
+
+/// The palette's kind for an MCP prompt's row.
+pub const MCP_PROMPT_KIND: &str = "mcp prompt";
+
+/// What `ryter -p` and inbound MCP say for an MCP prompt: they connect no
+/// MCP servers.
+pub fn mcp_prompt_needs_screen(name: &str) -> String {
+    format!("/{name} is a prompt from an MCP server; it runs in the TUI and the window")
+}
+
+/// `/mcp__server__prompt` read, or `None` when the name is not of that
+/// shape.
+fn mcp_prompt(cmd: &str, rest: &str) -> Option<McpPromptCall> {
+    let tail = cmd.strip_prefix("mcp__")?;
+    let (server, prompt) = tail.split_once("__")?;
+    if server.is_empty() || prompt.is_empty() {
+        return None;
+    }
+    Some(McpPromptCall {
+        server: server.to_string(),
+        prompt: prompt.to_string(),
+        args: rest.to_string(),
+        shown: if rest.is_empty() {
+            format!("/{cmd}")
+        } else {
+            format!("/{cmd} {rest}")
+        },
+    })
+}
+
+/// Bind the words after an MCP prompt's command to its arguments:
+/// `name=value` to the argument of that name, then the other words in
+/// order to the arguments not yet given, the last of them taking the rest
+/// of the line. `"two words"` is one word. Refused, with what to say, when
+/// one the prompt needs has no value.
+pub fn bind_prompt_args(
+    call: &McpPromptCall,
+    declared: &[ryter_core::mcp::McpPromptArg],
+) -> Result<BTreeMap<String, String>, String> {
+    let mut out = BTreeMap::new();
+    let mut loose = Vec::new();
+    for word in split_words(&call.args) {
+        match word.split_once('=') {
+            Some((k, v)) if declared.iter().any(|a| a.name == k) => {
+                out.insert(k.to_string(), v.to_string());
+            }
+            _ => loose.push(word),
+        }
+    }
+    let open: Vec<&str> = declared
+        .iter()
+        .filter(|a| !out.contains_key(&a.name))
+        .map(|a| a.name.as_str())
+        .collect();
+    let mut words = loose.into_iter();
+    for (i, name) in open.iter().enumerate() {
+        let value = if i + 1 == open.len() {
+            words.by_ref().collect::<Vec<_>>().join(" ")
+        } else {
+            words.next().unwrap_or_default()
+        };
+        if !value.is_empty() {
+            out.insert((*name).to_string(), value);
+        }
+    }
+    let missing: Vec<String> = declared
+        .iter()
+        .filter(|a| a.required && !out.contains_key(&a.name))
+        .map(|a| format!("<{}>", a.name))
+        .collect();
+    if !missing.is_empty() {
+        return Err(format!(
+            "/{}: no value for {}",
+            ryter_core::mcp::prompt_command(&call.server, &call.prompt),
+            missing.join(" ")
+        ));
+    }
+    Ok(out)
+}
+
+/// Words split at spaces, `"…"` or `'…'` holding one together.
+fn split_words(s: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut any = false;
+    for c in s.chars() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), c) => cur.push(c),
+            (None, '"' | '\'') => {
+                quote = Some(c);
+                any = true;
+            }
+            (None, c) if c.is_whitespace() => {
+                if any || !cur.is_empty() {
+                    words.push(std::mem::take(&mut cur));
+                }
+                any = false;
+            }
+            (None, c) => cur.push(c),
+        }
+    }
+    if any || !cur.is_empty() {
+        words.push(cur);
+    }
+    words
+}
+
+/// The palette's rows for the MCP servers' prompts, as both screens list
+/// them after the user's commands and skills.
+pub fn mcp_entries(prompts: &[ryter_core::mcp::McpPrompt]) -> Vec<Entry> {
+    prompts
+        .iter()
+        .map(|p| Entry {
+            name: p.command(),
+            kind: MCP_PROMPT_KIND,
+            description: if p.description.is_empty() {
+                format!("a prompt from MCP server {}", p.server)
+            } else {
+                p.description.clone()
+            },
+            arguments: p
+                .arguments
+                .iter()
+                .map(|a| {
+                    if a.required {
+                        format!("<{}>", a.name)
+                    } else {
+                        format!("[{}]", a.name)
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" "),
+            takes_arguments: !p.arguments.is_empty(),
+            shadowed: false,
+        })
+        .collect()
 }
 
 /// Read a line the user (or a caller) sent.
@@ -163,6 +322,9 @@ pub fn resolve(catalog: &SlashCatalog, line: &str) -> Slash {
         .split_once(char::is_whitespace)
         .map(|(a, b)| (a, b.trim()))
         .unwrap_or((raw, ""));
+    if let Some(call) = mcp_prompt(cmd, rest) {
+        return Slash::McpPrompt(call);
+    }
     let lower = cmd.to_ascii_lowercase();
     if BUILT_IN.contains(&lower.as_str()) {
         if FRONTS_SKILL.contains(&lower.as_str()) && !rest.is_empty() {
@@ -237,6 +399,10 @@ pub fn headless(catalog: &SlashCatalog, line: &str) -> Result<(String, Vec<Strin
     match resolve(catalog, line) {
         Slash::Text => Ok((line.to_string(), Vec::new())),
         Slash::Run(e) => Ok((e.prompt, e.notices)),
+        Slash::McpPrompt(call) => Err(mcp_prompt_needs_screen(&ryter_core::mcp::prompt_command(
+            &call.server,
+            &call.prompt,
+        ))),
         Slash::BuiltIn { name, .. } => Err(screens_only(&name)),
         Slash::Removed(hint) => Err(hint),
         Slash::Unknown(name) => Err(unknown(&name)),
@@ -285,7 +451,7 @@ fn is_name(s: &str) -> bool {
 pub struct Entry {
     /// Its name.
     pub name: String,
-    /// `skill` or `command`.
+    /// `skill`, `command`, or `mcp prompt` ([`mcp_entries`]).
     pub kind: &'static str,
     /// Its one-line help.
     pub description: String,
@@ -347,6 +513,64 @@ mod tests {
             home: home.path().to_path_buf(),
             ..Default::default()
         }
+    }
+
+    fn arg(name: &str, required: bool) -> ryter_core::mcp::McpPromptArg {
+        ryter_core::mcp::McpPromptArg {
+            name: name.into(),
+            description: String::new(),
+            required,
+        }
+    }
+
+    /// `/mcp__github__review 42 be brief` reads as the server's prompt, and
+    /// its words bind to the prompt's arguments.
+    #[test]
+    fn an_mcp_prompt_reads_and_binds() {
+        let cat = SlashCatalog::default();
+        let Slash::McpPrompt(call) =
+            resolve(&cat, "/mcp__github__review 42 focus=\"the tests\" be brief")
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (call.server.as_str(), call.prompt.as_str()),
+            ("github", "review")
+        );
+        assert_eq!(
+            call.shown,
+            "/mcp__github__review 42 focus=\"the tests\" be brief"
+        );
+        let declared = [arg("pr", true), arg("focus", false), arg("tone", false)];
+        let bound = bind_prompt_args(&call, &declared).unwrap();
+        assert_eq!(bound["pr"], "42");
+        assert_eq!(bound["focus"], "the tests");
+        assert_eq!(bound["tone"], "be brief");
+        let Slash::McpPrompt(bare) = resolve(&cat, "/mcp__github__review") else {
+            panic!()
+        };
+        assert_eq!(
+            bind_prompt_args(&bare, &declared),
+            Err("/mcp__github__review: no value for <pr>".into())
+        );
+        assert_eq!(
+            headless(&cat, "/mcp__github__review"),
+            Err(
+                "/mcp__github__review is a prompt from an MCP server; it runs in the TUI and \
+                 the window"
+                    .into()
+            )
+        );
+        let rows = mcp_entries(&[ryter_core::mcp::McpPrompt {
+            server: "github".into(),
+            name: "review".into(),
+            description: String::new(),
+            arguments: declared.to_vec(),
+        }]);
+        assert_eq!(rows[0].name, "mcp__github__review");
+        assert_eq!(rows[0].kind, MCP_PROMPT_KIND);
+        assert_eq!(rows[0].arguments, "<pr> [focus] [tone]");
+        assert_eq!(rows[0].description, "a prompt from MCP server github");
     }
 
     /// `~/.ryter/commands/tidy.md` runs as `/tidy x`: what every way in

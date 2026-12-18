@@ -235,6 +235,11 @@ enum Pending {
     Permission(mpsc::Sender<Permission>),
     Plan(mpsc::Sender<PlanAnswer>),
     Question(mpsc::Sender<String>),
+    /// A form (0.79.0): its fields, to check what the page sends back.
+    Form(
+        ryter_app::form::Form,
+        mpsc::Sender<ryter_app::form::FormReply>,
+    ),
     Password(mpsc::Sender<Option<(String, bool)>>),
 }
 
@@ -959,6 +964,16 @@ fn card_of(req: UserRequest) -> (Value, Pending) {
             json!({ "kind": "password", "prompt": prompt, "again": again }),
             Pending::Password(reply),
         ),
+        // The card's fields and words are ryter-app's, as the TUI's are.
+        UserRequest::Form {
+            title,
+            message,
+            form,
+            reply,
+        } => {
+            let state = ryter_app::form::FormState::new(title, message, form.clone());
+            (state.card(), Pending::Form(form, reply))
+        }
     }
 }
 
@@ -1323,6 +1338,15 @@ fn message(s: &mut Session, app: &AppHandle, text: &str, hold: bool) {
             (e.shown, e.prompt)
         }
         Slash::Removed(hint) => return say(app, &hint, Some("warn")),
+        // Screens part of 0.79.0: sent as `Work::McpPrompt`.
+        Slash::McpPrompt(call) => {
+            let name = ryter_core::mcp::prompt_command(&call.server, &call.prompt);
+            return say(
+                app,
+                &ryter_app::slash::mcp_prompt_needs_screen(&name),
+                Some("warn"),
+            );
+        }
         Slash::BuiltIn { name, .. } => {
             return say(
                 app,
@@ -1959,6 +1983,13 @@ fn permission_answer(answer: &Value) -> Permission {
 }
 
 fn answer_card(s: &mut Session, app: &AppHandle, id: u64, answer: &Value) {
+    // A form whose values don't check stays open, and the page is told why.
+    if let Some(Pending::Form(form, _)) = s.pending.get(&id) {
+        if let Err(why) = form_answer(form, answer) {
+            say(app, &why, Some("warn"));
+            return;
+        }
+    }
     let Some(pending) = s.pending.remove(&id) else {
         return;
     };
@@ -1981,6 +2012,10 @@ fn answer_card(s: &mut Session, app: &AppHandle, id: u64, answer: &Value) {
         Pending::Question(tx) => {
             let _ = tx.send(answer.as_str().unwrap_or_default().to_string());
         }
+        Pending::Form(form, tx) => {
+            let _ =
+                tx.send(form_answer(&form, answer).unwrap_or(ryter_app::form::FormReply::Cancel));
+        }
         Pending::Password(tx) => {
             // Straight to sudo through the worker's askpass: nothing here
             // keeps it.
@@ -1992,6 +2027,19 @@ fn answer_card(s: &mut Session, app: &AppHandle, id: u64, answer: &Value) {
         }
     }
     let _ = app.emit(ASK_DONE_EVENT, &json!({ "id": id }));
+}
+
+/// What the page sent for a form: `"decline"`, `"cancel"`, or
+/// `{"values": {…}}`, checked against the form's fields.
+fn form_answer(
+    form: &ryter_app::form::Form,
+    answer: &Value,
+) -> Result<ryter_app::form::FormReply, String> {
+    match answer.as_str() {
+        Some("decline") => Ok(ryter_app::form::FormReply::Decline),
+        Some(_) => Ok(ryter_app::form::FormReply::Cancel),
+        None => ryter_app::form::reply_from_values(form, &answer["values"]),
+    }
 }
 
 /// A settings change the session's thread can't take, because it has

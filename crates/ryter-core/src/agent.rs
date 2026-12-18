@@ -1270,7 +1270,31 @@ impl Agent {
         }
         // Files the user named with `@` (#219): named for the model after
         // what was typed, and an `@+` one's contents read through the gate.
-        let sent = crate::mention::expand(user, &self.ctx);
+        // `@server:uri` reads a resource from an MCP server (0.79.0): the
+        // screens are told of each read, and its images go with the message
+        // when the model takes them, else as a line saying what was left out.
+        let expanded = crate::mention::expand_with(user, &self.ctx);
+        for message in &expanded.reads {
+            self.emit(AgentEvent::Notice {
+                message: message.clone(),
+            })?;
+        }
+        let mut sent = expanded.text;
+        let mut parts = parts;
+        if !expanded.parts.is_empty() {
+            let (provider, model, connection) = self.hat_stack();
+            let vision = crate::media::takes_images(&self.home, &connection, &model);
+            let mut all = parts.clone();
+            all.extend(expanded.parts.iter().cloned());
+            if crate::media::refusal(&model, &all, provider.takes(), vision).is_some() {
+                for p in &expanded.parts {
+                    sent.push('\n');
+                    sent.push_str(&crate::media::not_taken(p));
+                }
+            } else {
+                parts = all;
+            }
+        }
         let content = match note {
             Some(note) => format!("{note}\n\n{sent}"),
             None => sent,
@@ -1306,6 +1330,10 @@ impl Agent {
         // the whole conversation, every time memory was touched.
         self.ensure_project_map();
         let mut system = self.system_prompt()?;
+        // The MCP tools the prompt names: a server that adds or drops a tool
+        // mid-turn (`tools/list_changed`) is in the next round's prompt, and
+        // the prompt is the same text, cache and all, until one does.
+        let mut mcp_named = self.mcp_section().0;
         // The model that has read this conversation so far. A hat on another
         // model reads it all again, uncached: the user is told what that is.
         let mut reader = self.last_reader();
@@ -1332,6 +1360,11 @@ impl Agent {
                 self.emit(AgentEvent::Steered { text: text.clone() })?;
                 let sent = crate::mention::expand(&text, &self.ctx);
                 self.push_ryter(crate::steer::as_sent(&sent))?;
+            }
+            let mcp_now = self.mcp_section().0;
+            if mcp_now != mcp_named {
+                mcp_named = mcp_now;
+                system = self.system_prompt()?;
             }
             // Files this round's edits landed in: the check runs after it.
             let mut edited: Vec<String> = Vec::new();
@@ -5973,7 +6006,25 @@ impl Agent {
             self.project_map.as_deref(),
             self.observed.as_deref(),
         ));
+        let (section, servers) = self.mcp_section();
+        parts.extend(crate::prompt::mcp_part(section, servers));
         parts
+    }
+
+    /// The MCP servers' tool names as the prompt lists them, and how many
+    /// servers that is: the same text until a server or tool comes or goes.
+    fn mcp_section(&self) -> (Option<String>, usize) {
+        let Some(hub) = &self.ctx.mcp else {
+            return (None, 0);
+        };
+        let Ok(hub) = hub.lock() else {
+            return (None, 0);
+        };
+        let section = hub.prompt_section();
+        let servers = section
+            .as_deref()
+            .map_or(0, |s| s.lines().filter(|l| l.starts_with("- ")).count());
+        (section, servers)
     }
 
     /// Change which ignore files are read (`[ignore]`). The tools follow
@@ -8003,6 +8054,82 @@ mod tests {
             "{got:?}"
         );
         assert!(!got[1].1.contains("notes skill"), "once: {got:?}");
+    }
+
+    /// The system prompt names the MCP servers' tools (0.79.0). It is the
+    /// same bytes turn after turn while they don't change, so the cache
+    /// holds; a tool a server adds mid-turn is in the very next request's
+    /// prompt.
+    #[tokio::test]
+    async fn the_prompt_names_mcp_tools_and_changes_only_with_them() {
+        use crate::mcp::fake;
+        let systems = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (_home, _cwd, mut agent) = setup(
+            ReplayProvider::scripted(vec![
+                say("hello"),
+                say("again"),
+                call(
+                    "use_tool",
+                    serde_json::json!({"name": "fake__add", "arguments": {}}),
+                ),
+                say("done"),
+            ])
+            .recording_systems(systems.clone()),
+        );
+        let srv = TempDir::new().unwrap();
+        let arms = [
+            fake::init(false, false),
+            fake::arm(
+                &fake::method("tools/list"),
+                &format!(
+                    "      if [ -n \"$added\" ]; then\n{}\n      else\n{}\n      fi",
+                    fake::answer(&format!(
+                        r#"{{"tools":[{},{}]}}"#,
+                        fake::tool("add"),
+                        fake::tool("weather")
+                    )),
+                    fake::answer(&format!(r#"{{"tools":[{}]}}"#, fake::tool("add"))),
+                ),
+            ),
+            // It says its tools changed before it answers the call.
+            fake::arm(
+                &fake::method("tools/call"),
+                &format!(
+                    "      added=1\n{}\n{}",
+                    fake::say(r#"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#),
+                    fake::answer(r#"{"content":[{"type":"text","text":"added"}]}"#),
+                ),
+            ),
+        ]
+        .concat();
+        let hub = crate::mcp::McpHub::connect(
+            &[("fake".to_string(), fake::server(srv.path(), &arms))].into(),
+        )
+        .unwrap();
+        agent.ctx.mcp = Some(Arc::new(std::sync::Mutex::new(hub)));
+        agent.turn("hi").await.unwrap();
+        agent.turn("hi again").await.unwrap();
+        agent.turn("add a tool").await.unwrap();
+        let systems = systems.lock().unwrap().clone();
+        assert_eq!(systems.len(), 4, "{systems:?}");
+        let first = systems[0].clone().unwrap();
+        assert!(first.ends_with("- fake: add\n"), "{first}");
+        assert_eq!(systems[1].as_deref(), Some(first.as_str()), "byte for byte");
+        assert_eq!(
+            systems[2].as_deref(),
+            Some(first.as_str()),
+            "before the call"
+        );
+        let last = systems[3].clone().unwrap();
+        assert!(last.ends_with("- fake: add, weather\n"), "{last}");
+        assert_eq!(
+            first.strip_suffix("- fake: add\n"),
+            last.strip_suffix("- fake: add, weather\n"),
+            "only the MCP section changed"
+        );
+        let parts = agent.prompt_parts();
+        let mcp = parts.iter().find(|p| p.name == "mcp").unwrap();
+        assert_eq!(mcp.path.as_deref(), Some("1 MCP server"));
     }
 
     /// A monorepo's folder instructions (0.67.0): `pkg/a/AGENTS.md` is not

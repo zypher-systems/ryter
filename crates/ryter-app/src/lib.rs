@@ -12,6 +12,7 @@ pub mod attach;
 pub mod diag;
 pub mod doctor;
 pub mod effort;
+pub mod form;
 pub mod highlight;
 pub mod host;
 pub mod launch;
@@ -38,7 +39,7 @@ pub use models::typed_model_id;
 pub use queue::{MessageQueue, Route, TurnState};
 pub use rules::rule_draft;
 pub use sidecar_settings::SidecarSettings;
-pub use slash::{CatalogAt, Expansion, Slash};
+pub use slash::{CatalogAt, Expansion, McpPromptCall, Slash};
 pub use tests_seen::{TestsSeen, test_summary};
 pub use worker::{BtwStop, LiveSettings, ModelChecks, Work, WorkerInit, book_for};
 

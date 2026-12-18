@@ -9,6 +9,11 @@
 //! `read_file` is, hooks included, so a secret is refused, a hook can deny
 //! it, and the read counts as seen for the rule that a file is read before
 //! it is rewritten.
+//!
+//! `@server:uri` (or `@server:name`) names a resource on one of the
+//! session's MCP servers (0.79.0): its contents are always attached, read
+//! from the server with `resources/read`, and the block says the read was
+//! an MCP call. Images come as parts of the message ([`expand_with`]).
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -28,6 +33,34 @@ pub const BLOCK_HEAD: &str = "[Ryter: files the user mentioned with @]";
 
 /// The one-line hint both screens show under their list of files.
 pub const HINT: &str = "@path#L20-45 names lines · @+path attaches its contents";
+
+/// The hint both screens show under a list of MCP resources.
+pub const RESOURCE_HINT: &str = "@server:resource attaches it, read from its MCP server";
+
+/// The resources an `@` query offers, as `server:uri`, best first, at most
+/// `limit`: those whose `server:uri` or `server:name` matches the query as
+/// [`rank`] matches a path. A query with no `:` in it offers a server's
+/// resources only once it names the server's start (`gi` for `github`), so
+/// a file being typed is not buried under them.
+pub fn rank_resources(
+    resources: &[crate::mcp::McpResource],
+    query: &str,
+    limit: usize,
+) -> Vec<String> {
+    let q = query.trim().to_lowercase();
+    let mut scored: Vec<(u32, String)> = resources
+        .iter()
+        .filter(|r| q.contains(':') || (!q.is_empty() && r.server.to_lowercase().starts_with(&q)))
+        .filter_map(|r| {
+            let by_uri = score(&r.mention().to_lowercase(), &q);
+            let by_name = score(&format!("{}:{}", r.server, r.name).to_lowercase(), &q);
+            by_uri.max(by_name).map(|s| (s, r.mention()))
+        })
+        .collect();
+    scored.sort_by(|(a, ma), (b, mb)| b.cmp(a).then(ma.len().cmp(&mb.len())).then(ma.cmp(mb)));
+    scored.dedup_by(|a, b| a.1 == b.1);
+    scored.into_iter().take(limit).map(|(_, m)| m).collect()
+}
 
 /// A mention in a message.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -489,6 +522,26 @@ enum Outcome {
     Refused(String, &'static str),
     /// Attached was asked, and the read failed.
     Unread(String, String),
+    /// An MCP resource, read from its server: the mention, the server, and
+    /// the text (images go as parts).
+    Resource(String, String, String),
+}
+
+/// A message as [`expand_with`] sends it.
+#[derive(Debug, Clone, Default)]
+pub struct Expanded {
+    /// The text: as typed, then the block.
+    pub text: String,
+    /// The images and PDFs MCP resources gave.
+    pub parts: Vec<crate::media::Part>,
+    /// Each MCP read made, as the screens say it: `read github:repo://x
+    /// from MCP server github`.
+    pub reads: Vec<String>,
+}
+
+/// What both screens say of an MCP resource a mention read.
+pub fn read_note(mention: &str, server: &str) -> String {
+    format!("@{mention}: read from MCP server {server} (resources/read)")
 }
 
 /// `text` as the model is sent it: as typed, and, when it mentions project
@@ -499,12 +552,37 @@ enum Outcome {
 /// own `read_file`, decided by the gate and run under the project's hooks
 /// as the model's is, so the file counts as seen.
 pub fn expand(text: &str, ctx: &ToolContext) -> String {
+    let e = expand_with(text, ctx);
+    let mut out = e.text;
+    for part in &e.parts {
+        out.push('\n');
+        out.push_str(&crate::media::not_taken(part));
+    }
+    out
+}
+
+/// [`expand`], with the images and PDFs MCP resources gave as parts, and
+/// the MCP reads made, for the screens to say.
+pub fn expand_with(text: &str, ctx: &ToolContext) -> Expanded {
+    let mut parts = Vec::new();
+    let mut reads = Vec::new();
+    let text = expand_inner(text, ctx, &mut parts, &mut reads);
+    Expanded { text, parts, reads }
+}
+
+fn expand_inner(
+    text: &str,
+    ctx: &ToolContext,
+    parts: &mut Vec<crate::media::Part>,
+    reads: &mut Vec<String>,
+) -> String {
     let mentions = parse(text);
     if mentions.is_empty() {
         return text.to_string();
     }
     let mut outcomes: Vec<Outcome> = Vec::new();
     let mut done: Vec<&Mention> = Vec::new();
+    let mut read: Vec<String> = Vec::new();
     for m in &mentions {
         // The same file, lines and ask named twice is named once.
         if done
@@ -514,6 +592,15 @@ pub fn expand(text: &str, ctx: &ToolContext) -> String {
             continue;
         }
         done.push(m);
+        if let Some(o) = resource(m, ctx, parts, &mut read) {
+            if let Some(o) = o {
+                if let Outcome::Resource(r, server, _) = &o {
+                    reads.push(read_note(r, server));
+                }
+                outcomes.push(o);
+            }
+            continue;
+        }
         if let Some(o) = outcome(m, ctx) {
             outcomes.push(o);
         }
@@ -531,14 +618,78 @@ pub fn expand(text: &str, ctx: &ToolContext) -> String {
                 out.push_str(&format!("{r}: refused ({why}); nothing of it is attached"));
             }
             Outcome::Unread(r, e) => out.push_str(&format!("{r}: could not be read ({e})")),
+            Outcome::Resource(r, server, _) => out.push_str(&format!(
+                "{r}: a resource read from MCP server {server} (resources/read); its contents \
+                 follow"
+            )),
         }
     }
     for o in &outcomes {
-        if let Outcome::Attached(r, body) = o {
-            out.push_str(&format!("\n\n--- {r} ---\n{body}\n--- end of {r} ---"));
+        match o {
+            Outcome::Attached(r, body) | Outcome::Resource(r, _, body) => {
+                out.push_str(&format!("\n\n--- {r} ---\n{body}\n--- end of {r} ---"));
+            }
+            _ => {}
         }
     }
     out
+}
+
+/// A mention of an MCP resource, `@server:uri` or `@server:name`, read
+/// from its server. `None` when the word before the `:` is no server of
+/// this session's: then it is a path, or a word. `Some(None)`: a resource
+/// `read` holds already (named by its address and by its name).
+fn resource(
+    m: &Mention,
+    ctx: &ToolContext,
+    parts: &mut Vec<crate::media::Part>,
+    read: &mut Vec<String>,
+) -> Option<Option<Outcome>> {
+    let (server, rest) = m.path.split_once(':')?;
+    if server.is_empty() || rest.is_empty() || m.lines.is_some() {
+        return None;
+    }
+    let hub = ctx.mcp.as_ref()?;
+    let (live, uri) = {
+        let hub = hub.lock().ok()?;
+        if !hub.knows(server) {
+            return None;
+        }
+        // By its address, else by its name, else the address as typed (a
+        // server may read addresses it does not list).
+        let listed = hub.resources();
+        let uri = listed
+            .iter()
+            .find(|r| r.server == server && r.uri == rest)
+            .or_else(|| listed.iter().find(|r| r.server == server && r.name == rest))
+            .map_or_else(|| rest.to_string(), |r| r.uri.clone());
+        (hub.need(server), uri)
+    };
+    let shown = format!("{server}:{uri}");
+    if read.contains(&shown) {
+        return Some(None);
+    }
+    read.push(shown.clone());
+    let live = match live {
+        Ok(l) => l,
+        Err(e) => return Some(Some(Outcome::Unread(shown, e.to_string()))),
+    };
+    Some(Some(
+        match crate::mcp::read_resource(&live, &uri, Some(&ctx.cancel)) {
+            Ok((text, got)) => {
+                let mut body = text;
+                for p in &got {
+                    if !body.is_empty() {
+                        body.push('\n');
+                    }
+                    body.push_str(&format!("[{} attached to this message]", p.media().label()));
+                }
+                parts.extend(got);
+                Outcome::Resource(shown, server.to_string(), body)
+            }
+            Err(e) => Outcome::Unread(shown, e.to_string()),
+        },
+    ))
 }
 
 fn outcome(m: &Mention, ctx: &ToolContext) -> Option<Outcome> {
@@ -897,5 +1048,63 @@ mod tests {
         assert_eq!(folder_of("zz/./x"), None);
         assert_eq!(folder_of("./zz/deep/co").as_deref(), Some("zz/deep"));
         assert!(walk(p, Some("../"), 100).0.is_empty());
+    }
+
+    /// `@server:uri` and `@server:name` attach a resource read from the
+    /// server, said to be an MCP read; a word before `:` that names no
+    /// server is left alone, and the resources are offered for the popup.
+    #[test]
+    fn an_mcp_resource_is_attached() {
+        use crate::mcp::fake;
+        let dir = project();
+        let srv = tempfile::tempdir().unwrap();
+        let arms = [
+            fake::init(true, false),
+            fake::arm(&fake::method("tools/list"), &fake::answer(r#"{"tools":[]}"#)),
+            fake::arm(
+                &fake::method("resources/list"),
+                &fake::answer(
+                    r#"{"resources":[{"uri":"file:///notes.txt","name":"notes"},{"uri":"db://users","name":"users"}]}"#,
+                ),
+            ),
+            fake::arm(
+                &fake::method("resources/read"),
+                &fake::answer(r#"{"contents":[{"uri":"file:///notes.txt","text":"remember the milk"}]}"#),
+            ),
+        ]
+        .concat();
+        let hub = crate::mcp::McpHub::connect(
+            &[("docs".to_string(), fake::server(srv.path(), &arms))].into(),
+        )
+        .unwrap();
+        let resources = hub.resources();
+        let mut c = ctx(dir.path());
+        c.mcp = Some(std::sync::Arc::new(std::sync::Mutex::new(hub)));
+        let e = expand_with(
+            "see @docs:file:///notes.txt and @docs:notes, not @nope:x",
+            &c,
+        );
+        assert_eq!(
+            e.text,
+            "see @docs:file:///notes.txt and @docs:notes, not @nope:x\n\n[Ryter: files the user \
+             mentioned with @]\n- docs:file:///notes.txt: a resource read from MCP server docs \
+             (resources/read); its contents follow\n\n--- docs:file:///notes.txt ---\nremember \
+             the milk\n--- end of docs:file:///notes.txt ---"
+        );
+        assert_eq!(
+            e.reads,
+            ["@docs:file:///notes.txt: read from MCP server docs (resources/read)"]
+        );
+        assert!(e.parts.is_empty());
+        let seen = fake::seen_with(srv.path(), "resources/read");
+        assert!(seen.contains(r#""uri":"file:///notes.txt""#), "{seen}");
+        // The popup's list.
+        assert_eq!(
+            rank_resources(&resources, "docs:us", 5),
+            ["docs:db://users"]
+        );
+        assert_eq!(rank_resources(&resources, "do", 5).len(), 2);
+        assert!(rank_resources(&resources, "src", 5).is_empty());
+        assert!(rank_resources(&resources, "", 5).is_empty());
     }
 }
