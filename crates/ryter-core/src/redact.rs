@@ -319,12 +319,25 @@ impl Redactor {
             return;
         }
         let mut hit = HashSet::new();
-        // The whole text first: a value the cap cut in two is whole there,
-        // and is then known by its value in the cut copy's halves' ends.
+        // The whole text first, where a value the cap cut in two is
+        // whole; the model's copy is then cut again from the masked
+        // whole, so no part of a value is left at either cut. Anything
+        // Ryter added after the cut is masked on its own.
         if let Some(full) = out.full.take() {
-            out.full = Some(self.mask_into(&full, &mut hit));
+            let before = crate::tools::cap_saying(&full, None);
+            let masked = self.mask_into(&full, &mut hit);
+            out.text = match out.text.strip_prefix(&before) {
+                Some(rest) => {
+                    let rest = self.mask_into(rest, &mut hit);
+                    format!("{}{rest}", crate::tools::cap_output(masked.clone()))
+                }
+                None => self.mask_into(&out.text, &mut hit),
+            };
+            // Masked short enough to need no cut, it is all in the text.
+            out.full = (masked.len() > crate::tools::MAX_TOOL_OUTPUT_BYTES).then_some(masked);
+        } else {
+            out.text = self.mask_into(&out.text, &mut hit);
         }
-        out.text = self.mask_into(&out.text, &mut hit);
         if let Some(diff) = out.diff.as_mut() {
             for line in diff.hunks.iter_mut().flat_map(|h| h.lines.iter_mut()) {
                 line.text = self.mask_into(&line.text, &mut hit);
@@ -616,9 +629,22 @@ fn url_password(v: &str) -> bool {
         ))
 }
 
+/// A value assigned at a line's start that is worth masking and is not
+/// a name in code. Such a value is masked wherever it stands for the rest
+/// of the session, so a constant like `SORT_KEY=created_at` would mask
+/// `created_at` in every later result.
 fn assigned(v: &str) -> bool {
     let v = v.trim_matches(|c| c == '"' || c == '\'');
-    worth_masking(v)
+    worth_masking(v) && !identifier_like(v)
+}
+
+/// Whether `v` reads as a name in code rather than a secret: letters
+/// joined by `_`, `-` or `.` and no digit (`account_id`, `user-profile`,
+/// `createdAt`). A generated secret has digits in all but a rare case.
+fn identifier_like(v: &str) -> bool {
+    !v.is_empty()
+        && v.chars()
+            .all(|c| c.is_ascii_alphabetic() || matches!(c, '_' | '-' | '.'))
 }
 
 fn shapes() -> &'static [Shape] {
@@ -635,9 +661,10 @@ fn shapes() -> &'static [Shape] {
             ),
             // `NAME=value` and `export NAME=value` at a line's start, as
             // `env`, `printenv` and a `.env` file print them, first: a
-            // value of a known shape there is named by its variable.
+            // value of a known shape there is named by its variable. No
+            // space around the `=`: `FOREIGN_KEY = "account_id"` is code.
             shape(
-                r#"(?m)^[ \t]*(?:export[ \t]+)?(?P<name>[A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*(?P<v>"[^"\n]*"|'[^'\n]*'|[^\s#]+)"#,
+                r#"(?m)^[ \t]*(?:export[ \t]+)?(?P<name>[A-Za-z_][A-Za-z0-9_]*)=(?P<v>"[^"\n]*"|'[^'\n]*'|[^\s#]+)"#,
                 assigned,
             ),
             // A key the output cap cut through: its start to the last
@@ -836,6 +863,49 @@ mod tests {
         assert_eq!(m.values, 2);
         // The quotes are not the value: it is masked without them too.
         assert_eq!(r.mask("pw Qq1Ww2Ee3").text, "pw «secret:DB_PASS»");
+    }
+
+    #[test]
+    fn constants_in_code_are_not_taken_for_secrets() {
+        let mut r = Redactor::new(true);
+        let code = "class Account:\n    FOREIGN_KEY = \"account_id\"\n\
+                    CACHE_KEY=\"user_profile\"\nSORT_KEY=created_at\n\
+                    TOKEN_TYPE=bearer_token\nPASSWORD_FIELD=passwordHash\n";
+        let m = r.mask(code);
+        assert_eq!(m.text, code);
+        assert_eq!(m.values, 0);
+        assert_eq!(r.known(), 0);
+        // Nothing learned, so the same words stay in later results.
+        let later = "def get_account_id(): return user_profile.created_at";
+        assert_eq!(r.mask(later).text, later);
+        // A real value at a line's start is still masked.
+        let m = r.mask("SESSION_KEY=f3a9c1e07b5d42aa\n");
+        assert_eq!(m.text, "SESSION_KEY=«secret:SESSION_KEY»\n");
+    }
+
+    #[test]
+    fn a_named_value_cut_by_the_cap_leaves_no_part_in_the_text() {
+        let secret = "Xq7pLm2Rt9Vw4Ks8Zn3Bc6Hd1Fg5Jy0QaWeRtYuIo";
+        let mut r = Redactor::new(true);
+        r.learn_env(vars(&[("DB_PASSWORD", secret)]));
+        let keep = crate::tools::MAX_TOOL_OUTPUT_BYTES / 2;
+        for at in [keep - 20, 40_000 - keep - 20] {
+            // The value straddles the head's cut, then the tail's.
+            let mut whole = "a".repeat(at);
+            whole.push_str(secret);
+            whole.push_str(&"b".repeat(40_000 - whole.len()));
+            let mut out = crate::tools::ToolOutput::ok(whole);
+            out.text.push_str("\n[Ryter] a note");
+            r.mask_output(&mut out);
+            for part in [&secret[..12], &secret[secret.len() - 12..]] {
+                assert!(!out.text.contains(part), "{part} left at {at}");
+            }
+            assert!(out.text.ends_with("\n[Ryter] a note"));
+            let full = out.full.as_deref().expect("still cut");
+            assert!(full.contains("«secret:DB_PASSWORD»"));
+            assert!(!full.contains(secret));
+            assert_eq!(out.masked, 1);
+        }
     }
 
     #[test]

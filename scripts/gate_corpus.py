@@ -73,6 +73,22 @@ KEY_HEADER_ARG = re.compile(
     r'[^\'"\n]+(?=\2)',
     re.IGNORECASE,
 )
+# The same unquoted: `-H X-Api-Key:abc`, `--header=Cookie:sid=1`.
+KEY_HEADER_ARG_BARE = re.compile(
+    r'((?:-H|--header)(?:\s+|=)[\w-]*(?:key|token|secret|cookie|session)[\w-]*:)'
+    r'(?!REDACTED)[^\s\'";|&]+',
+    re.IGNORECASE,
+)
+# A header named as one with no space after its colon, as httpie takes it
+# (`X-API-Key:abc`, `Private-Token:glpat-…`, `Cookie:sid=1`): a hyphenated
+# name whose last part says credential, or `Cookie`/`ApiKey` alone. A
+# word before the colon that is not a header's name (`keycloak:21`,
+# `token-fix:main`, `secret:mine`) stays.
+KEY_HEADER_NAMED = re.compile(
+    r'(?<![\w/.:-])((?:(?:[A-Za-z0-9]+-)+(?:api-?key|key|token|secret|cookie|session(?:-?id)?)'
+    r'|cookie|x-?api-?key|api-?key):)(?!REDACTED)[^\s\'";|&]+',
+    re.IGNORECASE,
+)
 KEY_HEADER = re.compile(
     r'\b([\w-]*(?:key|token|secret|cookie|session)[\w-]*:\s+)'
     r'(?!REDACTED)[^\s\'";|&]+(?:;\s*[^\s\'";|&=]+=[^\s\'";|&]*)*',
@@ -133,6 +149,8 @@ class Redactor:
         text = AUTH_HEADER.sub(lambda m: (m.group(1) or m.group(2)) + 'REDACTED', text)
         text = USER_PASS.sub(r'\1REDACTED\3', text)
         text = KEY_HEADER_ARG.sub(r'\1REDACTED', text)
+        text = KEY_HEADER_ARG_BARE.sub(r'\1REDACTED', text)
+        text = KEY_HEADER_NAMED.sub(r'\1REDACTED', text)
         text = KEY_HEADER.sub(r'\1REDACTED', text)
         text = MYSQL_PASS.sub(r'\1REDACTED', text)
         text = SECRET_FLAG.sub(r'\1REDACTED', text)

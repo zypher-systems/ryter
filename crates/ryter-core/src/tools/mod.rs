@@ -324,7 +324,7 @@ pub fn cap_output(text: String) -> String {
 
 /// [`cap_output`]'s cut, its elision line naming where the whole text was
 /// saved when it was.
-fn cap_saying(text: &str, saved: Option<&std::path::Path>) -> String {
+pub(crate) fn cap_saying(text: &str, saved: Option<&std::path::Path>) -> String {
     let keep = MAX_TOOL_OUTPUT_BYTES / 2;
     let head_end = floor_boundary(text, keep);
     let tail_start = ceil_boundary(text, text.len() - keep);

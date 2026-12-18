@@ -100,6 +100,14 @@ class GateCorpus(unittest.TestCase):
             'curl -H "X-Session-Token:abc123" x': 'curl -H "X-Session-Token:REDACTED" x',
             'http x Cookie: sid=1;\ttoken=2': 'http x Cookie: REDACTED',
             'echo Cookie: sid=1; ls': 'echo Cookie: REDACTED; ls',
+            # A credential header with no space and no quotes (#166 review):
+            # curl's unquoted -H and httpie's `Name:value`.
+            'curl -H X-Api-Key:abc123 https://x': 'curl -H X-Api-Key:REDACTED https://x',
+            'curl -H Private-Token:glpat-abcdef https://x':
+                'curl -H Private-Token:REDACTED https://x',
+            'curl --header=Cookie:sid=1 x': 'curl --header=Cookie:REDACTED x',
+            'http GET api.x.com X-API-Key:abc123def': 'http GET api.x.com X-API-Key:REDACTED',
+            'http api.x.com Cookie:sid=abc Accept:json': 'http api.x.com Cookie:REDACTED Accept:json',
             # Not headers: no space after the colon, and not in -H.
             'docker pull keycloak:21': 'docker pull keycloak:21',
             'git push origin x:main': 'git push origin x:main',
