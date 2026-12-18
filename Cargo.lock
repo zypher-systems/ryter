@@ -3901,7 +3901,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "ryter-app"
-version = "0.71.0"
+version = "0.72.0"
 dependencies = [
  "ryter-core",
  "serde",
@@ -3915,7 +3915,7 @@ dependencies = [
 
 [[package]]
 name = "ryter-bench"
-version = "0.71.0"
+version = "0.72.0"
 dependencies = [
  "flate2",
  "rustix",
@@ -3928,7 +3928,7 @@ dependencies = [
 
 [[package]]
 name = "ryter-cli"
-version = "0.71.0"
+version = "0.72.0"
 dependencies = [
  "clap",
  "ryter-app",
@@ -3942,7 +3942,7 @@ dependencies = [
 
 [[package]]
 name = "ryter-core"
-version = "0.71.0"
+version = "0.72.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3979,7 +3979,7 @@ dependencies = [
 
 [[package]]
 name = "ryter-gui"
-version = "0.71.0"
+version = "0.72.0"
 dependencies = [
  "gtk",
  "ryter-app",
@@ -3995,7 +3995,7 @@ dependencies = [
 
 [[package]]
 name = "ryter-tui"
-version = "0.71.0"
+version = "0.72.0"
 dependencies = [
  "base64 0.22.1",
  "crossterm",
