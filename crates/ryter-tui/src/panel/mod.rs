@@ -7,6 +7,7 @@ pub mod benchmark;
 pub mod btw;
 pub mod bug_report;
 pub mod changes;
+pub mod checkpoints;
 pub mod chrome;
 pub mod commit;
 pub mod context;
@@ -21,6 +22,7 @@ pub mod output;
 pub mod permissions;
 pub mod plan;
 pub mod providers;
+pub mod rewind;
 pub mod routing;
 pub mod rules;
 pub mod scout;
@@ -206,6 +208,13 @@ pub enum Notice {
         connection: Option<String>,
         /// The model id; `None` is the calling mode's.
         model: Option<String>,
+    },
+    /// A checkpoint was picked: `/changes` shows what changed since it.
+    ChangesSince {
+        /// The checkpoint's commit.
+        sha: String,
+        /// The turn it was taken in, when known.
+        turn: Option<u64>,
     },
 }
 
@@ -527,6 +536,14 @@ pub fn open(view: &mut View, id: PanelId, env: &PanelEnv) -> Action {
             let (p, act) = commit::Commit::new(view, env);
             view.panels.push(Box::new(p));
             return act;
+        }
+        PanelId::Rewind => {
+            view.panels.push(Box::new(rewind::Rewind::new()));
+            return Action::ListTurns;
+        }
+        PanelId::Checkpoints => {
+            view.panels.push(Box::new(checkpoints::Checkpoints::new()));
+            return Action::ListCheckpoints;
         }
     };
     view.panels.push(p);

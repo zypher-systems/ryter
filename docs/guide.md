@@ -233,7 +233,7 @@ Type a message and press `Enter`. `Shift+Enter` (or `Alt+Enter`) inserts a newli
 
 **Scrolling.** The transcript follows the bottom until you scroll up (`PgUp`, `Shift+↑`, or the mouse wheel over the chat); then it holds still and the scrollbar turns amber. `Ctrl+End` reattaches. `Ctrl+↑`/`Ctrl+↓` jump between turns. While detached, a sticky header at the top of the chat keeps the in-flight user message in view.
 
-`/sessions` (alias `/resume`) is one browser for this directory’s sessions: `Enter` resumes, `r` renames, `d` deletes (it asks; `Enter` deletes, `n` keeps), `n` starts a new one. Deleting a session removes its folder and its pages; its checkpoints stay in the repository, and `/storage` finds them. `ryter sessions` and `ryter resume [id]` are the CLI equivalents, and `ryter sessions export <id>` writes one out (see [Rewind, fork and export](#rewind-fork-and-export)).
+`/sessions` (alias `/resume`) is one browser for this directory’s sessions: `Enter` resumes, `r` renames, `d` deletes (it asks; `Enter` deletes, `n` keeps), `f` forks the session picked and goes on in the fork, `x` exports it (`m` markdown, `j` json), `n` starts a new one. Deleting a session removes its folder and its pages; its checkpoints stay in the repository, and `/storage` finds them. `ryter sessions` and `ryter resume [id]` are the CLI equivalents, and `ryter sessions export <id>` writes one out (see [Rewind, fork and export](#rewind-fork-and-export)).
 
 **Approving.** When the build mode needs your yes, a card opens in the conversation's column, between the chat and the message box: inset from the column's edges so it reads as a card, a slab on its own tint with its title in the warn color. The chat moves up to make room for it, so the last lines of the reply stay in sight above it; nothing is painted over. The card never takes more than a third of the column, and a change longer than that scrolls inside it with `↑↓` or the mouse wheel. It is announced where you are looking: the row under the model says `waiting for you · allow?`, the header's state word is in the warn color, and the foot line shows the card's keys in the warn color. `[ui] bell = true`, or *bell on a question* in `/settings`, rings the terminal's bell once when a card opens; it is off by default. The card has these rows:
 - **what** the call does (`edit stats.js`, `run cargo test`);
@@ -270,7 +270,7 @@ If nobody answers for five minutes, the call ends with **timed out waiting for u
 | `^v` / `Alt+V` | attach the clipboard's image; `Backspace` at the prompt's start takes the last chip off |
 | `/` | command palette |
 | `@` | the list of project files to name; `Tab` or `Enter` completes |
-| `Esc` | back one level: close panel → close palette or file list → drop the newest queued message → cancel turn |
+| `Esc` | back one level: close panel → close palette or file list → drop the newest queued message → cancel turn → clear the prompt; twice on an empty prompt with no turn running: `/rewind` |
 | `^c` | clear composer → cancel turn → quit (press twice within 2 s) |
 | `^d` | quit when the composer is empty |
 | `^r` | toggle the reasoning pane |
@@ -574,6 +574,12 @@ Your messages are the conversation's turns, numbered from 1 over the whole sessi
 - **The checkpoint list** shows each checkpoint with the message of the turn it was taken in, its time and the files that turn changed, and the diff since it.
 - **Export** writes a session out, locally: `md` is a readable transcript, `json` its raw messages. Tool output can hold secrets (a key a command printed), and Ryter does not redact it yet, so every export says so at the top: read it before you share it. From a screen it goes to `~/.ryter/exports/`, out of the project, readable by you alone. `ryter sessions export <id> [--format md|json] [-o file]` prints it, or writes it to the file (readable by you alone) with the warning on stderr.
 
+**In the terminal:**
+- **Rewind:** `Esc` twice within half a second, on an empty prompt with no turn running, or `/rewind`. The picker lists your turns newest first, a compacted one greyed and passed over; a turn that has "files changed since" beside it is one a rewind of files takes something back from. `Enter` on a turn shows the three choices, *Conversation and files*, *Conversation only* and *Files only* (`↑↓` and `Enter`, or `1` `2` `3`), under the prompt cache's warning; `Esc` goes back to the turns. Once the conversation is rewound, the chat is read again as it now stands and the turn's text is back in the prompt: edit it and press `Enter` to send it again. Refused over your edits, the picker names the files and asks: `Enter` rewinds anyway, `n` keeps them. `/rewind <turn> [both|conversation|files] [force]` does the same without the picker. An `Esc` that clears a draft, drops a queued message or stops a turn is not the first of the two, and any other key between them starts over.
+- **Fork:** `/fork` forks the whole session, `/fork <turn>` what came before that turn; `f` in `/sessions` forks the session picked. The chat says what was forked into what, and that the fork has no checkpoints.
+- **Export:** `/export` (markdown) or `/export json`, or `x` in `/sessions` then `m` or `j`. The chat says the file's path and the warning about secrets.
+- **Checkpoints:** `/checkpoints` lists them, newest first: the turn, its message, when it was taken and how many files the turn changed. `Enter` opens `/changes` since that checkpoint. In `/changes`, `t` opens the same list to pick the base.
+
 Checkpoints taken before 0.73.0 were not numbered by turn: where they stand in the way, a rewind of files says it can't match them to the turn, and `/undo` walks them back one turn at a time.
 
 ### Review and commit
@@ -581,6 +587,7 @@ Checkpoints taken before 0.73.0 were not numbered by turn: where they stand in t
 **`/changes`** lists every changed file with its diff, taken apart change by change: each change of a file sits under a heading that says which it is and the lines it covers, numbered as the file is now, highlighted like the file. You can compare against either of two points:
 - **Uncommitted** (the default): the last commit. This is what `/commit` would commit.
 - **Last turn** (press `Tab`): the snapshot taken when the latest build turn started, so you see just what that turn did.
+- **Since turn N** (press `t`, then pick a checkpoint): everything changed since that checkpoint, over all the turns after it. Once picked, `Tab` goes round all three.
 
 Keys:
 - `↑↓` picks a file, `←→` (or `[` `]`) picks one of its changes, and `PgUp`/`PgDn` scroll the diff.

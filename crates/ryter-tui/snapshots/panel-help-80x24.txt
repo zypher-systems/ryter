@@ -11,7 +11,7 @@
        ^l         redraw                                                   ┆
        ^g         release/grab the mouse (release it to select and copy t… ┆
        f1         open /help                                               ┆
-       esc        back one level                                           ┆
+       esc        back one level; twice on an empty prompt: /rewind        ┆
                                                                            ┆
       ←→ section   ↑↓ scroll   pgup pgdn page   esc close                  ┆
     ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘

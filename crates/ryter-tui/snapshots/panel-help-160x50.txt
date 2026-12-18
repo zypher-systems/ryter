@@ -16,7 +16,7 @@
        ^l         redraw                                                                                         ┃  ┊ Context
        ^g         release/grab the mouse (release it to select and copy text)                                    ┃  ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
        f1         open /help                                                                                     ┃  ┊ 12k of 256k                           5%
-       esc        back one level                                                                                 ┃  ┊
+       esc        back one level; twice on an empty prompt: /rewind                                              ┃  ┊
                                                                                                                  ┆  ┊
       CHAT SCROLL                                                                                                ┆  ┊
        pgup       scroll one viewport up                                                                         ┆  ┊

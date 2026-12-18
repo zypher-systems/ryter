@@ -11,7 +11,7 @@ use ryter_core::AgentEvent;
 use ryter_core::diff::FileDiff;
 use ryter_core::review::{self, Status};
 
-use super::{Body, Outcome, Panel, PanelEnv, widgets};
+use super::{Body, Notice, Outcome, Panel, PanelEnv, widgets};
 use crate::action::Action;
 use crate::chat::wrap;
 use crate::theme::Theme;
@@ -27,6 +27,8 @@ pub enum Scope {
     Uncommitted,
     /// Since the checkpoint before the latest build turn.
     LastTurn,
+    /// Since a checkpoint picked from the list (`t`): "since turn N".
+    Since,
 }
 
 /// What `x` or `X` is about to put back, once the question is answered.
@@ -61,6 +63,8 @@ pub struct Changes {
     rows: Cell<usize>,
     confirm: Option<Revert>,
     note: Option<String>,
+    /// The checkpoint picked for [`Scope::Since`], and its turn.
+    since: Option<(String, Option<u64>)>,
 }
 
 impl Changes {
@@ -80,6 +84,7 @@ impl Changes {
             rows: Cell::new(0),
             confirm: None,
             note: None,
+            since: None,
         };
         c.reload(view);
         c
@@ -92,7 +97,29 @@ impl Changes {
                 .last_checkpoint
                 .clone()
                 .ok_or_else(|| "no build turn has changed files in this session yet".to_string()),
+            Scope::Since => self
+                .since
+                .as_ref()
+                .map(|(sha, _)| sha.clone())
+                .ok_or_else(|| "t picks the checkpoint to compare against".to_string()),
         }
+    }
+
+    /// The third tab's words: `since turn N`.
+    fn since_label(&self) -> String {
+        match &self.since {
+            Some((sha, turn)) => super::checkpoints::since_label(sha, *turn),
+            None => "since turn…".into(),
+        }
+    }
+
+    /// Show what changed since checkpoint `sha` (taken in `turn`).
+    pub fn show_since(&mut self, sha: String, turn: Option<u64>, view: &View) {
+        self.since = Some((sha, turn));
+        self.scope = Scope::Since;
+        self.selected = 0;
+        self.confirm = None;
+        self.reload(view);
     }
 
     fn reload(&mut self, view: &View) {
@@ -228,13 +255,21 @@ impl Changes {
             }
             Err(_) => String::new(),
         };
-        let left = 1 + wrap::width(" uncommitted ") + 1 + wrap::width(" last turn ");
+        let since = self.since_label();
+        let left = 1
+            + wrap::width(" uncommitted ")
+            + 1
+            + wrap::width(" last turn ")
+            + 1
+            + wrap::width(&format!(" {since} "));
         let pad = w.saturating_sub(left + wrap::width(&totals));
         Line::from(vec![
             Span::styled(" ", theme.panel()),
             tab("uncommitted", self.scope == Scope::Uncommitted),
             Span::styled(" ", theme.panel()),
             tab("last turn", self.scope == Scope::LastTurn),
+            Span::styled(" ", theme.panel()),
+            tab(&since, self.scope == Scope::Since),
             Span::styled(" ".repeat(pad), theme.panel()),
             Span::styled(totals, theme.panel_muted()),
         ])
@@ -348,9 +383,14 @@ impl Changes {
     /// The one question's words.
     fn question(&self, r: Revert) -> Option<String> {
         let f = self.current()?;
-        let when = match self.scope {
-            Scope::Uncommitted => "at the last commit",
-            Scope::LastTurn => "before the last build turn",
+        let when = match (self.scope, &self.since) {
+            (Scope::Uncommitted, _) => "at the last commit".to_string(),
+            (Scope::LastTurn, _) => "before the last build turn".to_string(),
+            (Scope::Since, Some((_, Some(n)))) => format!("before turn {n}"),
+            (Scope::Since, Some((sha, None))) => {
+                format!("at checkpoint {}", sha.chars().take(7).collect::<String>())
+            }
+            (Scope::Since, None) => "at the checkpoint".to_string(),
         };
         Some(match r {
             Revert::Hunk(i) => format!(
@@ -402,7 +442,7 @@ impl Panel for Changes {
             Some(Revert::File) => "⏎ put it back · n keep · esc".into(),
             Some(Revert::Hunk(_)) => "⏎ drop it · n keep · esc".into(),
             None => {
-                "↑↓ file · ←→ change · e edit · x drop change · X undo file · tab scope · c commit · esc"
+                "↑↓ file · ←→ change · e edit · x drop change · X undo file · tab scope · t since turn · c commit · esc"
                     .into()
             }
         }
@@ -434,6 +474,7 @@ impl Panel for Changes {
                             "nothing uncommitted: the files match the last commit"
                         }
                         Scope::LastTurn => "nothing changed since the last build turn began",
+                        Scope::Since => "nothing changed since that checkpoint",
                     },
                     theme,
                 ));
@@ -535,14 +576,22 @@ impl Panel for Changes {
             KeyCode::Home => self.scroll.set(0),
             KeyCode::End => self.scroll.set(self.rows.get().saturating_sub(PAGE)),
             KeyCode::Tab | KeyCode::BackTab => {
-                self.scope = match self.scope {
-                    Scope::Uncommitted => Scope::LastTurn,
-                    Scope::LastTurn => Scope::Uncommitted,
+                // The third scope is there once a checkpoint was picked.
+                self.scope = match (self.scope, &self.since) {
+                    (Scope::Uncommitted, _) => Scope::LastTurn,
+                    (Scope::LastTurn, Some(_)) => Scope::Since,
+                    (Scope::LastTurn | Scope::Since, _) => Scope::Uncommitted,
                 };
                 self.selected = 0;
                 self.reload(view);
             }
             KeyCode::Char('r') => self.reload(view),
+            KeyCode::Char('t') => {
+                return Outcome::PushAct(
+                    Box::new(super::checkpoints::Checkpoints::new()),
+                    Action::ListCheckpoints,
+                );
+            }
             KeyCode::Char('e') if self.current().is_some() => {
                 if let Some(a) = self.edit() {
                     return Outcome::Act(a);
@@ -585,6 +634,12 @@ impl Panel for Changes {
             AgentEvent::Reverted { .. } | AgentEvent::TurnFinished { .. } => self.reload(view),
             AgentEvent::Checkpoint { .. } if self.scope == Scope::LastTurn => self.reload(view),
             _ => {}
+        }
+    }
+
+    fn on_notice(&mut self, n: &Notice, view: &mut View) {
+        if let Notice::ChangesSince { sha, turn } = n {
+            self.show_since(sha.clone(), *turn, view);
         }
     }
 

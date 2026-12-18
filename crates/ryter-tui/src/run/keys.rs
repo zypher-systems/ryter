@@ -23,6 +23,10 @@ pub fn handle(view: &mut View, key: KeyEvent) -> Action {
 }
 
 fn route(view: &mut View, key: KeyEvent) -> Action {
+    // Esc Esc is two Escs with nothing between them.
+    if key.code != KeyCode::Esc {
+        view.rewind_armed_until = None;
+    }
     // Global bindings win everywhere, except `Esc` which panels interpret
     // themselves (wizard step back, confirm cancel). `Ctrl+D` quits from
     // an empty composer. The palette is `/`, not a chord.
@@ -295,11 +299,26 @@ fn esc(view: &mut View) -> Action {
     if view.busy && !view.cancelling {
         return Action::Cancel;
     }
+    // Esc Esc (0.73.0): two presses within [`REWIND_ESC_MS`] on an empty
+    // prompt with no turn running open the rewind picker. Every Esc that
+    // meant something else returned above; one that clears a draft does
+    // not count as the first of the two.
+    let empty = view.composer.is_empty() && view.attachments.is_empty();
+    let armed = view.rewind_armed_until.take();
     view.composer.clear();
     view.attachments.take();
     view.history.reset();
+    if empty && !view.busy {
+        if armed.is_some_and(|t| view.now_ms <= t) {
+            return Action::OpenPanel(PanelId::Rewind);
+        }
+        view.rewind_armed_until = Some(view.now_ms + REWIND_ESC_MS);
+    }
     Action::None
 }
+
+/// The window for the second `Esc` of Esc Esc.
+pub const REWIND_ESC_MS: u64 = 500;
 
 fn secret_key(view: &mut View, key: KeyEvent) -> Action {
     match key.code {

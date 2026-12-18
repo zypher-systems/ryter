@@ -1,0 +1,24 @@
+ ●●● RYTER
+  New session                                          ● Idle · asks when risky
+    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
+      rewind                                                       2 turns
+      rewind to before turn 3: “make the button blue”
+
+     ›1 Conversation and files
+      2 Conversation only
+      3 Files only
+
+      A rewind loses the prompt cache: the next message is read in full,
+      at the full price.
+
+      ↑↓ or 1 2 3   ⏎ rewind   esc back
+    ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
+
+
+
+
+  ╭──────────────────────────────────────────────────────────────────────────╮
+  │ Build  › what should change?                                             │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+
+                                                                          Build

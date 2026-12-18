@@ -217,6 +217,26 @@ pub fn perform(view: &mut View, cx: &mut Ctx, action: Action) {
         Action::DropSteer => cx.steer.clear(),
         Action::OpenPanel(id) => open_panel(view, cx, id),
         Action::Resume(id) => resume(view, cx, &id),
+        Action::ChangesSince { sha, turn } => changes_since(view, cx, sha, turn),
+        a @ (Action::Rewind { .. } | Action::Fork { .. }) if view.busy => {
+            let what = if matches!(a, Action::Fork { .. }) {
+                "forking"
+            } else {
+                "rewinding"
+            };
+            view.warn(format!(
+                "wait for the turn to finish before {what}, or stop it with esc"
+            ));
+        }
+        a @ (Action::Rewind { .. }
+        | Action::Fork { .. }
+        | Action::Export { .. }
+        | Action::ListTurns
+        | Action::ListCheckpoints) => {
+            if let Some(w) = rewind_work(&a) {
+                cx.send(w);
+            }
+        }
         Action::DeleteSession(id) => delete_session(view, cx, &id),
         Action::CleanStorage(plan) => clean_storage(view, cx, &plan),
         Action::RenameSession(title) => {
@@ -745,6 +765,41 @@ fn resume(view: &mut View, cx: &mut Ctx, id: &str) {
         }
         Err(e) => view.error(e.to_string()),
     }
+}
+
+/// The worker's request for a rewind, a fork, an export or the lists
+/// they pick from (0.73.0). The terminal never asks the worker to send the
+/// text again itself: it waits in the prompt, to be edited first.
+pub(crate) fn rewind_work(action: &Action) -> Option<Work> {
+    Some(match action {
+        Action::Rewind { turn, scope, force } => Work::Rewind {
+            turn: *turn,
+            scope: *scope,
+            force: *force,
+            resend: None,
+        },
+        Action::Fork { id, upto } => Work::Fork {
+            id: id.clone(),
+            upto: *upto,
+        },
+        Action::Export { id, format } => Work::Export {
+            id: id.clone(),
+            format: *format,
+            path: None,
+        },
+        Action::ListTurns => Work::ListTurns,
+        Action::ListCheckpoints => Work::ListCheckpoints,
+        _ => return None,
+    })
+}
+
+/// `/changes` since a checkpoint: the open `/changes` takes the scope, or
+/// one opens on it.
+fn changes_since(view: &mut View, cx: &mut Ctx, sha: String, turn: Option<u64>) {
+    if !view.panels.stack.iter().any(|p| p.kind() == "changes") {
+        open_panel(view, cx, PanelId::Changes);
+    }
+    panel::on_notice(view, &Notice::ChangesSince { sha, turn });
 }
 
 fn delete_session(view: &mut View, cx: &mut Ctx, id: &str) {

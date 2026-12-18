@@ -203,7 +203,12 @@ pub const KEYMAP: &[Binding] = &[
         "release/grab the mouse (release it to select and copy text)",
     ),
     b(Ctx::Global, "F1", KeyAction::Help, "open /help"),
-    b(Ctx::Global, "Esc", KeyAction::Back, "back one level"),
+    b(
+        Ctx::Global,
+        "Esc",
+        KeyAction::Back,
+        "back one level; twice on an empty prompt: /rewind",
+    ),
     // Chat scroll
     b(
         Ctx::Scroll,
