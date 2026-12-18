@@ -112,3 +112,33 @@ fn servers_are_added_listed_and_removed() {
     let list = ok(&ryter(&home, user.path(), &["mcp", "list"]));
     assert!(!list.contains("github") && list.contains("docs"), "{list}");
 }
+
+/// An mcp.toml that doesn't parse is never written over: add and remove
+/// refuse, saying why, and the file and its keys stay as they were; list
+/// warns.
+#[test]
+fn a_broken_mcp_file_is_left_alone() {
+    let user = tempfile::tempdir().unwrap();
+    let home = user.path().join(".ryter");
+    std::fs::create_dir_all(&home).unwrap();
+    let file = home.join("mcp.toml");
+    let broken = "[servers.github]\ncommand = \"npx\nenv = { GITHUB_TOKEN = \"keep-me\" }\n";
+    std::fs::write(&file, broken).unwrap();
+    for args in [
+        &["mcp", "add", "x", "--", "echo", "hi"][..],
+        &["mcp", "remove", "github"][..],
+    ] {
+        let out = ryter(&home, user.path(), args);
+        assert!(!out.status.success(), "{args:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("doesn't parse"), "{err}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
+    }
+    let out = ryter(&home, user.path(), &["mcp", "list"]);
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("doesn't parse"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
+}

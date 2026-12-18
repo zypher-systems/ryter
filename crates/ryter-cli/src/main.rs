@@ -1588,6 +1588,7 @@ fn mcp_cmd(cmd: McpCmd) -> ryter_core::Result<()> {
             command,
         } => {
             let home = config::home_dir();
+            config::mcp_file_ok(&home)?;
             let mut cfg = config::load_at(&home, None, false)?;
             let server =
                 ryter_core::config::mcp_server_from_args(&command, &env, timeout, !disabled)
@@ -1608,6 +1609,9 @@ fn mcp_cmd(cmd: McpCmd) -> ryter_core::Result<()> {
         }
         McpCmd::List { json } => {
             let home = config::home_dir();
+            if let Err(e) = config::mcp_file_ok(&home) {
+                eprintln!("warning: {e}");
+            }
             let cfg = config::load_at(&home, None, false)?;
             if json {
                 json_out::print(&json_out::mcp_servers(&cfg.mcp_servers));
@@ -1624,6 +1628,7 @@ fn mcp_cmd(cmd: McpCmd) -> ryter_core::Result<()> {
         }
         McpCmd::Remove { name } => {
             let home = config::home_dir();
+            config::mcp_file_ok(&home)?;
             let mut cfg = config::load_at(&home, None, false)?;
             if cfg.mcp_servers.remove(&name).is_none() {
                 return Err(Error::Config(format!("no MCP server is called {name}")));

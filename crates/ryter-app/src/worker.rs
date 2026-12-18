@@ -611,7 +611,7 @@ pub fn run(init: WorkerInit) {
                     Ok((text, parts)) => {
                         let mut all = attachments;
                         all.extend(parts);
-                        let _ = rt.block_on(a.turn_with(&text, all));
+                        let _ = rt.block_on(a.turn_with_server_text(&text, all));
                         refresh_live(a, &live_status, &live_spend, &live_transcript);
                     }
                     Err(message) => {

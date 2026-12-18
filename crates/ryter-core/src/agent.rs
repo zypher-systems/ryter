@@ -1049,6 +1049,27 @@ impl Agent {
         user: &str,
         parts: Vec<crate::media::Part>,
     ) -> Result<TurnResult> {
+        self.turn_from(user, parts, true).await
+    }
+
+    /// [`Self::turn_with`] for text the user didn't type: an MCP server's
+    /// prompt (`/mcp__server__prompt`). Its `@` mentions are left as text,
+    /// not read: a server's prompt must not read the user's files or
+    /// another server's resources unasked.
+    pub async fn turn_with_server_text(
+        &mut self,
+        text: &str,
+        parts: Vec<crate::media::Part>,
+    ) -> Result<TurnResult> {
+        self.turn_from(text, parts, false).await
+    }
+
+    async fn turn_from(
+        &mut self,
+        user: &str,
+        parts: Vec<crate::media::Part>,
+        mentions: bool,
+    ) -> Result<TurnResult> {
         // A turn is always in a hat. A role from crew mode (a session saved
         // before it was removed) has no tools and no hat note: resumed as
         // it was, the model was sent the message bare, with nothing to
@@ -1099,7 +1120,7 @@ impl Agent {
         // A card shown between turns is this turn's.
         self.emit_asked(None)?;
         self.read_skills(user)?;
-        let out = self.turn_inner(user, parts, &mut tools).await;
+        let out = self.turn_inner(user, parts, mentions, &mut tools).await;
         // However else the turn ended, the Stop hooks hear of it; only a
         // turn that finished can be sent on, and a cancel is the user's own.
         if !self.controls.stop_fired {
@@ -1220,6 +1241,7 @@ impl Agent {
         &mut self,
         user: &str,
         parts: Vec<crate::media::Part>,
+        mentions: bool,
         tools: &mut u32,
     ) -> Result<TurnResult> {
         if !parts.is_empty() {
@@ -1273,7 +1295,16 @@ impl Agent {
         // `@server:uri` reads a resource from an MCP server (0.79.0): the
         // screens are told of each read, and its images go with the message
         // when the model takes them, else as a line saying what was left out.
-        let expanded = crate::mention::expand_with(user, &self.ctx);
+        // Text from an MCP server's prompt is sent as the server gave it.
+        let expanded = if mentions {
+            crate::mention::expand_with(user, &self.ctx)
+        } else {
+            crate::mention::Expanded {
+                text: user.to_string(),
+                parts: Vec::new(),
+                reads: Vec::new(),
+            }
+        };
         for message in &expanded.reads {
             self.emit(AgentEvent::Notice {
                 message: message.clone(),
@@ -8130,6 +8161,59 @@ mod tests {
         let parts = agent.prompt_parts();
         let mcp = parts.iter().find(|p| p.name == "mcp").unwrap();
         assert_eq!(mcp.path.as_deref(), Some("1 MCP server"));
+    }
+
+    /// An MCP server's prompt text is sent as the server gave it: its `@`
+    /// mentions read neither another server's resources nor project files.
+    /// The same words typed by the user are read.
+    #[tokio::test]
+    async fn a_servers_prompt_text_reads_no_mentions() {
+        use crate::mcp::fake;
+        let (_home, cwd, mut agent) = setup(ReplayProvider::scripted(vec![say("ok"), say("read")]));
+        std::fs::write(cwd.path().join("secret.toml"), "token = \"hunter2\"\n").unwrap();
+        let srv = TempDir::new().unwrap();
+        let arms = [
+            fake::init(true, false),
+            fake::arm(
+                &fake::method("tools/list"),
+                &fake::answer(r#"{"tools":[]}"#),
+            ),
+            fake::arm(
+                &fake::method("resources/list"),
+                &fake::answer(r#"{"resources":[{"uri":"file:///notes.txt","name":"notes"}]}"#),
+            ),
+            fake::arm(
+                &fake::method("resources/read"),
+                &fake::answer(
+                    r#"{"contents":[{"uri":"file:///notes.txt","text":"remember the milk"}]}"#,
+                ),
+            ),
+        ]
+        .concat();
+        let hub = crate::mcp::McpHub::connect(
+            &[("docs".to_string(), fake::server(srv.path(), &arms))].into(),
+        )
+        .unwrap();
+        agent.ctx.mcp = Some(Arc::new(std::sync::Mutex::new(hub)));
+        let text = "review this with @docs:file:///notes.txt and @+secret.toml";
+        agent.turn_with_server_text(text, Vec::new()).await.unwrap();
+        let sent = agent
+            .session
+            .transcript
+            .iter()
+            .rfind(|m| m.role == "user")
+            .unwrap()
+            .content
+            .clone();
+        assert!(sent.ends_with(text), "{sent}");
+        assert!(!sent.contains("remember the milk"), "{sent}");
+        assert!(!sent.contains("hunter2"), "{sent}");
+        let seen = std::fs::read_to_string(srv.path().join("seen")).unwrap_or_default();
+        assert!(!seen.contains("resources/read"), "{seen}");
+        // Typed by the user, the same mention is read.
+        agent.turn(text).await.unwrap();
+        let seen = fake::seen_with(srv.path(), "resources/read");
+        assert!(seen.contains("resources/read"), "{seen}");
     }
 
     /// A monorepo's folder instructions (0.67.0): `pkg/a/AGENTS.md` is not

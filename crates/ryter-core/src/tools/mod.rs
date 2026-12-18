@@ -444,7 +444,7 @@ pub fn save_full_output(
 }
 
 /// Largest char boundary at or below `at`.
-fn floor_boundary(s: &str, at: usize) -> usize {
+pub(crate) fn floor_boundary(s: &str, at: usize) -> usize {
     let mut i = at.min(s.len());
     while i > 0 && !s.is_char_boundary(i) {
         i -= 1;
@@ -453,7 +453,7 @@ fn floor_boundary(s: &str, at: usize) -> usize {
 }
 
 /// Smallest char boundary at or above `at`.
-fn ceil_boundary(s: &str, at: usize) -> usize {
+pub(crate) fn ceil_boundary(s: &str, at: usize) -> usize {
     let mut i = at.min(s.len());
     while i < s.len() && !s.is_char_boundary(i) {
         i += 1;

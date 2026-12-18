@@ -1765,6 +1765,30 @@ pub struct McpFile {
     pub servers: Option<BTreeMap<String, McpServerConfig>>,
 }
 
+/// Whether `~/.ryter/mcp.toml` can be read, or why not. Loading skips a
+/// file that won't parse, so anything that rewrites it asks first: else
+/// the servers in it, and their keys, would be written over.
+pub fn mcp_file_ok(home: &Path) -> Result<()> {
+    let path = home.join("mcp.toml");
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => {
+            return Err(Error::Config(format!(
+                "can't read {}: {e}; it is left as it is",
+                path.display()
+            )));
+        }
+    };
+    toml::from_str::<McpFile>(&text).map(|_| ()).map_err(|e| {
+        Error::Config(format!(
+            "{} doesn't parse, so its servers aren't loaded; fix it by hand first, \
+             it is left as it is: {e}",
+            path.display()
+        ))
+    })
+}
+
 fn apply_mcp_file(cfg: &mut Config, path: &Path) {
     let Ok(text) = fs::read_to_string(path) else {
         return;
