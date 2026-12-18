@@ -56,6 +56,13 @@ pub const SUDO_REMEMBER_DEFAULT: bool = true;
 /// extracts the rest; it writes no summary.
 pub const COMPACT_SUMMARY: &str = "Keep recent turns, extract the rest";
 
+/// What both screens say when a model chosen for a seat failed its check
+/// (`AgentEvent::ModelChecked`): `plan · x-ai/grok-4.7 · can't use: no
+/// credits`.
+pub fn model_unusable(seat: &str, model: &str, why: &str) -> String {
+    format!("{seat} · {model} · can't use: {why}")
+}
+
 /// All of it, for a screen that takes its words as data (the window).
 pub fn all() -> serde_json::Value {
     serde_json::json!({
@@ -84,6 +91,14 @@ mod tests {
         let y = tools_mode("yolo");
         assert!(!y.prose.contains("sudo included"));
         assert!(y.prose.contains("Root still asks"));
+    }
+
+    #[test]
+    fn a_failed_check_names_the_seat_and_the_model() {
+        assert_eq!(
+            model_unusable("all modes", "m/x", "no credits"),
+            "all modes · m/x · can't use: no credits"
+        );
     }
 
     #[test]

@@ -56,6 +56,18 @@ pub enum Work {
     ListModels,
     /// `GET /models` on every keyed connection (a hat's seat).
     ListAllModels,
+    /// A model was chosen for a seat in either screen: try it with one
+    /// tiny request with a tool, on a thread of its own, and answer with
+    /// `AgentEvent::ModelChecked`, so a model the account can't use fails
+    /// when it's chosen, not on the first real message.
+    CheckModel {
+        /// Whose model: `all modes`, or a mode (`plan`, `build`).
+        seat: String,
+        /// The connection to try it on.
+        connection: String,
+        /// The model id.
+        model: String,
+    },
     /// The connections changed in `/provider` (one added or removed): the
     /// worker's copy, which `ListAllModels` and `Reconnect` read.
     SetConnections(BTreeMap<String, ConnectionConfig>),
@@ -743,6 +755,23 @@ pub fn run(init: WorkerInit) {
                         && resolve_secret(&cfg, &ConnectionId::new(n)).is_ok()
                 });
             }
+            Ok(Work::CheckModel {
+                seat,
+                connection,
+                model,
+            }) => {
+                let cfg = cfg.clone();
+                let tx = ev_tx.clone();
+                std::thread::spawn(move || {
+                    let error = check_model(&cfg, &connection, &model).err();
+                    let _ = tx.send(AgentEvent::ModelChecked {
+                        seat,
+                        connection,
+                        model,
+                        error,
+                    });
+                });
+            }
             Ok(Work::SetConnections(connections)) => {
                 standing.retain(|n, _| connections.contains_key(n));
                 fetching.retain(|n, _| connections.contains_key(n));
@@ -946,6 +975,25 @@ pub fn run(init: WorkerInit) {
             }
         }
     }
+}
+
+/// One tiny request with a tool to `model` on `connection`
+/// ([`ryter_core::probe_model`]): it catches a data policy, missing tool
+/// support, no credits or a retired model when the model is chosen. Its
+/// own runtime and client, made on the thread that uses them.
+pub fn check_model(cfg: &Config, connection: &str, model: &str) -> Result<(), String> {
+    let Some(conn) = cfg.connections.get(connection) else {
+        return Err(format!("unknown connection {connection}"));
+    };
+    let Ok(key) = resolve_secret(cfg, &ConnectionId::new(connection)) else {
+        return Err(format!("no key for {connection}"));
+    };
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    let p = http_provider(conn, key);
+    rt.block_on(ryter_core::probe_model(&p, model))
 }
 
 fn send_err(tx: &mpsc::Sender<AgentEvent>, message: String) {
@@ -1291,6 +1339,26 @@ mod tests {
         ));
         assert_eq!(cfg.connections["ghost"].routing, None);
         assert_eq!(a.cfg.as_ref().unwrap().connections["ghost"].routing, None);
+    }
+
+    /// A model on a connection Ryter doesn't have, or one with no key,
+    /// fails the check with the words both screens show, without a
+    /// request leaving the machine.
+    #[test]
+    fn a_check_without_a_connection_or_a_key_says_why() {
+        let mut cfg = Config::default();
+        let mut ghost = cfg.connections["openrouter"].clone();
+        ghost.env_key = Some("RYTER_TEST_KEY_THAT_IS_NOT_SET".into());
+        ghost.api_key = None;
+        cfg.connections.insert("ghost".into(), ghost);
+        assert_eq!(
+            check_model(&cfg, "nowhere", "m"),
+            Err("unknown connection nowhere".into())
+        );
+        assert_eq!(
+            check_model(&cfg, "ghost", "m"),
+            Err("no key for ghost".into())
+        );
     }
 
     /// A note about a connection that didn't answer stands until that

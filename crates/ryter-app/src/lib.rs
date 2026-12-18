@@ -10,7 +10,9 @@
 
 pub mod host;
 pub mod launch;
+pub mod models;
 pub mod queue;
+pub mod rules;
 pub mod saved;
 pub mod tests_seen;
 pub mod wording;
@@ -20,7 +22,9 @@ pub use host::{InboundTurn, Listening, SessionHost, start_inbound};
 pub use launch::{
     Engine, Prepared, Spawn, StartOpts, prepare, spawn, start_tools_mode, worker_config,
 };
+pub use models::typed_model_id;
 pub use queue::MessageQueue;
+pub use rules::rule_draft;
 pub use tests_seen::{TestsSeen, test_summary};
 pub use worker::{LiveSettings, Work, WorkerInit, book_for};
 

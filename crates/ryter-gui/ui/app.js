@@ -157,6 +157,8 @@ const S = {
   turnTools: 0,
   turnStart: 0,
   models: [],          // ModelsListed rows
+  modelsNote: null,    // ModelsNote: where the list stands
+  modelSort: "list",   // the model menu's sort
   sessionId: "",
   cards: new Map(),    // id → { card, node }
   tools: new Map(),    // tool id → { node, stat, body, live, name }
@@ -599,6 +601,12 @@ function card(c) {
         c.scope && !c.strict
           ? el("button", { type: "button", class: "linkish card-always", onclick: yes("always") },
             "Yes, " + c.scope + " this session", el("span", { class: "kbd" }, "⇧Enter"))
+          : null,
+        // A durable rule from this card, as the TUI's `r`: Settings >
+        // Permissions opens with the bridge's draft (ryter-app's) to check
+        // and add. The card stays for its own answer.
+        c.rule
+          ? el("button", { type: "button", class: "linkish card-rule", title: "Add a permission rule for commands like this one", onclick: () => openRuleDraft(c.rule) }, "Make this a rule…")
           : null));
   } else if (c.kind === "plan" || c.kind === "run") {
     const adjust = el("textarea", { rows: 2, placeholder: "What should change in it?" });
@@ -921,8 +929,20 @@ function onAgent(ev) {
     case "models_listed": {
       const covered = new Set(ev.covered || []);
       S.models = S.models.filter((m) => !covered.has(m.connection)).concat(ev.models || []);
+      if (!$("model-menu").hidden && S.redrawModels) S.redrawModels();
       break;
     }
+    // Where the model list stands (from the cache, still downloading, or
+    // why it didn't come): the TUI's /models says it in its status.
+    case "models_note":
+      S.modelsNote = ev.note || null;
+      if (!$("model-menu").hidden && S.redrawModels) S.redrawModels();
+      break;
+    // A model chosen here or in Settings was tried (ryter-app, as the
+    // TUI's choice is): one the account can't use says so now.
+    case "model_checked":
+      if (ev.error) sys(ev.line || `${ev.seat} · ${ev.model} · can't use: ${ev.error}`, "err");
+      break;
     case "planned": sys(ev.approved ? "plan approved" : "plan rejected"); break;
     case "reverted": staleForce(); sys(ev.error ? `couldn't put back ${ev.path}: ${ev.error}` : `put back ${ev.path}`, ev.error ? "err" : null); break;
     case "product":
@@ -1021,45 +1041,143 @@ function grow() {
   i.style.height = Math.min(220, i.scrollHeight) + "px";
 }
 
+// A context window as the TUI's /models writes it (format_tokens): 200k,
+// 1M, 1.5M.
+function ctxLabel(n) {
+  if (n == null) return "?";
+  if (n >= 1e6) return (n % 1e6 === 0 ? n / 1e6 : (n / 1e6).toFixed(1)) + "M";
+  if (n >= 1e3) return (n % 1e3 === 0 ? n / 1e3 : (n / 1e3).toFixed(1)) + "k";
+  return String(n);
+}
+
+// A price per million as the TUI's picker shows it: a router's -1 is
+// "varies", none is "?".
+function perM(v) {
+  if (v == null) return "?";
+  if (v < 0) return "varies";
+  return "$" + String(+(+v).toFixed(2));
+}
+
+// The model menu's rows in the order chosen, as the TUI's `s` sorts
+// /models: the list's own order, by name, by context (largest first) or
+// by input price (cheapest first; unknown and "varies" last).
+const MODEL_SORTS = [["list", "list order"], ["name", "name"], ["context", "context"], ["price", "price"]];
+function sortModels(rows, by) {
+  const v = rows.slice();
+  const known = (p) => (p == null || p < 0 ? Infinity : +p);
+  if (by === "name") v.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  else if (by === "context") v.sort((a, b) => (b.context_length || 0) - (a.context_length || 0));
+  else if (by === "price") v.sort((a, b) => known(a.input_per_million) - known(b.input_per_million));
+  return v;
+}
+
+// The model chip's menu: a filter, the list's note, a row to use an id the
+// list doesn't carry, and every listed model with its context and prices.
+// Only the rows in view are drawn, so an OpenRouter list of 500 or more
+// scrolls as one of 20 does.
+const MENU_ROW = 26;
 function openModels() {
   const menu = $("model-menu");
   if (!menu.hidden) { menu.hidden = true; return; }
-  const filter = el("input", { type: "search", placeholder: "Filter models", "aria-label": "Filter models" });
-  const list = el("div", {});
-  const draw = () => {
-    const q = filter.value.toLowerCase();
-    list.replaceChildren();
-    const rows = S.models.filter((m) => !q || (m.id || "").toLowerCase().includes(q) || (m.connection || "").includes(q));
-    if (!rows.length) {
-      list.append(el("div", { class: "empty pad" }, S.models.length ? "No model matches." : "The model list hasn't come yet."));
-      return;
-    }
+  S.modelSort = S.modelSort || "list";
+  const filter = el("input", { type: "search", placeholder: "Filter models, or type a model id", "aria-label": "Filter models" });
+  const sortSel = el("select", { "aria-label": "Sort models", title: "Sort, as s does in the TUI's /models" },
+    MODEL_SORTS.map(([v, l]) => el("option", { value: v, selected: v === S.modelSort ? true : null }, "sort: " + l)));
+  const note = el("div", { class: "menu-note" });
+  const typed = el("button", { type: "button", class: "menu-item menu-typed" });
+  const head = el("div", { class: "menu-cols" }, el("span", {}, "model"), el("span", {}, "context"), el("span", {}, "in / out per M"));
+  const scroller = el("div", { class: "menu-scroll" });
+  const spacer = el("div", { class: "menu-spacer" });
+  scroller.append(spacer);
+  let flat = [];
+  const choose = (connection, id) => {
+    menu.hidden = true;
     const seat = seatOf(S.mode);
+    if (id === seat.model && connection === seat.connection) return;
+    // Every mode follows the model chosen here, as the TUI's /model.
+    // The chip changes when the bridge says so (`models`): it can refuse
+    // (a turn running, no key), and a guess here would then name a model
+    // no mode runs on.
+    call("set_model", { connection, model: id });
+  };
+  // A typed id that no row is: offered on the session's connection, as the
+  // TUI's /models offers one on All modes.
+  const typedId = () => {
+    const t = filter.value.trim();
+    if (!t || /\s/.test(t) || t.length > 200) return null;
+    return S.models.some((m) => m.id === t) ? null : t;
+  };
+  const paintTyped = () => {
+    const t = typedId();
+    typed.replaceChildren(t
+      ? el("span", {}, "Use model id “" + t + "” on " + S.connection)
+      : el("span", { class: "muted" }, "Use model id… type it in the filter"));
+    typed.onclick = () => { const id = typedId(); if (id) choose(S.connection, id); else filter.focus(); };
+  };
+  const paintRows = () => {
+    const top = scroller.scrollTop, h = scroller.clientHeight || 300;
+    const from = Math.max(0, Math.floor(top / MENU_ROW) - 6);
+    const to = Math.min(flat.length, Math.ceil((top + h) / MENU_ROW) + 6);
+    const seat = seatOf(S.mode);
+    const nodes = [];
+    for (let i = from; i < to; i++) {
+      const r = flat[i];
+      // Placed through the style object: the page's CSP refuses inline
+      // style attributes.
+      const place = (n) => { n.style.top = i * MENU_ROW + "px"; return n; };
+      if (r.group) { nodes.push(place(el("div", { class: "menu-group menu-abs" }, r.group))); continue; }
+      const m = r.m, g = r.g;
+      const price = m.input_per_million != null || m.output_per_million != null ? perM(m.input_per_million) + " / " + perM(m.output_per_million) : "?";
+      nodes.push(place(el("button", {
+        type: "button", class: "menu-item menu-abs" + (m.id === seat.model && g === seat.connection ? " on" : "") + (m.tools === false ? " dim" : ""),
+        title: g + " · " + m.id + (m.tools === false ? " · can't call tools" : ""),
+        onclick: () => choose(g, m.id),
+      }, el("span", { class: "mid" }, m.id), el("span", { class: "ctx" }, ctxLabel(m.context_length)), el("span", { class: "price" }, price))));
+    }
+    spacer.replaceChildren(...nodes);
+  };
+  const draw = () => {
+    const q = filter.value.toLowerCase().trim();
+    note.textContent = S.modelsNote || "";
+    note.hidden = !S.modelsNote;
+    paintTyped();
+    const rows = sortModels(S.models.filter((m) => !q || (m.id || "").toLowerCase().includes(q) || (m.connection || "").toLowerCase().includes(q)), S.modelSort);
+    flat = [];
     const groups = new Map();
     for (const m of rows) { const g = m.connection || S.connection; if (!groups.has(g)) groups.set(g, []); groups.get(g).push(m); }
     for (const [g, ms] of groups) {
-      list.append(el("div", { class: "menu-group" }, g));
-      for (const m of ms.slice(0, 200)) {
-        const price = m.input_per_million != null ? `$${(+m.input_per_million).toFixed(2)} / $${(+(m.output_per_million ?? 0)).toFixed(2)}` : "";
-        list.append(el("button", {
-          type: "button", class: "menu-item" + (m.id === seat.model && g === seat.connection ? " on" : ""),
-          onclick: () => {
-            menu.hidden = true;
-            if (m.id === seat.model && g === seat.connection) return;
-            // Every mode follows the model chosen here, as the TUI's /model.
-            // The chip changes when the bridge says so (`models`): it can
-            // refuse (a turn running, no key), and a guess here would then
-            // name a model no mode runs on.
-            call("set_model", { connection: g, model: m.id });
-          },
-        }, el("span", {}, m.id), el("span", { class: "price" }, price)));
-      }
+      flat.push({ group: g + " · " + ms.length });
+      for (const m of ms) flat.push({ m, g });
     }
+    spacer.style.height = flat.length * MENU_ROW + "px";
+    if (!rows.length) {
+      spacer.style.height = "";
+      spacer.replaceChildren(el("div", { class: "empty pad" }, S.models.length ? "No model matches." : "The model list hasn't come yet."));
+      return;
+    }
+    scroller.scrollTop = Math.min(scroller.scrollTop, Math.max(0, flat.length * MENU_ROW - scroller.clientHeight));
+    paintRows();
   };
-  filter.addEventListener("input", draw);
-  menu.replaceChildren(filter, list);
-  draw();
+  let frame = 0;
+  scroller.addEventListener("scroll", () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; paintRows(); }); });
+  filter.addEventListener("input", () => { scroller.scrollTop = 0; draw(); });
+  filter.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" || composing(e)) return;
+    e.preventDefault();
+    const id = typedId();
+    if (id) { choose(S.connection, id); return; }
+    const first = flat.find((r) => r.m);
+    if (first) choose(first.g, first.m.id);
+  });
+  sortSel.addEventListener("change", () => { S.modelSort = sortSel.value; scroller.scrollTop = 0; draw(); });
+  menu.replaceChildren(el("div", { class: "menu-top" }, filter, sortSel), note, typed, head, scroller);
+  S.redrawModels = draw;
   menu.hidden = false;
+  draw();
+  // Open on the model in use, as the TUI's picker does.
+  const seat = seatOf(S.mode);
+  const at = flat.findIndex((r) => r.m && r.m.id === seat.model && r.g === seat.connection);
+  if (at > 0) { scroller.scrollTop = Math.max(0, at * MENU_ROW - 3 * MENU_ROW); paintRows(); }
   filter.focus();
 }
 

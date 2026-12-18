@@ -247,6 +247,13 @@ pub fn act(s: &mut Session, app: &AppHandle, v: &Value) {
             }
             match (opt_str(v, "connection"), opt_str(v, "model")) {
                 (Some(c), Some(m)) if !(c == s.connection && m == s.model) => {
+                    // Tried when chosen, as the TUI's /models tries a
+                    // mode's model.
+                    let _ = s.engine.work.send(Work::CheckModel {
+                        seat: role.clone(),
+                        connection: c.clone(),
+                        model: m.clone(),
+                    });
                     s.cfg.hats.insert(
                         role,
                         RoleModel {
@@ -302,6 +309,14 @@ pub fn act(s: &mut Session, app: &AppHandle, v: &Value) {
                     "A hook didn't read: it needs an event and a command or a URL.",
                 );
             };
+            // Checked as the TUI's /hooks checks one: a URL hook needs an
+            // http(s):// address, and every hook a command or a URL.
+            if let Some(why) = h
+                .iter()
+                .find_map(|x| ryter_core::hooks::check_hook(x).err())
+            {
+                return notice(app, &format!("That hook wasn't saved: {why}."));
+            }
             if let Err(e) = config::save_hooks(&s.home, &h) {
                 return notice(app, &e.to_string());
             }
@@ -537,6 +552,15 @@ fn use_connection(s: &mut Session, app: &AppHandle, name: &str) {
 /// `/model`: the session moves to it, the modes that had their own follow
 /// it again, and a line says which did.
 pub fn set_model_all(s: &mut Session, app: &AppHandle, connection: String, model: String) {
+    // A row's id, or one typed into "Use model id…": taken as the TUI's
+    // /models takes a typed one.
+    let model = match ryter_app::typed_model_id(&model) {
+        Ok(m) => m,
+        Err(why) => return notice(app, &format!("That model wasn't chosen: {why}.")),
+    };
+    if !s.cfg.connections.contains_key(&connection) {
+        return notice(app, &format!("No connection called {connection}."));
+    }
     let Ok(key) = resolve_secret(&s.cfg, &ConnectionId::new(&connection)) else {
         return notice(
             app,
@@ -556,6 +580,13 @@ pub fn set_model_all(s: &mut Session, app: &AppHandle, connection: String, model
         save_hats(s, app);
     }
     let _ = config::save_route(&s.home, &route(s));
+    // Tried when chosen, as the TUI's /models tries it: a model the
+    // account can't use says so now, not on the first message.
+    let _ = s.engine.work.send(Work::CheckModel {
+        seat: "all modes".into(),
+        connection: connection.clone(),
+        model: model.clone(),
+    });
     let _ = s.engine.work.send(Work::Reconnect {
         name: connection,
         model: model.clone(),

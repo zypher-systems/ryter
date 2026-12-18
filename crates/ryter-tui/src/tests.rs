@@ -1730,6 +1730,41 @@ fn the_model_picker_says_where_its_list_stands() {
     assert!(!render_to_string(&v, 120, 30).contains("refreshing"));
 }
 
+/// A model the worker tried and found unusable (ryter-app's check, the
+/// window's too) is said in the chat in the shared words, and the picker's
+/// status names why; one that answered says nothing.
+#[test]
+fn a_failed_model_check_is_said_in_the_chat_and_the_picker() {
+    let mut v = edited();
+    let p = crate::panel::models::Models::new(&mut v, None);
+    v.panels.push(Box::new(p));
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::ModelChecked {
+            seat: "plan".into(),
+            connection: "openrouter".into(),
+            model: "m/x".into(),
+            error: Some("no credits".into()),
+        },
+    );
+    let line = ryter_app::wording::model_unusable("plan", "m/x", "no credits");
+    assert!(v.messages.iter().any(|m| m.body.contains(&line)), "no line");
+    let text = render_to_string(&v, 120, 30);
+    assert!(text.contains("m/x: no credits"), "{text}");
+    let before = v.messages.len();
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::ModelChecked {
+            seat: "plan".into(),
+            connection: "openrouter".into(),
+            model: "m/y".into(),
+            error: None,
+        },
+    );
+    assert_eq!(v.messages.len(), before);
+    assert!(!render_to_string(&v, 120, 30).contains("m/x: no credits"));
+}
+
 /// A repo with one committed file changed in two places.
 fn changes_repo() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();

@@ -280,6 +280,20 @@ pub enum AgentEvent {
         /// One line for the picker.
         note: Option<String>,
     },
+    /// A model chosen in either screen was tried with one tiny request
+    /// (`Work::CheckModel`): `error` is why the account can't use it, or
+    /// `None` when it answered.
+    ModelChecked {
+        /// Whose model: `all modes`, or a mode (`plan`, `build`).
+        seat: String,
+        /// The connection it was tried on.
+        connection: String,
+        /// The model id.
+        model: String,
+        /// Why it can't be used, or `None`.
+        #[serde(default)]
+        error: Option<String>,
+    },
     /// In-flight turn stopped because the user (or MCP) cancelled.
     Cancelled,
     /// Outbound MCP servers (re)connected; per-server status text.

@@ -70,8 +70,8 @@ What it has:
 
 - the conversation as it streams, with each tool call in a row and an edit's changes open;
 - plan, build and auto: the switch under the message box, or `Tab` with the box empty;
-- the model chip, which names the model the mode you are in runs on and lists the models of your connections; one chosen there is every mode's, as `/model` in the TUI, and a mode that had its own follows it;
-- a question from the gate as a card in the conversation, answered with its buttons, or `Enter` (yes), `Shift+Enter` (yes for the session) and `N` (no) with the box empty, and `Esc` (no) while the card itself has the keys (in a plan's change field, `Esc` closes the field); an `Enter` within 200 ms of the last one is the key still held, and answers nothing;
+- the model chip, which names the model the mode you are in runs on and lists the models of your connections; one chosen there is every mode's, as `/model` in the TUI, and a mode that had its own follows it. The list shows each model's context window and its prices, sorts by list order, name, context or price, and scrolls through every model a connection lists (an OpenRouter list of 500 and more included). Where the list stands (from the cache while a fresh one downloads, or why it didn't come) shows above it. *Use model id…* takes an id the list doesn't carry: type it in the filter and click the row, or press `Enter`;
+- a question from the gate as a card in the conversation, answered with its buttons, or `Enter` (yes), `Shift+Enter` (yes for the session) and `N` (no) with the box empty, and `Esc` (no) while the card itself has the keys (in a plan's change field, `Esc` closes the field); an `Enter` within 200 ms of the last one is the key still held, and answers nothing. A card for a command has *Make this a rule…*, the TUI's `r`: Settings opens on *Permissions* with the same pattern the TUI would draft in the add-rule field, to check, give an answer and *Add*; the card waits for its own answer;
 - sudo's password prompt;
 - the project's sessions on the left;
 - the rail on the right: the modes, the context gauge, the todo list and the uncommitted files.
@@ -542,9 +542,10 @@ Headless, `ryter -p` runs in build; `--mode plan` picks the other (`--hat` still
 **Every model is chosen in `/models`.** The seats are on the left, each with the model it runs on now: *All modes*, then *Plan* and *Build*. The models for the chosen seat are on the right.
 - **Choosing a seat:** `↑↓` picks one. `→` or `⏎` moves to its models, and typing starts a filter there straight away.
 - **Setting a model:** `⏎` sets the highlighted model for the seat and takes you back to the seats, on the next one. On *All modes* it sets it for every mode, and the keys say so (`enter set for all modes`): modes that had their own model follow this one again, and if the row is on another connection the session moves there. You can set every seat in one visit: pick, `⏎`, pick, `⏎`. A `✓` marks each seat you've set.
-- **Other keys:** `←` goes back to the seats without setting anything. `Tab` steps the highlighted model's reasoning, `s` sorts, and `Esc` closes.
+- **Other keys:** `←` goes back to the seats without setting anything. `Tab` steps the highlighted model's reasoning, `s` sorts (relevance, name, context, price), and `Esc` closes.
+- **A model the list doesn't have:** type its id in the filter (an OpenRouter `:nitro` variant, a model released since the list was fetched). When no listed model has that exact id, the last row offers `use model id <id> on <connection>`; `↓` to it and `⏎` sets it for the seat, on the seat's connection. The window's model chip has the same row, *Use model id…*.
 
-When you choose a model in `/models`, Ryter sends one tiny request with a tool to check it. A model your account can't use (a data policy that refuses it, no tool support, no credits) fails then, and the chat gives the provider's reason — not on the first real message. Pick another.
+When you choose a model in `/models`, in the window's model chip, or in the window's Settings, Ryter sends one tiny request with a tool to check it. A model your account can't use (a data policy that refuses it, no tool support, no credits) fails then, and the chat gives the provider's reason (`plan · <model> · can't use: <reason>`) — not on the first real message. Pick another.
 
 ## Spend
 
@@ -649,7 +650,7 @@ Status and spend remain available during a prompt; the CLI reports the last comp
 | Rules | `~/.ryter/RYTER.md` for every project; `RYTER.md` (or `AGENTS.md`) at a project's top for that project. See [Your rules](#your-rules). |
 | Skills | `/skills` panel. Files: `~/.ryter/skills/<name>/SKILL.md` (frontmatter `user-invocable`, `model-invocable`), and Claude Code's `~/.claude/skills` (see below). `Enter` runs (optional args), `e` opens the file in `$EDITOR`, `a` writes a stub, `d` deletes a user skill (not a project overlay or a built-in one; it asks, and `Enter` deletes). |
 | User slash | Same `/skills` list (`command` rows). `~/.ryter/commands/<name>.md` (`$ARGUMENTS`) |
-| Hooks | `/hooks` panel. `a` adds: event (`PreToolUse`, `PostToolUse`, `SessionStart`) → command or URL → optional matcher. `d` removes. Live list is `~/.ryter/hooks.toml` (does not rewrite `config.toml`). Command gets JSON on stdin; exit 2 or HTTP 403 denies. |
+| Hooks | `/hooks` panel. `a` adds: event (`PreToolUse`, `PostToolUse`, `SessionStart`) → command or URL → optional matcher. `d` removes. Live list is `~/.ryter/hooks.toml` (does not rewrite `config.toml`). Command gets JSON on stdin; exit 2 or HTTP 403 denies. A URL must start with `http://` or `https://`. In the window, Settings > Hooks has the same form: *Calls* chooses a command or a URL. |
 | Themes | `/theme` panel previews as you move: `dark`, `light`, `default-16`, or `~/.ryter/themes/<name>.toml`. `Enter` persists to `~/.ryter/settings.toml`. `NO_COLOR` or a 16-color `TERM` degrades automatically. |
 | Project map | `[map]` in `config.toml`: `chars` (12000) bounds the map of the project put in front of the model at a session's start; `0` leaves it out. See [Context](#context). |
 | UI | `[ui]` in `~/.ryter/config.toml`: `username`, `theme`, `reasoning`, `mouse`, `panel`, `colors`, `timestamps`, `line_numbers`, `receipts`, `open_pages`. All optional; unknown keys warn once at startup. See `config.example.toml`. |

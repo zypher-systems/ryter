@@ -364,25 +364,14 @@ impl Panel for Hooks {
                     Outcome::Stay
                 }
                 KeyCode::Enter => {
-                    let m = view.composer.text().trim().to_string();
-                    let matcher = (!m.is_empty()).then_some(m);
-                    let (command, url) =
-                        if target.starts_with("http://") || target.starts_with("https://") {
-                            (None, Some(target))
-                        } else {
-                            (Some(target), None)
-                        };
-                    self.go(
-                        view,
-                        Pane::Review {
-                            hook: HookConfig {
-                                event,
-                                command,
-                                url,
-                                matcher,
-                            },
-                        },
-                    );
+                    // The window's form builds and checks a hook the same way.
+                    let hook =
+                        ryter_core::hooks::hook_from_target(&event, &target, view.composer.text());
+                    if let Err(why) = ryter_core::hooks::check_hook(&hook) {
+                        self.error = Some(why);
+                        return Outcome::Stay;
+                    }
+                    self.go(view, Pane::Review { hook });
                     Outcome::Stay
                 }
                 _ => {

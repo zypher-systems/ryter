@@ -359,6 +359,26 @@ impl Models {
         width.saturating_sub(LIST_WIDTH + 1).clamp(22, 34)
     }
 
+    /// The filter's text as a model id to use as typed, when no listed
+    /// model is that id: an id the list doesn't carry (an OpenRouter
+    /// `:nitro` variant, a model just out). The last row offers it, as the
+    /// window's "Use model id…" row does, checked by the same function.
+    fn typed_id(&self, view: &View) -> Option<String> {
+        let id = ryter_app::typed_model_id(view.composer.text()).ok()?;
+        (!self.items.iter().any(|m| m.id == id)).then_some(id)
+    }
+
+    /// The connection a typed id runs on: the seat's own, else the
+    /// session's.
+    fn typed_connection(&self, view: &View) -> String {
+        self.assign_role
+            .as_ref()
+            .and_then(|r| view.hats.get(r))
+            .filter(|r| r.is_override())
+            .and_then(|r| r.connection.clone())
+            .unwrap_or_else(|| view.connection.clone())
+    }
+
     /// The seats column, a line per row of the body.
     fn seat_lines(
         &self,
@@ -579,11 +599,15 @@ impl Panel for Models {
         let seats = self.seat_lines(view, left_w, h, theme);
         // The right side: the search (drawn over its first row), the table,
         // the highlighted model's facts, then its keys.
-        let rows_h = h.saturating_sub(4).max(1);
+        let typed = self.typed_id(view);
+        let rows_h = h.saturating_sub(4 + usize::from(typed.is_some())).max(1);
         let list = self.filtered(view);
         let n = list.len();
-        let sel = self.selected.min(n.saturating_sub(1));
-        let first = super::window(sel, n, rows_h);
+        let total = n + usize::from(typed.is_some());
+        let sel = self.selected.min(total.saturating_sub(1));
+        // On the typed row the table's last rows stay in view.
+        let first = super::window(sel.min(n.saturating_sub(1)), n, rows_h);
+        let on_typed = typed.is_some() && sel == n;
         let cells = |m: &ModelInfo| -> Vec<String> {
             if m.id.is_empty() {
                 return vec![
@@ -630,7 +654,7 @@ impl Panel for Models {
             .map(|m| m.tools == Some(false))
             .collect();
         // The cursor shows on the side the keys move.
-        let cursor = (self.focus == Focus::Models).then(|| sel.saturating_sub(first));
+        let cursor = (self.focus == Focus::Models && !on_typed).then(|| sel.saturating_sub(first));
         // The model's name and its prices show at every width. Short of
         // room, reasoning and context go first, then the connection; the
         // facts line below gives all three for the one highlighted.
@@ -691,6 +715,19 @@ impl Panel for Models {
         }
         let mut right: Vec<Line<'static>> = vec![widgets::blank(theme)];
         right.extend(table);
+        if let Some(id) = &typed {
+            // Under the list, a line of its own: "use model id … on …".
+            let text = wrap::truncate(
+                &format!(" use model id {id} on {} ", self.typed_connection(view)),
+                right_w,
+            );
+            let style = if on_typed && self.focus == Focus::Models {
+                theme.selected()
+            } else {
+                theme.on_panel(theme.accent)
+            };
+            right.push(Line::from(Span::styled(text, style)));
+        }
         while right.len() < h.saturating_sub(2) {
             right.push(widgets::blank(theme));
         }
@@ -698,35 +735,45 @@ impl Panel for Models {
         // The highlighted model's facts (R-POP-29).
         // The connection leads, so no cut at the edge hides the provider,
         // however long the model's id.
-        let facts = list.get(sel).map(|m| {
-            if m.id.is_empty() {
-                format!("{} · follows all modes: {}", view.connection, view.model)
-            } else {
-                let rates = match (m.input_per_million, m.output_per_million) {
-                    // A router's price varies by where it routes (listed as
-                    // -1): it read "$-1000000/M input".
-                    (Some(i), Some(o)) if i < 0.0 || o < 0.0 => "price varies by route".into(),
-                    (Some(i), Some(o)) => format_rates(Some(ryter_core::Rates::per_million(i, o))),
-                    _ => "price unknown".into(),
-                };
-                let reasoning = match view.reasoning_label(&m.id) {
-                    "auto" => format!(
-                        "auto ({} in {})",
-                        view.reasoning_effective(view.mode, &m.id),
-                        view.mode_label()
-                    ),
-                    l => l.to_string(),
-                };
-                let conn = m.connection.as_deref().unwrap_or(&view.connection);
-                format!(
-                    "{conn} · {} · reasoning {reasoning} · {} · {rates}",
-                    m.id,
-                    m.context_length
-                        .map(|c| format!("{} ctx", format_tokens(c)))
-                        .unwrap_or_else(|| "ctx ?".into()),
-                )
-            }
-        });
+        let facts = if on_typed {
+            Some(format!(
+                "{} · {} · typed by hand: not in the list, tried when chosen",
+                self.typed_connection(view),
+                typed.as_deref().unwrap_or_default()
+            ))
+        } else {
+            list.get(sel).map(|m| {
+                if m.id.is_empty() {
+                    format!("{} · follows all modes: {}", view.connection, view.model)
+                } else {
+                    let rates = match (m.input_per_million, m.output_per_million) {
+                        // A router's price varies by where it routes (listed as
+                        // -1): it read "$-1000000/M input".
+                        (Some(i), Some(o)) if i < 0.0 || o < 0.0 => "price varies by route".into(),
+                        (Some(i), Some(o)) => {
+                            format_rates(Some(ryter_core::Rates::per_million(i, o)))
+                        }
+                        _ => "price unknown".into(),
+                    };
+                    let reasoning = match view.reasoning_label(&m.id) {
+                        "auto" => format!(
+                            "auto ({} in {})",
+                            view.reasoning_effective(view.mode, &m.id),
+                            view.mode_label()
+                        ),
+                        l => l.to_string(),
+                    };
+                    let conn = m.connection.as_deref().unwrap_or(&view.connection);
+                    format!(
+                        "{conn} · {} · reasoning {reasoning} · {} · {rates}",
+                        m.id,
+                        m.context_length
+                            .map(|c| format!("{} ctx", format_tokens(c)))
+                            .unwrap_or_else(|| "ctx ?".into()),
+                    )
+                }
+            })
+        };
         right.push(match facts {
             Some(text) => widgets::note(&wrap::truncate(&text, right_w.saturating_sub(2)), theme),
             None => widgets::blank(theme),
@@ -773,13 +820,16 @@ impl Panel for Models {
             return self.seat_key(key, view);
         }
         let n = self.filtered(view).len();
+        // The rows, and the typed id's row under them when there is one.
+        let typed = self.typed_id(view);
+        let total = n + usize::from(typed.is_some());
         match key.code {
             KeyCode::Up => {
-                self.selected = super::step(self.selected.min(n.saturating_sub(1)), -1, n);
+                self.selected = super::step(self.selected.min(total.saturating_sub(1)), -1, total);
                 Outcome::Stay
             }
             KeyCode::Down => {
-                self.selected = super::step(self.selected.min(n.saturating_sub(1)), 1, n);
+                self.selected = super::step(self.selected.min(total.saturating_sub(1)), 1, total);
                 Outcome::Stay
             }
             KeyCode::PageUp => {
@@ -787,8 +837,34 @@ impl Panel for Models {
                 Outcome::Stay
             }
             KeyCode::PageDown => {
-                self.selected = (self.selected + 8).min(n.saturating_sub(1));
+                self.selected = (self.selected + 8).min(total.saturating_sub(1));
                 Outcome::Stay
+            }
+            // The typed id's row: the seat runs it on its connection.
+            KeyCode::Enter if typed.is_some() && self.selected.min(total - 1) == n => {
+                let model = typed.unwrap_or_default();
+                let connection = self.typed_connection(view);
+                view.composer.clear();
+                let set = match &self.assign_role {
+                    Some(role) => Action::SetHatModel {
+                        role: role.clone(),
+                        connection,
+                        model,
+                    },
+                    None => Action::SetModel {
+                        connection: Some(connection),
+                        model,
+                    },
+                };
+                let seat = self.seat();
+                self.changed[seat] = true;
+                self.focus = Focus::Seats;
+                if seat + 1 < SEATS {
+                    self.choose_seat(view, seat + 1);
+                } else {
+                    self.selected = 0;
+                }
+                Outcome::Act(set)
             }
             KeyCode::Char('s') if view.composer.is_empty() => {
                 self.sort = self.sort.next();
@@ -1112,6 +1188,52 @@ mod tests {
             Outcome::Act(Action::SetModel { model, connection })
                 if model == "qwen/qwen3.7-max" && connection.as_deref() == Some("openrouter")
         ));
+    }
+
+    /// An id the list doesn't carry is offered as typed, on the last row,
+    /// checked by ryter-app as the window's "Use model id…" is: Enter on it
+    /// sets the seat to it, on the seat's connection. An id the list has is
+    /// not offered twice.
+    #[test]
+    fn a_typed_id_the_list_lacks_can_be_used() {
+        let mut v = hats_view();
+        let mut p = Models::new(&mut v, None);
+        p.set_models(&v, &catalog(), &[], &[]);
+        key(&mut p, &mut v, KeyCode::Right);
+        for c in "x-ai/grok-4.7:nitro".chars() {
+            key(&mut p, &mut v, KeyCode::Char(c));
+        }
+        let t = text(&p, &v);
+        assert!(
+            t.contains("use model id x-ai/grok-4.7:nitro on openrouter"),
+            "{t}"
+        );
+        assert!(matches!(
+            key(&mut p, &mut v, KeyCode::Enter),
+            Outcome::Act(Action::SetModel { model, connection })
+                if model == "x-ai/grok-4.7:nitro" && connection.as_deref() == Some("openrouter")
+        ));
+        // A hat's seat: its own connection, and the hat's model.
+        let mut p = Models::new(&mut v, Some("build".into()));
+        p.set_models(&v, &catalog(), &[], &[]);
+        for c in "qwen".chars() {
+            key(&mut p, &mut v, KeyCode::Char(c));
+        }
+        // The row that matches comes first; the typed row is under it.
+        key(&mut p, &mut v, KeyCode::Down);
+        assert!(matches!(
+            key(&mut p, &mut v, KeyCode::Enter),
+            Outcome::Act(Action::SetHatModel { role, model, connection })
+                if role == "build" && model == "qwen" && connection == "openrouter"
+        ));
+        // A listed id: no typed row.
+        let mut p = Models::new(&mut v, None);
+        p.set_models(&v, &catalog(), &[], &[]);
+        key(&mut p, &mut v, KeyCode::Right);
+        for c in "grok-4.6".chars() {
+            key(&mut p, &mut v, KeyCode::Char(c));
+        }
+        assert!(!text(&p, &v).contains("use model id"));
     }
 
     /// Every seat is set in one visit: the seats beside the list, and

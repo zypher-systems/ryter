@@ -461,13 +461,25 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
         }
         _ => {}
     }
-    let Ok(v) = serde_json::to_value(&ev) else {
+    let Ok(mut v) = serde_json::to_value(&ev) else {
         return;
     };
+    // A model that failed its check is said in the TUI's words.
+    if let AgentEvent::ModelChecked {
+        seat,
+        model,
+        error: Some(why),
+        ..
+    } = &ev
+    {
+        v["line"] = json!(ryter_app::wording::model_unusable(seat, model, why));
+    }
     // Live output is for the screen only: a reloaded page has no use for
     // the newest three lines of a command long finished.
     match &ev {
-        AgentEvent::ToolLive { .. } => {}
+        // A check's answer is for now: a reloaded page doesn't say again
+        // that a model chosen an hour ago couldn't be used.
+        AgentEvent::ToolLive { .. } | AgentEvent::ModelChecked { .. } => {}
         // Streamed text is kept as one event per run of it: a reload draws
         // the same reply, without replaying every token.
         AgentEvent::Token { text } | AgentEvent::Reasoning { text } => {
@@ -488,7 +500,18 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
 fn on_prompt(s: &mut Session, app: &AppHandle, req: UserRequest) {
     let id = s.next;
     s.next += 1;
-    let (card, pending) = match req {
+    let (card, pending) = card_of(req);
+    let mut card = card;
+    card["id"] = json!(id);
+    s.pending.insert(id, pending);
+    s.open.push((id, card.clone()));
+    let _ = app.emit(ASK_EVENT, &card);
+}
+
+/// A question from the session as the page draws it, and where its answer
+/// goes.
+fn card_of(req: UserRequest) -> (Value, Pending) {
+    match req {
         UserRequest::Permission {
             tool,
             summary,
@@ -502,6 +525,9 @@ fn on_prompt(s: &mut Session, app: &AppHandle, req: UserRequest) {
             reply,
         } => (
             json!({
+                // The pattern "Make this a rule…" prefills: ryter-app's, the
+                // one the TUI's `r` drafts for the same card.
+                "rule": ryter_app::rule_draft(&tool, asks.as_deref(), &summary),
                 "kind": "permission", "tool": tool, "summary": summary,
                 "preview": preview, "strict": strict, "scope": scope, "whole": whole,
                 "asks": asks, "reads_only": reads_only, "no_undo": no_undo,
@@ -533,12 +559,7 @@ fn on_prompt(s: &mut Session, app: &AppHandle, req: UserRequest) {
             json!({ "kind": "password", "prompt": prompt, "again": again }),
             Pending::Password(reply),
         ),
-    };
-    let mut card = card;
-    card["id"] = json!(id);
-    s.pending.insert(id, pending);
-    s.open.push((id, card.clone()));
-    let _ = app.emit(ASK_EVENT, &card);
+    }
 }
 
 /// Start a new session in place of this one. The page is told now, with
@@ -1091,6 +1112,41 @@ fn strip_note(content: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A permission card carries the rule ryter-app drafts for it, the
+    /// pattern the TUI's `r` prefills; a card that can't take a rule
+    /// carries none.
+    #[test]
+    fn a_permission_card_carries_the_tuis_rule_draft() {
+        let ask = |tool: &str, asks: Option<&str>, summary: &str| {
+            let (reply, _rx) = std::sync::mpsc::channel();
+            card_of(UserRequest::Permission {
+                tool: tool.into(),
+                summary: summary.into(),
+                preview: None,
+                strict: false,
+                scope: None,
+                whole: false,
+                asks: asks.map(Into::into),
+                reads_only: false,
+                no_undo: false,
+                reply,
+            })
+            .0
+        };
+        let card = ask("bash", Some("rm -rf target"), "cd x && rm -rf target");
+        assert_eq!(card["rule"], json!("rm -rf target"));
+        assert_eq!(
+            card["rule"],
+            json!(ryter_app::rule_draft(
+                "bash",
+                Some("rm -rf target"),
+                "cd x && rm -rf target"
+            ))
+        );
+        let root = format!("bash {}", ryter_core::tools::AS_ROOT);
+        assert_eq!(ask(&root, None, "apt install x")["rule"], Value::Null);
+    }
 
     /// Each mode runs on its own model where it has one, otherwise the
     /// session's; an empty row is no model of its own.

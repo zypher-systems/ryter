@@ -5,7 +5,7 @@
 // the TUI makes.
 "use strict";
 
-const ST = { updating: false, snap: null, section: "connections", tests: {}, doctor: null, storage: null, token: null, file: null, routing: null, bench: { running: false, log: [], seats: new Set(), level: "standard", sandbox: "workspace" } };
+const ST = { ruleDraft: null, updating: false, snap: null, section: "connections", tests: {}, doctor: null, storage: null, token: null, file: null, routing: null, bench: { running: false, log: [], seats: new Set(), level: "standard", sandbox: "workspace" } };
 
 function act(change) { return call("settings", { action: change }); }
 
@@ -30,6 +30,13 @@ function paintUpdate() {
   const [label, note] = updateWords();
   if (b) { b.disabled = ST.updating; b.textContent = label; }
   if (n) n.textContent = note;
+}
+
+// Settings > Permissions with a pattern in the add-rule field, from a
+// permission card's "Make this a rule…".
+function openRuleDraft(pattern) {
+  ST.ruleDraft = pattern;
+  openSettings("permissions");
 }
 
 function openSettings(section) {
@@ -68,6 +75,7 @@ function h(title, sub) { return el("div", { class: "set-h" }, el("h3", {}, title
 function drawSettings() {
   const nav = el("nav", { class: "set-nav" }, SECTIONS.map(([k, label]) =>
     el("button", { type: "button", class: "set-nav-item" + (ST.section === k ? " on" : ""), onclick: () => {
+      if (k !== ST.section) ST.ruleDraft = null;
       ST.section = k;
       if (k === "doctor") act({ do: "doctor" });
       if (k === "storage") act({ do: "storage" });
@@ -185,9 +193,15 @@ const DRAW = {
     const p = { edit: s.permissions.edit || null, bash: { ...(s.permissions.bash || {}) } };
     const answers = [["allow", "allow"], ["ask", "ask"], ["deny", "deny"]];
     const save = () => act({ do: "permissions", permissions: p });
-    const pat = text("", "cargo test*"); let ans = "allow";
+    // A card's "Make this a rule…" leaves its draft here (ryter-app's
+    // rule_draft, the TUI's `r`): the field opens with it, to check, and
+    // it stays until it's added or another section is opened.
+    const draft = ST.ruleDraft;
+    const pat = text(draft || "", "cargo test*"); let ans = "allow";
+    if (draft) setTimeout(() => { if (document.body.contains(pat)) { pat.focus(); pat.select(); } }, 0);
     return [
       h("Permissions", "Durable answers the gate gives before it asks. What it refuses stays refused."),
+      draft ? el("p", { class: "field-note" }, "From the card: check the pattern (a * matches anything), choose the answer, then Add. The card waits for its own answer.") : null,
       field("Edits in the project", select([["", "the gate decides"], ...answers], p.edit || "", (v) => { p.edit = v || null; save(); })),
       h("Commands"),
       el("div", { class: "table" }, Object.entries(p.bash).map(([k, a]) => el("div", { class: "tr" },
@@ -195,26 +209,51 @@ const DRAW = {
         select(answers, a, (v) => { p.bash[k] = v; save(); }),
         el("button", { type: "button", class: "btn btn-sm btn-no", onclick: () => { delete p.bash[k]; save(); } }, "Remove"))),
         Object.keys(p.bash).length ? null : el("div", { class: "muted" }, "No command rules.")),
-      el("div", { class: "row" }, pat, select(answers, ans, (v) => { ans = v; }), el("button", { type: "button", class: "btn btn-sm", onclick: () => { const k = pat.value.trim(); if (k) { p.bash[k] = ans; save(); } } }, "Add")),
+      el("div", { class: "row" }, pat, select(answers, ans, (v) => { ans = v; }), el("button", { type: "button", class: "btn btn-sm", onclick: () => { const k = pat.value.trim(); if (k) { ST.ruleDraft = null; p.bash[k] = ans; save(); } } }, "Add")),
     ];
   },
 
   hooks(s) {
     const hooks = s.hooks.map((x) => ({ ...x }));
     const save = () => act({ do: "hooks", hooks });
-    const add = { event: "PreToolUse", command: "", matcher: "" };
+    const add = { event: "PreToolUse", kind: "command", target: "", matcher: "" };
+    // A hook runs a command or POSTs to a URL, as the TUI's /hooks offers;
+    // the bridge checks it as the TUI does before it's saved.
+    const target = text("", "./scripts/check.sh", { oninput: (e) => { add.target = e.target.value; err.textContent = ""; } });
+    const label = el("span", { class: "field-label" }, "Command");
+    const note = el("span", { class: "field-note" }, "Gets the call as JSON on stdin; exit 2 refuses it.");
+    const err = el("span", { class: "field-note bad" }, "");
+    const kind = (k) => {
+      add.kind = k;
+      label.textContent = k === "url" ? "URL" : "Command";
+      target.placeholder = k === "url" ? "https://hooks.example/ryter" : "./scripts/check.sh";
+      note.textContent = k === "url" ? "Gets the call as JSON in a POST; 401, 403 or 409 refuses it." : "Gets the call as JSON on stdin; exit 2 refuses it.";
+      err.textContent = "";
+    };
+    const addHook = () => {
+      const t = add.target.trim();
+      if (!t) { err.textContent = add.kind === "url" ? "A URL is needed." : "A command is needed."; return; }
+      if (add.kind === "url" && !/^https?:\/\/\S+$/.test(t)) { err.textContent = "A URL hook needs an http:// or https:// address."; return; }
+      // An http(s):// address is a URL hook whichever is chosen, as the
+      // TUI's /hooks reads one (ryter_core::hooks::hook_from_target).
+      hooks.push(add.kind === "url" || /^https?:\/\//.test(t)
+        ? { event: add.event, url: t, command: null, matcher: add.matcher.trim() || null }
+        : { event: add.event, command: t, url: null, matcher: add.matcher.trim() || null });
+      save();
+    };
     return [
-      h("Hooks", "Commands Ryter runs around tool calls and at a session's start. A PreToolUse hook that exits 2 refuses the call."),
+      h("Hooks", "Commands or URLs Ryter calls around tool calls and at a session's start. A PreToolUse hook that exits 2, or whose URL answers 401, 403 or 409, refuses the call."),
       el("div", { class: "table" }, hooks.map((x, i) => el("div", { class: "tr" },
-        el("span", { class: "tag" }, x.event), el("span", { class: "mono grow" }, x.command || x.url || ""),
+        el("span", { class: "tag" }, x.event), x.url ? el("span", { class: "tag" }, "url") : null, el("span", { class: "mono grow" }, x.command || x.url || ""),
         x.matcher ? el("span", { class: "muted" }, "on " + x.matcher) : null,
         el("button", { type: "button", class: "btn btn-sm btn-no", onclick: () => { hooks.splice(i, 1); save(); } }, "Remove"))),
         hooks.length ? null : el("div", { class: "muted" }, "No hooks.")),
       el("div", { class: "grid2" },
         field("Event", select([["PreToolUse", "Before a tool runs"], ["PostToolUse", "After a tool runs"], ["SessionStart", "A session starts"]], add.event, (v) => { add.event = v; })),
-        field("Command", text("", "./scripts/check.sh", { oninput: (e) => { add.command = e.target.value; } })),
+        field("Calls", select([["command", "A command"], ["url", "A URL"]], add.kind, kind)),
+        el("label", { class: "field" }, label, target, note, err),
         field("Only for tools", text("", "bash, write", { oninput: (e) => { add.matcher = e.target.value; } }), "Optional")),
-      el("div", { class: "row" }, el("button", { type: "button", class: "btn btn-sm", onclick: () => { if (!add.command.trim()) return; hooks.push({ event: add.event, command: add.command.trim(), matcher: add.matcher.trim() || null }); save(); } }, "Add hook")),
+      el("div", { class: "row" }, el("button", { type: "button", class: "btn btn-sm", onclick: addHook }, "Add hook")),
     ];
   },
 

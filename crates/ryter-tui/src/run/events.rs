@@ -418,6 +418,27 @@ fn apply_inner(view: &mut View, ev: &AgentEvent) {
             );
         }
         AgentEvent::ModelsNote { note } => view.models_note = note.clone(),
+        AgentEvent::ModelChecked {
+            seat,
+            connection,
+            model,
+            error,
+        } => {
+            // Fail at choose time: the chat says so before a turn spends
+            // on a model the account can't use, in the window's words.
+            if let Some(why) = error {
+                view.error(ryter_app::wording::model_unusable(seat, model, why));
+            }
+            panel::on_notice(
+                view,
+                &Notice::ModelChecked {
+                    seat: seat.clone(),
+                    connection: connection.clone(),
+                    model: model.clone(),
+                    result: error.clone().map_or(Ok(()), Err),
+                },
+            );
+        }
         AgentEvent::McpStatus { servers } => {
             view.mcp_status = servers.iter().cloned().collect();
         }

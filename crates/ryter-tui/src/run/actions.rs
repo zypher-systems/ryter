@@ -1120,34 +1120,14 @@ fn update_now(view: &mut View, cx: &mut Ctx) {
 }
 
 /// One tiny request with a tool: catch a data policy, missing tools, or no
-/// credits when the model is chosen, not on its first message.
+/// credits when the model is chosen, not on its first message. The worker
+/// tries it (ryter-app, as the window's choice is tried) and answers with
+/// `AgentEvent::ModelChecked`.
 fn check_model(cx: &mut Ctx, connection: String, model: String, seat: String) {
-    let tx = cx.notice_tx.clone();
-    let cfg = cx.cfg.clone();
-    std::thread::spawn(move || {
-        let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-        else {
-            return;
-        };
-        let result = match (
-            cfg.connections.get(&connection),
-            resolve_secret(&cfg, &ConnectionId::new(&connection)),
-        ) {
-            (Some(c), Ok(key)) => {
-                let p = ryter_core::http_provider(c, key);
-                rt.block_on(ryter_core::probe_model(&p, &model))
-            }
-            (None, _) => Err(format!("unknown connection {connection}")),
-            (_, Err(_)) => Err(format!("no key for {connection}")),
-        };
-        let _ = tx.send(Notice::ModelChecked {
-            seat,
-            connection,
-            model,
-            result,
-        });
+    cx.send(Work::CheckModel {
+        seat,
+        connection,
+        model,
     });
 }
 
