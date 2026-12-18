@@ -308,7 +308,7 @@ fn place(view: &View, width: usize, theme: Theme, pane_cap: usize) -> Laid {
         }) {
             let nth = current.and_then(|(id, nth)| (id == msg.id).then_some(nth));
             let from = usize::from(!opts.continuation);
-            let (lines, at) = crate::find::mark(&entry.lines, from, q, nth, theme);
+            let (lines, at) = crate::find::mark(&entry.lines, from, &msg.body, q, nth, theme);
             if let (Some(f), Some(_)) = (&view.find, nth) {
                 // Not drawn as found (a match across a wrapped line, say):
                 // the message's top, then.

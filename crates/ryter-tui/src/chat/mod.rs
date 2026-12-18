@@ -149,6 +149,11 @@ pub struct MessageMeta {
     /// The screen a `view_terminal_app` step read, row by row: drawn under
     /// its row, folded to its first rows until `^O` shows it whole.
     pub screen: Option<String>,
+    /// Said aside from the turns: a message sent while a turn ran, or the
+    /// compaction's extract of earlier context. `Ctrl+F` finds words in it,
+    /// but `/sessions`' search does not, so a hit opened from there counts
+    /// its match without it (`find::open_at`).
+    pub aside: bool,
 }
 
 /// One transcript entry.

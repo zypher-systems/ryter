@@ -1011,7 +1011,7 @@ fn fill_chat(
             "user" if m.content.starts_with(ryter_core::steer::NOTE) => {
                 let typed = m.content[ryter_core::steer::NOTE.len()..].trim_start();
                 let typed = ryter_core::mention::strip(typed);
-                view.push(MessageKind::User, typed.to_string());
+                view.push(MessageKind::User, typed.to_string()).meta.aside = true;
             }
             "user" if !m.content.trim().is_empty() || !m.parts.is_empty() => {
                 view.turn += 1;
@@ -1023,6 +1023,9 @@ fn fill_chat(
                 let shown = view.push(MessageKind::User, strip_hat_note(&m.content));
                 // The images and PDFs sent with it, as they were said live.
                 shown.meta.media = m.parts.iter().map(|p| p.info().tag()).collect();
+                // The compaction's extract is no turn of the user's: the
+                // sessions' search leaves it out.
+                shown.meta.aside = ryter_core::compact::is_extract(m);
             }
             "assistant" => {
                 if !m.content.trim().is_empty() {
@@ -2121,6 +2124,60 @@ mod tests {
             .collect();
         assert_eq!(users, ["update the client", "use the v2 endpoint"]);
         assert_eq!(v.turn, 1);
+    }
+
+    /// A hit from `/sessions` opens on the match it showed: the
+    /// compaction's extract and a steering note are in the chat, and
+    /// `Ctrl+F` finds words in them, but the sessions' search does not
+    /// count them, so neither moves the match a hit names.
+    #[test]
+    fn a_hit_opens_on_its_own_match_past_the_extract_and_a_steer() {
+        let home = tempfile::tempdir().unwrap();
+        let cwd = tempfile::tempdir().unwrap();
+        let msg = |role: &str, content: String| ryter_core::Message {
+            role: role.into(),
+            content,
+            tool_call_id: None,
+            tool_calls: None,
+            messages_blocks: None,
+            reasoning_details: None,
+            parts: Vec::new(),
+        };
+        let mut s =
+            ryter_core::Session::create(home.path(), cwd.path(), "c".into(), "m".into()).unwrap();
+        for m in [
+            msg(
+                "user",
+                "[compacted earlier context]\nThe user asked: move to postgres".into(),
+            ),
+            msg("user", "carry on".into()),
+            msg("assistant", "Working on it.".into()),
+            msg("user", ryter_core::steer::as_sent("keep postgres 16")),
+            msg("assistant", "Postgres 16 it is.".into()),
+            msg(
+                "user",
+                format!(
+                    "see @notes.md\n\n{}\npostgres again",
+                    ryter_core::mention::BLOCK_HEAD
+                ),
+            ),
+            msg("assistant", "And postgres once more.".into()),
+        ] {
+            s.push_message(m).unwrap();
+        }
+        let hits = ryter_core::search::search(home.path(), cwd.path(), "postgres").unwrap();
+        assert_eq!(hits.len(), 2, "{hits:?}");
+        let mut v = View::new("c".into(), "m".into(), "/tmp".into());
+        fill_chat(&mut v, &s.transcript, "m", &[]);
+        // Every match is the bar's: the extract's, the steer's and the
+        // two answers' (the mention block is not shown).
+        assert_eq!(crate::find::matches(&v, "postgres").len(), 4);
+        for (nth, said) in [(0, "Postgres 16 it is."), (1, "And postgres once more.")] {
+            crate::find::open_at(&mut v, "postgres", nth);
+            let (id, _) = v.find.as_ref().unwrap().current.unwrap();
+            let body = &v.messages.iter().find(|m| m.id == id).unwrap().body;
+            assert_eq!(body, said, "hit {nth}");
+        }
     }
 
     /// #220: a provider that sends no call ids gets `call_1` from Ryter

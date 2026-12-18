@@ -153,6 +153,25 @@ fn ctrl_f_jumps_through_the_matches() {
     press(&mut v, KeyCode::PageUp, KeyModifiers::NONE);
     assert!(!v.scroll.follow);
     assert!(v.find.is_some());
+    // Shift, Ctrl and Alt with the arrows are the chat's: a line, a
+    // turn, an edit to pick. The bar stays on its match; plain ones step.
+    let before = at(&v);
+    let offset = v.scroll.offset;
+    for mods in [
+        KeyModifiers::SHIFT,
+        KeyModifiers::CONTROL,
+        KeyModifiers::ALT,
+    ] {
+        press(&mut v, KeyCode::Up, mods);
+        press(&mut v, KeyCode::Down, mods);
+        assert_eq!(at(&v), before, "{mods:?}");
+    }
+    press(&mut v, KeyCode::Up, KeyModifiers::SHIFT);
+    assert_ne!(v.scroll.offset, offset, "Shift+Up scrolls a line");
+    press(&mut v, KeyCode::Up, KeyModifiers::NONE);
+    assert_ne!(at(&v), before, "plain Up steps");
+    press(&mut v, KeyCode::Down, KeyModifiers::NONE);
+    assert_eq!(at(&v), before);
     // From the end of a long conversation, the first match is scrolled to.
     press(&mut v, KeyCode::End, KeyModifiers::CONTROL);
     assert!(!drawn(&mut v, 100, 30).contains("lives in src/parse.rs"));
@@ -199,6 +218,43 @@ fn ctrl_f_reads_what_was_said() {
     // A new session or a resume shuts the bar.
     v.reset_transcript();
     assert!(v.find.is_none());
+}
+
+/// A match the wrapping splits over two rows is still the one marked
+/// and jumped to: the bar's "1 of 2" is the first in the message, not
+/// the next one drawn whole.
+#[test]
+fn a_wrapped_match_is_the_one_marked() {
+    let mut v = view();
+    turn(
+        &mut v,
+        1,
+        "where?",
+        "yyyyyyyyyyyyyyyyyyyyyyyyyyyparserzzzzzzzzzz then parser there.",
+    );
+    press(&mut v, KeyCode::Char('f'), KeyModifiers::CONTROL);
+    typed(&mut v, "parser");
+    press(&mut v, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(at(&v), (Some(1), 2));
+    let theme = Theme::truecolor_dark();
+    drawn(&mut v, 44, 20);
+    let buf = render_buffer(&v, 44, 20, theme);
+    let rows: Vec<(u16, String)> = (0..buf.area.height)
+        .map(|y| {
+            let marked: String = (0..buf.area.width)
+                .filter(|&x| buf[(x, y)].bg == theme.warn)
+                .map(|x| buf[(x, y)].symbol().to_string())
+                .collect();
+            (y, marked)
+        })
+        .filter(|(_, m)| !m.is_empty())
+        .collect();
+    let marked: String = rows.iter().map(|(_, m)| m.as_str()).collect();
+    assert_eq!(marked, "parser", "{rows:?}");
+    assert_eq!(rows.len(), 2, "split over two rows: {rows:?}");
+    let text = render_to_string(&v, 44, 20);
+    let line = text.lines().nth(usize::from(rows[0].0)).unwrap();
+    assert!(line.contains("yyyp"), "{line}");
 }
 
 fn said(role: &str, content: &str) -> ryter_core::Message {
@@ -319,7 +375,7 @@ fn p_pins_and_a_archives() {
     press(&mut v, KeyCode::Down, KeyModifiers::NONE);
     press(&mut v, KeyCode::Down, KeyModifiers::NONE);
     press(&mut v, KeyCode::Char('p'), KeyModifiers::NONE);
-    assert!(legend(&v).starts_with("⏎ or p yes"), "{}", legend(&v));
+    assert!(legend(&v).starts_with("⏎ pin · esc keep"), "{}", legend(&v));
     let shown = render_to_string(&v, 120, 40);
     assert!(shown.contains("pin \u{201c}oldest\u{201d}"), "{shown}");
     assert_eq!(
@@ -334,12 +390,13 @@ fn p_pins_and_a_archives() {
     let shown = render_to_string(&v, 120, 40);
     let first = shown.find("pin · oldest").expect("marked");
     assert!(first < shown.find("newest").unwrap(), "{shown}");
-    // `n` keeps it as it is.
+    // `Esc` keeps it as it is.
     press(&mut v, KeyCode::Char('a'), KeyModifiers::NONE);
     assert_eq!(
-        press(&mut v, KeyCode::Char('n'), KeyModifiers::NONE),
+        press(&mut v, KeyCode::Esc, KeyModifiers::NONE),
         Action::None
     );
+    assert!(v.panels.top().is_some(), "Esc answered the question only");
     // The middle one, archived: it leaves the list, and Tab shows it.
     press(&mut v, KeyCode::Down, KeyModifiers::NONE);
     press(&mut v, KeyCode::Down, KeyModifiers::NONE);
@@ -349,7 +406,7 @@ fn p_pins_and_a_archives() {
         "the pick is on the middle one"
     );
     assert_eq!(
-        press(&mut v, KeyCode::Char('a'), KeyModifiers::NONE),
+        press(&mut v, KeyCode::Enter, KeyModifiers::NONE),
         Action::MarkSession {
             dir: middle.dir.clone(),
             label: "middle".into(),
@@ -376,4 +433,53 @@ fn p_pins_and_a_archives() {
         shown.find("pin · oldest").unwrap() < shown.find("newest").unwrap(),
         "{shown}"
     );
+}
+
+/// Filter words that start with `p` or `a` are typed as written: the
+/// question's `y` and `n` are letters of the word, never a yes or a no,
+/// and nothing is pinned, archived or deleted on the way.
+#[test]
+fn p_and_a_words_go_into_the_filter() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let env = PanelEnv {
+        home: home.path().to_path_buf(),
+        cwd: cwd.path().to_path_buf(),
+        trusted: true,
+        sandbox: ryter_core::sandbox::SandboxProfile::Off,
+    };
+    saved(home.path(), cwd.path(), "oldest", &[("user", "a")]);
+    let archived = saved(home.path(), cwd.path(), "middle", &[("user", "b")]);
+    saved(home.path(), cwd.path(), "newest", &[("user", "c")]);
+    Session::mark_at(&archived.dir, None, None, Some(true)).unwrap();
+    let mut v = view();
+    v.session_id = "another".into();
+    for word in [
+        "python",
+        "android",
+        "pnpm",
+        "pytest",
+        "ansible",
+        "anthropic",
+    ] {
+        let _ = panel::open(&mut v, PanelId::Sessions(SessionsMode::Browse), &env);
+        for c in word.chars() {
+            let a = press(&mut v, KeyCode::Char(c), KeyModifiers::NONE);
+            assert_eq!(a, Action::None, "{word}: {c} did something");
+        }
+        assert_eq!(v.composer.text(), word);
+        // Enter is no yes to a question left over: nothing is asked.
+        let a = press(&mut v, KeyCode::Enter, KeyModifiers::NONE);
+        assert!(
+            !matches!(a, Action::DeleteSession(_) | Action::MarkSession { .. }),
+            "{word}: {a:?}"
+        );
+        v.composer.clear();
+        v.panels.clear();
+    }
+    // The archived list pins nothing: `p` starts the word there too.
+    let _ = panel::open(&mut v, PanelId::Sessions(SessionsMode::Browse), &env);
+    press(&mut v, KeyCode::Tab, KeyModifiers::NONE);
+    typed(&mut v, "postgres");
+    assert_eq!(v.composer.text(), "postgres");
 }

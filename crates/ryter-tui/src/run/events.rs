@@ -245,7 +245,7 @@ fn apply_inner(view: &mut View, ev: &AgentEvent) {
             } else {
                 view.steering.remove(0)
             };
-            view.push(MessageKind::User, shown);
+            view.push(MessageKind::User, shown).meta.aside = true;
         }
         AgentEvent::Session { id, title } => {
             view.session_id = id.clone();

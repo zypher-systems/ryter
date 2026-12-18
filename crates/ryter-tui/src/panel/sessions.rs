@@ -392,8 +392,11 @@ impl Panel for Sessions {
             Mode::ConfirmDelete => "⏎ delete · n keep · esc".into(),
             Mode::Export => "m markdown · j json · esc · or type to filter".into(),
             Mode::ConfirmFork => "⏎ fork · n keep · esc · or type to filter".into(),
-            Mode::ConfirmPin => "⏎ or p yes · n no · esc · or type to filter".into(),
-            Mode::ConfirmArchive => "⏎ or a yes · n no · esc · or type to filter".into(),
+            Mode::ConfirmPin => "⏎ pin · esc keep · or type to filter".into(),
+            Mode::ConfirmArchive if self.show_archived => {
+                "⏎ bring back · esc keep · or type to filter".into()
+            }
+            Mode::ConfirmArchive => "⏎ archive · esc keep · or type to filter".into(),
         }
     }
 
@@ -706,16 +709,18 @@ impl Sessions {
                     _ => self.filter_after('f', key, view),
                 };
             }
+            // Only Enter says yes and only Esc no: every letter, `y` and
+            // `n` too, goes on into the filter, so "python" or "android"
+            // are typed as written and pin or archive nothing.
             Mode::ConfirmPin | Mode::ConfirmArchive => {
                 let pin = self.mode == Mode::ConfirmPin;
                 let lead = if pin { 'p' } else { 'a' };
                 return match key.code {
-                    KeyCode::Esc | KeyCode::Char('n' | 'N') => {
+                    KeyCode::Esc => {
                         self.mode = Mode::Browse;
                         Outcome::Stay
                     }
-                    KeyCode::Enter | KeyCode::Char('y' | 'Y') => self.mark(view, pin),
-                    KeyCode::Char(c) if c == lead => self.mark(view, pin),
+                    KeyCode::Enter => self.mark(view, pin),
                     _ => self.filter_after(lead, key, view),
                 };
             }
@@ -811,8 +816,9 @@ impl Sessions {
             }
             // Pin or archive, asked first: `p` and `a` also start filter
             // words ("parser", "auth").
-            KeyCode::Char('p') if view.composer.is_empty() => {
-                if n > 0 && !self.show_archived {
+            // The archived list pins nothing: there `p` starts the filter.
+            KeyCode::Char('p') if view.composer.is_empty() && !self.show_archived => {
+                if n > 0 {
                     self.mode = Mode::ConfirmPin;
                 }
                 Outcome::Stay

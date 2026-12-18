@@ -45,6 +45,9 @@ pub struct Match {
     pub turn: u64,
     /// Which of the message's matches it is.
     pub nth: usize,
+    /// Whether `/sessions`' search finds it too: not in a message said
+    /// aside (a steering note, the compaction's extract).
+    pub indexed: bool,
 }
 
 /// Whether `Ctrl+F` reads message `kind`: the user's words and the
@@ -69,6 +72,7 @@ pub fn matches(view: &View, query: &str) -> Vec<Match> {
             id: m.id,
             turn: m.turn,
             nth,
+            indexed: !m.meta.aside,
         });
     }
     out
@@ -106,8 +110,11 @@ pub fn open(view: &mut View) {
     }
 }
 
-/// Open the bar on `query` at its `nth` match (0 is the first): a session
-/// opened from a search hit shows the word it was found by.
+/// Open the bar on `query` at its `nth` match (0 is the first) as
+/// `/sessions`' search counts them: a session opened from a search hit
+/// shows the word it was found by, on the match the hit showed. Matches
+/// that search does not see (a steering note, the compaction's extract)
+/// are still the bar's, but are not counted.
 pub fn open_at(view: &mut View, query: &str, nth: usize) {
     view.find = Some(FindBar {
         query: query.trim().to_string(),
@@ -115,7 +122,13 @@ pub fn open_at(view: &mut View, query: &str, nth: usize) {
         ..FindBar::default()
     });
     let all = matches(view, query);
-    let pick = all.get(nth).or(all.last()).copied();
+    let indexed: Vec<&Match> = all.iter().filter(|m| m.indexed).collect();
+    let pick = indexed
+        .get(nth)
+        .or(indexed.last())
+        .copied()
+        .or(all.last())
+        .copied();
     if let Some(f) = view.find.as_mut() {
         f.current = pick.map(|m| (m.id, m.nth));
         f.reveal = pick.is_some();
@@ -190,11 +203,13 @@ pub fn key(view: &mut View, key: KeyEvent) -> Option<Action> {
             }
             return Some(Action::None);
         }
-        KeyCode::Down => {
+        // Plain arrows only: Shift (a line), Ctrl (a turn) and Alt (an
+        // edit to pick) go on to the chat's scroll keys.
+        KeyCode::Down if key.modifiers.is_empty() => {
             step(view, 1);
             return Some(Action::None);
         }
-        KeyCode::Up => {
+        KeyCode::Up if key.modifiers.is_empty() => {
             step(view, -1);
             return Some(Action::None);
         }
@@ -268,43 +283,84 @@ fn styles(theme: Theme) -> (Style, Style) {
     )
 }
 
-/// Mark the matches of `query` in the rendered rows of one message.
-/// `from` skips its header row. Returns the rows, and the row (within
-/// them) of its `current`th match when that was drawn.
+/// Mark the matches of `query` in the rendered rows of one message whose
+/// text is `body`. `from` skips its header row. Returns the rows, and the
+/// row (within them) where its `current`th match starts, when that was
+/// drawn.
+///
+/// The rows are read as one text without their spaces, so a match the
+/// wrapping split over two rows is found (and marked on both). The bar
+/// counts the matches in `body`, so the current one is marked only when
+/// the rows hold as many as the body does: when the markdown hid one (a
+/// link's address) there is no telling which drawn match is which, and
+/// none is marked as current (the jump goes to the message's top).
 pub fn mark(
     lines: &[Line<'static>],
     from: usize,
+    body: &str,
     query: &str,
     current: Option<usize>,
     theme: Theme,
 ) -> (Vec<Line<'static>>, Option<usize>) {
     let (now, other) = styles(theme);
-    let mut seen = 0usize;
+    let bare: String = query.chars().filter(|c| !c.is_whitespace()).collect();
+    if bare.is_empty() {
+        return (lines.to_vec(), None);
+    }
+    // Every drawn character but the spaces, and where it is: its row, and
+    // its place in that row's text.
+    let mut joined = String::new();
+    let mut place: Vec<(usize, usize)> = Vec::new();
+    for (i, line) in lines.iter().enumerate().skip(from) {
+        let chars = line.spans.iter().flat_map(|s| s.content.chars());
+        for (col, c) in chars.enumerate() {
+            if !c.is_whitespace() {
+                joined.push(c);
+                place.push((i, col));
+            }
+        }
+    }
+    let drawn = ryter_core::search::find_in(&joined, &bare);
+    let in_body = ryter_core::search::find_in(body, query).len();
+    let body_bare: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+    let aligned =
+        drawn.len() == in_body && ryter_core::search::find_in(&body_bare, &bare).len() == in_body;
+    let current = current.filter(|_| aligned);
+    let mut ranges: Vec<Vec<(std::ops::Range<usize>, Style)>> = vec![Vec::new(); lines.len()];
     let mut at = None;
+    for (k, r) in drawn.iter().enumerate() {
+        let style = if Some(k) == current {
+            at = Some(place[r.start].0);
+            now
+        } else {
+            other
+        };
+        // One range a row, from the match's first character there to its
+        // last (the spaces between its words with them).
+        let mut row: Option<(usize, usize, usize)> = None;
+        for &(i, col) in &place[r.clone()] {
+            match row {
+                Some((ri, a, _)) if ri == i => row = Some((ri, a, col)),
+                Some((ri, a, b)) => {
+                    ranges[ri].push((a..b + 1, style));
+                    row = Some((i, col, col));
+                }
+                None => row = Some((i, col, col)),
+            }
+        }
+        if let Some((ri, a, b)) = row {
+            ranges[ri].push((a..b + 1, style));
+        }
+    }
     let out = lines
         .iter()
-        .enumerate()
-        .map(|(i, line)| {
-            if i < from {
-                return line.clone();
+        .zip(&ranges)
+        .map(|(line, r)| {
+            if r.is_empty() {
+                line.clone()
+            } else {
+                paint(line, r)
             }
-            let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
-            let found = ryter_core::search::find_in(&text, query);
-            if found.is_empty() {
-                return line.clone();
-            }
-            let mut ranges = Vec::with_capacity(found.len());
-            for r in found {
-                let style = if Some(seen) == current {
-                    at = Some(i);
-                    now
-                } else {
-                    other
-                };
-                seen += 1;
-                ranges.push((r, style));
-            }
-            paint(line, &ranges)
         })
         .collect();
     (out, at)
@@ -392,7 +448,14 @@ mod tests {
     #[test]
     fn painting_splits_spans_at_the_match() {
         let line = Line::from(vec![Span::raw("the Parser "), Span::raw("parses")]);
-        let (out, at) = mark(&[line], 0, "pars", Some(1), Theme::truecolor_dark());
+        let (out, at) = mark(
+            &[line],
+            0,
+            "the Parser parses",
+            "pars",
+            Some(1),
+            Theme::truecolor_dark(),
+        );
         let text: Vec<&str> = out[0].spans.iter().map(|s| s.content.as_ref()).collect();
         assert_eq!(text, vec!["the ", "Pars", "er ", "pars", "es"]);
         assert_eq!(at, Some(0));
@@ -404,8 +467,51 @@ mod tests {
     #[test]
     fn the_header_row_is_not_marked() {
         let lines = vec![Line::from("you"), Line::from("you said")];
-        let (out, at) = mark(&lines, 1, "you", Some(0), Theme::truecolor_dark());
+        let (out, at) = mark(
+            &lines,
+            1,
+            "you said",
+            "you",
+            Some(0),
+            Theme::truecolor_dark(),
+        );
         assert_eq!(out[0].spans.len(), 1);
         assert_eq!(at, Some(1));
+    }
+
+    #[test]
+    fn a_match_split_by_the_wrapping_is_the_one_marked() {
+        let (now, other) = styles(Theme::truecolor_dark());
+        let body = "yyyparserzz then parser there";
+        let lines = vec![
+            Line::from("model"),
+            Line::from("yyyp"),
+            Line::from("arserzz then parser"),
+            Line::from("there"),
+        ];
+        let (out, at) = mark(&lines, 1, body, "parser", Some(0), Theme::truecolor_dark());
+        assert_eq!(at, Some(1), "the first match starts on the first row");
+        assert_eq!(out[1].spans[1].content, "p");
+        assert_eq!(out[1].spans[1].style, Style::default().patch(now));
+        assert_eq!(out[2].spans[0].content, "arser");
+        assert_eq!(out[2].spans[0].style, Style::default().patch(now));
+        let second = out[2].spans.iter().find(|s| s.content == "parser").unwrap();
+        assert_eq!(second.style, Style::default().patch(other));
+    }
+
+    #[test]
+    fn a_match_the_markdown_hid_marks_none_as_current() {
+        let (now, _) = styles(Theme::truecolor_dark());
+        let body = "[docs](https://x/parser) and the parser";
+        let lines = vec![Line::from("model"), Line::from("docs and the parser")];
+        let (out, at) = mark(&lines, 1, body, "parser", Some(0), Theme::truecolor_dark());
+        assert_eq!(at, None, "no telling which one is the bar's");
+        assert!(
+            out[1]
+                .spans
+                .iter()
+                .all(|s| s.style != Style::default().patch(now))
+        );
+        assert!(out[1].spans.iter().any(|s| s.content == "parser"));
     }
 }
