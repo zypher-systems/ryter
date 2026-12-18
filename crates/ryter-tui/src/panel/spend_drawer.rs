@@ -1,6 +1,7 @@
 //! `$` on an empty prompt: what the work has cost, this turn, this session and
-//! this project, side by side, by role, against the budget. A drawer above
-//! the composer; `/spend` is the full table.
+//! this project, side by side, by role, and how fast and how cached the
+//! session's calls were. A drawer above the composer; `/spend` is the full
+//! table.
 
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::style::{Modifier, Style};
@@ -45,7 +46,11 @@ impl Panel for SpendDrawer {
             .project_spend
             .as_ref()
             .map_or(0, |p| p.by_role.len().clamp(1, ROLES));
-        (110, (3 + 2 + roles.max(project_roles)) as u16)
+        (
+            110,
+            (3 + usize::from(view.spend_view.total.calls > 0) + 2 + roles.max(project_roles))
+                as u16,
+        )
     }
 
     fn docked(&self) -> bool {
@@ -126,8 +131,23 @@ impl Panel for SpendDrawer {
                 cell(format!("{calls} model calls"), dim),
                 cell(project_note, dim),
             ]),
-            Line::from(Span::styled(" ".repeat(w), dim)),
         ];
+        // How fast the session's calls came and how well the cache held,
+        // as `/spend` and the window say it, once there is a call.
+        if view.spend_view.total.calls > 0 {
+            lines.push({
+                let speed = wrap::truncate(
+                    &ryter_app::spend_view::figures_line(&view.spend_view.total),
+                    w.saturating_sub(col),
+                );
+                let pad = w.saturating_sub(col + wrap::width(&speed));
+                let mut spans = cell(String::new(), dim);
+                spans.push(Span::styled(speed, dim));
+                spans.push(Span::styled(" ".repeat(pad), dim));
+                Line::from(spans)
+            });
+        }
+        lines.push(Line::from(Span::styled(" ".repeat(w), dim)));
 
         // By role: the session's and the project's, side by side.
         let bar_w = 12;

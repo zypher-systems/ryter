@@ -1,0 +1,40 @@
+
+ ●●● RYTER
+
+
+  New session                                                  ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
+  0.2.0-patch                                                                           ┊
+                                                                                        ┊ MODES
+ ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ ● Plan   grok-4.6
+   spend · session                                                              $0.15   ┊ ┃ Build
+   total  $0.15                                                                         ┊   grok-4.6
+   cache hit 33% · median TTFT 800 ms · 34 tok/s                                        ┊   asks when risky
+   last cache miss: rewind (turn 2, opus)                                               ┊ ◇ Auto  plans and builds
+   price catalog on · models.dev, pulled once a day · c turns it off                    ┊
+                                                                                        ┊
+   by  mode · connection · host · model · tool · MCP server · turn · day · month        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+               calls  input  output  cached  written  hit    TTFT     tok/s     usd     ┊ Context
+   2026-12-17      2    12k     500      8k        0  67%  600 ms  42 tok/s  $0.060     ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+   2026-12-18      1    12k     600       0        0   0%   1.2 s  30 tok/s  $0.090     ┊ 12k of 256k               5%
+   2026-12-19      1    ≈3k     ≈50       0        0    —       —         —   $?.??     ┊
+                                                                                        ┊
+                                                                                        ┊
+                                                                                        ┊
+                                                                                        ┊
+                                                                                        ┊
+                                                                                        ┊
+   g grouping   p project   c price catalog   e export csv   ↑↓ scroll   esc            ┊
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊
+                                                                                        ┊
+                                                                                        ┊
+                                                                                        ┊
+                                                                                        ┊
+                                                                                        ┊
+                                                                                        ┊
+                                                                                        ┊
+                                                                                        ┊
+  ╭──────────────────────────────────────────────────────────────────────────────────╮  ┊
+  │ Build  › what should change?                                                     │  ┊
+  ╰──────────────────────────────────────────────────────────────────────────────────╯  ┊
+                                                                                        ┊
+

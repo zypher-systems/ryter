@@ -1977,6 +1977,55 @@ fn snapshot_spend_drawer() {
     assert_ne!(a, Action::OpenPanel(PanelId::SpendDrawer));
 }
 
+/// The spend review (0.75.0) in the TUI: `/spend` with its speed and
+/// hit-rate columns and sub-rows, the by-day view, the `$` drawer's speed
+/// line, and `/context`'s one line on the last cache miss.
+#[test]
+fn snapshot_spend_review() {
+    let records = crate::panel::spend::review::session().spend_records;
+    let with = |v: &mut View| {
+        v.spend = Some(0.15);
+        v.spend_records = records.clone();
+        v.refresh_spend();
+    };
+    let mut v = idle();
+    with(&mut v);
+    let _ = panel::open(&mut v, PanelId::Spend, &env());
+    all_sizes("panel-spend-review", &v);
+    let text = render_to_string(&v, 160, 50);
+    assert!(
+        text.contains("cache hit 33% · median TTFT 800 ms") && text.contains("└ scout"),
+        "{text}"
+    );
+    // `g` to the day view.
+    for _ in 0..7 {
+        let _ = panel::handle_key(
+            &mut v,
+            KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE),
+        );
+    }
+    let text = render_to_string(&v, 120, 40);
+    check_snapshot("panel-spend-review-day-120x40", &text);
+    assert!(text.contains("2026-12-19"), "{text}");
+
+    let mut v = conversation();
+    with(&mut v);
+    let _ = panel::open(&mut v, PanelId::SpendDrawer, &env());
+    let text = render_to_string(&v, 120, 40);
+    check_snapshot("spend-drawer-review-120x40", &text);
+    assert!(text.contains("cache hit 33%"), "{text}");
+
+    let mut v = idle();
+    with(&mut v);
+    let _ = panel::open(&mut v, PanelId::Context, &env());
+    let text = render_to_string(&v, 120, 40);
+    check_snapshot("panel-context-miss-120x40", &text);
+    assert!(
+        text.contains("last cache miss: rewind (turn 2, opus)"),
+        "{text}"
+    );
+}
+
 /// The whole conversation: the welcome note, the first turn folded to one
 /// line, the edit turn on the timeline and its closing line.
 #[test]

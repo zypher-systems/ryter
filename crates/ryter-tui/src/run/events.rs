@@ -1390,7 +1390,7 @@ mod tests {
         assert_eq!(v.spend_rows_conn["openrouter · Baseten"].calls, 4);
         let miss = v.spend_view.last_cache_miss.clone().unwrap();
         assert_eq!(miss.turn, Some(1));
-        assert!(crate::panel::spend::csv(&v).contains("mode,scout,1,"));
+        assert!(v.spend_view.csv().contains("mode,scout,1,"));
     }
 
     /// A scout's spend is the hat's, on the rows and the total; its prompt

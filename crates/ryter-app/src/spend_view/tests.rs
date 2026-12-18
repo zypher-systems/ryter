@@ -429,3 +429,59 @@ fn labels() {
     assert_eq!(host_row("openrouter", Some("x")), "openrouter · x");
     assert_eq!(host_row("openrouter", Some("")), "openrouter");
 }
+
+/// The line every screen puts under the total, and the grouping names.
+#[test]
+fn the_figures_line_and_groupings_say_the_same_everywhere() {
+    let f = Figures {
+        cache_hit_rate: Some(0.5),
+        median_ttft_ms: Some(1_500),
+        tokens_per_second: Some(40.0),
+        ..Figures::default()
+    };
+    assert_eq!(
+        figures_line(&f),
+        "cache hit 50% · median TTFT 1.5 s · 40 tok/s"
+    );
+    assert_eq!(
+        figures_line(&Figures::default()),
+        "cache hit — · median TTFT — · —"
+    );
+    assert_eq!(grouping_label("mcp_server"), "MCP server");
+    assert_eq!(grouping_label("day"), "day");
+    assert_eq!(grouping_empty("mcp_server"), "no call named an MCP server");
+    assert_eq!(grouping_empty("tool"), "nothing spent yet");
+}
+
+/// The CSV goes to `<home>/exports/`, named for the session, private, and
+/// holds what `csv()` makes.
+#[test]
+fn write_csv_puts_it_in_exports() {
+    let home = tempfile::tempdir().unwrap();
+    let view = SpendView::default();
+    let path = write_csv(home.path(), "3f9c2a1bdeadbeef", &view).unwrap();
+    assert_eq!(path.parent().unwrap(), home.path().join("exports"));
+    let name = path.file_name().unwrap().to_string_lossy().to_string();
+    assert!(
+        name.starts_with("spend-3f9c2a1b-") && name.ends_with(".csv"),
+        "{name}"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), view.csv());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    assert_eq!(
+        exported_line(&path),
+        format!("spend exported to {}", path.display())
+    );
+    assert!(
+        csv_path(home.path(), "")
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("spend-session-")
+    );
+}

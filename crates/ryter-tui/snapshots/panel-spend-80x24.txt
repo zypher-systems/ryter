@@ -4,16 +4,16 @@
       total  $0
       price catalog on · models.dev, pulled once a day · c turns it off
 
-      by mode
-        nothing spent yet
-
-      by connection
+      by  mode   1 of 9 · g next
         nothing spent yet
 
 
 
 
-      p project   c price catalog   e export csv   ↑↓ scroll   esc
+
+
+
+      g grouping   p project   c price catalog   e export csv   ↑↓ scroll
     ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
 
 
