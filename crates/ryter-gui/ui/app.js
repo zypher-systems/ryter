@@ -290,12 +290,22 @@ function drawSessions(rows) {
     more.addEventListener("click", (e) => { e.stopPropagation(); sessionMenu(r, more); });
     list.append(el("div", { class: "sess-row" },
       el("button", {
-        type: "button", class: "sess", "aria-current": r.id === S.sessionId ? "true" : null,
+        type: "button", class: "sess", "data-id": r.id, "aria-current": r.id === S.sessionId ? "true" : null,
         title: r.title, onclick: () => resume(r.id),
       },
       el("span", { class: "sess-title" }, r.title || "untitled"),
       el("span", { class: "sess-meta" }, `${ago(r.updated_ms)} · ${r.messages} message${r.messages === 1 ? "" : "s"}`)),
       more));
+  }
+}
+
+// The row of the session on now. The list and the session event come in
+// either order (the bridge sends the list first), so the session event
+// marks the rows again rather than wait for a list drawn after it.
+function markSession() {
+  for (const b of document.querySelectorAll("#session-list .sess")) {
+    if (b.dataset.id === S.sessionId) b.setAttribute("aria-current", "true");
+    else b.removeAttribute("aria-current");
   }
 }
 
@@ -744,6 +754,7 @@ function onAgent(ev) {
       if (S.sessionId && ev.id !== S.sessionId && !S.resuming) clearConvo();
       S.resuming = false;
       S.sessionId = ev.id;
+      markSession();
       $("session-title").textContent = ev.title || "";
       break;
     case "models_listed": {
