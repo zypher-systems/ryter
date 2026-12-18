@@ -10,6 +10,9 @@
 #   RYTER_GUI          the window (ryter-gui) too: auto (the default: where the
 #                      release has it, on Linux x86_64 with a desktop session,
 #                      or to update one already installed), 1 (must), 0 (TUI only)
+#                      0 and 1 are remembered for Ryter's own updates, in
+#                      $RYTER_HOME/settings.toml (update_window = never / auto)
+#   RYTER_HOME         Ryter's settings folder (default: ~/.ryter)
 #
 # The window goes beside ryter, with its entry in your applications menu
 # (under ~/.local/share). It needs WebKitGTK 4.1, which most desktops have;
@@ -27,6 +30,7 @@ HOST="https://codevault.sh"
 DIR="${RYTER_INSTALL_DIR:-$HOME/.local/bin}"
 GUI="${RYTER_GUI:-auto}"
 SHARE="${XDG_DATA_HOME:-$HOME/.local/share}"
+SETTINGS="${RYTER_HOME:-$HOME/.ryter}/settings.toml"
 APP_ID="systems.zypher.ryter"
 
 say() { printf '%s\n' "$*"; }
@@ -77,6 +81,13 @@ fi
 if [ "$GUI" = auto ] && [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ] \
     && [ -z "${XDG_CURRENT_DESKTOP:-}" ] && [ ! -e "$DIR/ryter-gui" ]; then
     say "no desktop session here: installing the TUI alone (RYTER_GUI=1 adds the window)"
+    GUI=0
+fi
+# auto: a window turned down before (RYTER_GUI=0, or "never" in the
+# settings) isn't added now either; one already installed is updated.
+if [ "$GUI" = auto ] && [ ! -e "$DIR/ryter-gui" ] && [ -f "$SETTINGS" ] \
+    && sed -n '/^[[:space:]]*\[/q;p' "$SETTINGS" | grep -Eq '^[[:space:]]*update_window[[:space:]]*=[[:space:]]*"never"'; then
+    say "the window is turned down in $SETTINGS: installing the TUI alone (RYTER_GUI=1 adds it)"
     GUI=0
 fi
 if [ "$target" != "x86_64-unknown-linux-musl" ] && [ -z "${RYTER_DOWNLOAD_URL:-}" ] && [ -z "${RYTER_VERSION:-}" ]; then
@@ -201,6 +212,32 @@ if [ "$GUI" = 1 ]; then
     esac
     gui_installed=1
 fi
+
+# remember_window WORD: Ryter's own updates add the window by
+# `update_window` in settings.toml (auto or never), so RYTER_GUI=0 or 1 is
+# kept there. A top-level key goes before the file's first table.
+remember_window() {
+    line="update_window = \"$1\""
+    mkdir -p "$(dirname "$SETTINGS")" || return 1
+    if [ ! -f "$SETTINGS" ]; then
+        printf '%s\n' "$line" > "$SETTINGS"
+        return
+    fi
+    # Called where `set -e` doesn't hold: each step checks its own.
+    stage=$(mktemp "$(dirname "$SETTINGS")/.settings.XXXXXX") || return 1
+    awk -v line="$line" '
+        !table && /^[[:space:]]*\[/ { if (!done) print line; done = 1; table = 1 }
+        !table && /^[[:space:]]*update_window[[:space:]]*=/ { if (!done) print line; done = 1; next }
+        { print }
+        END { if (!done) print line }
+    ' "$SETTINGS" > "$stage" || return 1
+    mv -f "$stage" "$SETTINGS" || return 1
+    stage=""
+}
+case "${RYTER_GUI:-}" in
+    0) remember_window never || warn "couldn't record RYTER_GUI=0 in $SETTINGS" ;;
+    1) remember_window auto || warn "couldn't record RYTER_GUI=1 in $SETTINGS" ;;
+esac
 
 say "installed $("$DIR/ryter" --version 2>/dev/null || echo ryter) to $DIR/ryter"
 if [ "$gui_installed" = 1 ]; then
