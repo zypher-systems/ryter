@@ -338,9 +338,17 @@ pub fn browser_args(profile: &Path, shot: &Path, (w, h): (u32, u32), url: &str) 
         format!("--window-size={w},{h}"),
         format!("--proxy-server={NO_PROXY}"),
     ];
-    let own = origin(url).map_or_else(String::new, |(_, host, port)| format!("{host}:{port};"));
-    args.push(format!("--proxy-bypass-list={own}<-loopback>"));
+    // `<-loopback>` first: Chromium applies the list in order, and with it
+    // last it took the product's own address back off the bypass, so the
+    // page itself went to the dead proxy (found with Chromium 158 headless).
+    let own = origin(url).map_or_else(String::new, |(_, host, port)| format!(";{host}:{port}"));
+    args.push(format!("--proxy-bypass-list=<-loopback>{own}"));
     args.push("--force-webrtc-ip-handling-policy=disable_non_proxied_udp".into());
+    // Never the user's keyring: Chromium otherwise asks KWallet or the
+    // Secret Service for its password store at start, which on a fresh or
+    // locked session waits forever (and on a locked one would ask the user
+    // to unlock it, for a screenshot).
+    args.push("--password-store=basic".into());
     args.push(url.into());
     args
 }
@@ -585,13 +593,14 @@ mod tests {
         assert_eq!(args[6], "--window-size=800,600");
         // Held to the page's own host and port.
         assert_eq!(args[7], format!("--proxy-server={NO_PROXY}"));
-        assert_eq!(args[8], "--proxy-bypass-list=127.0.0.1:9;<-loopback>");
+        assert_eq!(args[8], "--proxy-bypass-list=<-loopback>;127.0.0.1:9");
         assert_eq!(
             args[9],
             "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
         );
-        assert_eq!(args[10], "http://127.0.0.1:9/");
-        assert_eq!(args.len(), 11);
+        assert_eq!(args[10], "--password-store=basic");
+        assert_eq!(args[11], "http://127.0.0.1:9/");
+        assert_eq!(args.len(), 12);
         // No sandbox flag: Chromium's own is left as it is.
         assert!(!args.iter().any(|a| a.contains("sandbox")));
         // The fresh profile and the shot are gone with the call.
@@ -704,10 +713,10 @@ mod tests {
         for (url, bypass) in [
             (
                 "http://localhost:8000/settings",
-                "localhost:8000;<-loopback>",
+                "<-loopback>;localhost:8000",
             ),
-            ("http://127.0.0.1/", "127.0.0.1:80;<-loopback>"),
-            ("https://[::1]:8443/a?b", "[::1]:8443;<-loopback>"),
+            ("http://127.0.0.1/", "<-loopback>;127.0.0.1:80"),
+            ("https://[::1]:8443/a?b", "<-loopback>;[::1]:8443"),
         ] {
             let a = args(url);
             assert!(a.contains(&format!("--proxy-server={NO_PROXY}")), "{a:?}");
