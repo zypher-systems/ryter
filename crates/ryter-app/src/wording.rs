@@ -188,6 +188,34 @@ pub fn all() -> serde_json::Value {
     })
 }
 
+/// What both screens say before a rewind (0.73.0): the provider's prompt
+/// cache holds the conversation as it was, so the next message after a
+/// rewind is read in full.
+pub const REWIND_CACHE: &str =
+    "A rewind loses the prompt cache: the next message is read in full, at the full price.";
+
+/// The rewind picker's three choices, in the order both screens list them:
+/// the scope's word for [`ryter_core::rewind::RewindScope`] and its label.
+pub const REWIND_CHOICES: [(&str, &str); 3] = [
+    ("both", "Conversation and files"),
+    ("conversation", "Conversation only"),
+    ("files", "Files only"),
+];
+
+/// How a turn folded into a compaction is shown in the rewind picker,
+/// greyed: it can't be rewound to.
+pub const REWIND_COMPACTED: &str = "compacted";
+
+/// What both screens say once a fork is the session (0.73.0).
+pub const FORK_NO_CHECKPOINTS: &str = "This fork starts with no checkpoints: /undo and a rewind of files reach only what is done in it from here. The session it came from is unchanged.";
+
+/// The line every export carries until tool output is redacted (0.80.0).
+pub const EXPORT_WARNING: &str = ryter_core::rewind::EXPORT_WARNING;
+
+/// What both screens say when a rewind of files is asked for before a
+/// connection is set up: the conversation alone can be rewound.
+pub const REWIND_FILES_NEED_AGENT: &str = "not rewound: the files are rewound once a connection is set up (/provider). The conversation alone can be rewound now.";
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -176,8 +176,11 @@ enum Command {
         )]
         command: Vec<String>,
     },
-    /// List sessions for this directory.
-    Sessions,
+    /// List sessions for this directory, or export one.
+    Sessions {
+        #[command(subcommand)]
+        cmd: Option<SessionsCmd>,
+    },
     /// What Ryter keeps for this project, and what each cleanup would
     /// remove. Reads only: `/storage` in the TUI does the cleanup.
     Storage,
@@ -195,6 +198,22 @@ enum Command {
     Models {
         /// Connection name.
         connection: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum SessionsCmd {
+    /// Write a session out, locally only: a readable transcript (md) or
+    /// its raw messages (json). Tool output in it may hold secrets.
+    Export {
+        /// Session id or unique prefix.
+        id: String,
+        /// md (default) or json.
+        #[arg(long, default_value = "md")]
+        format: String,
+        /// Write to this file (readable by you alone) instead of stdout.
+        #[arg(short = 'o', long = "output")]
+        output: Option<std::path::PathBuf>,
     },
 }
 
@@ -371,7 +390,16 @@ fn main() -> ExitCode {
                 ExitCode::from(1)
             }
         },
-        Some(Command::Sessions) => match sessions_cmd() {
+        Some(Command::Sessions {
+            cmd: Some(SessionsCmd::Export { id, format, output }),
+        }) => match export_cmd(&id, &format, output.as_deref()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::from(1)
+            }
+        },
+        Some(Command::Sessions { cmd: None }) => match sessions_cmd() {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("{e}");
@@ -1564,6 +1592,30 @@ fn sessions_cmd() -> ryter_core::Result<()> {
             s.meta.spend_label(),
             s.preview
         );
+    }
+    Ok(())
+}
+
+/// `ryter sessions export <id>`: to stdout, or to `-o` with the warning on
+/// stderr.
+fn export_cmd(id: &str, format: &str, output: Option<&std::path::Path>) -> ryter_core::Result<()> {
+    use ryter_core::rewind::{self, ExportFormat};
+    let format: ExportFormat = format.parse()?;
+    let cwd = std::env::current_dir().map_err(|e| Error::Io(e.to_string()))?;
+    let home = config::home_dir();
+    let session = Session::find(&home, Some(&cwd), id)?;
+    match output {
+        Some(path) => {
+            rewind::export_to(&session, format, path)?;
+            eprintln!("exported {} to {}", session.meta.id, path.display());
+            eprintln!("{}", rewind::EXPORT_WARNING);
+        }
+        None => {
+            let text = rewind::export(&session, format)?;
+            let mut out = io::stdout().lock();
+            out.write_all(text.as_bytes())
+                .map_err(|e| Error::Io(e.to_string()))?;
+        }
     }
     Ok(())
 }

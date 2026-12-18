@@ -4279,6 +4279,11 @@ impl Agent {
         }
         let start = self.session.meta.checkpoints.last().cloned();
         self.session.set_turn_checkpoint(start.clone())?;
+        // The turn it was taken in, for a rewind (0.73.0). One a turn
+        // starts from again is that turn's now.
+        if let Some(start) = &start {
+            self.session.mark_checkpoint(start)?;
+        }
         // This turn's record, finished when the turn ends; and the files are
         // moving on, so what `/redo` could reverse no longer applies.
         if let Some(start) = start {
@@ -4627,6 +4632,47 @@ impl Agent {
         .into())
     }
 
+    /// Rewind to turn `turn` (0.73.0): the conversation, the files or both
+    /// ([`crate::rewind`]). The files go first, walked back one build turn
+    /// at a time with `/undo`'s clash check: over the user's later edits it
+    /// is refused, naming them, unless `force`; refused, nothing changes.
+    /// The conversation's tail is kept beside it, never deleted.
+    pub fn rewind(
+        &mut self,
+        turn: u64,
+        scope: crate::rewind::RewindScope,
+        force: bool,
+    ) -> Result<crate::rewind::RewindOutcome> {
+        crate::rewind::rewind_agent(self, turn, scope, force)
+    }
+
+    /// The conversation was cut: what was counted or held for the part that
+    /// went goes with it. The prompt cache went too: the next request is
+    /// read in full.
+    pub(crate) fn conversation_rewound(&mut self) {
+        self.last_input_tokens = None;
+        self.nested_instructions.clear();
+        self.skills.offered.clear();
+        // What the model read in the turns cut is not in what it has now:
+        // a rewrite needs its own read again.
+        self.ctx
+            .seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+
+    /// The session's checkpoints, newest first, with the turn and prompt
+    /// each was taken in and the files that turn changed (0.73.0). The
+    /// diff since one is `crate::review::changes(dir, &sha)`.
+    pub fn checkpoint_list(&self) -> Vec<crate::rewind::CheckpointInfo> {
+        let dir = self.ctx.workspace.clone();
+        let session = &self.session;
+        self.ctx
+            .sandboxed(|| Ok(crate::rewind::checkpoints(session, &dir)))
+            .unwrap_or_default()
+    }
+
     /// Put one file back as `base` had it, from `/changes`. Snapshots the
     /// files first, so `/undo` brings the file back.
     pub fn revert_file(&mut self, base: &str, path: &str) -> Result<()> {
@@ -4657,6 +4703,7 @@ impl Agent {
         let sha = self.ctx.sandboxed(|| crate::git::checkpoint(&dir, &name))?;
         if let Some(sha) = &sha {
             self.session.push_checkpoint(sha.clone())?;
+            self.session.mark_checkpoint(sha)?;
         }
         self.ctx.sandboxed(|| revert(&dir))?;
         // Recorded like a turn, so `/undo` brings back this one file and
@@ -10574,6 +10621,144 @@ mod tests {
             "by the model\nand then by me\n"
         );
         assert_eq!(agent.redo().unwrap(), "nothing to redo");
+    }
+
+    /// Three build turns, each writing a file of its own: `a.txt`, `b.txt`,
+    /// `c.txt`.
+    async fn three_build_turns() -> (TempDir, TempDir, Agent) {
+        let (home, cwd, mut agent) = build_agent(vec![
+            write("a.txt", "one\n"),
+            say("done 1"),
+            write("b.txt", "two\n"),
+            say("done 2"),
+            write("c.txt", "three\n"),
+            say("done 3"),
+        ]);
+        for asked in ["first", "second", "third"] {
+            agent.turn(asked).await.unwrap();
+        }
+        (home, cwd, agent)
+    }
+
+    /// Rewind both to turn 2: the files are as turn 2 found them, the
+    /// conversation is what came before it, the tail is kept beside it,
+    /// and the turn's words come back for edit and resend. The next turn
+    /// is turn 2 again.
+    #[tokio::test]
+    async fn rewind_both_to_turn_two_puts_files_and_conversation_back() {
+        let (_home, cwd, mut agent) = three_build_turns().await;
+        let d = cwd.path();
+        let turns = crate::rewind::turns(&agent.session);
+        assert_eq!(
+            turns.iter().map(|t| t.number).collect::<Vec<_>>(),
+            vec![1, 2, 3]
+        );
+        assert!(turns.iter().all(|t| t.rewindable && t.checkpoint.is_some()));
+        let at = turns[1].message.unwrap();
+        let before = agent.session.transcript[..at].to_vec();
+        let tail = agent.session.transcript[at..].to_vec();
+        let out = agent
+            .rewind(2, crate::rewind::RewindScope::Both, false)
+            .unwrap();
+        assert!(out.done, "{}", out.message);
+        assert_eq!(out.text, "second");
+        assert!(out.message.contains("before turn 2"), "{}", out.message);
+        assert!(out.message.contains("b.txt"), "{}", out.message);
+        assert_eq!(std::fs::read_to_string(d.join("a.txt")).unwrap(), "one\n");
+        assert!(!d.join("b.txt").exists());
+        assert!(!d.join("c.txt").exists());
+        assert_eq!(agent.session.transcript, before);
+        let cut = out.cut.unwrap();
+        assert_eq!(
+            cut.file_name().unwrap().to_string_lossy(),
+            "transcript.cut-1.jsonl"
+        );
+        let kept: Vec<Message> = std::fs::read_to_string(&cut)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(kept, tail);
+        // On disk as in memory.
+        let reopened = Session::open(&agent.session.dir).unwrap();
+        assert_eq!(reopened.transcript, before);
+        assert_eq!(agent.session.turns_now(), 1);
+        // `/redo` brings the files back, a build turn at a time.
+        assert!(agent.redo().unwrap().starts_with("redone"));
+        assert!(d.join("b.txt").exists());
+    }
+
+    /// A rewind of files over the user's own later edit is refused, names
+    /// the file, and changes nothing, files or index; force goes ahead.
+    #[tokio::test]
+    async fn rewind_files_over_the_users_edit_is_refused_until_forced() {
+        let (_home, cwd, mut agent) = three_build_turns().await;
+        let d = cwd.path();
+        std::fs::write(d.join("b.txt"), "mine\n").unwrap();
+        let meta = serde_json::to_value(&agent.session.meta).unwrap();
+        let messages = agent.session.transcript.clone();
+        let out = agent
+            .rewind(2, crate::rewind::RewindScope::Both, false)
+            .unwrap();
+        assert!(!out.done);
+        assert_eq!(out.clash, vec!["b.txt".to_string()]);
+        assert!(out.message.starts_with("not rewound"), "{}", out.message);
+        assert_eq!(std::fs::read_to_string(d.join("b.txt")).unwrap(), "mine\n");
+        assert_eq!(std::fs::read_to_string(d.join("c.txt")).unwrap(), "three\n");
+        assert_eq!(agent.session.transcript, messages);
+        let mut now = serde_json::to_value(&agent.session.meta).unwrap();
+        now["updated_at"] = meta["updated_at"].clone();
+        assert_eq!(now, meta);
+        let out = agent
+            .rewind(2, crate::rewind::RewindScope::Files, true)
+            .unwrap();
+        assert!(out.done, "{}", out.message);
+        assert!(
+            out.message.contains("over your edits to b.txt"),
+            "{}",
+            out.message
+        );
+        assert!(!d.join("b.txt").exists());
+        assert!(!d.join("c.txt").exists());
+        // Files only: the conversation stays.
+        assert_eq!(agent.session.transcript, messages);
+    }
+
+    /// A rewind of the conversation alone leaves the files, and the
+    /// checkpoints of the turns cut belong before the next turn: a later
+    /// rewind of files to that turn finds them.
+    #[tokio::test]
+    async fn rewind_conversation_keeps_files_and_renumbers_checkpoints() {
+        let (_home, cwd, mut agent) = three_build_turns().await;
+        let out = agent
+            .rewind(3, crate::rewind::RewindScope::Conversation, false)
+            .unwrap();
+        assert!(out.done, "{}", out.message);
+        assert!(cwd.path().join("c.txt").exists());
+        assert!(
+            agent
+                .session
+                .meta
+                .checkpoint_turns
+                .values()
+                .all(|m| m.turn <= 2)
+        );
+        assert_eq!(crate::rewind::turns(&agent.session).len(), 2);
+        assert_eq!(agent.session.turns_now(), 2);
+    }
+
+    /// The checkpoint list names each checkpoint's turn, prompt and files,
+    /// newest first.
+    #[tokio::test]
+    async fn the_checkpoint_list_says_turn_prompt_and_files() {
+        let (_home, _cwd, agent) = three_build_turns().await;
+        let list = agent.checkpoint_list();
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0].turn, Some(3));
+        assert_eq!(list[0].prompt, "third");
+        assert_eq!(list[0].files, vec!["c.txt".to_string()]);
+        assert_eq!(list[2].prompt, "first");
+        assert!(list.iter().all(|c| c.at.is_some()));
     }
 
     /// The refusal names the clashing files for a screen to offer Force; a

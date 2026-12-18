@@ -233,7 +233,7 @@ Type a message and press `Enter`. `Shift+Enter` (or `Alt+Enter`) inserts a newli
 
 **Scrolling.** The transcript follows the bottom until you scroll up (`PgUp`, `Shift+↑`, or the mouse wheel over the chat); then it holds still and the scrollbar turns amber. `Ctrl+End` reattaches. `Ctrl+↑`/`Ctrl+↓` jump between turns. While detached, a sticky header at the top of the chat keeps the in-flight user message in view.
 
-`/sessions` (alias `/resume`) is one browser for this directory’s sessions: `Enter` resumes, `r` renames, `d` deletes (it asks; `Enter` deletes, `n` keeps), `n` starts a new one. Deleting a session removes its folder and its pages; its checkpoints stay in the repository, and `/storage` finds them. `ryter sessions` and `ryter resume [id]` are the CLI equivalents.
+`/sessions` (alias `/resume`) is one browser for this directory’s sessions: `Enter` resumes, `r` renames, `d` deletes (it asks; `Enter` deletes, `n` keeps), `n` starts a new one. Deleting a session removes its folder and its pages; its checkpoints stay in the repository, and `/storage` finds them. `ryter sessions` and `ryter resume [id]` are the CLI equivalents, and `ryter sessions export <id>` writes one out (see [Rewind, fork and export](#rewind-fork-and-export)).
 
 **Approving.** When the build mode needs your yes, a card opens in the conversation's column, between the chat and the message box: inset from the column's edges so it reads as a card, a slab on its own tint with its title in the warn color. The chat moves up to make room for it, so the last lines of the reply stay in sight above it; nothing is painted over. The card never takes more than a third of the column, and a change longer than that scrolls inside it with `↑↓` or the mouse wheel. It is announced where you are looking: the row under the model says `waiting for you · allow?`, the header's state word is in the warn color, and the foot line shows the card's keys in the warn color. `[ui] bell = true`, or *bell on a question* in `/settings`, rings the terminal's bell once when a card opens; it is off by default. The card has these rows:
 - **what** the call does (`edit stats.js`, `run cargo test`);
@@ -561,6 +561,20 @@ Before each build turn changes anything, Ryter snapshots your files as a git obj
 - **Gitignored files the model writes** (a local config, say) are saved before it writes them, so `/undo` puts them back too. Snapshots skip ignored files, and a command run through the shell isn't covered.
 
 A folder that isn't a repository gets git set up before the first change, and Ryter says so: `git init` (your `init.defaultBranch`, else `main`), a `.gitignore` for secrets and caches unless one exists, and a first commit of what is already there. A repository with no commits gets just the first commit. It won't make one in your home folder, at the root, or in a folder that holds other projects' repositories (a folder like `~/workspace`). There, edits are made without snapshots, and `/undo` is unavailable. Where git is not installed at all (a fresh container, say), Ryter says that, not that the folder has no repository: `/undo`, `/changes` and `/storage` name the missing git, and the question card stops promising `/undo`.
+
+### Rewind, fork and export
+
+Your messages are the conversation's turns, numbered from 1 over the whole session: what Ryter says to the model itself, and a message you typed while a turn ran, are part of the turn they came in.
+
+- **Rewind** goes back to the start of a turn: the conversation, the files, or both. The conversation is cut just before that turn's message, so every tool call before it keeps its answer, and what is cut is kept beside the transcript as `transcript.cut-1.jsonl` (then `-2`, and on), never deleted. The files are walked back with `/undo`, one build turn at a time, to the checkpoint taken in that turn or the first one after it; a turn that changed no files has nothing to take back. Your own edits since are safe as they are with `/undo`: the rewind names the files and changes nothing, files or conversation, until you rewind again with force, and `/redo` then brings the files back a build turn at a time. "Both" does the files first, so when they are refused, nothing changes.
+- **Edit and resend** is a rewind to a turn with that turn's message back to edit; sending it runs the turn again from there. Images and files sent with the message are not brought back with it.
+- **A rewind loses the prompt cache:** the provider held the conversation as it was, so the next message is read in full, at the full price.
+- **Compacted turns** are listed greyed as "compacted": a compaction folded them into a summary, and only their words are left. Only the turns after the last compaction can be rewound to.
+- **Fork** copies the session, up to a turn or whole, into a new session in the same project and goes on in it; the session it came from is not touched. The fork notes where it came from, and carries the spend rows of the session it came from, so its total says what the conversation so far cost; the project's total counts them once. A fork starts with no checkpoints: `/undo` and a rewind of files reach only what is done in it.
+- **The checkpoint list** shows each checkpoint with the message of the turn it was taken in, its time and the files that turn changed, and the diff since it.
+- **Export** writes a session out, locally: `md` is a readable transcript, `json` its raw messages. Tool output can hold secrets (a key a command printed), and Ryter does not redact it yet, so every export says so at the top: read it before you share it. From a screen it goes to `~/.ryter/exports/`, out of the project, readable by you alone. `ryter sessions export <id> [--format md|json] [-o file]` prints it, or writes it to the file (readable by you alone) with the warning on stderr.
+
+Checkpoints taken before 0.73.0 were not numbered by turn: where they stand in the way, a rewind of files says it can't match them to the turn, and `/undo` walks them back one turn at a time.
 
 ### Review and commit
 
@@ -957,6 +971,7 @@ If an interrupted append leaves a torn final record, resume keeps the valid hist
   meta.json
   events.jsonl     # one JSON object a line, `kind` first: what the screen was shown
   transcript.jsonl # the conversation
+  transcript.cut-<n>.jsonl # what a rewind cut from it, oldest first
   spend.jsonl
   notes/           # the plan mode's notes, and project.log: the output of a product run_project started
 ```
@@ -977,6 +992,7 @@ No SQLite. `ryter spend` uses the latest session for this directory.
 |---|---|---|
 | A session | `~/.ryter/sessions/<cwd-slug>/<id>/` | Above. Deleting a session removes this folder |
 | Saved tool output | `out/<call id>.txt` (`-2`, `-3` … for a reused id) in the session's folder | A result too long for the model, kept whole for it to read by range. `/storage` counts it; deleting the session removes it |
+| Exports | `~/.ryter/exports/<id>-<time>.md` or `.json` | Written when you export from a screen; readable by you alone, and yours to delete. They may hold what tool output printed |
 | Recovery copies | `<log>.jsonl.recovery-<id>.bak`, beside the log | The whole log as it was, kept when resume repairs a torn final record. Yours to delete; `/storage` removes them too |
 | Project spend | `~/.ryter/projects/<project>.json` | A running total of the sessions' `spend.jsonl`, which stay the truth: a missing or wrong total is rebuilt from them |
 | Checkpoints | `refs/ryter/undo/` in the project's own Git repository | What `/undo` and `/redo` restore from. Nothing prunes them on its own, and deleting a session leaves them: `/storage` removes the ones no session can reach |

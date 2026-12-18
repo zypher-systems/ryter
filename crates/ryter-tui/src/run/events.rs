@@ -242,6 +242,15 @@ fn apply_inner(view: &mut View, ev: &AgentEvent) {
         // The terminal's force is typed: the message names `/undo force`
         // or `/redo force`, as the window's Force button does.
         AgentEvent::UndoRefused { message, .. } => view.system(message.clone()),
+        // Rewind, fork and export (0.73.0): said in a line; the screens'
+        // own handling comes with their part of the patch.
+        AgentEvent::Rewound { message, .. } => view.system(message.clone()),
+        AgentEvent::Exported { path, error, .. } => match (path, error) {
+            (_, Some(why)) => view.system(format!("not exported: {why}")),
+            (Some(path), None) => view.system(format!("exported to {path}")),
+            (None, None) => {}
+        },
+        AgentEvent::Forked { .. } | AgentEvent::Turns { .. } | AgentEvent::Checkpoints { .. } => {}
         AgentEvent::Product {
             running,
             at,

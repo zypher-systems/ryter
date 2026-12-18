@@ -193,6 +193,45 @@ pub enum Work {
     SetSearch(ryter_core::config::SearchConfig),
     /// Load a saved session.
     Resume(String),
+    /// Rewind the session to turn `turn` (0.73.0): answered with
+    /// [`AgentEvent::Rewound`]. Refused over the user's edits, the same
+    /// work with `force` goes ahead. With `resend`, a rewind that went
+    /// ahead sends that text as the turn again (edit and resend); a refused
+    /// one sends nothing.
+    Rewind {
+        /// The turn's number ([`ryter_core::rewind::TurnInfo::number`]).
+        turn: u64,
+        /// What it takes back.
+        scope: ryter_core::rewind::RewindScope,
+        /// Even over the user's later edits.
+        force: bool,
+        /// The edited message to send once rewound.
+        resend: Option<String>,
+    },
+    /// Fork a session (0.73.0) and go on in the fork: answered with
+    /// [`AgentEvent::Forked`], a `Session` event and a notice that the fork
+    /// has no checkpoints.
+    Fork {
+        /// The session to fork, by id or prefix; `None`: this one.
+        id: Option<String>,
+        /// Fork before this turn; `None`: the whole conversation.
+        upto: Option<u64>,
+    },
+    /// Export a session (0.73.0): answered with [`AgentEvent::Exported`].
+    Export {
+        /// The session, by id or prefix; `None`: this one.
+        id: Option<String>,
+        /// `md` or `json`.
+        format: ryter_core::rewind::ExportFormat,
+        /// Where to write it; `None`: `~/.ryter/exports/<id>-<time>.<ext>`.
+        path: Option<PathBuf>,
+    },
+    /// This session's turns, for the rewind picker: answered with
+    /// [`AgentEvent::Turns`].
+    ListTurns,
+    /// This session's checkpoints: answered with
+    /// [`AgentEvent::Checkpoints`].
+    ListCheckpoints,
     /// Set the session title.
     Rename(String),
     /// Switch provider / model.
@@ -402,7 +441,12 @@ pub fn run(init: WorkerInit) {
     // The key the live provider was built with, kept so that a change of
     // routing rules rebuilds it without resolving the key again.
     let mut live_key = String::new();
-    if let (Some(key), Some(s)) = (key, session_hold.take()) {
+    // The session is taken for the agent only when there is a key: with
+    // none, it is held, for a rename, a rewind of the conversation or a
+    // later connection to go on in. (The pair was built first, and the
+    // take emptied the hold whatever the key.)
+    let start = key.and_then(|key| Some((key, session_hold.take()?)));
+    if let Some((key, s)) = start {
         live_key = key.clone();
         let a = build_agent(BuildAgent {
             cfg: &cfg,
@@ -553,25 +597,146 @@ pub fn run(init: WorkerInit) {
                 if let Some(a) = &mut agent {
                     match Session::find(&home, Some(&cwd), &id) {
                         Ok(s) => {
-                            // A session left in crew mode, before it was
-                            // removed, opens in build.
-                            let role = s.meta.mode.map_or(Role::Build, Role::hat);
-                            swap_session(a, s);
-                            let _ = a.put_on(role);
-                            a.model = a.session.meta.model.clone();
-                            // A session saved under a connection's old
-                            // name runs on the new one, as at startup.
-                            a.connection =
-                                ryter_core::canonical_connection(&a.session.meta.connection)
-                                    .to_string();
-                            refresh_live(a, &live_status, &live_spend, &live_transcript);
-                            let _ = ev_tx.send(session_event(a));
-                            let _ = ev_tx.send(a.checkpoint_event());
-                            let _ = ev_tx.send(a.todos_event());
+                            go_on_in(a, s, &ev_tx, &live_status, &live_spend, &live_transcript);
                         }
                         Err(e) => send_err(&ev_tx, e.to_string()),
                     }
                 }
+            }
+            Ok(Work::Rewind {
+                turn,
+                scope,
+                force,
+                resend,
+            }) => {
+                use ryter_core::rewind::{RewindOutcome, RewindScope};
+                let out = match (&mut agent, &mut session_hold) {
+                    (Some(a), _) => a.rewind(turn, scope, force),
+                    (None, Some(s)) if scope == RewindScope::Conversation => {
+                        ryter_core::rewind::rewind_conversation(s, turn)
+                    }
+                    (None, _) => Ok(RewindOutcome {
+                        message: crate::wording::REWIND_FILES_NEED_AGENT.into(),
+                        ..RewindOutcome::default()
+                    }),
+                };
+                let out = out.unwrap_or_else(|e| RewindOutcome {
+                    message: format!("not rewound: {e}"),
+                    ..RewindOutcome::default()
+                });
+                let resend = resend.filter(|t| out.done && !t.trim().is_empty() && agent.is_some());
+                let _ = ev_tx.send(AgentEvent::Rewound {
+                    turn,
+                    scope,
+                    message: out.message,
+                    done: out.done,
+                    clash: out.clash,
+                    text: out.text,
+                    resent: resend.is_some(),
+                });
+                if let Some(a) = &mut agent {
+                    if out.done {
+                        refresh_live(a, &live_status, &live_spend, &live_transcript);
+                        let _ = ev_tx.send(a.checkpoint_event());
+                    }
+                    if let Some(text) = resend {
+                        a.ctx.cancel.reset();
+                        let _ = rt.block_on(a.turn_with(&text, Vec::new()));
+                        refresh_live(a, &live_status, &live_spend, &live_transcript);
+                    }
+                }
+            }
+            Ok(Work::Fork { id, upto }) => {
+                let forked = match &id {
+                    Some(id) => Session::find(&home, Some(&cwd), id)
+                        .and_then(|src| ryter_core::rewind::fork(&home, &src, upto)),
+                    None => match current(&agent, &session_hold) {
+                        Some(src) => ryter_core::rewind::fork(&home, src, upto),
+                        None => Err(ryter_core::Error::Config("no session to fork".into())),
+                    },
+                };
+                match forked {
+                    Ok(f) => {
+                        let from = f
+                            .meta
+                            .forked_from
+                            .as_ref()
+                            .map(|x| x.id.clone())
+                            .unwrap_or_default();
+                        let fork_id = f.meta.id.to_string();
+                        let _ = ev_tx.send(AgentEvent::Forked {
+                            id: fork_id,
+                            from,
+                            turn: upto,
+                        });
+                        match &mut agent {
+                            Some(a) => {
+                                go_on_in(a, f, &ev_tx, &live_status, &live_spend, &live_transcript)
+                            }
+                            None => {
+                                let _ = ev_tx.send(AgentEvent::Session {
+                                    id: f.meta.id.to_string(),
+                                    title: f.meta.title.clone(),
+                                });
+                                session_hold = Some(f);
+                            }
+                        }
+                        let _ = ev_tx.send(AgentEvent::Notice {
+                            message: crate::wording::FORK_NO_CHECKPOINTS.into(),
+                        });
+                    }
+                    Err(e) => send_err(&ev_tx, format!("not forked: {e}")),
+                }
+            }
+            Ok(Work::Export { id, format, path }) => {
+                let found;
+                let src = match &id {
+                    Some(id) => {
+                        found = Session::find(&home, Some(&cwd), id);
+                        found.as_ref().map_err(|e| e.to_string())
+                    }
+                    None => current(&agent, &session_hold)
+                        .ok_or_else(|| "no session to export".to_string()),
+                };
+                let written = src.and_then(|s| {
+                    let path = path
+                        .clone()
+                        .unwrap_or_else(|| ryter_core::rewind::export_path(&home, s, format));
+                    if let Some(dir) = path.parent() {
+                        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+                    }
+                    ryter_core::rewind::export_to(s, format, &path).map_err(|e| e.to_string())?;
+                    Ok(path)
+                });
+                let _ = ev_tx.send(match written {
+                    Ok(path) => AgentEvent::Exported {
+                        path: Some(path.display().to_string()),
+                        format,
+                        error: None,
+                    },
+                    Err(why) => AgentEvent::Exported {
+                        path: None,
+                        format,
+                        error: Some(why),
+                    },
+                });
+            }
+            Ok(Work::ListTurns) => {
+                let items = current(&agent, &session_hold)
+                    .map(ryter_core::rewind::turns)
+                    .unwrap_or_default();
+                let _ = ev_tx.send(AgentEvent::Turns { items });
+            }
+            Ok(Work::ListCheckpoints) => {
+                let items = match (&agent, &session_hold) {
+                    (Some(a), _) => a.checkpoint_list(),
+                    (None, Some(s)) => scoped(&idle_scope, &cwd, &idle_notes, || {
+                        Ok(ryter_core::rewind::checkpoints(s, &cwd))
+                    })
+                    .unwrap_or_default(),
+                    (None, None) => Vec::new(),
+                };
+                let _ = ev_tx.send(AgentEvent::Checkpoints { items });
             }
             Ok(Work::Rename(title)) => {
                 if let Some(a) = &mut agent {
@@ -1267,6 +1432,36 @@ fn swap_session(a: &mut Agent, s: Session) {
     a.swap_session(s);
 }
 
+/// Go on in session `s` (resumed or forked): its mode, model and
+/// connection, and the screens told.
+fn go_on_in(
+    a: &mut Agent,
+    s: Session,
+    ev_tx: &mpsc::Sender<AgentEvent>,
+    live_status: &Mutex<StatusSnapshot>,
+    live_spend: &Mutex<String>,
+    live_transcript: &Mutex<String>,
+) {
+    // A session left in crew mode, before it was removed, opens in build.
+    let role = s.meta.mode.map_or(Role::Build, Role::hat);
+    swap_session(a, s);
+    let _ = a.put_on(role);
+    a.model = a.session.meta.model.clone();
+    // A session saved under a connection's old name runs on the new one,
+    // as at startup.
+    a.connection = ryter_core::canonical_connection(&a.session.meta.connection).to_string();
+    refresh_live(a, live_status, live_spend, live_transcript);
+    let _ = ev_tx.send(session_event(a));
+    let _ = ev_tx.send(a.checkpoint_event());
+    let _ = ev_tx.send(a.todos_event());
+}
+
+/// The session the worker is on: the agent's, or the one held until a
+/// connection is set up.
+fn current<'a>(agent: &'a Option<Agent>, hold: &'a Option<Session>) -> Option<&'a Session> {
+    agent.as_ref().map(|a| &a.session).or(hold.as_ref())
+}
+
 fn enrich(m: &mut ryter_core::ModelInfo, book: &PriceBook) {
     if m.input_per_million.is_none() {
         if let Some(r) = book.rates(&m.id) {
@@ -1851,6 +2046,149 @@ mod tests {
                 .unwrap();
             assert!(!alive.success(), "the checked server was stopped");
         }
+        work_tx.send(Work::Shutdown).unwrap();
+        worker.join().unwrap();
+    }
+
+    /// Rewind, fork, export and the lists, before a connection is set up:
+    /// the conversation can be rewound, the files wait for the agent, and
+    /// each answers with its own event.
+    #[test]
+    fn rewind_fork_and_export_answer_without_an_agent() {
+        use ryter_core::rewind::{ExportFormat, RewindScope};
+        let home = tempfile::TempDir::new().unwrap();
+        let cwd = tempfile::TempDir::new().unwrap();
+        let cfg = Config::default();
+        let conn = cfg.connections["openrouter"].clone();
+        let mut session =
+            Session::create(home.path(), cwd.path(), "openrouter".into(), "m".into()).unwrap();
+        for i in 1..=2 {
+            session
+                .push_message(ryter_core::Message::plain("user", format!("ask {i}")))
+                .unwrap();
+            session
+                .push_message(ryter_core::Message::plain("assistant", format!("said {i}")))
+                .unwrap();
+        }
+        let first = session.meta.id.to_string();
+        let (work_tx, work_rx) = mpsc::channel();
+        let (ev_tx, events) = mpsc::channel();
+        let (user_io, _asks) = UserIo::pair();
+        let worker = std::thread::spawn({
+            let home = home.path().to_path_buf();
+            let cwd = cwd.path().to_path_buf();
+            move || {
+                run(WorkerInit {
+                    cfg,
+                    conn,
+                    key: None,
+                    session,
+                    cwd,
+                    home,
+                    trusted: false,
+                    conn_name: "openrouter".into(),
+                    model: "m".into(),
+                    always_approve: false,
+                    yolo: false,
+                    profile: SandboxProfile::Off,
+                    work_rx,
+                    ev_tx,
+                    cancel: Cancel::new(),
+                    steer: Default::default(),
+                    live_status: Default::default(),
+                    live_spend: Default::default(),
+                    live_transcript: Default::default(),
+                    user_io,
+                })
+            }
+        });
+        let next = |want: fn(&AgentEvent) -> bool| loop {
+            let ev = events.recv_timeout(Duration::from_secs(10)).unwrap();
+            if want(&ev) {
+                return ev;
+            }
+        };
+        work_tx.send(Work::ListTurns).unwrap();
+        let AgentEvent::Turns { items } = next(|e| matches!(e, AgentEvent::Turns { .. })) else {
+            unreachable!()
+        };
+        assert_eq!(items.len(), 2);
+        work_tx
+            .send(Work::Rewind {
+                turn: 2,
+                scope: RewindScope::Both,
+                force: false,
+                resend: None,
+            })
+            .unwrap();
+        let AgentEvent::Rewound { done, message, .. } =
+            next(|e| matches!(e, AgentEvent::Rewound { .. }))
+        else {
+            unreachable!()
+        };
+        assert!(!done);
+        assert_eq!(message, crate::wording::REWIND_FILES_NEED_AGENT);
+        work_tx
+            .send(Work::Rewind {
+                turn: 2,
+                scope: RewindScope::Conversation,
+                force: false,
+                resend: None,
+            })
+            .unwrap();
+        let AgentEvent::Rewound { done, text, .. } =
+            next(|e| matches!(e, AgentEvent::Rewound { .. }))
+        else {
+            unreachable!()
+        };
+        assert!(done);
+        assert_eq!(text, "ask 2");
+        let out = home.path().join("x.json");
+        work_tx
+            .send(Work::Export {
+                id: None,
+                format: ExportFormat::Json,
+                path: Some(out.clone()),
+            })
+            .unwrap();
+        let AgentEvent::Exported { path, error, .. } =
+            next(|e| matches!(e, AgentEvent::Exported { .. }))
+        else {
+            unreachable!()
+        };
+        assert_eq!(error, None);
+        assert_eq!(path.as_deref(), Some(out.to_str().unwrap()));
+        let json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+        assert_eq!(json["messages"].as_array().unwrap().len(), 2);
+        work_tx
+            .send(Work::Fork {
+                id: None,
+                upto: None,
+            })
+            .unwrap();
+        let AgentEvent::Forked { id, from, .. } = next(|e| matches!(e, AgentEvent::Forked { .. }))
+        else {
+            unreachable!()
+        };
+        assert_eq!(from, first);
+        let AgentEvent::Session { id: now, .. } = next(|e| matches!(e, AgentEvent::Session { .. }))
+        else {
+            unreachable!()
+        };
+        assert_eq!(now, id);
+        let AgentEvent::Notice { message } = next(|e| matches!(e, AgentEvent::Notice { .. }))
+        else {
+            unreachable!()
+        };
+        assert_eq!(message, crate::wording::FORK_NO_CHECKPOINTS);
+        work_tx.send(Work::ListCheckpoints).unwrap();
+        let AgentEvent::Checkpoints { items } =
+            next(|e| matches!(e, AgentEvent::Checkpoints { .. }))
+        else {
+            unreachable!()
+        };
+        assert!(items.is_empty());
         work_tx.send(Work::Shutdown).unwrap();
         worker.join().unwrap();
     }

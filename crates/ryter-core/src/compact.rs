@@ -334,6 +334,31 @@ fn is_users_turn(m: &Message) -> bool {
     m.role == "user" && !m.content.starts_with(RYTER_MARK) && !m.content.starts_with(EXTRACT_HEAD)
 }
 
+/// Whether `m` is a compaction's extract: the user-role message that
+/// stands for every turn folded into it.
+pub fn is_extract(m: &Message) -> bool {
+    m.role == "user" && m.content.starts_with(EXTRACT_HEAD)
+}
+
+/// The user's messages an extract holds, oldest first, as they were kept
+/// (a long one may be cut), and how many more of the user's it had no room
+/// for. Those turns can no longer be rewound into: only their words are
+/// left. Empty for a message that is not an extract.
+pub fn folded_user_turns(m: &Message) -> (Vec<String>, usize) {
+    if !is_extract(m) {
+        return (Vec::new(), 0);
+    }
+    let mut x = Extract::default();
+    x.fold(&m.content);
+    let said = x
+        .entries
+        .into_iter()
+        .filter(|e| e.who == Who::User)
+        .map(|e| e.text)
+        .collect();
+    (said, x.left_out.0)
+}
+
 /// Replace the prefix with a deterministic extract. No-op when already short.
 /// `note` is kept in the extract: what must outlive the messages dropped.
 /// The extract is held to `budget` bytes: a last extract in the prefix is

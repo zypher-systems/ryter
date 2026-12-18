@@ -59,6 +59,30 @@ pub struct Redo {
     pub audit: bool,
 }
 
+/// Where a forked session came from (0.73.0).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForkedFrom {
+    /// The session it was forked from.
+    pub id: String,
+    /// The turn it was forked at: the fork holds what came before it.
+    /// `None`: the whole conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<u64>,
+}
+
+/// The turn a checkpoint was taken in (0.73.0), so a rewind knows which
+/// checkpoints are that turn's and the ones after it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckpointMark {
+    /// The turn's number ([`Meta::turns`] as it stood).
+    pub turn: u64,
+    /// When, in unix millis.
+    pub at: String,
+    /// What the user asked in that turn, as typed (cut to 200 characters).
+    #[serde(default)]
+    pub prompt: String,
+}
+
 /// Session index row.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Meta {
@@ -124,6 +148,18 @@ pub struct Meta {
     /// `mode` is where it was working.
     #[serde(default, skip_serializing_if = "is_false")]
     pub auto: bool,
+    /// The session this one was forked from (0.73.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forked_from: Option<ForkedFrom>,
+    /// The user's turns so far, the compacted ones counted (0.73.0): the
+    /// number of the newest. A session saved before it counts from what
+    /// its transcript holds ([`Session::turns_now`]).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub turns: u64,
+    /// The turn each checkpoint was taken in, by its commit (0.73.0).
+    /// Checkpoints from before it have none.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub checkpoint_turns: std::collections::BTreeMap<String, CheckpointMark>,
 }
 
 impl Meta {
@@ -196,6 +232,11 @@ pub struct SpendRecord {
     /// does): the price depends on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
+    /// A row copied into a fork from the session it was forked from
+    /// (0.73.0): the fork's own total counts it, the project's does not,
+    /// since the session it came from already did.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub forked: bool,
 }
 
 /// Open session on disk.
@@ -347,6 +388,9 @@ impl Session {
             mode: None,
             todos: Vec::new(),
             auto: false,
+            forked_from: None,
+            turns: 0,
+            checkpoint_turns: Default::default(),
         };
         let mut s = Self {
             dir,
@@ -630,6 +674,10 @@ impl Session {
         self.take_in(&path)?;
         append_locked(&path, &msg)?;
         self.seen = Seen::read(&path)?;
+        // A turn of the user's is numbered as it starts (0.73.0).
+        if crate::rewind::is_turn(&msg) {
+            self.meta.turns = self.turns_now() + 1;
+        }
         self.transcript.push(msg);
         self.touch()?;
         Ok(())
@@ -864,6 +912,128 @@ impl Session {
         self.touch()
     }
 
+    /// The number of the newest turn of the user's (0.73.0): the count kept
+    /// in the index, or, for a session saved before it was kept (or by an
+    /// older Ryter since), what the transcript holds, compacted turns
+    /// counted.
+    pub fn turns_now(&self) -> u64 {
+        self.meta
+            .turns
+            .max(crate::rewind::turns_held(&self.transcript))
+    }
+
+    /// Say which turn checkpoint `sha` was taken in: the turn running now,
+    /// and what it asked. A checkpoint a later turn starts from again (its
+    /// files had not moved) is that later turn's from then on. Marks of
+    /// checkpoints neither `/undo` nor `/redo` can reach any more go.
+    pub fn mark_checkpoint(&mut self, sha: &str) -> Result<()> {
+        let turn = self.turns_now();
+        let prompt = self
+            .transcript
+            .iter()
+            .rev()
+            .find(|m| crate::rewind::is_turn(m))
+            .map(|m| {
+                crate::rewind::typed(&m.content)
+                    .trim()
+                    .chars()
+                    .take(200)
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.meta.checkpoint_turns.insert(
+            sha.to_string(),
+            CheckpointMark {
+                turn,
+                at: now_stamp(),
+                prompt,
+            },
+        );
+        let live: std::collections::HashSet<&String> = self
+            .meta
+            .checkpoints
+            .iter()
+            .chain(self.meta.redo.iter().map(|r| &r.checkpoint))
+            .collect();
+        let keep: Vec<String> = self
+            .meta
+            .checkpoint_turns
+            .keys()
+            .filter(|k| live.contains(k) || k.as_str() == sha)
+            .cloned()
+            .collect();
+        self.meta.checkpoint_turns.retain(|k, _| keep.contains(k));
+        self.touch()
+    }
+
+    /// Cut the conversation at message `at` (0.73.0): what comes from it on
+    /// is kept beside the transcript as `transcript.cut-<n>.jsonl`, never
+    /// deleted, and the messages before it stay. A tool call before the cut
+    /// that has no result (a turn stopped mid-call) is answered, so no call
+    /// is left dangling. Refused, with nothing changed, when another Ryter
+    /// with this session open has written it since. Returns the cut file
+    /// and how many messages went into it.
+    pub fn cut_transcript(&mut self, at: usize) -> Result<(PathBuf, usize)> {
+        if at > self.transcript.len() {
+            return Err(Error::Config(format!(
+                "no message {at}: the conversation has {}",
+                self.transcript.len()
+            )));
+        }
+        let _lock = lock_logs(&self.dir)?;
+        let path = self.dir.join(TRANSCRIPT_FILE);
+        if Seen::read(&path)? != self.seen {
+            self.take_in(&path)?;
+            return Err(Error::Io(format!(
+                "{} was written by another Ryter with this session open; nothing was rewound",
+                path.display()
+            )));
+        }
+        let (kept, _) = answer_unanswered(&self.transcript[..at]);
+        let tail = &self.transcript[at..];
+        let cut = next_cut_path(&self.dir);
+        let mut file = create_private(&cut)?;
+        for m in tail {
+            let mut line = serde_json::to_string(m).map_err(|e| Error::Io(e.to_string()))?;
+            line.push('\n');
+            file.write_all(line.as_bytes())
+                .map_err(|e| Error::Io(e.to_string()))?;
+        }
+        file.sync_all().map_err(|e| Error::Io(e.to_string()))?;
+        drop(file);
+        atomic_write(&path, |f| {
+            for m in &kept {
+                let mut line = serde_json::to_string(m).map_err(|e| Error::Io(e.to_string()))?;
+                line.push('\n');
+                f.write_all(line.as_bytes())
+                    .map_err(|e| Error::Io(e.to_string()))?;
+            }
+            Ok(())
+        })?;
+        let n = tail.len();
+        self.seen = Seen::read(&path)?;
+        self.transcript = kept;
+        self.touch()?;
+        Ok((cut, n))
+    }
+
+    /// Put the checkpoints, their records and marks, and what `/redo` can
+    /// reverse back as `before` had them: a rewind of files refused part
+    /// way leaves the index as it found it.
+    pub(crate) fn restore_checkpoints(&mut self, before: &Meta) -> Result<()> {
+        self.meta.checkpoints = before.checkpoints.clone();
+        self.meta.turn_records = before.turn_records.clone();
+        self.meta.redo = before.redo.clone();
+        self.meta.turn_checkpoint = before.turn_checkpoint.clone();
+        self.meta.checkpoint_turns = before.checkpoint_turns.clone();
+        self.touch()
+    }
+
+    /// Save the index after fields were set on [`Self::meta`] directly.
+    pub fn save_meta(&mut self) -> Result<()> {
+        self.touch()
+    }
+
     fn touch(&mut self) -> Result<()> {
         self.meta.updated_at = now_stamp();
         self.write_meta()
@@ -893,6 +1063,25 @@ impl Session {
             f.write_all(&body).map_err(|e| Error::Io(e.to_string()))
         })
     }
+}
+
+/// Where the next cut tail of a conversation goes: `transcript.cut-<n>.jsonl`,
+/// `n` one past the highest already there.
+fn next_cut_path(dir: &Path) -> PathBuf {
+    let highest = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            name.strip_prefix("transcript.cut-")?
+                .strip_suffix(".jsonl")?
+                .parse::<u32>()
+                .ok()
+        })
+        .max()
+        .unwrap_or(0);
+    dir.join(format!("transcript.cut-{}.jsonl", highest + 1))
 }
 
 /// The `schema` mark of the meta.json at `path`, if it can be read.
@@ -1014,6 +1203,7 @@ pub fn spend_record(
         incomplete: false,
         scout: false,
         host: None,
+        forked: false,
     }
 }
 
@@ -1091,7 +1281,7 @@ pub fn never_ran(output: &str) -> bool {
 }
 
 /// `messages` with a stand-in result after every tool call that has none.
-fn answer_unanswered(messages: &[Message]) -> (Vec<Message>, usize) {
+pub(crate) fn answer_unanswered(messages: &[Message]) -> (Vec<Message>, usize) {
     let mut out = Vec::with_capacity(messages.len());
     let mut added = 0;
     let mut i = 0;
