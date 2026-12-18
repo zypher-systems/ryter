@@ -1125,6 +1125,7 @@ mod tests {
             tools: None,
             images: None,
             runtime: None,
+            reasoning: None,
         };
         picker.on_notice(
             &super::super::Notice::Models {

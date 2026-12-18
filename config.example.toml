@@ -122,6 +122,17 @@ catalog = true
 # plan = "high"
 # build = "medium"
 
+# The prompt cache (0.77.0). ttl: how long Anthropic keeps a session's
+# cached prefix, "5m" (its default) or "1h" (writes cost 2x input instead of
+# 1.25x); Anthropic and Claude through OpenRouter. keep_warm: while a session
+# is idle, send its last request again just before the cache lets it go, a
+# cache read you pay for, shown on /spend as "cache warm"; off unless you
+# turn it on. Also /settings and Settings → Session in the window. A
+# project's own .ryter/config.toml can't set these.
+# [cache]
+# ttl = "5m"
+# keep_warm = false
+
 # The scout: plan and build send it one question a call (several calls in
 # one reply go out together), and it
 # reads (read_file, list_dir, grep, glob) under the asking mode's gate and

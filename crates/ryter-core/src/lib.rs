@@ -64,6 +64,7 @@ pub mod trace;
 pub mod update;
 pub mod user_io;
 pub mod verbs;
+pub mod warm;
 
 pub use agent::{Agent, BtwAnswer, StopReason, TurnResult, UndoOutcome, tool_summary};
 pub use cancel::Cancel;

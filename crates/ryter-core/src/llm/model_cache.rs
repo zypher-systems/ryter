@@ -126,6 +126,7 @@ mod tests {
             tools: None,
             images: None,
             runtime: None,
+            reasoning: None,
         };
         save(home.path(), "c", &[m]);
         assert!(load(home.path(), "c").is_some());

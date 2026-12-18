@@ -1,5 +1,8 @@
 //! Inference providers: SpaceXSI, OpenRouter, Anthropic, OpenAI, and generic wires.
 
+#[cfg(test)]
+mod controls_tests;
+pub mod effort;
 mod http;
 #[cfg(test)]
 pub(crate) use http::parse_models_json;
@@ -185,8 +188,51 @@ pub struct ToolSpec {
     pub parameters: serde_json::Value,
 }
 
+/// How long a provider's prompt cache keeps what a request wrote
+/// (`[cache] ttl`, 0.77.0). Anthropic's own: its default is five minutes,
+/// and an hour costs twice the input price to write instead of 1.25×.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CacheTtl {
+    /// Five minutes, the provider's default: nothing extra is sent.
+    #[default]
+    #[serde(rename = "5m")]
+    FiveMinutes,
+    /// An hour: `cache_control.ttl = "1h"` on every mark.
+    #[serde(rename = "1h")]
+    OneHour,
+}
+
+impl CacheTtl {
+    /// The words both screens and the files use.
+    pub const WORDS: [&'static str; 2] = ["5m", "1h"];
+
+    /// The word, as saved.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FiveMinutes => "5m",
+            Self::OneHour => "1h",
+        }
+    }
+
+    /// From the word; anything else is the default.
+    pub fn parse(word: &str) -> Self {
+        match word.trim().to_ascii_lowercase().as_str() {
+            "1h" | "60m" | "1hour" | "hour" => Self::OneHour,
+            _ => Self::FiveMinutes,
+        }
+    }
+
+    /// How long the cache holds an entry.
+    pub fn duration(self) -> std::time::Duration {
+        match self {
+            Self::FiveMinutes => std::time::Duration::from_secs(5 * 60),
+            Self::OneHour => std::time::Duration::from_secs(60 * 60),
+        }
+    }
+}
+
 /// A completion request.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct CompletionRequest {
     /// Model id.
     pub model: String,
@@ -198,12 +244,19 @@ pub struct CompletionRequest {
     pub tools: Vec<ToolSpec>,
     /// Max output tokens.
     pub max_tokens: Option<u32>,
-    /// Reasoning effort (`low`, `medium`, `high`). OpenRouter gets
-    /// `reasoning.effort`; Anthropic Messages gets extended thinking with a
-    /// matching `budget_tokens`. `None` / `default` sends nothing, and then
-    /// some models reason without limit: glm-5.3-flashx spent 191s and ~27k
+    /// Reasoning effort, a [`effort::Level`] word (`none` to `max`), sent
+    /// as each wire takes it ([`effort`]): fitted to the levels the model
+    /// takes, and not sent at all where the wire takes none. `None` /
+    /// `default` sends nothing, and then some models reason without limit: glm-5.3-flashx spent 191s and ~27k
     /// tokens thinking before its first tool call.
     pub reasoning: Option<String>,
+    /// `prompt_cache_key`: the session's id, so a provider that routes by it
+    /// sends the session's calls to the machine that cached its prefix.
+    /// Sent only where the wire is known to take it (OpenAI's own API).
+    pub cache_key: Option<String>,
+    /// How long the cache marks ask to be kept, where the wire marks
+    /// (Anthropic, and Claude through OpenRouter).
+    pub cache_ttl: CacheTtl,
 }
 
 /// An entry from `GET /models`.
@@ -240,6 +293,11 @@ pub struct ModelInfo {
     /// `architecture.input_modalities`). See [`crate::media::takes_images`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub images: Option<bool>,
+    /// Whether the model reasons, when the catalog says (OpenRouter's
+    /// `supported_parameters` naming `reasoning`): which effort levels it
+    /// is offered ([`effort::levels_on`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<bool>,
     /// Where [`Self::context_length`] came from when a local runtime said
     /// it (Ollama's `num_ctx`, LM Studio's loaded length, llama.cpp's
     /// `n_ctx`), and whether the model is loaded.
@@ -262,6 +320,7 @@ impl ModelInfo {
             tools: None,
             images: None,
             runtime: None,
+            reasoning: None,
         }
     }
 }
@@ -661,6 +720,43 @@ pub trait Provider: Send + Sync {
     fn takes(&self) -> crate::media::Takes {
         crate::media::Takes::CHAT
     }
+    /// How long this provider's cache keeps the prefix `req` marks, where
+    /// Ryter marks it and knows (0.77.0): what a keep-warm ping must beat.
+    /// `None`: nothing to keep warm.
+    fn warm_ttl(&self, _req: &CompletionRequest) -> Option<std::time::Duration> {
+        None
+    }
+    /// Send `req` again to keep its cached prefix: a cache read that
+    /// answers nothing, or a single token where the wire can't answer
+    /// none. Streams it by default, for a provider without a way of its own.
+    async fn warm(&self, mut req: CompletionRequest) -> Result<Warmed> {
+        use futures_util::StreamExt;
+        req.max_tokens = Some(1);
+        let mut stream = self.stream(req).await?;
+        let mut out = Warmed::default();
+        while let Some(delta) = stream.next().await {
+            match delta? {
+                StreamDelta::Usage(u) => {
+                    out.usage = Some(out.usage.unwrap_or_default().merge(u));
+                }
+                StreamDelta::ReportedCost(c) => out.reported_cost = Some(c),
+                StreamDelta::Host(h) => out.host = Some(h),
+                _ => {}
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// What a keep-warm ping came back with.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Warmed {
+    /// Its usage, when the provider said.
+    pub usage: Option<Usage>,
+    /// What the provider said it cost.
+    pub reported_cost: Option<f64>,
+    /// The host that served it, where a router names one.
+    pub host: Option<String>,
 }
 
 /// Build a live HTTP provider from a connection and a resolved key.
@@ -841,6 +937,7 @@ pub async fn probe_model(provider: &dyn Provider, model: &str) -> std::result::R
         }],
         max_tokens: Some(16),
         reasoning: None,
+        ..Default::default()
     };
     let run = async {
         let mut stream = provider.stream(req).await.map_err(|e| e.to_string())?;
@@ -1033,6 +1130,7 @@ mod tests {
                 tools: vec![],
                 max_tokens: None,
                 reasoning: Some("medium".into()),
+                ..Default::default()
             })
             .await
             .unwrap();
@@ -1245,6 +1343,7 @@ mod tests {
                 tools: vec![],
                 max_tokens: None,
                 reasoning: None,
+                ..Default::default()
             })
             .await
             .unwrap();

@@ -81,6 +81,12 @@ pub struct Config {
     /// `PATH`. The user's own files only: a project's is ignored.
     #[serde(default)]
     pub browser: BrowserConfig,
+    /// `[cache]`: how long Anthropic's prompt cache keeps a session's
+    /// prefix, and whether Ryter keeps it warm while the session is idle
+    /// (0.77.0). The user's own files only: keeping warm is a cost, and a
+    /// project's file could turn it on.
+    #[serde(default)]
+    pub cache: CacheConfig,
     /// What the build and test hats ask about, beyond the gate's fixed
     /// rules: the user's own answers, by pattern.
     #[serde(default)]
@@ -137,6 +143,7 @@ impl Default for Config {
             search: SearchConfig::default(),
             network: NetworkConfig::default(),
             browser: BrowserConfig::default(),
+            cache: CacheConfig::default(),
             permissions: crate::permissions::Permissions::default(),
             tools_mode: default_tools_mode(),
             ui: UiConfig::default(),
@@ -459,6 +466,61 @@ pub struct BrowserConfig {
     /// `google-chrome-stable` on `PATH`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+}
+
+/// `[cache]` (0.77.0): set in `/settings` or the window's Settings →
+/// Session, saved to `settings.toml`; `config.toml` may name it too. A
+/// project's own file never does: keeping warm is a call the user pays for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CacheConfig {
+    /// How long Anthropic's cache keeps what a request wrote: `5m` (the
+    /// provider's default) or `1h`, which costs twice the input price to
+    /// write instead of 1.25×. Anthropic's Messages, and Claude through
+    /// OpenRouter.
+    pub ttl: String,
+    /// Send a minimal request before the cache lets an idle session's
+    /// prefix go ([`crate::warm`]). Off unless the user turns it on: each
+    /// ping is spend, under its own kind, `cache warm`.
+    pub keep_warm: bool,
+}
+
+impl Default for CacheConfig {
+    fn default() -> Self {
+        Self {
+            ttl: "5m".into(),
+            keep_warm: false,
+        }
+    }
+}
+
+impl CacheConfig {
+    /// The TTL as the wire takes it; an unknown word is the default.
+    pub fn ttl(&self) -> crate::llm::CacheTtl {
+        crate::llm::CacheTtl::parse(&self.ttl)
+    }
+}
+
+/// `[cache]` as a file names it: only the keys present win.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+struct CacheFile {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ttl: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    keep_warm: Option<bool>,
+}
+
+impl CacheFile {
+    /// The keys this one names, laid over `into`.
+    fn lay_over(self, into: &mut CacheConfig) {
+        if let Some(v) = self.ttl {
+            into.ttl = crate::llm::CacheTtl::parse(&v).as_str().to_string();
+        }
+        if let Some(v) = self.keep_warm {
+            into.keep_warm = v;
+        }
+    }
 }
 
 /// One named LLM endpoint.
@@ -1331,6 +1393,7 @@ pub fn load_at(home: &Path, project_root: Option<&Path>, trusted: bool) -> Resul
                 let own_features = cfg.features.clone();
                 let own_network = cfg.network.clone();
                 let own_browser = cfg.browser.clone();
+                let own_cache = cfg.cache.clone();
                 merge_file(&mut cfg, &project)?;
                 // The project's own routing tables, to lay over the file
                 // saved from /provider below: that file is the user's
@@ -1382,6 +1445,13 @@ pub fn load_at(home: &Path, project_root: Option<&Path>, trusted: bool) -> Resul
                         project.display()
                     ));
                     cfg.browser = own_browser;
+                }
+                if cfg.cache != own_cache {
+                    cfg.warnings.push(format!(
+                        "{}: [cache] ignored; the cache's TTL and keeping it warm are set in your own settings only",
+                        project.display()
+                    ));
+                    cfg.cache = own_cache;
                 }
                 check_key_file_mode(&project, &cfg)?;
             }
@@ -1541,15 +1611,29 @@ pub fn cycle_reasoning(current: Option<&str>, forward: bool) -> Option<String> {
     REASONING_CYCLE[j].map(str::to_string)
 }
 
-/// A choice for people: `auto`, `low`, `medium`, `high`, `model's own`.
+/// A choice for people: `auto`, a level (`none` to `max`), `model's own`.
 pub fn reasoning_label(choice: Option<&str>) -> &'static str {
     match choice {
         None => "auto",
-        Some("low") => "low",
-        Some("medium") => "medium",
-        Some("high") => "high",
-        Some(_) => "model's own",
+        Some(c) => crate::llm::effort::Level::parse(c).map_or("model's own", |l| l.as_str()),
     }
+}
+
+/// The next (`forward`) or previous choice after `current` for `model` on
+/// `conn` (0.77.0): `auto`, each level the model takes, then the model's
+/// own. What the `/models` `Tab` cycle and the window's effort chip step
+/// through.
+pub fn cycle_reasoning_for(
+    current: Option<&str>,
+    conn: &ConnectionConfig,
+    model: &str,
+    forward: bool,
+) -> Option<String> {
+    crate::llm::effort::cycle_next(
+        current,
+        &crate::llm::effort::levels_for(conn, model),
+        forward,
+    )
 }
 
 /// Live MCP UI file (`~/.ryter/mcp.toml`). Overlays inbound flags and outbound servers.
@@ -1893,6 +1977,9 @@ struct SettingsFile {
     /// clears one `config.toml` names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     browser: Option<BrowserConfig>,
+    /// `[cache]`, as both screens set it (0.77.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cache: Option<CacheFile>,
     /// `[reasoning_effort]` per mode, as both screens set it, laid over
     /// `config.toml`'s key by key. `auto` is the mode's own default.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -2022,6 +2109,9 @@ fn apply_settings_file(cfg: &mut Config, path: &Path) {
     if let Some(b) = file.browser {
         b.lay_over(&mut cfg.browser);
     }
+    if let Some(c) = file.cache {
+        c.lay_over(&mut cfg.cache);
+    }
     for (k, v) in file.reasoning_effort {
         cfg.reasoning_effort
             .insert(hat_seat_name(&k).to_string(), v);
@@ -2083,6 +2173,10 @@ pub struct SettingsChanges {
     pub no_proxy: Option<Option<String>>,
     /// `[browser] path`; `Some(None)` is the first on `PATH`.
     pub browser: Option<Option<String>>,
+    /// `[cache] ttl`, `5m` or `1h`.
+    pub cache_ttl: Option<String>,
+    /// `[cache] keep_warm`.
+    pub keep_warm: Option<bool>,
     /// `[reasoning_effort]`, per mode: only the modes named change.
     pub reasoning_effort: BTreeMap<String, String>,
 }
@@ -2149,6 +2243,14 @@ pub fn save_settings_with(home: &Path, cfg: &Config, changes: &SettingsChanges) 
         browser.path = Some(v.clone().unwrap_or_default());
     }
     let browser = (browser != BrowserConfig::default()).then_some(browser);
+    let mut cache = held.cache.unwrap_or_default();
+    if let Some(v) = &changes.cache_ttl {
+        cache.ttl = Some(v.clone());
+    }
+    if let Some(v) = changes.keep_warm {
+        cache.keep_warm = Some(v);
+    }
+    let cache = (cache != CacheFile::default()).then_some(cache);
     let mut reasoning_effort = held.reasoning_effort;
     for (k, v) in &changes.reasoning_effort {
         reasoning_effort.insert(hat_seat_name(k).to_string(), v.clone());
@@ -2173,6 +2275,7 @@ pub fn save_settings_with(home: &Path, cfg: &Config, changes: &SettingsChanges) 
         logs,
         network,
         browser,
+        cache,
         reasoning_effort,
     };
     let body = toml::to_string(&file).map_err(|e| Error::Config(e.to_string()))?;
@@ -2341,6 +2444,7 @@ struct ConfigFile {
     // Key by key: a file that names the proxy keeps the CA file.
     network: Option<NetworkConfig>,
     browser: Option<BrowserConfig>,
+    cache: Option<CacheFile>,
     permissions: Option<crate::permissions::Permissions>,
     #[serde(default)]
     limits: Option<LimitsConfig>,
@@ -2563,6 +2667,9 @@ impl ConfigFile {
         }
         if let Some(b) = self.browser {
             b.lay_over(&mut cfg.browser);
+        }
+        if let Some(c) = self.cache {
+            c.lay_over(&mut cfg.cache);
         }
         if let Some(l) = self.limits {
             cfg.limits = l;
@@ -2959,12 +3066,20 @@ pub fn effort_for(
     role: crate::role::Role,
     model: &str,
 ) -> Option<String> {
+    use crate::llm::effort::Level;
     use crate::role::Role;
+    // A model's own table holds the levels its picker offered
+    // ([`crate::llm::effort::levels_for`]): `none` there is the level that
+    // turns reasoning off. A mode's table is older: `none` there has always
+    // meant "send nothing", and still does.
     if let Some(v) = models.and_then(|m| m.get(model)) {
         match v.trim().to_ascii_lowercase().as_str() {
-            "default" | "none" | "off" => return None,
-            v @ ("low" | "medium" | "high") => return Some(v.to_string()),
-            _ => {}
+            "default" | "off" => return None,
+            v => {
+                if let Some(level) = Level::parse(v) {
+                    return Some(level.as_str().to_string());
+                }
+            }
         }
     }
     let chosen = overrides
@@ -2972,7 +3087,7 @@ pub fn effort_for(
         .map(|v| v.trim().to_ascii_lowercase());
     match chosen.as_deref() {
         Some("default" | "none" | "off" | "") => None,
-        Some(v @ ("low" | "medium" | "high")) => Some(v.to_string()),
+        Some(v) if Level::parse(v).is_some() => Some(v.to_string()),
         _ => Some(
             match role {
                 Role::Plan => "high",

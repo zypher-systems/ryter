@@ -145,6 +145,17 @@ pub enum Work {
     SetRole(ryter_core::Role, bool),
     /// The user's reasoning levels per model changed.
     SetModelReasoning(std::collections::BTreeMap<String, String>),
+    /// `/effort` or the window's effort chip (0.77.0): the effort for the
+    /// next message or the session, over the mode's and the model's.
+    /// `choice` is a level's word or `default` (the model's own); `None`
+    /// clears it (`auto`). Answered with [`AgentEvent::Effort`]; check the
+    /// word first with [`crate::effort::choice`].
+    SetEffort {
+        /// The next message's, or the session's.
+        scope: ryter_core::llm::effort::Scope,
+        /// The choice.
+        choice: Option<String>,
+    },
     /// `/undo [force]`.
     Undo {
         /// Even over the user's later edits.
@@ -185,7 +196,7 @@ pub enum Work {
     /// The scout, check rounds, the map's size and each mode's reasoning
     /// effort, as saved (`crate::sidecar_settings`): the next question,
     /// check and request use them; the map, the next session's start.
-    SetSidecarSettings(crate::SidecarSettings),
+    SetSidecarSettings(Box<crate::SidecarSettings>),
     /// A search provider's key was saved: read `[search]` and its key again.
     ReloadSearch,
     /// `[search]` was chosen in the TUI: the worker's copy, and the
@@ -524,7 +535,21 @@ pub fn run(init: WorkerInit) {
         }
         match work_rx.recv_timeout(Duration::from_millis(200)) {
             Ok(Work::Shutdown) | Err(RecvTimeoutError::Disconnected) => break,
-            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Timeout) => {
+                // Idle: keep the cache warm, when the user turned it on and
+                // a ping is due (0.77.0).
+                if let Some(a) = agent.as_mut().filter(|a| a.warm_due()) {
+                    if let Err(e) = rt.block_on(a.keep_warm()) {
+                        send_err(&ev_tx, e.to_string());
+                    }
+                    refresh_live(a, &live_status, &live_spend, &live_transcript);
+                }
+            }
+            Ok(Work::SetEffort { scope, choice }) => {
+                if let Some(a) = &mut agent {
+                    a.set_effort(scope, choice);
+                }
+            }
             Ok(Work::Turn {
                 text,
                 attachments,
@@ -1687,6 +1712,7 @@ fn build_agent(b: BuildAgent<'_>) -> Agent {
         max_turns: ryter_core::config::rounds_cap(b.cfg.limits.rounds),
         told_dearer: Vec::new(),
         prompt_cache: Default::default(),
+        controls: Default::default(),
         sink: Some(b.ev_tx),
         steer: b.steer,
         home: b.home.to_path_buf(),

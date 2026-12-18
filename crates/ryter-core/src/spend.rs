@@ -108,6 +108,17 @@ impl Rates {
         }
     }
 
+    /// These rates with cache writes at twice the input price: what
+    /// Anthropic charges for an hour's cache (`[cache] ttl = "1h"`), where
+    /// the tables hold the five minutes' 1.25×.
+    pub fn hour_writes(self) -> Self {
+        Self {
+            cache_write_per_million: Some(self.input_per_million * 2.0),
+            long_cache_write_per_million: self.long_input_per_million.map(|i| i * 2.0),
+            ..self
+        }
+    }
+
     /// USD for `usage`. `input_tokens` is the whole prompt: cache reads and
     /// writes are the parts of it billed at their own rates.
     pub fn cost(self, usage: Usage) -> f64 {
@@ -1105,6 +1116,7 @@ mod tests {
             tools: None,
             images: None,
             runtime: None,
+            reasoning: None,
         }]);
         let r = book.rates("claude-opus-5-5").unwrap();
         assert_eq!(r.cached_per_million, 0.20);
@@ -1164,4 +1176,21 @@ fn missing_or_invalid_override_rates_never_become_free() {
         ),
         Some(0.0)
     );
+}
+
+/// An hour's cache writes cost twice the input price, where the book
+/// holds the five minutes' 1.25× (0.77.0).
+#[test]
+fn an_hours_cache_writes_cost_twice_the_input() {
+    let five = Rates {
+        cache_write_per_million: Some(6.25),
+        ..Rates::per_million(5.0, 25.0)
+    };
+    let usage = Usage {
+        input_tokens: 1_000_000,
+        cache_write_tokens: 1_000_000,
+        ..Usage::default()
+    };
+    assert!((five.cost(usage) - 6.25).abs() < 1e-9);
+    assert!((five.hour_writes().cost(usage) - 10.0).abs() < 1e-9);
 }

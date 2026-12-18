@@ -1537,6 +1537,7 @@ fn the_opening_screen_is_priced_from_the_agents_book() {
             tools: None,
             images: None,
             runtime: None,
+            reasoning: None,
         }],
     );
     let mut v = View::new("c".into(), "vendor/m".into(), "~/p".into());
@@ -2229,6 +2230,7 @@ fn render_theme_preview() {
                     tools: Some(true),
                     images: None,
                     runtime: None,
+                    reasoning: None,
                 };
                 let mut p = crate::panel::models::Models::new(&mut v, None);
                 p.set_models(
@@ -5959,6 +5961,7 @@ fn snapshot_model_override_panel() {
                 tools: Some(true),
                 images: None,
                 runtime: None,
+                reasoning: None,
             },
         )));
     all_sizes("panel-model-override", &v);

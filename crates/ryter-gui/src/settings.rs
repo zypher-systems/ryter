@@ -1159,9 +1159,9 @@ fn save_settings(s: &mut Session, app: &AppHandle, v: &Value) {
         claude: s.cfg.features.claude,
         open_pages: s.cfg.ui.open_pages,
     }));
-    let _ = s.engine.work.send(Work::SetSidecarSettings(
+    let _ = s.engine.work.send(Work::SetSidecarSettings(Box::new(
         ryter_app::SidecarSettings::from_config(&s.cfg),
-    ));
+    )));
     // A row of Models or Appearance sends its one value alone.
     let only_sidecar = v
         .as_object()

@@ -1147,6 +1147,7 @@ mod tests {
             tools: Some(tools),
             images: None,
             runtime: None,
+            reasoning: None,
         }
     }
 

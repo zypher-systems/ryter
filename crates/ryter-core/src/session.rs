@@ -270,6 +270,10 @@ pub enum CallKind {
     Btw,
     /// A one-off draft outside a turn (a commit message for the review).
     Draft,
+    /// A keep-warm ping (0.77.0): the last request sent again while the
+    /// session is idle, so the provider's cache keeps its prefix
+    /// ([`crate::warm`]). Only when the user turned it on.
+    CacheWarm,
 }
 
 impl CallKind {
@@ -280,6 +284,7 @@ impl CallKind {
             Self::Scout => "scout",
             Self::Btw => "/btw",
             Self::Draft => "draft",
+            Self::CacheWarm => "cache warm",
         }
     }
 }

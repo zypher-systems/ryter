@@ -463,7 +463,7 @@ fn push_messages(out: &mut Vec<StreamDelta>, event: Option<&str>, data: &str) ->
     Ok(false)
 }
 
-fn usage_from(v: &Value) -> Option<Usage> {
+pub(crate) fn usage_from(v: &Value) -> Option<Usage> {
     if v.is_null() {
         return None;
     }
@@ -512,7 +512,7 @@ fn usage_from(v: &Value) -> Option<Usage> {
 /// What the provider itself says the request cost, in USD: OpenRouter's
 /// `usage.cost`; SpaceXSI's `usage.cost_in_usd_ticks` (ten billion to the
 /// dollar) or `cost_in_nano_usd`.
-fn reported_cost(v: &Value) -> Option<f64> {
+pub(crate) fn reported_cost(v: &Value) -> Option<f64> {
     let usage = v.get("usage");
     usage
         .and_then(|u| u.get("cost").or_else(|| u.get("total_cost")))

@@ -294,6 +294,7 @@ mod tests {
             tools: Some(true),
             images: None,
             runtime: None,
+            reasoning: None,
         }
     }
 

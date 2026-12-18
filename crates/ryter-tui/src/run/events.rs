@@ -353,6 +353,8 @@ fn apply_inner(view: &mut View, ev: &AgentEvent) {
         }
         // Taken in `apply`, before anything is routed.
         AgentEvent::HatSet { .. } => {}
+        // The status row's effort: the screen's part (0.77.0).
+        AgentEvent::Effort { .. } => {}
         AgentEvent::ModeChanged { role } if view.auto => {
             // Auto mode moved itself: the chip and the rail follow, and it
             // is still auto.
@@ -1565,6 +1567,7 @@ mod tests {
             tools: None,
             images: None,
             runtime: None,
+            reasoning: None,
         };
         for other_first in [true, false] {
             let mut v = View::new("openrouter".into(), "shared-model".into(), "~/p".into());
@@ -1616,6 +1619,7 @@ mod tests {
             tools: None,
             images: None,
             runtime: None,
+            reasoning: None,
         };
         let listed = |v: &mut View, models: Vec<ryter_core::ModelInfo>, covered: &[&str]| {
             apply(
@@ -1687,6 +1691,7 @@ mod tests {
                     tools: None,
                     images: None,
                     runtime: None,
+                    reasoning: None,
                 }],
                 covered: vec![],
                 failed: vec![],
@@ -1717,6 +1722,7 @@ mod tests {
                     tools: None,
                     images: None,
                     runtime: None,
+                    reasoning: None,
                 }],
                 covered: vec!["spacexsi".into()],
                 failed: vec![],

@@ -11,6 +11,7 @@
 pub mod attach;
 pub mod diag;
 pub mod doctor;
+pub mod effort;
 pub mod highlight;
 pub mod host;
 pub mod launch;

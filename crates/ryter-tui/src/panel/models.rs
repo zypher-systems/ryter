@@ -540,6 +540,7 @@ fn default_row(connection: &str) -> ModelInfo {
         tools: None,
         images: None,
         runtime: None,
+        reasoning: None,
     }
 }
 
@@ -1062,6 +1063,7 @@ mod tests {
             tools: Some(true),
             images: None,
             runtime: None,
+            reasoning: None,
         }
     }
 
@@ -1753,6 +1755,7 @@ mod tests {
             tools: Some(true),
             images: None,
             runtime: None,
+            reasoning: None,
         }];
         p.loading = false;
         p.focus = Focus::Models;

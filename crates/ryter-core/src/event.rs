@@ -214,6 +214,18 @@ pub enum AgentEvent {
         /// The hat it is in now.
         role: Role,
     },
+    /// The reasoning effort chosen with `/effort` or the window's effort
+    /// chip (0.77.0), over the mode's and the model's: for the next message
+    /// alone, and for the rest of the session. Each is a level word
+    /// ([`crate::llm::effort::Level`]) or `default` (the model's own:
+    /// nothing sent); `None` is no override. Sent when either changes,
+    /// and when the next message's is used up.
+    Effort {
+        /// The next message's.
+        next: Option<String>,
+        /// The session's.
+        session: Option<String>,
+    },
     /// The model switched hats with the user's yes (`request_hat`).
     ModeChanged {
         /// The new hat.

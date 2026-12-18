@@ -3,8 +3,9 @@
 //! (`[limits] check_rounds`), the project map's size (`[map] chars`), each
 //! mode's reasoning effort (`[reasoning_effort]`), the terminal's colors
 //! (`[ui] colors`), the ignore files read (`[ignore]`, `.ryterignore`) and
-//! the network's CA file and proxy (`[network]`, #222), and what names a
-//! session (`[ui] session_titles`, 0.76.0).
+//! the network's CA file and proxy (`[network]`, #222), what names a
+//! session (`[ui] session_titles`, 0.76.0), and the prompt cache's TTL and
+//! keeping it warm (`[cache]`, 0.77.0).
 //!
 //! They go to `~/.ryter/settings.toml` with the rest of `/settings`, never
 //! to `config.toml`. As for the settings already saved there, the saved
@@ -88,6 +89,48 @@ pub struct SidecarSettings {
     /// [`SESSION_TITLES`].
     #[serde(default = "first_message")]
     pub session_titles: String,
+    /// `[cache] ttl` (0.77.0): one of [`CACHE_TTLS`].
+    #[serde(default = "five_minutes")]
+    pub cache_ttl: String,
+    /// `[cache] keep_warm` (0.77.0): off unless the user turns it on.
+    #[serde(default)]
+    pub keep_warm: bool,
+}
+
+fn five_minutes() -> String {
+    "5m".into()
+}
+
+/// What `[cache] ttl` takes, in the order both screens list them.
+pub const CACHE_TTLS: [&str; 2] = ryter_core::llm::CacheTtl::WORDS;
+
+/// The cache TTL row's name, the same in both screens.
+pub const CACHE_TTL_ROW: &str = "cache TTL";
+
+/// The keep-warm row's name, the same in both screens.
+pub const KEEP_WARM_ROW: &str = "keep cache warm";
+
+/// What each [`CACHE_TTLS`] value does, in the words both screens show
+/// beside the row.
+pub fn cache_ttl_note(value: &str) -> &'static str {
+    match value {
+        "1h" => {
+            "Anthropic keeps the prefix an hour: writing it costs 2× input, not 1.25×; Claude only"
+        }
+        _ => "Anthropic keeps the prefix five minutes after each use; Claude only",
+    }
+}
+
+/// What the keep-warm row does, on or off, in the words both screens show.
+pub fn keep_warm_note(on: bool) -> String {
+    if on {
+        format!(
+            "while idle, a cache read just before the TTL runs out (up to {} in a row);              each is spend, shown as cache warm; Claude only",
+            ryter_core::warm::PINGS
+        )
+    } else {
+        "off: an idle session's cache runs out".into()
+    }
 }
 
 fn first_message() -> String {
@@ -188,6 +231,8 @@ impl SidecarSettings {
             } else {
                 "first-message".into()
             },
+            cache_ttl: cfg.cache.ttl().as_str().to_string(),
+            keep_warm: cfg.cache.keep_warm,
         }
     }
 
@@ -308,6 +353,14 @@ impl SidecarSettings {
                 SESSION_TITLES.join(", ")
             ));
         }
+        s.cache_ttl = self.cache_ttl.trim().to_ascii_lowercase();
+        if !CACHE_TTLS.contains(&s.cache_ttl.as_str()) {
+            return Err(format!(
+                "No cache TTL called {}: it is one of {}.",
+                s.cache_ttl,
+                CACHE_TTLS.join(", ")
+            ));
+        }
         s.log_level = self.log_level.trim().to_ascii_lowercase();
         if !ryter_core::diag::LEVELS.contains(&s.log_level.as_str()) {
             return Err(format!(
@@ -344,6 +397,8 @@ impl SidecarSettings {
             proxy: (self.proxy != was.proxy).then(|| self.proxy.clone()),
             no_proxy: (self.no_proxy != was.no_proxy).then(|| self.no_proxy.clone()),
             browser: (self.browser != was.browser).then(|| self.browser.clone()),
+            cache_ttl: (self.cache_ttl != was.cache_ttl).then(|| self.cache_ttl.clone()),
+            keep_warm: (self.keep_warm != was.keep_warm).then_some(self.keep_warm),
         }
     }
 
@@ -370,6 +425,8 @@ impl SidecarSettings {
         cfg.network.no_proxy = self.no_proxy.clone();
         cfg.browser.path = self.browser.clone();
         cfg.ui.session_titles = self.session_titles.clone();
+        cfg.cache.ttl = self.cache_ttl.clone();
+        cfg.cache.keep_warm = self.keep_warm;
     }
 
     /// The ignore files these settings read.
@@ -468,6 +525,56 @@ mod tests {
             session_titles_note("plan"),
             session_titles_note("first-message")
         );
+    }
+
+    /// `[cache]` saves to `settings.toml`: keeping warm is off until it is
+    /// turned on, the TTL is `5m` until it is `1h`, and a word that is
+    /// neither is refused.
+    #[test]
+    fn the_cache_settings_save_to_settings_toml() {
+        let original = "[cache]\nttl = \"5m\"\n";
+        let home = home_with(original);
+        let mut cfg = load(home.path());
+        let mut want = SidecarSettings::from_config(&cfg);
+        assert_eq!((want.cache_ttl.as_str(), want.keep_warm), ("5m", false));
+        want.cache_ttl = " 1H ".into();
+        want.keep_warm = true;
+        save(home.path(), &mut cfg, &want).unwrap();
+        assert_eq!(cfg.cache.ttl(), ryter_core::llm::CacheTtl::OneHour);
+        assert!(cfg.cache.keep_warm);
+        assert_eq!(
+            std::fs::read_to_string(home.path().join("config.toml")).unwrap(),
+            original
+        );
+        let again = SidecarSettings::from_config(&load(home.path()));
+        assert_eq!((again.cache_ttl.as_str(), again.keep_warm), ("1h", true));
+        let file = std::fs::read_to_string(home.path().join("settings.toml")).unwrap();
+        assert!(
+            file.contains("[cache]") && file.contains("keep_warm = true"),
+            "{file}"
+        );
+        want.cache_ttl = "10m".into();
+        let why = save(home.path(), &mut cfg, &want).unwrap_err();
+        assert!(why.contains("5m, 1h"), "{why}");
+        assert_ne!(cache_ttl_note("1h"), cache_ttl_note("5m"));
+        assert!(keep_warm_note(true).contains("cache warm"));
+    }
+
+    /// A project's own file can't turn keeping warm on: it is a cost.
+    #[test]
+    fn a_project_cannot_turn_keeping_warm_on() {
+        let home = home_with("");
+        let project = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(project.path().join(".ryter")).unwrap();
+        std::fs::write(
+            project.path().join(".ryter/config.toml"),
+            "[cache]\nkeep_warm = true\nttl = \"1h\"\n",
+        )
+        .unwrap();
+        let cfg = config::load_at(home.path(), Some(project.path()), true).unwrap();
+        assert!(!cfg.cache.keep_warm);
+        assert_eq!(cfg.cache.ttl, "5m");
+        assert!(cfg.warnings.iter().any(|w| w.contains("[cache] ignored")));
     }
 
     /// Every setting saved here loads back from `settings.toml`, over what

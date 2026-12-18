@@ -159,6 +159,23 @@ pub struct Agent {
     /// give it (headless), each as its row names it: `ryter -p` exits 8
     /// when there is one. Emptied when a turn starts.
     pub unanswered: Vec<String>,
+    /// The effort chosen over the mode's and the model's, and keeping the
+    /// cache warm (0.77.0).
+    pub controls: TurnControls,
+}
+
+/// What the user chose for the next message or the session over the
+/// configuration, and what keeping the cache warm holds (0.77.0).
+#[derive(Default)]
+pub struct TurnControls {
+    /// `/effort`: for the next message, and for the session.
+    pub effort: crate::llm::effort::Override,
+    /// When the next keep-warm ping is due.
+    pub warm: crate::warm::KeepWarm,
+    /// The conversation's last request, who it went to and on which
+    /// connection: what a ping sends again. Held only while keeping warm
+    /// is on.
+    warm_req: Option<(Arc<dyn Provider>, CompletionRequest, String)>,
 }
 
 /// What skills do to the agent's turns.
@@ -215,6 +232,7 @@ async fn scout_rounds(
             tools: call.tools.clone(),
             max_tokens: Some(Agent::output_allowance(call.window).min(call.max_output)),
             reasoning: call.reasoning.clone(),
+            ..Default::default()
         };
         crate::compact::ensure_fits(&req, call.window)?;
         let prompt_tokens = crate::compact::estimate_tokens(&call.system, &req.messages);
@@ -1044,6 +1062,12 @@ impl Agent {
         let turn = next_turn();
         self.turn = turn;
         self.session_turns += 1;
+        // The next message's effort is this one's, and is used up.
+        let had_next = self.controls.effort.next.is_some();
+        self.controls.effort.start_turn();
+        if had_next {
+            self.emit_effort();
+        }
         // What this turn makes, it may delete without asking; the turn's
         // checkpoint holds none of it.
         self.ctx.created.clear();
@@ -1061,6 +1085,7 @@ impl Agent {
         self.emit_asked(None)?;
         self.read_skills(user)?;
         let out = self.turn_inner(user, parts, &mut tools).await;
+        self.controls.effort.end_turn();
         self.skills.narrowed = None;
         // However the turn ended (done, cancelled, failed), record what it
         // left for `/undo`.
@@ -1290,7 +1315,9 @@ impl Agent {
                 // spent the whole budget drafting code in its reasoning and
                 // returned nothing.
                 max_tokens: Some(output),
-                reasoning: crate::config::reasoning_effort(self.cfg.as_ref(), self.role, &model),
+                reasoning: self.turn_reasoning(&model),
+                cache_key: Some(self.session.meta.id.to_string()),
+                cache_ttl: self.cache_ttl(),
             };
 
             crate::compact::ensure_fits(&req, window)?;
@@ -1300,6 +1327,10 @@ impl Agent {
             let cache_change = self
                 .prompt_cache
                 .change(&model, &system, &req.tools, &req.messages);
+            // What a keep-warm ping would send again, while it is on.
+            let warm = self
+                .keep_warm_on()
+                .then(|| (provider.warm_ttl(&req), req.clone()));
             let mut clock = CallClock::start();
             let mut stream = tokio::select! {
                 biased;
@@ -1382,6 +1413,7 @@ impl Agent {
                 &text,
             );
             detail.cache_change = cache_change.map(str::to_string);
+            let sent_at = clock.sent;
             self.record_call(
                 &connection,
                 &model,
@@ -1392,6 +1424,17 @@ impl Agent {
                 received.is_ok() && saw_done,
                 detail,
             )?;
+            match warm {
+                Some((ttl, req)) if received.is_ok() => {
+                    self.controls.warm.called(sent_at, ttl);
+                    self.controls.warm_req =
+                        ttl.map(|_| (provider.clone(), req, connection.clone()));
+                }
+                _ => {
+                    self.controls.warm.stop();
+                    self.controls.warm_req = None;
+                }
+            }
             if let Err(error) = received {
                 if matches!(error, Error::Cancelled) {
                     return self
@@ -4965,6 +5008,7 @@ impl Agent {
             tools: Vec::new(),
             max_tokens: Some(max_tokens),
             reasoning: Some("low".into()),
+            ..Default::default()
         };
         crate::compact::ensure_fits(&req, self.model_window(&self.model, &self.connection))?;
         let prompt_tokens = crate::compact::estimate_tokens(system, &req.messages);
@@ -5212,6 +5256,10 @@ impl Agent {
     pub fn swap_session(&mut self, session: crate::session::Session) {
         self.session = session;
         self.prompt_cache.reset();
+        // The old session's cache, and the effort chosen for it, are not
+        // this one's.
+        self.controls = TurnControls::default();
+        self.emit_effort();
         self.seed_prompt_tokens();
         self.announce_recovery();
         self.ctx.notes_dir = self.session.notes_dir();
@@ -5781,6 +5829,130 @@ impl Agent {
         })
     }
 
+    /// The effort a turn's call on `model` sends: the one chosen for this
+    /// message or the session (`/effort`), else the model's and the
+    /// mode's ([`crate::config::reasoning_effort`]).
+    pub fn turn_reasoning(&self, model: &str) -> Option<String> {
+        match self.controls.effort.in_force() {
+            Some(choice) => choice,
+            None => crate::config::reasoning_effort(self.cfg.as_ref(), self.role, model),
+        }
+    }
+
+    /// Choose the effort for the next message or the session; `None` is
+    /// `auto` (the mode's and the model's). Said to the screens.
+    pub fn set_effort(&mut self, scope: crate::llm::effort::Scope, choice: Option<String>) {
+        self.controls.effort.set(scope, choice);
+        self.emit_effort();
+    }
+
+    /// Tell the screens the effort chosen for the next message and the
+    /// session.
+    fn emit_effort(&mut self) {
+        let _ = self.emit(AgentEvent::Effort {
+            next: self.controls.effort.next.clone(),
+            session: self.controls.effort.session.clone(),
+        });
+    }
+
+    /// `[cache] ttl`.
+    fn cache_ttl(&self) -> crate::llm::CacheTtl {
+        self.cfg.as_ref().map(|c| c.cache.ttl()).unwrap_or_default()
+    }
+
+    /// `[cache] keep_warm`: off unless the user turned it on.
+    fn keep_warm_on(&self) -> bool {
+        self.cfg.as_ref().is_some_and(|c| c.cache.keep_warm)
+    }
+
+    /// Whether a keep-warm ping is due now: it is on, no turn is running,
+    /// the last request's cache is one Ryter keeps warm, and it is about to
+    /// let the prefix go.
+    pub fn warm_due(&self) -> bool {
+        self.keep_warm_on()
+            && self.turn == 0
+            && self.controls.warm_req.is_some()
+            && self.controls.warm.due(std::time::Instant::now())
+    }
+
+    /// Send a keep-warm ping when one is due ([`crate::warm`]): the last
+    /// request again, with no room to answer, recorded as spend of its own
+    /// kind ([`crate::session::CallKind::CacheWarm`]). `Ok(true)` when one
+    /// was sent. A ping that fails stops keeping warm until the next
+    /// message, and says why.
+    pub async fn keep_warm(&mut self) -> Result<bool> {
+        if !self.warm_due() {
+            return Ok(false);
+        }
+        let Some((provider, req, connection)) = self.controls.warm_req.clone() else {
+            return Ok(false);
+        };
+        // The mode moved to another model since: its cache is not the one
+        // the next message reads.
+        if self.hat_stack().1 != req.model {
+            self.controls.warm.stop();
+            self.controls.warm_req = None;
+            return Ok(false);
+        }
+        let model = req.model.clone();
+        let sent = std::time::Instant::now();
+        self.controls.warm.pinged(sent);
+        let out = tokio::time::timeout(std::time::Duration::from_secs(60), provider.warm(req))
+            .await
+            .unwrap_or_else(|_| Err(Error::Provider("no answer in a minute".into())));
+        match out {
+            Ok(warmed) => {
+                let detail = crate::session::CallDetail {
+                    call: Some(crate::session::CallKind::CacheWarm),
+                    duration_ms: Some(
+                        u64::try_from(sent.elapsed().as_millis()).unwrap_or(u64::MAX),
+                    ),
+                    ..Default::default()
+                };
+                let saw_usage = warmed.usage.is_some();
+                self.record_call(
+                    &connection,
+                    &model,
+                    warmed.usage.unwrap_or_default(),
+                    warmed.reported_cost,
+                    warmed.host,
+                    saw_usage,
+                    true,
+                    detail,
+                )?;
+                Ok(true)
+            }
+            Err(e) => {
+                self.controls.warm.stop();
+                self.controls.warm_req = None;
+                self.emit(AgentEvent::Notice {
+                    message: format!("Keeping the cache warm stopped until the next message: {e}"),
+                })?;
+                Ok(false)
+            }
+        }
+    }
+
+    /// What `usage` on `model` cost by the price book. An hour's cache
+    /// writes on Anthropic's own wire cost twice the input price, where the
+    /// book has the five minutes' 1.25× ([`crate::spend::Rates::hour_writes`]).
+    fn book_cost(&self, connection: &str, model: &str, usage: Usage) -> Option<f64> {
+        let hour = self.cache_ttl() == crate::llm::CacheTtl::OneHour
+            && self
+                .cfg
+                .as_ref()
+                .and_then(|c| c.connections.get(connection))
+                .is_some_and(|c| c.api_backend == "messages");
+        if hour {
+            self.book
+                .rates(model)
+                .map(|r| r.hour_writes().cost(usage))
+                .filter(|v| v.is_finite() && *v >= 0.0)
+        } else {
+            self.book.cost(model, usage)
+        }
+    }
+
     /// Finalize accounting before propagating stream errors or cancellation.
     #[allow(clippy::too_many_arguments)]
     fn record_call(
@@ -5812,7 +5984,11 @@ impl Agent {
         let total_usd = if local {
             Some(0.0)
         } else {
-            reported_cost.or_else(|| saw_usage.then(|| self.book.cost(model, usage)).flatten())
+            reported_cost.or_else(|| {
+                saw_usage
+                    .then(|| self.book_cost(connection, model, usage))
+                    .flatten()
+            })
         };
         // OpenRouter lists a model at its cheapest host's price and picks
         // the host itself: the bill can be many times the figure the model
@@ -5947,6 +6123,7 @@ impl Agent {
 #[cfg(test)]
 mod tests {
     mod acceptance;
+    mod controls;
     mod view_page;
     mod wire;
     use super::*;
@@ -6249,6 +6426,7 @@ mod tests {
             max_turns: 8,
             told_dearer: Vec::new(),
             prompt_cache: Default::default(),
+            controls: Default::default(),
             sink: None,
             steer: Default::default(),
             home: home.to_path_buf(),

@@ -1417,6 +1417,7 @@ fn model_row(id: &str, window: u64, input: f64, output: f64) -> ryter_core::Mode
         tools: None,
         images: None,
         runtime: None,
+        reasoning: None,
     }
 }
 

@@ -1172,6 +1172,7 @@ fn apply_pricing(view: &mut View, cfg: &Config, home: &Path, model: &str) {
                 tools: None,
                 images: None,
                 runtime: None,
+                reasoning: None,
             }]);
         }
     }
@@ -1742,7 +1743,7 @@ fn save_settings(view: &mut View, cx: &mut Ctx) {
         reload_catalog(view, cx);
     }
     send_live_settings(view, cx);
-    cx.send(Work::SetSidecarSettings(view.sidecar.clone()));
+    cx.send(Work::SetSidecarSettings(Box::new(view.sidecar.clone())));
 }
 
 /// Send the worker the settings as the screen has them.
@@ -2336,6 +2337,7 @@ mod tests {
                 tools: None,
                 images: None,
                 runtime: None,
+                reasoning: None,
             }],
         );
         apply_pricing(&mut v, &cfg, home.path(), "grok-4.6");

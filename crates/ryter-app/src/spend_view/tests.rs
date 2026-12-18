@@ -558,3 +558,59 @@ fn the_csv_export_goes_to_exports_readable_by_you_alone() {
             .starts_with("spend-session-")
     );
 }
+
+/// A keep-warm ping (0.77.0) is its own kind: a sub-row of the mode it
+/// kept warm, counted in it and in the total, and never the last miss.
+#[test]
+fn keep_warm_pings_are_a_sub_row_of_their_own() {
+    let warm = CallDetail {
+        call: Some(CallKind::CacheWarm),
+        duration_ms: Some(300),
+        turn: Some(1),
+        ..CallDetail::default()
+    };
+    let rows = vec![
+        row(
+            DEC_17,
+            Role::Build,
+            "anthropic",
+            None,
+            "opus",
+            (10_000, 0, 50),
+            Some(0.10),
+            turn(1, &[], Some(CacheChange::FIRST_CALL)),
+        ),
+        row(
+            DEC_17 + 270_000,
+            Role::Build,
+            "anthropic",
+            None,
+            "opus",
+            (10_000, 10_000, 0),
+            Some(0.01),
+            warm.clone(),
+        ),
+        row(
+            DEC_17 + 540_000,
+            Role::Build,
+            "anthropic",
+            None,
+            "opus",
+            (10_000, 10_000, 0),
+            Some(0.01),
+            warm,
+        ),
+    ];
+    let v = SpendView::of(&rows);
+    assert_eq!(v.total.calls, 3);
+    assert!(close(v.total.usd, 0.12));
+    let build = find(&v.by_mode, "build");
+    assert_eq!(names(&build.sub), ["cache warm"]);
+    assert_eq!(build.sub[0].figures.calls, 2);
+    assert!(close(build.sub[0].figures.usd, 0.02));
+    // The conversation's own first call is still the last miss.
+    assert_eq!(
+        v.last_cache_miss.as_ref().unwrap().reason,
+        CacheChange::FIRST_CALL
+    );
+}

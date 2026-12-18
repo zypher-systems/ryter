@@ -185,6 +185,23 @@ pub fn all() -> serde_json::Value {
         "prompt_file_note": PROMPT_FILE_NOTE,
         "context_parts_head": CONTEXT_PARTS_HEAD,
         "runtime_mark": ryter_core::llm::runtime::RUNTIME_MARK,
+        // 0.77.0: `/effort`, and the prompt cache's rows.
+        "effort": {
+            "usage": crate::effort::USAGE,
+            "levels": ryter_core::llm::effort::Level::ALL.map(|l| l.as_str()),
+        },
+        "cache": {
+            "ttl_row": crate::sidecar_settings::CACHE_TTL_ROW,
+            "ttls": crate::sidecar_settings::CACHE_TTLS,
+            "ttl_notes": crate::sidecar_settings::CACHE_TTLS
+                .map(|t| (t, crate::sidecar_settings::cache_ttl_note(t)))
+                .into_iter()
+                .collect::<std::collections::BTreeMap<_, _>>(),
+            "keep_warm_row": crate::sidecar_settings::KEEP_WARM_ROW,
+            "keep_warm_on": crate::sidecar_settings::keep_warm_note(true),
+            "keep_warm_off": crate::sidecar_settings::keep_warm_note(false),
+            "warm_kind": ryter_core::CallKind::CacheWarm.label(),
+        },
     })
 }
 
