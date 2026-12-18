@@ -73,7 +73,10 @@ function pathNode(tag, path, kids, cls) {
   return el(tag, { class: "md-path" + (cls ? " " + cls : ""), role: "link", tabindex: "0", title: "View " + path, onclick: go,
     onkeydown: (e) => { if (e.key === "Enter") go(e); } }, kids);
 }
-function viewFile(path) { call("view_file", { path }); }
+// The file the viewer last asked for: an answer for an earlier click that
+// arrives after it is dropped.
+let fileViewWanted = null;
+function viewFile(path) { fileViewWanted = path; call("view_file", { path }); }
 
 function runNodes(runs) {
   const out = [];

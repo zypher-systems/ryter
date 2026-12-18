@@ -13,6 +13,23 @@ use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet
 /// Blocks at or over this many lines render unhighlighted (`R-SYN-06`).
 pub const SKIP_LINES: usize = 2000;
 
+/// A block with a line longer than this many bytes renders unhighlighted:
+/// syntect's time grows faster than a line's length, and a minified bundle
+/// on one line would hold the screen for seconds.
+pub const SKIP_LINE_BYTES: usize = 4000;
+
+/// A block over this many bytes in all renders unhighlighted, whatever its
+/// lines.
+pub const SKIP_BYTES: usize = 256 * 1024;
+
+/// Whether `lines` are too many or too long to highlight: the screens show
+/// them plain.
+pub fn too_big(lines: &[String]) -> bool {
+    lines.len() >= SKIP_LINES
+        || lines.iter().any(|l| l.len() > SKIP_LINE_BYTES)
+        || lines.iter().map(|l| l.len() + 1).sum::<usize>() > SKIP_BYTES
+}
+
 /// What a run of code is, as the palette colours it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Slot {
@@ -199,7 +216,7 @@ fn plain(lines: &[String]) -> Vec<Vec<Span>> {
 /// Highlight a block. `lang` is the fence token; `hint` is a file extension
 /// guessed from a preceding tool row or the file's name (`R-SYN-04`).
 pub fn highlight(lang: Option<&str>, hint: Option<&str>, lines: &[String]) -> Highlighted {
-    if lines.len() >= SKIP_LINES {
+    if too_big(lines) {
         return Highlighted {
             rows: plain(lines),
             skipped: true,
@@ -389,6 +406,27 @@ mod tests {
                 .iter()
                 .all(|r| r.len() == 1 && r[0].slot == Slot::Code)
         );
+    }
+
+    #[test]
+    fn a_long_line_or_a_large_block_is_not_highlighted() {
+        // A minified bundle: one line, far past the line limit.
+        let bundle = vec!["var a=1;".repeat(SKIP_LINE_BYTES / 8 + 1)];
+        let start = std::time::Instant::now();
+        let h = highlight(None, Some("js"), &bundle);
+        assert!(h.skipped);
+        assert_eq!(h.rows.len(), 1);
+        assert_eq!(h.rows[0].len(), 1);
+        assert_eq!(h.rows[0][0].text, bundle[0]);
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+        // Many short lines, under the line count, over the byte limit.
+        let big: Vec<String> = (0..1000).map(|i| format!("// {i:0>300}")).collect();
+        assert!(big.len() < SKIP_LINES);
+        assert!(highlight(Some("rust"), None, &big).skipped);
+        // A line at the limit is still highlighted.
+        let edge = vec![format!("let s = \"{}\";", "x".repeat(SKIP_LINE_BYTES - 12))];
+        assert!(edge[0].len() <= SKIP_LINE_BYTES);
+        assert!(!highlight(Some("rust"), None, &edge).skipped);
     }
 
     #[test]

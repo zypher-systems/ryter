@@ -920,8 +920,16 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
             let _ = app.emit(PROMPT_FILE_EVENT, &prompt_file_view(&s.ctx_parts, &file));
         }
         Cmd::ViewFile(target) => {
-            let view = file_view(&s.cwd, &shown_files(&s.ctx_parts), &target);
-            let _ = app.emit(FILE_VIEW_EVENT, &view);
+            // On a thread of its own: reading and colouring half a megabyte
+            // takes a moment, and the session's events don't wait for it.
+            // The answer names the target it is for, so the window shows
+            // only the file it asked for last.
+            let (cwd, shown, app) = (s.cwd.clone(), shown_files(&s.ctx_parts), app.clone());
+            thread::spawn(move || {
+                let mut view = file_view(&cwd, &shown, &target);
+                view["target"] = json!(target);
+                let _ = app.emit(FILE_VIEW_EVENT, &view);
+            });
         }
         Cmd::OpenInEditor { path, line } => {
             // On a thread of its own: the system's opener may take a moment
@@ -1302,6 +1310,10 @@ fn shown_files(parts: &[ryter_core::event::ContextPart]) -> Vec<PathBuf> {
 /// How much of a file the viewer shows.
 const VIEW_BYTES: u64 = 512 * 1024;
 
+/// How many lines of a file the viewer shows: each is a row the window
+/// draws.
+const VIEW_LINES: usize = 20_000;
+
 /// What the window's viewer shows of a file a reply or a tool row names
 /// (`src/a.rs:42`): its text in highlighted rows, the line to show first,
 /// or why it can't be shown.
@@ -1318,7 +1330,7 @@ fn file_view(cwd: &Path, shown: &[PathBuf], target: &str) -> Value {
     if let Err(e) = read {
         return json!({ "path": path, "error": format!("Not opened: {path} could not be read ({e}).") });
     }
-    let cut = bytes.len() as u64 > VIEW_BYTES;
+    let mut cut = bytes.len() as u64 > VIEW_BYTES;
     bytes.truncate(VIEW_BYTES as usize);
     if bytes.contains(&0) {
         return json!({ "path": path, "error": format!("Not shown: {path} is not text.") });
@@ -1326,6 +1338,10 @@ fn file_view(cwd: &Path, shown: &[PathBuf], target: &str) -> Value {
     let mut text = String::from_utf8_lossy(&bytes).into_owned();
     if text.ends_with('\n') {
         text.pop();
+    }
+    if let Some((at, _)) = text.match_indices('\n').nth(VIEW_LINES - 1) {
+        text.truncate(at);
+        cut = true;
     }
     let hint = ryter_app::highlight::lang_from_path(path);
     let mut view = highlight_view(None, hint.as_deref(), &text);
@@ -1355,8 +1371,9 @@ fn spawn_editor(argv: &[String]) -> Result<(), String> {
 }
 
 /// Open a file a reply names in the user's editor at `line`: `$VISUAL` or
-/// `$EDITOR` when one draws its own window, else the system's opener. Only
-/// a file ryter-app's open check passes. What was run, or why not.
+/// `$EDITOR` when one draws its own window, else the system's opener, but
+/// never the opener for a file it would run or load as a page. Only a file
+/// ryter-app's open check passes. What was run, or why not.
 fn open_in_editor(
     cwd: &Path,
     shown: &[PathBuf],
@@ -1375,6 +1392,11 @@ fn open_in_editor(
             spawn(&argv)?;
             Ok(argv.join(" "))
         }
+        // The opener starts a file's default handler, not an editor: a
+        // launcher, a script or a page would run or load, not open as text.
+        None if ryter_app::open::runs_when_opened(&real) => Err(format!(
+            "Not opened: the system's opener would run {path} or show it as a page, not open it for editing. Set $VISUAL to an editor with a window of its own."
+        )),
         None if system(&real) => Ok(format!("opened {}", real.to_string_lossy())),
         None => Err(format!(
             "Not opened: set $VISUAL to an editor with a window of its own, or install a desktop opener (xdg-open). The file is {}",
@@ -2130,6 +2152,26 @@ mod tests {
         assert_eq!(v["error"], "Not shown: blob.bin is not text.");
     }
 
+    /// A minified bundle on one line is shown plain at once, and a file of
+    /// many short lines is cut to the rows the window can draw.
+    #[test]
+    fn the_viewer_shows_a_huge_file_plain_and_cut() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cwd = tmp.path().to_path_buf();
+        std::fs::write(cwd.join("app.min.js"), "var a=1;".repeat(60_000)).unwrap();
+        let start = std::time::Instant::now();
+        let v = file_view(&cwd, &[], "app.min.js");
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+        assert_eq!(v["skipped"], true, "{}", v["error"]);
+        assert_eq!(v["rows"].as_array().unwrap().len(), 1);
+        assert_eq!(v["rows"][0].as_array().unwrap().len(), 1);
+        let many: String = (0..VIEW_LINES + 500).map(|i| format!("{i}\n")).collect();
+        std::fs::write(cwd.join("many.txt"), many).unwrap();
+        let v = file_view(&cwd, &[], "many.txt");
+        assert_eq!(v["rows"].as_array().unwrap().len(), VIEW_LINES);
+        assert_eq!(v["cut"], true);
+    }
+
     /// "Open in editor": a graphical `$VISUAL`/`$EDITOR` at the line, the
     /// system's opener when there is only a terminal editor, and nothing
     /// at all for a file the check refuses. Nothing real is started.
@@ -2198,7 +2240,34 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(e, "Not opened: id.pem is a secret file.");
+        // A launcher with only a terminal editor: the opener would run it,
+        // so it is refused and nothing starts.
+        std::fs::write(cwd.join("run.desktop"), "[Desktop Entry]\nExec=x\n").unwrap();
+        let e = open_in_editor(
+            &cwd,
+            &[],
+            "run.desktop",
+            None,
+            env(&[("EDITOR", "vim")]),
+            &spawn,
+            &system,
+        )
+        .unwrap_err();
+        assert!(e.contains("would run run.desktop"), "{e}");
+        assert_eq!(opened.borrow().len(), 1);
         assert_eq!(ran.borrow().len(), 1);
+        // With a windowed editor the same file opens in it, as text.
+        let r = open_in_editor(
+            &cwd,
+            &[],
+            "run.desktop",
+            None,
+            env(&[("VISUAL", "kate")]),
+            &spawn,
+            &system,
+        );
+        assert!(r.is_ok(), "{r:?}");
+        assert_eq!(ran.borrow().len(), 2);
         assert_eq!(opened.borrow().len(), 1);
         // No opener answered.
         let e = open_in_editor(&cwd, &[], "a.rs", None, env(&[]), &spawn, &|_: &Path| false)

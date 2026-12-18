@@ -353,7 +353,8 @@ function drawFileView(v) {
       return line;
     });
     body.append(el("div", { class: "file-view" }, lines));
-    if (v.cut) body.append(el("div", { class: "muted small fv-cut" }, "Only the first 512 KB is shown."));
+    if (v.cut) body.append(el("div", { class: "muted small fv-cut" }, "Only the start of the file is shown (512 KB or 20,000 lines)."));
+    if (v.skipped) body.prepend(el("div", { class: "muted small fv-cut" }, "Too long to colour: shown plain."));
   }
   const sub = v.error ? "" : (v.lang ? v.lang + " · " : "") + `${(v.rows || []).length} lines`;
   showSheet("file_view", el("div", { class: "sheet", role: "dialog", "aria-label": "View " + (v.path || "") },
@@ -551,7 +552,10 @@ listen("confirm_close", () => {
 listen("changes_view", (e) => drawChangesView(e.payload));
 listen("saved_output", (e) => drawSavedOutput(e.payload));
 listen("prompt_file", (e) => drawPromptFile(e.payload));
-listen("file_view", (e) => drawFileView(e.payload));
+listen("file_view", (e) => {
+  if (e.payload.target !== fileViewWanted) return;
+  drawFileView(e.payload);
+});
 listen("commit_view", (e) => {
   const v = e.payload;
   if (!v.files.length) { toast("Nothing to commit: the files match the last commit."); return; }

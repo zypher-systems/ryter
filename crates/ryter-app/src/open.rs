@@ -6,7 +6,8 @@
 //! A file opens when it is the project's and not secret (what the gate
 //! holds secret: `.env`, keys, `.ssh/`, credentials, `~/.ryter/`). A file
 //! outside the project opens only when the screen already showed it as the
-//! user's own (the rules files the Context sheet lists). A link opens only
+//! user's own (the rules files the Context sheet lists; the user's own
+//! `~/.ryter/RYTER.md` among them, once shown). A link opens only
 //! when it is http, https or mailto.
 
 use std::path::{Path, PathBuf};
@@ -39,22 +40,30 @@ pub fn check_open_shown(
         cwd.join(raw)
     };
     let root = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+    let real = full.canonicalize();
+    let was_shown = real.as_ref().is_ok_and(|real| {
+        shown
+            .iter()
+            .any(|s| s.canonicalize().is_ok_and(|s| s == *real))
+    });
+    // The user's own rules file, `~/.ryter/RYTER.md`, which the Context
+    // sheet lists and shows: secret only because all of `~/.ryter/` is, so
+    // it opens when the screen showed it. Judged by where it really is, so
+    // a link named RYTER.md that goes anywhere else is judged as usual.
+    let own_rules = was_shown && real.as_ref().is_ok_and(|r| is_own_rules(r));
     // As written: a name the gate holds secret is refused before anything
     // is looked at.
-    if ryter_core::tools::is_secret_path(relative(&full, cwd, &root)) {
+    if !own_rules && ryter_core::tools::is_secret_path(relative(&full, cwd, &root)) {
         return refuse("a secret file");
     }
-    let Ok(real) = full.canonicalize() else {
+    let Ok(real) = real else {
         return refuse("not there");
     };
     // As it really is: a link to a secret is a secret.
-    if ryter_core::tools::is_secret_path(relative(&real, cwd, &root)) {
+    if !own_rules && ryter_core::tools::is_secret_path(relative(&real, cwd, &root)) {
         return refuse("a secret file");
     }
     let inside = real.starts_with(&root);
-    let was_shown = shown
-        .iter()
-        .any(|s| s.canonicalize().is_ok_and(|s| s == real));
     if !inside && !was_shown {
         return refuse("outside the project");
     }
@@ -62,6 +71,84 @@ pub fn check_open_shown(
         return refuse("not a file");
     }
     Ok(real)
+}
+
+/// Whether `real` (links followed) is a `.ryter` folder's rules file,
+/// `<home>/.ryter/RYTER.md`, in a place nothing else makes secret.
+fn is_own_rules(real: &Path) -> bool {
+    let Some(dir) = real.parent() else {
+        return false;
+    };
+    real.file_name().and_then(|n| n.to_str()) == Some(ryter_core::rules::FILE)
+        && dir.file_name().and_then(|n| n.to_str()) == Some(".ryter")
+        && dir
+            .parent()
+            .is_some_and(|home| !ryter_core::tools::is_secret_path(home))
+}
+
+/// Whether the system's opener (xdg-open, `open`) would run `real` or
+/// show it as a page rather than open it for editing: a file with an
+/// execute bit, or one whose kind is a launcher, a script, a page or a
+/// program. A screen with no editor of the user's own refuses these
+/// rather than hand them to the opener.
+pub fn runs_when_opened(real: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if std::fs::metadata(real).is_ok_and(|m| m.permissions().mode() & 0o111 != 0) {
+            return true;
+        }
+    }
+    let ext = real
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(
+        ext.as_str(),
+        "desktop"
+            | "directory"
+            | "jnlp"
+            | "html"
+            | "htm"
+            | "xhtml"
+            | "shtml"
+            | "svg"
+            | "svgz"
+            | "xht"
+            | "mht"
+            | "mhtml"
+            | "url"
+            | "webloc"
+            | "website"
+            | "sh"
+            | "bash"
+            | "zsh"
+            | "fish"
+            | "command"
+            | "tool"
+            | "run"
+            | "bin"
+            | "appimage"
+            | "flatpakref"
+            | "flatpakrepo"
+            | "deb"
+            | "rpm"
+            | "jar"
+            | "exe"
+            | "msi"
+            | "bat"
+            | "cmd"
+            | "ps1"
+            | "vbs"
+            | "app"
+            | "pkg"
+            | "dmg"
+            | "scpt"
+            | "applescript"
+            | "workflow"
+            | "pdf"
+    )
 }
 
 /// `path` relative to the project when it is in it, else as given.
@@ -275,6 +362,82 @@ mod tests {
         let shown = vec![out.clone()];
         assert!(check_open_shown(&cwd, &out, &shown).is_ok());
         assert!(check_open_shown(&cwd, "../outside.txt", &shown).is_ok());
+    }
+
+    #[test]
+    fn files_the_opener_would_run_are_known() {
+        let tmp = project();
+        let cwd = tmp.path().join("p");
+        for (name, runs) in [
+            ("run.desktop", true),
+            ("page.html", true),
+            ("x.JNLP", true),
+            ("build.sh", true),
+            ("notes.md", false),
+            ("main.rs", false),
+        ] {
+            let p = cwd.join(name);
+            fs::write(&p, "x\n").unwrap();
+            assert_eq!(runs_when_opened(&p), runs, "{name}");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let p = cwd.join("tool.py");
+            fs::write(&p, "print(1)\n").unwrap();
+            assert!(!runs_when_opened(&p));
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(runs_when_opened(&p));
+        }
+    }
+
+    #[test]
+    fn the_users_own_rules_file_opens_once_shown() {
+        let tmp = project();
+        let cwd = tmp.path().join("p");
+        let home = tmp.path().join("home/.ryter");
+        fs::create_dir_all(&home).unwrap();
+        let rules = home.join("RYTER.md");
+        fs::write(&rules, "my rules\n").unwrap();
+        fs::write(home.join("settings.toml"), "k = 1\n").unwrap();
+        // Not shown: secret like the rest of ~/.ryter.
+        assert!(
+            check_open(&cwd, &rules)
+                .unwrap_err()
+                .ends_with("a secret file.")
+        );
+        // Shown by the Context sheet: it opens.
+        let shown = vec![rules.clone()];
+        assert_eq!(
+            check_open_shown(&cwd, &rules, &shown).unwrap(),
+            rules.canonicalize().unwrap()
+        );
+        // Anything else in ~/.ryter stays shut, shown or not.
+        let other = home.join("settings.toml");
+        assert!(
+            check_open_shown(&cwd, &other, std::slice::from_ref(&other))
+                .unwrap_err()
+                .ends_with("a secret file.")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_rules_link_to_a_secret_stays_shut() {
+        let tmp = project();
+        let cwd = tmp.path().join("p");
+        let home = tmp.path().join("home/.ryter");
+        fs::create_dir_all(&home).unwrap();
+        let ssh = tmp.path().join("home/.ssh");
+        fs::create_dir_all(&ssh).unwrap();
+        fs::write(ssh.join("RYTER.md"), "k\n").unwrap();
+        let rules = home.join("RYTER.md");
+        std::os::unix::fs::symlink(ssh.join("RYTER.md"), &rules).unwrap();
+        assert!(
+            check_open_shown(&cwd, &rules, std::slice::from_ref(&rules))
+                .unwrap_err()
+                .ends_with("a secret file.")
+        );
     }
 
     #[cfg(unix)]

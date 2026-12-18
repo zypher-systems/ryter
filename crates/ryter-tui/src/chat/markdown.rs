@@ -879,11 +879,13 @@ fn render_code(
     let hl = highlight::highlight(lang, opts.lang_hint.as_deref(), &expanded, theme);
     let label = hl.lang.clone().or_else(|| lang.map(str::to_string));
     let mut title = label.map(|l| format!(" {l} ")).unwrap_or_default();
-    if hl.skipped {
+    if hl.skipped && expanded.len() >= highlight::SKIP_LINES {
         title.push_str(&format!(
             "(highlighting skipped — {}+ lines) ",
             highlight::SKIP_LINES
         ));
+    } else if hl.skipped {
+        title.push_str("(highlighting skipped — too long) ");
     }
     let title = wrap::truncate(&title, width.saturating_sub(4));
     let fill = width.saturating_sub(2 + wrap::width(&title) + 1);
