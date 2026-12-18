@@ -233,6 +233,12 @@ fn secret_key(view: &mut View, key: KeyEvent) -> Action {
 /// pane never moved.
 fn reasoning_scroll(view: &mut View, dir: i32) {
     let tail = view.activity.tail_start.get();
+    // All of it fits on one page: there is nothing above to scroll to, and
+    // a `Some(0)` would stop the pane following what streams next.
+    if tail == 0 {
+        view.activity.scroll = None;
+        return;
+    }
     let cur = view.activity.scroll.unwrap_or(tail).min(tail);
     // `None` follows the tail; any explicit value detaches. Reaching the
     // last page going down follows it again, so new reasoning shows.

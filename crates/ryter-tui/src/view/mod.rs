@@ -746,9 +746,16 @@ impl View {
             self.steering.push(shown);
             return Action::Steer(expanded);
         }
+        self.history.push(&shown);
+        self.start_turn(shown, expanded)
+    }
+
+    /// Show `shown` as the user's message of a new turn and mark busy.
+    /// Recording it in the prompt history is the caller's: a queued message
+    /// was recorded when it was queued.
+    fn start_turn(&mut self, shown: String, expanded: String) -> Action {
         self.turn += 1;
         let turn = self.turn;
-        self.history.push(&shown);
         self.push(MessageKind::User, shown);
         self.scroll.on_submit(turn);
         self.busy = true;
@@ -760,7 +767,9 @@ impl View {
     /// Hold a message until the turn under way is done (`Ctrl+N`); with no
     /// turn under way it is sent now.
     pub fn queue_user(&mut self, shown: String, expanded: String) -> Action {
-        if !self.busy {
+        // A turn that failed is still under way until it closes, and what
+        // already waits goes first.
+        if !self.busy && !self.turn_open && self.queued.is_empty() {
             return self.submit_user(shown, expanded);
         }
         self.history.push(&shown);
@@ -779,12 +788,17 @@ impl View {
     /// Send the oldest queued message once no turn is under way. One at a
     /// time: sending it starts a turn, and the next waits for that one to
     /// end.
+    ///
+    /// "Under way" lasts until the turn's close (`TurnFinished`), not until
+    /// `busy` drops: a failed or cancelled turn says so first, and sending
+    /// then would let the stale close release the next message while this
+    /// one runs, one turn ahead from there on (#203).
     pub fn send_queued(&mut self) -> Option<Action> {
-        if self.busy {
+        if self.busy || self.turn_open {
             return None;
         }
         let q = self.queued.pop_front()?;
-        Some(self.submit_user(q.clone(), q))
+        Some(self.start_turn(q.clone(), q))
     }
 
     /// What the model said last in this turn, before it asked: its last
@@ -861,6 +875,7 @@ impl View {
         self.queued.clear();
         self.steering.clear();
         self.busy = false;
+        self.turn_open = false;
         self.cancelling = false;
         self.cache.borrow_mut().clear();
     }

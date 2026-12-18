@@ -435,8 +435,9 @@ fn loop_ui(
             dirty = true;
         }
         // What was typed to steer a turn that ended before its next round
-        // is the next message (#131).
-        if !view.busy {
+        // is the next message (#131), once that turn has closed: a failed
+        // turn drops `busy` before its close arrives (#203).
+        if !view.busy && !view.turn_open {
             let left = cx.steer.take();
             if !left.is_empty() {
                 let text = left.join("\n\n");

@@ -4985,6 +4985,115 @@ fn ctrl_n_queues_a_large_paste_in_full() {
     let want = format!("before {pasted} after");
     assert_eq!(v.queued.iter().collect::<Vec<_>>(), [want.as_str()]);
     assert!(v.composer.is_empty());
+    // Sent, it is what Enter would have sent and shown, and the prompt
+    // history holds it once, as it does for Enter, even with something
+    // typed after it.
+    let _ = v.submit_user("and the tests".into(), "and the tests".into());
+    let history = v.history.len();
+    let turn = v.turn;
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::TurnFinished {
+            turn,
+            tools: 0,
+            duration_ms: 1000,
+        },
+    );
+    assert_eq!(v.send_queued(), Some(Action::Submit(want.clone())));
+    assert_eq!(v.history.len(), history, "recorded once, when queued");
+    let by_ctrl_n = v.messages.last().unwrap().body.clone();
+    let mut e = idle();
+    typed(&mut e, "before ");
+    crate::run::paste_handle(&mut e, &pasted);
+    typed(&mut e, " after");
+    assert_eq!(
+        crate::run_keys_handle(&mut e, key(KeyCode::Enter)),
+        Action::Submit(want.clone())
+    );
+    assert_eq!(by_ctrl_n, e.messages.last().unwrap().body);
+    assert_eq!(
+        v.history.back("").map(str::to_string),
+        Some("and the tests".into())
+    );
+    assert_eq!(e.history.back(""), v.history.back(""));
+}
+
+/// #203: a failed or cancelled turn says so before it closes. The queue
+/// waits for the close: sending at the failure let that stale close
+/// release the next message while the one sent ran, a turn ahead.
+#[test]
+fn a_failed_turn_holds_the_queue_until_it_closes() {
+    let mut v = idle();
+    let started = |v: &mut View| {
+        let turn = v.turn;
+        crate::run_events_apply(
+            v,
+            AgentEvent::TurnStarted {
+                turn,
+                role: Role::Build,
+                at: 0,
+            },
+        );
+    };
+    let finish = |v: &mut View| {
+        let turn = v.turn;
+        crate::run_events_apply(
+            v,
+            AgentEvent::TurnFinished {
+                turn,
+                tools: 0,
+                duration_ms: 1000,
+            },
+        );
+    };
+    let _ = v.submit_user("update the client".into(), "update the client".into());
+    started(&mut v);
+    let _ = v.queue_user("m1".into(), "m1".into());
+    let _ = v.queue_user("m2".into(), "m2".into());
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::Error {
+            message: "provider said no".into(),
+        },
+    );
+    assert!(!v.busy);
+    assert_eq!(v.send_queued(), None, "the failed turn has not closed");
+    // Ctrl+N in the gap waits behind what is queued.
+    assert_eq!(v.queue_user("m3".into(), "m3".into()), Action::None);
+    finish(&mut v);
+    assert_eq!(v.send_queued(), Some(Action::Submit("m1".into())));
+    assert_eq!(v.send_queued(), None, "one turn at a time");
+    started(&mut v);
+    // A cancelled turn holds it the same way.
+    crate::run_events_apply(&mut v, AgentEvent::Cancelled);
+    assert_eq!(v.send_queued(), None);
+    finish(&mut v);
+    assert_eq!(v.send_queued(), Some(Action::Submit("m2".into())));
+    started(&mut v);
+    finish(&mut v);
+    assert_eq!(v.send_queued(), Some(Action::Submit("m3".into())));
+    // `/new` or a resume leaves no turn open to wait for.
+    started(&mut v);
+    let _ = v.queue_user("m4".into(), "m4".into());
+    v.reset_transcript();
+    assert!(!v.turn_open);
+}
+
+/// #203: a worker error with no turn started (no key, say) has no close
+/// coming; the queue does not wait for one.
+#[test]
+fn an_error_before_any_turn_starts_frees_the_queue() {
+    let mut v = idle();
+    let _ = v.submit_user("update the client".into(), "update the client".into());
+    let _ = v.queue_user("m1".into(), "m1".into());
+    assert_eq!(v.send_queued(), None);
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::Error {
+            message: "no API key".into(),
+        },
+    );
+    assert_eq!(v.send_queued(), Some(Action::Submit("m1".into())));
 }
 
 /// #203: a second Ctrl+N adds to the queue instead of replacing the first;
@@ -5107,6 +5216,17 @@ fn alt_pgup_scrolls_back_through_long_reasoning() {
         .unwrap()
         .push_str("thought 101\n");
     assert_eq!(shown(&v).last(), Some(&101));
+}
+
+/// #202: reasoning that fits on one page has nothing above it; Alt+PgUp
+/// leaves the pane following the tail rather than pinning it at the top.
+#[test]
+fn alt_pgup_on_short_reasoning_keeps_following() {
+    let mut v = mid_stream(ActivityMode::Expanded);
+    let _ = render_to_string(&v, 160, 42);
+    assert_eq!(v.activity.tail_start.get(), 0);
+    let _ = crate::run_keys_handle(&mut v, KeyEvent::new(KeyCode::PageUp, KeyModifiers::ALT));
+    assert_eq!(v.activity.scroll, None);
 }
 
 /// A project with Claude Code's skills and no `.ryter/` is asked about in
