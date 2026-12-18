@@ -286,15 +286,34 @@ struct Session {
 pub static PRODUCT_RUNNING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+/// Which session a window opens on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Open {
+    /// A new one.
+    New,
+    /// The project's latest (`--continue`).
+    Latest,
+    /// This one (`--resume <id>`), when it is the project's.
+    Id(String),
+}
+
+/// What [`StartOpts::session`] is for `open` in the project `cwd`, and the
+/// notice to show when `--resume` named a session that isn't this
+/// project's: a new session opens instead.
+pub fn session_to_open(open: &Open, home: &Path, cwd: &Path) -> (Option<String>, Option<String>) {
+    match open {
+        Open::New => (None, None),
+        Open::Latest => (Some("latest".to_string()), None),
+        Open::Id(id) => match ryter_app::launch::session_here(home, cwd, id) {
+            Ok(full) => (Some(full), None),
+            Err(notice) => (None, Some(notice)),
+        },
+    }
+}
+
 /// Start the session for `dir` (the working directory when `None`) and run
 /// its thread until the window closes.
-pub fn spawn(
-    dir: Option<PathBuf>,
-    resume: bool,
-    choose: bool,
-    app: AppHandle,
-    cmds: Receiver<Cmd>,
-) {
+pub fn spawn(dir: Option<PathBuf>, open: Open, choose: bool, app: AppHandle, cmds: Receiver<Cmd>) {
     thread::spawn(move || {
         if choose {
             // No session: the page shows the chooser, and a chosen project
@@ -315,14 +334,20 @@ pub fn spawn(
             if let Some(d) = &dir {
                 std::env::set_current_dir(d).map_err(|e| format!("{}: {e}", d.display()))?;
             }
+            let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+            let (session, notice) = session_to_open(&open, &config::home_dir(), &cwd);
             let opts = StartOpts {
-                session: resume.then(|| "latest".to_string()),
+                session,
                 ..StartOpts::default()
             };
             let prepared = ryter_app::prepare(&opts).map_err(|e| e.to_string())?;
             // The log (0.68.0), in ~/.ryter/logs: off unless a level is set.
             ryter_app::diag::start(&prepared.home, &prepared.cfg, "window");
-            Ok::<_, String>(start(prepared, opts))
+            let mut s = start(prepared, opts);
+            // `--resume` named another project's session, or none: said
+            // over the new one.
+            s.warnings.extend(notice);
+            Ok::<_, String>(s)
         })();
         match started {
             Ok(mut s) => run(&mut s, &app, &cmds),
@@ -2175,6 +2200,60 @@ fn strip_note(content: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `--resume <id>`: this project's session opens, by its id or a
+    /// unique start of it; another project's, or none, opens a new
+    /// session with a notice. `--continue` is the latest; nothing, a new one.
+    #[test]
+    fn resume_opens_only_this_projects_session() {
+        let home = tempfile::TempDir::new().unwrap();
+        let here = tempfile::TempDir::new().unwrap();
+        let there = tempfile::TempDir::new().unwrap();
+        let mine =
+            ryter_core::session::Session::create(home.path(), here.path(), "c".into(), "m".into())
+                .unwrap();
+        let other =
+            ryter_core::session::Session::create(home.path(), there.path(), "c".into(), "m".into())
+                .unwrap();
+        let id = mine.meta.id.to_string();
+        let short: String = id.chars().take(13).collect();
+
+        assert_eq!(
+            session_to_open(&Open::New, home.path(), here.path()),
+            (None, None)
+        );
+        assert_eq!(
+            session_to_open(&Open::Latest, home.path(), here.path()),
+            (Some("latest".into()), None)
+        );
+        assert_eq!(
+            session_to_open(&Open::Id(id.clone()), home.path(), here.path()),
+            (Some(id.clone()), None)
+        );
+        assert_eq!(
+            session_to_open(&Open::Id(short), home.path(), here.path()),
+            (Some(id.clone()), None)
+        );
+        let (session, notice) = session_to_open(
+            &Open::Id(other.meta.id.to_string()),
+            home.path(),
+            here.path(),
+        );
+        assert_eq!(session, None, "a new session");
+        let notice = notice.unwrap();
+        assert!(notice.contains("isn't one of this project's"), "{notice}");
+        let (session, notice) = session_to_open(
+            &Open::Id("nothing-like-it".into()),
+            home.path(),
+            here.path(),
+        );
+        assert_eq!(session, None);
+        assert!(notice.is_some());
+        // The id it gives is one `prepare` opens: this project's session.
+        let opened =
+            ryter_core::session::Session::find(home.path(), Some(here.path()), &id).unwrap();
+        assert_eq!(opened.meta.id.to_string(), id);
+    }
 
     /// "No, and say why…" sends `{deny: reason}`; the plain No sends
     /// `"deny"`, and an empty reason is a plain no.
