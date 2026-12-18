@@ -663,6 +663,9 @@ pub fn grep(args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
         // across the line ends between them.
         .multi_line(opts.multiline)
         .dot_matches_new_line(opts.multiline)
+        // A file with Windows line ends: `$` still matches before `\r\n`,
+        // so a pattern over the whole file finds what one line at a time does.
+        .crlf(true)
         .build()
         .map_err(|e| Error::Config(e.to_string()))?;
     // Optional root and file filter. The root goes through the same
@@ -973,12 +976,13 @@ pub fn glob_files(args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
         .ok_or_else(|| Error::Config("glob: missing pattern".into()))?;
     // A pattern is relative to the project; one written from the root of
     // it is read as the same.
-    let ws = ctx.workspace.to_string_lossy();
-    let rel = pattern
-        .strip_prefix(ws.as_ref())
-        .map(|r| r.trim_start_matches('/'))
-        .unwrap_or(pattern)
-        .trim_start_matches("./");
+    // Cut by whole folders, so `/home/u/app-old/*` is not read as `-old/*`
+    // in a workspace at `/home/u/app`.
+    let under = std::path::Path::new(pattern)
+        .strip_prefix(&ctx.workspace)
+        .ok()
+        .and_then(|r| r.to_str());
+    let rel = under.unwrap_or(pattern).trim_start_matches("./");
     let matcher = glob::Pattern::new(rel).map_err(|e| Error::Config(e.to_string()))?;
     // Walked as grep walks: hidden files in, what .gitignore names out.
     // The walk starts below the pattern's fixed folders, so `src/**/*.rs`
@@ -1295,6 +1299,42 @@ mod search_tests {
         );
         let abs = format!("{}/src/*.rs", dir.path().display());
         assert_eq!(run("glob", json!({"pattern": abs}), &dir), "src/lib.rs");
+        // A sibling folder whose name starts with the workspace's is not
+        // read as a folder inside it.
+        std::fs::create_dir_all(dir.path().join("-old")).unwrap();
+        std::fs::write(dir.path().join("-old/a.rs"), "").unwrap();
+        let sibling = format!("{}-old/*.rs", dir.path().display());
+        assert_eq!(
+            run("glob", json!({"pattern": sibling.clone()}), &dir),
+            format!("(no file matches `{sibling}`)")
+        );
+    }
+
+    /// A multiline pattern reads a file with Windows line ends as the line
+    /// at a time search does: `$` matches before `\r\n`.
+    #[test]
+    fn grep_multiline_reads_crlf() {
+        let dir = project();
+        std::fs::write(dir.path().join("b.txt"), "foo\r\nbar\r\n").unwrap();
+        for multiline in [false, true] {
+            assert_eq!(
+                run(
+                    "grep",
+                    json!({"pattern": "foo$", "path": "b.txt", "multiline": multiline}),
+                    &dir
+                ),
+                "b.txt:1:foo",
+                "multiline {multiline}"
+            );
+        }
+        assert_eq!(
+            run(
+                "grep",
+                json!({"pattern": r"foo$\r?\n^bar$", "path": "b.txt", "multiline": true}),
+                &dir
+            ),
+            "b.txt:1:foo\nb.txt:2:bar"
+        );
     }
 
     /// Both screens put the same words on the row.

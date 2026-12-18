@@ -524,8 +524,10 @@ fn fetch(url: &str, blocked: &dyn Fn(&str) -> bool, proxies: bool) -> Result<Fet
 /// lines of their own (`## Install`), list items as `- `, table cells
 /// between ` | `, code in backticks and fences, links as `[text](href)`;
 /// scripts, styles and other markup left out, and character references
-/// decoded. When the page marks its content (`<main>`, `<article>`), that
-/// is what is returned, under the page's title. The WHATWG tokenizer reads
+/// decoded. When the page marks its content with `<main>`, that is what is
+/// returned, under the page's title; `<article>` likewise, but only when
+/// the articles hold at least half the page's text, since a page also uses
+/// them for teasers, related posts and comments beside a body in a `<div>`. The WHATWG tokenizer reads
 /// it, so broken markup reads as a browser would read it.
 pub(crate) fn html_text(html: &str) -> String {
     use html5ever::tendril::StrTendril;
@@ -546,9 +548,12 @@ pub(crate) fn html_text(html: &str) -> String {
 
 /// Elements whose content is not text to read.
 const SKIPPED: &[&str] = &[
-    "script", "style", "noscript", "template", "svg", "math", "iframe", "object", "canvas",
-    "select", "button",
+    "script", "style", "noscript", "template", "svg", "math", "iframe", "canvas", "select",
+    "button",
 ];
+// `<object>` is not left out: what it holds besides void `<param>`s is
+// the fallback a reader is shown, and an unclosed one would hide the rest
+// of the page.
 /// Elements the tokenizer must read as raw text, or their content would be
 /// read as markup.
 const RAW: &[&str] = &[
@@ -600,7 +605,11 @@ struct Text {
     space: bool,
     /// What the next text on its line starts with (`## `, `- `).
     prefix: String,
-    skip: usize,
+    /// The open elements whose content is left out, innermost last. A
+    /// stack, not a count, so an end tag closes what a browser would close
+    /// and a start tag that implies an end (a `<button>` in a `<button>`)
+    /// does not leave the rest of the page hidden.
+    skip: Vec<String>,
     pre: usize,
     /// Each open list: `None` for bullets, the next number for `<ol>`.
     lists: Vec<Option<u32>>,
@@ -610,10 +619,39 @@ struct Text {
     link: Option<(String, bool)>,
     title: Option<String>,
     in_title: bool,
-    /// `<main>` / `<article>` nesting, and the parts of `out` they hold.
-    content: usize,
-    content_from: usize,
+    /// What `<main>` and `<article>` hold of `out`.
+    main: Region,
+    article: Region,
+}
+
+/// An element marking content: how deep it is open, where the open one
+/// began in `out`, and the parts of `out` it held.
+#[derive(Default)]
+struct Region {
+    depth: usize,
+    from: usize,
     parts: Vec<(usize, usize)>,
+}
+
+impl Region {
+    fn close(&mut self, at: usize) {
+        if self.depth > 0 {
+            self.depth -= 1;
+            if self.depth == 0 {
+                self.parts.push((self.from, at));
+            }
+        }
+    }
+
+    /// The text it held, its parts a paragraph apart.
+    fn text(&self, out: &str) -> String {
+        self.parts
+            .iter()
+            .map(|(a, b)| out[*a..*b].trim())
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
 }
 
 impl Text {
@@ -664,7 +702,7 @@ impl Text {
             self.title.get_or_insert_with(String::new).push_str(s);
             return;
         }
-        if self.skip > 0 {
+        if !self.skip.is_empty() {
             return;
         }
         if self.pre > 0 {
@@ -689,17 +727,28 @@ impl Text {
     }
 
     fn start(&mut self, name: &str, tag: &html5ever::tokenizer::Tag) {
+        // A `<select>` or a form control in an open `<select>` ends it, as
+        // a browser's parser does, and is itself left out.
+        if matches!(name, "select" | "input" | "textarea" | "keygen")
+            && self.skip.last().is_some_and(|s| s == "select")
+        {
+            self.skip.pop();
+            return;
+        }
         if SKIPPED.contains(&name) {
-            if !tag.self_closing {
-                self.skip += 1;
+            // A `<button>` in an open `<button>` closes it and opens itself:
+            // still one deep.
+            let reopens = name == "button" && self.skip.last().is_some_and(|s| s == "button");
+            if !tag.self_closing && !reopens {
+                self.skip.push(name.to_string());
             }
+            return;
+        }
+        if !self.skip.is_empty() {
             return;
         }
         if name == "title" && self.title.is_none() {
             self.in_title = true;
-            return;
-        }
-        if self.skip > 0 {
             return;
         }
         let attr = |key: &str| {
@@ -709,12 +758,13 @@ impl Text {
                 .map(|a| a.value.to_string())
         };
         if matches!(name, "main" | "article") {
-            if self.content == 0 {
+            if self.region(name).depth == 0 {
                 self.block(2);
                 self.settle_breaks_only();
-                self.content_from = self.out.len();
+                let at = self.out.len();
+                self.region(name).from = at;
             }
-            self.content += 1;
+            self.region(name).depth += 1;
         }
         match name {
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
@@ -789,6 +839,14 @@ impl Text {
         }
     }
 
+    fn region(&mut self, name: &str) -> &mut Region {
+        if name == "main" {
+            &mut self.main
+        } else {
+            &mut self.article
+        }
+    }
+
     /// Owed line ends written, with no prefix or space: where a content
     /// part starts.
     fn settle_breaks_only(&mut self) {
@@ -802,14 +860,18 @@ impl Text {
 
     fn end(&mut self, name: &str) {
         if SKIPPED.contains(&name) {
-            self.skip = self.skip.saturating_sub(1);
+            // Closes the innermost one of its name and what is open inside
+            // it; an end tag with none open is nothing.
+            if let Some(i) = self.skip.iter().rposition(|s| s == name) {
+                self.skip.truncate(i);
+            }
             return;
         }
         if name == "title" {
             self.in_title = false;
             return;
         }
-        if self.skip > 0 {
+        if !self.skip.is_empty() {
             return;
         }
         match name {
@@ -845,28 +907,29 @@ impl Text {
             n if LINES.contains(&n) => self.block(1),
             _ => {}
         }
-        if matches!(name, "main" | "article") && self.content > 0 {
-            self.content -= 1;
-            if self.content == 0 {
-                self.parts.push((self.content_from, self.out.len()));
-            }
+        if matches!(name, "main" | "article") {
+            let at = self.out.len();
+            self.region(name).close(at);
         }
     }
 
     fn finish(mut self) -> String {
-        if self.content > 0 {
-            self.parts.push((self.content_from, self.out.len()));
+        let end = self.out.len();
+        for r in [&mut self.main, &mut self.article] {
+            if r.depth > 0 {
+                r.depth = 1;
+                r.close(end);
+            }
         }
-        let parts: Vec<&str> = self
-            .parts
-            .iter()
-            .map(|(a, b)| self.out[*a..*b].trim())
-            .filter(|p| !p.is_empty())
-            .collect();
-        let body = if parts.is_empty() {
-            self.out.trim().to_string()
+        let whole = self.out.trim();
+        let main = self.main.text(&self.out);
+        let article = self.article.text(&self.out);
+        let body = if !main.is_empty() {
+            main
+        } else if !article.is_empty() && article.len() * 2 >= whole.len() {
+            article
         } else {
-            parts.join("\n\n")
+            whole.to_string()
         };
         let body = body
             .lines()
@@ -1290,11 +1353,46 @@ mod tests {
             t,
             "# Fastify & cookies\n\n# Cookies\n\nSet a cookie with `reply.setCookie`, see [the API](https://example.com/api).\n\n- signed\n- plain\n  - nested\n\n1. one\n2. two\n\nName | Type\npath | string\n\n```\nfn main() {\n    println!(\"hi\");\n}\n```\n\na<b © 2026\nnext line"
         );
+        // An <article> beside the body (a teaser, a comment) does not
+        // stand for the page: the whole of it is read.
+        let t = html_text(
+            "<body><div><h1>Real</h1><p>Real content here</p></div><aside><article>teaser</article></aside></body>",
+        );
+        assert_eq!(t, "# Real\n\nReal content here\n\nteaser");
+        // One that holds most of the text does.
+        let t = html_text(
+            "<body><nav>Home</nav><article><h1>Post</h1><p>The body of the post, long enough to be the page.</p></article></body>",
+        );
+        assert_eq!(
+            t,
+            "# Post\n\nThe body of the post, long enough to be the page."
+        );
         // Without <main>, the whole body, the scripts still left out.
         let t = html_text(
             "<body><div>first</div><div>second <a href='#top'>top</a></div><script>gone()</script></body>",
         );
         assert_eq!(t, "first\nsecond top");
+    }
+
+    /// Markup a browser closes without an end tag does not hide the rest
+    /// of the page.
+    #[test]
+    fn unclosed_markup_hides_nothing_after_it() {
+        assert_eq!(
+            html_text("<p>x</p><button>A<button>B</button><p>later content</p>"),
+            "x\n\nlater content"
+        );
+        assert_eq!(html_text("<object data=x><p>fallback</p>"), "fallback");
+        assert_eq!(html_text("<select><option>a<select><p>after</p>"), "after");
+        assert_eq!(
+            html_text("<p>a</p><select><option>b</option><input name=q><p>after</p>"),
+            "a\n\nafter"
+        );
+        // A stray end tag closes nothing it shouldn't.
+        assert_eq!(
+            html_text("<p>a</button></p><svg><g><text>no</text></svg><p>b</p>"),
+            "a\n\nb"
+        );
     }
 
     /// A one-shot HTTP server on the loopback for the tests: each
