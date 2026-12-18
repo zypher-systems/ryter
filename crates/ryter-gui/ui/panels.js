@@ -56,7 +56,7 @@ function confirmDialog(title, text, okLabel, danger, ok) {
 function promptDialog(title, label, value, okLabel, ok) {
   const input = el("input", { type: "text", value: value || "", "aria-label": label });
   const go = () => { const v = input.value.trim(); if (!v) return; closeSheet(); ok(v); };
-  input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); go(); } });
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !composing(e)) { e.preventDefault(); go(); } });
   showSheet("dialog", el("div", { class: "sheet narrow", role: "dialog", "aria-label": title },
     sheetHead(title),
     el("div", { class: "dialog-body" }, el("span", { class: "sheet-sub" }, label), input),
@@ -344,6 +344,8 @@ function openPalette() {
   const run = (c) => { closeSheet(); c.run(); };
   input.addEventListener("input", () => { pick = 0; draw(); });
   input.addEventListener("keydown", (e) => {
+    // The IME's own keys (its candidates, its Enter) are not the list's.
+    if (composing(e)) return;
     if (e.key === "ArrowDown") { e.preventDefault(); pick = Math.min(shown.length - 1, pick + 1); draw(); }
     else if (e.key === "ArrowUp") { e.preventDefault(); pick = Math.max(0, pick - 1); draw(); }
     else if (e.key === "Enter") { e.preventDefault(); if (shown[pick]) run(shown[pick]); }

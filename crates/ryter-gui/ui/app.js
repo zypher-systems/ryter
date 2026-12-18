@@ -34,6 +34,11 @@ function el(tag, attrs, ...kids) {
 }
 const $ = (id) => document.getElementById(id);
 
+// An Enter that ends an IME composition picks the composed text: it sends
+// and answers nothing. WebKitGTK reports such a key as keyCode 229 and does
+// not always set isComposing.
+const composing = (e) => e.isComposing || e.keyCode === 229;
+
 function call(cmd, args) {
   return invoke(cmd, args || {}).catch((e) => toast(String(e)));
 }
@@ -567,7 +572,7 @@ function card(c) {
       el("div", { class: "md" }, markdown(c.question)),
       opts.length ? el("div", { class: "card-actions" }, opts) : null,
       el("div", { class: "card-actions" }, input, el("button", { type: "button", class: "btn btn-yes", onclick: () => answer(c.id, input.value) }, "Answer")));
-    input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); answer(c.id, input.value); } });
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !composing(e)) { e.preventDefault(); answer(c.id, input.value); } });
   } else if (c.kind === "password") {
     const pw = el("input", { type: "password", placeholder: "Password", autocomplete: "off" });
     const keep = el("input", { type: "checkbox" });
@@ -579,7 +584,7 @@ function card(c) {
       el("label", { class: "check" }, keep, "Keep it for 5 minutes"),
       el("div", { class: "card-note" }, "It goes to sudo only. The model never sees it, and it isn't saved."),
       el("div", { class: "card-actions" }, el("button", { type: "button", class: "btn btn-yes", onclick: send }, "Send"), btn("Cancel", "btn-no", null)));
-    pw.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); send(); } });
+    pw.addEventListener("keydown", (e) => { if (e.key === "Enter" && !composing(e)) { e.preventDefault(); send(); } });
     setTimeout(() => pw.focus(), 50);
   }
   if (!node) return;
@@ -608,6 +613,7 @@ function cardDone(id) {
 // Enter, Shift+Enter and N answer the newest permission card, when the
 // message box is empty: the TUI's keys.
 document.addEventListener("keydown", (e) => {
+  if (composing(e)) return;
   if (e.target && (e.target.tagName === "INPUT" || (e.target.tagName === "TEXTAREA" && e.target.value))) return;
   const open = [...S.cards.values()].filter((c) => c.card.kind === "permission");
   const top = open[open.length - 1];
@@ -839,7 +845,7 @@ function wire() {
   const input = $("input");
   input.addEventListener("input", grow);
   input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
+    if (e.key === "Enter" && !e.shiftKey && !composing(e)) { e.preventDefault(); send(); }
   });
   $("stop-btn").addEventListener("click", () => call("stop"));
   $("new-session").addEventListener("click", () => {
