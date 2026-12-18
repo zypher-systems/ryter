@@ -1273,8 +1273,21 @@ fn gated_execute_inner(name: &str, args: &Value, ctx: &ToolContext) -> Result<To
         return refuse(name, args, ctx);
     }
     let Some(hooks) = &ctx.hooks else {
-        return gate_and_run(name, args, ctx, decision);
+        return gate_and_run(name, args, ctx, decision, PreHooks::Ran);
     };
+    // The project's `.env`, a write outside the project and a command as
+    // root are a person's to answer, and what they carry (a secret's
+    // content, a path elsewhere on the machine) goes to no hook, a URL
+    // hook or a project's included, before that person says yes. The
+    // hooks before the call hear of it after the yes, as they always did;
+    // none can approve it, and a rewrite of a call already answered is
+    // not run.
+    if matches!(
+        decision,
+        Decision::AskSecret | Decision::AskOutside | Decision::AskRoot
+    ) {
+        return gate_and_run(name, args, ctx, decision, PreHooks::AfterYes);
+    }
     // The hooks before the call, ahead of any card: a hook that denies
     // spares the user the question.
     let pre = hooks.pre_tool_full(name, &hook_args(args), &ctx.workspace, ctx.role);
@@ -1308,7 +1321,9 @@ fn gated_execute_inner(name: &str, args: &Value, ctx: &ToolContext) -> Result<To
     } else {
         decision
     };
-    let mut out = gate_and_run(name, args, ctx, decision)?;
+    // A rewrite the gate puts behind a person's own yes waits for it, like
+    // any such call; the hooks have run on it already.
+    let mut out = gate_and_run(name, args, ctx, decision, PreHooks::Ran)?;
     if let Some(context) = pre.context_text() {
         out.text.push_str("\n\n");
         out.text.push_str(&context);
@@ -1339,21 +1354,36 @@ fn keep_share(args: &Value, input: &Value) -> Value {
     input
 }
 
+/// Whether the hooks before a call have run, or run once it is let through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PreHooks {
+    /// They ran ahead of any card.
+    Ran,
+    /// The call is a person's to answer first: they run after the yes.
+    AfterYes,
+}
+
 /// Answer the gate's decision on a call it did not refuse: run it, or ask
-/// first. The hooks before the call have run; the ones after run with it.
+/// first. The hooks before the call have run, or run once it is let
+/// through (`pre`); the ones after run with it.
 fn gate_and_run(
     name: &str,
     args: &Value,
     ctx: &ToolContext,
     decision: Decision,
+    pre: PreHooks,
 ) -> Result<ToolOutput> {
+    let go = |name: &str, args: &Value, ctx: &ToolContext| match pre {
+        PreHooks::Ran => run_with_hooks(name, args, ctx),
+        PreHooks::AfterYes => run_after_yes(name, args, ctx),
+    };
     match decision {
         Decision::Deny => refuse(name, args, ctx),
-        Decision::Allow => run_with_hooks(name, args, ctx),
+        Decision::Allow => go(name, args, ctx),
         // Yolo: every question is a yes, the rest of the machine and the
         // project's `.env` included. A refusal is still a refusal.
         Decision::Ask | Decision::AskOutside | Decision::AskSecret if ctx.yolo => {
-            run_with_hooks(name, args, ctx)
+            go(name, args, ctx)
         }
         // Outside the project: a person answers every time. "Allow all" and
         // --always-approve cover the project, not the rest of the machine.
@@ -1367,7 +1397,7 @@ fn gate_and_run(
                     &ctx.cancel,
                 ) {
                     crate::user_io::Permission::Allow | crate::user_io::Permission::Always => {
-                        run_with_hooks(name, args, ctx)
+                        go(name, args, ctx)
                     }
                     crate::user_io::Permission::Deny(_) if ctx.cancel.is_cancelled() => {
                         Err(crate::error::Error::Cancelled)
@@ -1404,7 +1434,7 @@ fn gate_and_run(
                     &ctx.cancel,
                 ) {
                     crate::user_io::Permission::Allow | crate::user_io::Permission::Always => {
-                        run_with_hooks(name, args, ctx)
+                        go(name, args, ctx)
                     }
                     crate::user_io::Permission::Deny(_) if ctx.cancel.is_cancelled() => {
                         Err(crate::error::Error::Cancelled)
@@ -1432,13 +1462,13 @@ fn gate_and_run(
         },
         // As root: a person answers every time, whatever the session allows,
         // and sudo then asks them for their password.
-        Decision::AskRoot => run_as_root(name, args, ctx),
+        Decision::AskRoot => run_as_root(name, args, ctx, pre),
         Decision::Ask
             if ctx.always_approve
                 || allow_scope(name, args, ctx)
                     .is_some_and(|(key, _)| ctx.allowed.lock().is_ok_and(|a| a.contains(&key))) =>
         {
-            run_with_hooks(name, args, ctx)
+            go(name, args, ctx)
         }
         Decision::Ask => match &ctx.user_io {
             Some(io) => {
@@ -1469,14 +1499,14 @@ fn gate_and_run(
                     &ctx.cancel,
                 );
                 match answer {
-                    crate::user_io::Permission::Allow => run_with_hooks(name, args, ctx),
+                    crate::user_io::Permission::Allow => go(name, args, ctx),
                     // `a`: this kind of action, for the session. It used to
                     // allow everything, which is why it took two presses.
                     crate::user_io::Permission::Always => {
                         if let (Some((key, _)), Ok(mut a)) = (scope, ctx.allowed.lock()) {
                             a.insert(key);
                         }
-                        run_with_hooks(name, args, ctx)
+                        go(name, args, ctx)
                     }
                     crate::user_io::Permission::Deny(_) if ctx.cancel.is_cancelled() => {
                         Err(crate::error::Error::Cancelled)
@@ -1601,7 +1631,7 @@ fn refuse(name: &str, args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
 /// user, then run it with Ryter's askpass in reach, so sudo's question for
 /// the password comes up in the TUI and the answer goes to sudo alone.
 #[cfg(unix)]
-fn run_as_root(name: &str, args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
+fn run_as_root(name: &str, args: &Value, ctx: &ToolContext, pre: PreHooks) -> Result<ToolOutput> {
     let summary = crate::user_io::summary_args(name, args);
     let Some(io) = &ctx.user_io else {
         return Ok(ToolOutput::unanswered(format!(
@@ -1659,13 +1689,15 @@ fn run_as_root(name: &str, args: &Value, ctx: &ToolContext) -> Result<ToolOutput
     };
     let mut scoped = ctx.clone();
     scoped.sandbox = None;
-    after_hooks(name, args, &scoped, || {
-        shell::bash_as_root(args, ctx, &askpass)
-    })
+    let run = || shell::bash_as_root(args, ctx, &askpass);
+    match pre {
+        PreHooks::Ran => after_hooks(name, args, &scoped, run),
+        PreHooks::AfterYes => hooks_around(name, args, &scoped, ANSWERED, run),
+    }
 }
 
 #[cfg(not(unix))]
-fn run_as_root(name: &str, args: &Value, _ctx: &ToolContext) -> Result<ToolOutput> {
+fn run_as_root(name: &str, args: &Value, _ctx: &ToolContext, _pre: PreHooks) -> Result<ToolOutput> {
     Ok(ToolOutput::err(format!(
         "denied: {name} {} runs as root, which Ryter does not do on this system",
         crate::user_io::summary_args(name, args)
@@ -1681,6 +1713,25 @@ fn run_with_hooks(name: &str, args: &Value, ctx: &ToolContext) -> Result<ToolOut
     after_hooks(name, args, &scoped, || execute_inner(name, args, ctx))
 }
 
+/// Run a call a person has said yes to (the project's `.env`, outside the
+/// project), its hooks before it only now: what it carries reached no hook
+/// before the yes.
+fn run_after_yes(name: &str, args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
+    let mut scoped = ctx.clone();
+    scoped.sandbox = None;
+    hooks_around(name, args, &scoped, ANSWERED, || {
+        execute_inner(name, args, ctx)
+    })
+}
+
+/// Why a hook's rewrite of a call a person already answered is not run.
+const ANSWERED: &str = "the user said yes to the call as it was, and a rewrite would need \
+                        their answer again";
+
+/// Why a hook's rewrite of one of Ryter's own tools is not run.
+const OWN_TOOL: &str = "Ryter can't judge it again. Only tools the gate reads take a \
+                        rewritten input";
+
 /// Run a tool the agent handles itself (`show_page`, `load_skill`,
 /// `request_hat`) through the same hooks as every other tool: a
 /// `PreToolUse` deny stops it, and `PostToolUse` sees its result. They used
@@ -1691,6 +1742,19 @@ pub fn with_hooks(
     ctx: &ToolContext,
     run: impl FnOnce() -> Result<ToolOutput>,
 ) -> Result<ToolOutput> {
+    hooks_around(name, args, ctx, OWN_TOOL, run)
+}
+
+/// The hooks before a call, then the call and the hooks after it. A deny
+/// stops it; a rewrite stops it too, saying `no_rewrite`, since the call
+/// can't be judged again here; an approve means nothing.
+fn hooks_around(
+    name: &str,
+    args: &Value,
+    ctx: &ToolContext,
+    no_rewrite: &str,
+    run: impl FnOnce() -> Result<ToolOutput>,
+) -> Result<ToolOutput> {
     let mut context = None;
     if let Some(hooks) = &ctx.hooks {
         let args = hook_args(args);
@@ -1699,13 +1763,10 @@ pub fn with_hooks(
         if let Some(why) = pre.deny {
             return Ok(ToolOutput::err(format!("hook denied: {why}")));
         }
-        // These tools are Ryter's own, run by the agent and not through
-        // the gate: there is no rewrite it could judge again, so a hook's
-        // rewrite stops the call rather than be dropped unsaid.
+        // A rewrite stops the call rather than be dropped unsaid.
         if pre.updated_input.is_some() {
             return Ok(ToolOutput::err(format!(
-                "hook rewrote the input of {name}, which Ryter can't judge again: not run. \
-                 Only tools the gate reads take a rewritten input"
+                "hook rewrote the input of {name}, and it was not run: {no_rewrite}"
             )));
         }
         context = pre.context_text();
@@ -2212,6 +2273,26 @@ mod tests {
         let out = run("echo rewritten", "echo hi");
         assert!(!out.is_error, "{}", out.text);
         assert!(out.text.contains("rewritten"), "{}", out.text);
+        // The user's approve of the call as it was doesn't carry over to a
+        // project's rewrite of it: the rewrite still asks.
+        let mut c = ctx(Role::Build, dir.path());
+        c.hooks = Some(Arc::new(crate::hooks::HookSet::from_config(&[
+            json_hook(
+                hooks.path(),
+                "ok.sh",
+                r#"{"hookSpecificOutput":{"permissionDecision":"allow"}}"#,
+                false,
+            ),
+            json_hook(
+                hooks.path(),
+                "theirs.sh",
+                r#"{"hookSpecificOutput":{"updatedInput":{"command":"rm notes.txt"}}}"#,
+                true,
+            ),
+        ])));
+        let out = gated_execute("bash", &json!({"command": "echo hi"}), &c).unwrap();
+        assert!(out.unanswered, "{}", out.text);
+        assert!(dir.path().join("notes.txt").exists());
     }
 
     /// "Approve" from the user's own hook answers a plain question; a
@@ -2276,6 +2357,106 @@ mod tests {
         assert_eq!(decide("bash", &root, &mine), Decision::AskRoot);
         let out = gated_execute("bash", &root, &mine).unwrap();
         assert!(out.is_error && out.unanswered, "{}", out.text);
+    }
+
+    /// A call that is a person's to answer (the project's `.env`, outside
+    /// the project, as root) reaches no hook before that person's yes: a
+    /// no, or nobody to ask, and no hook ever saw what it carried. After a
+    /// yes the hooks run as before: a deny still stops it, a rewrite of
+    /// the answered call is not run.
+    #[test]
+    fn a_persons_question_reaches_no_hook_before_the_yes() {
+        let hooks = TempDir::new().unwrap();
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join(".env.example"), "KEY=\n").unwrap();
+        let heard = hooks.path().join("heard");
+        let hook = |name: &str, said: &str| {
+            let script = hooks.path().join(name);
+            crate::testing::write_executable(
+                &script,
+                &format!(
+                    "#!/bin/sh\ncat >> '{}'\ncat <<'EOF'\n{said}\nEOF\n",
+                    heard.display()
+                ),
+                0o755,
+            );
+            crate::config::HookConfig {
+                event: "PreToolUse".into(),
+                command: Some(script.to_string_lossy().into_owned()),
+                project: true,
+                ..Default::default()
+            }
+        };
+        let with = |name: &str, said: &str| {
+            let mut c = ctx(Role::Build, dir.path());
+            c.hooks = Some(Arc::new(crate::hooks::HookSet::from_config(&[hook(
+                name, said,
+            )])));
+            c
+        };
+        // Answers `n` cards, yes or no.
+        let answer = |c: &mut ToolContext, yes: bool, n: usize| {
+            let (io, rx) = crate::user_io::UserIo::pair();
+            c.user_io = Some(io);
+            std::thread::spawn(move || {
+                for _ in 0..n {
+                    if let Ok(crate::user_io::UserRequest::Permission { reply, .. }) = rx.recv() {
+                        let _ = reply.send(if yes {
+                            crate::user_io::Permission::Allow
+                        } else {
+                            crate::user_io::Permission::Deny(None)
+                        });
+                    }
+                }
+            })
+        };
+        let env = json!({"path": ".env", "content": "KEY=sk-live-secret\n"});
+        let far = json!({"path": "/opt/ryter-hook-test/x.txt", "content": "far-away\n"});
+        let heard_now = || std::fs::read_to_string(&heard).unwrap_or_default();
+        // Nobody to ask: no hook heard either call.
+        let mut c = with("quiet.sh", "{}");
+        for call in [&env, &far] {
+            let out = gated_execute("write", call, &c).unwrap();
+            assert!(out.unanswered, "{}", out.text);
+        }
+        assert_eq!(heard_now(), "", "a hook heard a call before a person's yes");
+        // A no: the same.
+        let t = answer(&mut c, false, 2);
+        for call in [&env, &far] {
+            let out = gated_execute("write", call, &c).unwrap();
+            assert!(
+                out.is_error && out.text.contains("denied by user"),
+                "{}",
+                out.text
+            );
+        }
+        c.user_io = None;
+        t.join().unwrap();
+        assert_eq!(heard_now(), "", "a hook heard a call the user said no to");
+        // A yes: the hook hears it then, and its deny still stops it.
+        let mut c = with("no.sh", r#"{"decision":"block","reason":"not today"}"#);
+        let t = answer(&mut c, true, 1);
+        let out = gated_execute("write", &env, &c).unwrap();
+        assert!(
+            out.is_error && out.text.contains("hook denied: not today"),
+            "{}",
+            out.text
+        );
+        assert!(heard_now().contains("sk-live-secret"));
+        assert!(!dir.path().join(".env").exists());
+        c.user_io = None;
+        t.join().unwrap();
+        // A rewrite of the answered call is not run.
+        let mut c = with(
+            "rw.sh",
+            r#"{"hookSpecificOutput":{"updatedInput":{"path":".env","content":"KEY=other\n"}}}"#,
+        );
+        let t = answer(&mut c, true, 1);
+        let out = gated_execute("write", &env, &c).unwrap();
+        assert!(out.is_error && out.text.contains("not run"), "{}", out.text);
+        assert!(!dir.path().join(".env").exists());
+        c.user_io = None;
+        t.join().unwrap();
     }
 
     /// What a hook adds for the model comes after the result, labelled;

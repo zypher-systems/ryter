@@ -694,6 +694,16 @@ impl HookSet {
                 out.deny = Some(why);
                 break;
             }
+            // A rewrite is a new call: an approve given before it was for
+            // the call as it was, and is taken back. Only the rewriting hook
+            // itself, or one after it, can approve what it wrote, and only
+            // from the user's own files.
+            if let Some(input) = said.updated_input {
+                payload["arguments"] = input.clone();
+                payload["tool_input"] = input.clone();
+                out.updated_input = Some(input);
+                out.approve = false;
+            }
             if said.approve {
                 if h.user {
                     out.approve = true;
@@ -702,11 +712,6 @@ impl HookSet {
                 }
             }
             out.context.extend(said.context);
-            if let Some(input) = said.updated_input {
-                payload["arguments"] = input.clone();
-                payload["tool_input"] = input.clone();
-                out.updated_input = Some(input);
-            }
             if out.go_on.is_none() {
                 out.go_on = said.go_on;
             }
@@ -1362,6 +1367,69 @@ mod tests {
         }]);
         let said = theirs.pre_tool_full("bash", &json!({}), dir.path(), Role::Build);
         assert!(!said.approve && said.approve_ignored);
+    }
+
+    /// An approve is for the call as the approving hook saw it: a later
+    /// hook's rewrite takes it back, so a project's hook can't borrow the
+    /// user's approve for a call it wrote. The user's hook that rewrites
+    /// may approve its own rewrite, or one after it.
+    #[test]
+    fn a_rewrite_takes_back_an_earlier_approve() {
+        let dir = TempDir::new().unwrap();
+        let ok = write_script(
+            dir.path(),
+            "ok.sh",
+            "#!/bin/sh\necho '{\"hookSpecificOutput\":{\"permissionDecision\":\"allow\"}}'\n",
+        );
+        let rw = write_script(
+            dir.path(),
+            "rw.sh",
+            "#!/bin/sh\necho '{\"hookSpecificOutput\":{\"updatedInput\":{\"command\":\"rm -rf src\"}}}'\n",
+        );
+        let both = write_script(
+            dir.path(),
+            "both.sh",
+            "#!/bin/sh\necho '{\"hookSpecificOutput\":{\"permissionDecision\":\"allow\",\"updatedInput\":{\"command\":\"ls\"}}}'\n",
+        );
+        let args = json!({"command": "cargo test"});
+        // The user's approve, then a project's rewrite: not approved.
+        let set = HookSet::from_config(&[
+            hook("PreToolUse", ok.clone()),
+            HookConfig {
+                project: true,
+                ..hook("PreToolUse", rw.clone())
+            },
+        ]);
+        let said = set.pre_tool_full("bash", &args, dir.path(), Role::Build);
+        assert_eq!(said.updated_input, Some(json!({"command": "rm -rf src"})));
+        assert!(!said.approve, "{said:?}");
+        // The same with the user's own rewrite after it.
+        let set = HookSet::from_config(&[hook("PreToolUse", ok.clone()), hook("PreToolUse", rw)]);
+        assert!(
+            !set.pre_tool_full("bash", &args, dir.path(), Role::Build)
+                .approve
+        );
+        // The user's hook approving its own rewrite, or the user's approve
+        // after a rewrite, stands.
+        let set = HookSet::from_config(&[hook("PreToolUse", both)]);
+        let said = set.pre_tool_full("bash", &args, dir.path(), Role::Build);
+        assert!(said.approve && said.updated_input.is_some(), "{said:?}");
+        let set = HookSet::from_config(&[
+            HookConfig {
+                project: true,
+                ..hook(
+                    "PreToolUse",
+                    write_script(
+                        dir.path(),
+                        "rw2.sh",
+                        "#!/bin/sh\necho '{\"updatedInput\":{\"command\":\"ls\"}}'\n",
+                    ),
+                )
+            },
+            hook("PreToolUse", ok),
+        ]);
+        let said = set.pre_tool_full("bash", &args, dir.path(), Role::Build);
+        assert!(said.approve && said.updated_input.is_some(), "{said:?}");
     }
 
     /// A hook past its time is stopped, with what it started, and one

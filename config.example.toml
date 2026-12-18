@@ -210,7 +210,9 @@ allow_dangerous = false
 # `permissionDecision` ("deny", "block", "allow"), `continue`/`stopReason`.
 # "allow" from a PreToolUse hook answers a question the gate would ask, but
 # only from your own ~/.ryter files, never a project's, and never for a
-# refusal, .env, a command as root or a write outside the project.
+# refusal, .env, a command as root or a write outside the project; those
+# three reach PreToolUse hooks only after your yes. A rewrite takes back an
+# approve given before it.
 # A Stop hook that exits 2 (or says "decision": "block") sends the turn on
 # with its reason, up to 3 times a message; never headless.
 # Also set in /hooks or Settings > Hooks, saved to ~/.ryter/hooks.toml.

@@ -844,7 +844,7 @@ A hook is a shell command (run with `/bin/sh -c`) or a URL Ryter POSTs to when s
 
 | Event | When | Payload adds | What it can do |
 | --- | --- | --- | --- |
-| `PreToolUse` | Before a tool runs, once the gate has not refused it, and before any card | `tool`/`tool_name`, `arguments`/`tool_input`, `role` | Deny (exit 2, 401/403/409, or `"decision": "block"`/`"permissionDecision": "deny"`); rewrite the input (`updatedInput`); add context; approve a question (see below) |
+| `PreToolUse` | Before a tool runs, once the gate has not refused it, and before any card (after your yes for a write to the project's `.env`, a write outside the project or a command as root) | `tool`/`tool_name`, `arguments`/`tool_input`, `role` | Deny (exit 2, 401/403/409, or `"decision": "block"`/`"permissionDecision": "deny"`); rewrite the input (`updatedInput`); add context; approve a question (see below) |
 | `PostToolUse` | After a tool returns | the above and `output`/`tool_response` | Add context after the result |
 | `UserPromptSubmit` | When you send a message, before the model sees it | `prompt`, `mode` | Stop the message (exit 2 or a block); add context |
 | `Stop` | When a turn ends, however it ended (not when you cancel it) | `reason` (`completed`, `truncated`, `stuck`, `max_turns`, `error`), `last_message`, `stop_hook_active` | Send a finished turn on (exit 2 or `"decision": "block"`, with the reason as the model's next instruction) |
@@ -857,9 +857,9 @@ A hook is a shell command (run with `/bin/sh -c`) or a URL Ryter POSTs to when s
 
 **Context.** What hooks add goes to the model labelled as theirs: after a tool's result under `[Hook context]`, and for a message (or a session's start) as Ryter's own line, `Ryter · hook context added for the model`, in both screens.
 
-**A rewritten input** is a new call. The gate judges it from the start, so a hook that rewrites `ls` into `rm -rf ~` gets a refusal, and one that rewrites into something that asks puts the question to you. Ryter's own tools that don't pass the gate (`present_plan`, `run_project`, `show_page` and the like) aren't run on a rewrite: the model is told why.
+**A rewritten input** is a new call. The gate judges it from the start, so a hook that rewrites `ls` into `rm -rf ~` gets a refusal, and one that rewrites into something that asks puts the question to you. Ryter's own tools that don't pass the gate (`present_plan`, `run_project`, `show_page` and the like) aren't run on a rewrite, and nor is a call you have already said yes to: the model is told why. A rewrite takes back an approve a hook gave before it: the approve was for the call as it was.
 
-**Approve.** A `PreToolUse` hook that says `allow` (or `approve`) answers a question the gate would have asked, and the call runs without a card. Only hooks from your own `~/.ryter` files (`hooks.toml`, `config.toml`) are heard, never a trusted project's `.ryter/config.toml`, so a repository can't widen its own gate. And it only ever answers a plain question: a refusal stays refused, and a write to the project's `.env`, a command as root and a write outside the project still ask you each time.
+**Approve.** A `PreToolUse` hook that says `allow` (or `approve`) answers a question the gate would have asked, and the call runs without a card. Only hooks from your own `~/.ryter` files (`hooks.toml`, `config.toml`) are heard, never a trusted project's `.ryter/config.toml`, so a repository can't widen its own gate. And it only ever answers a plain question: a refusal stays refused, and a write to the project's `.env`, a command as root and a write outside the project still ask you each time. Those three reach no hook until you say yes, so what they carry (a secret's value, a path elsewhere on the machine) never goes to a hook, a URL hook or a project's included, for a call you then refuse.
 
 **Stop → go on** is bounded: at most 3 times a message, never after auto mode has stopped the turn itself (auto's own guards still run every round), never for a reply cut off at the output limit, and never headless (`ryter -p`), where nobody would see it go on. Each time, the chat says so.
 
