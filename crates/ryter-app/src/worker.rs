@@ -80,6 +80,12 @@ pub enum Work {
         /// Servers.
         servers: BTreeMap<String, McpServerConfig>,
     },
+    /// Stop one outbound MCP server and start it again, listing its tools
+    /// afresh. Its state comes as `McpStatus` events.
+    ReconnectMcp {
+        /// The server's name in `mcp.toml`.
+        name: String,
+    },
     /// Replace the hook set.
     SetHooks {
         /// Hooks.
@@ -366,7 +372,6 @@ pub fn run(init: WorkerInit) {
         if let Err(e) = a.fire_session_start() {
             send_err(&ev_tx, e.to_string());
         }
-        emit_mcp_status(&a, &ev_tx);
         refresh_live(&a, &live_status, &live_spend, &live_transcript);
         let _ = ev_tx.send(a.checkpoint_event());
         let _ = ev_tx.send(a.todos_event());
@@ -538,25 +543,27 @@ pub fn run(init: WorkerInit) {
                 }
             }
             Ok(Work::SetMcp { servers }) => {
+                // The worker's copy too: an agent rebuilt later (a provider
+                // switch) and a reconnect start from it.
+                cfg.mcp_servers = servers.clone();
                 if let Some(a) = &mut agent {
                     if let Some(c) = &mut a.cfg {
                         c.mcp_servers = servers.clone();
                     }
-                    a.ctx.mcp = ryter_core::McpHub::connect(&servers)
-                        .ok()
-                        .map(|h| Arc::new(Mutex::new(h)));
-                    emit_mcp_status(a, &ev_tx);
+                    a.ctx.mcp = connect_mcp(&servers, &ev_tx);
                 } else {
                     // No agent yet: still report per-server status so `/mcp` is honest.
-                    if let Ok(h) = ryter_core::McpHub::connect(&servers) {
-                        let _ = ev_tx.send(AgentEvent::McpStatus {
-                            servers: h
-                                .status()
-                                .iter()
-                                .map(|(k, v)| (k.clone(), v.clone()))
-                                .collect(),
-                        });
+                    drop(connect_mcp(&servers, &ev_tx));
+                }
+            }
+            Ok(Work::ReconnectMcp { name }) => {
+                let server = cfg.mcp_servers.get(&name).cloned();
+                match agent.as_mut().map(|a| &mut a.ctx.mcp) {
+                    Some(Some(hub)) => {
+                        ryter_core::McpHub::reconnect(hub, &name, server.as_ref());
                     }
+                    Some(none) => *none = connect_mcp(&cfg.mcp_servers, &ev_tx),
+                    None => drop(connect_mcp(&cfg.mcp_servers, &ev_tx)),
                 }
             }
             Ok(Work::SetHooks { hooks }) => {
@@ -845,7 +852,6 @@ pub fn run(init: WorkerInit) {
                     if let Err(e) = a.fire_session_start() {
                         send_err(&ev_tx, e.to_string());
                     }
-                    emit_mcp_status(&a, &ev_tx);
                     refresh_live(&a, &live_status, &live_spend, &live_transcript);
                     let _ = ev_tx.send(a.checkpoint_event());
                     let mut a = a;
@@ -1057,20 +1063,19 @@ fn enrich(m: &mut ryter_core::ModelInfo, book: &PriceBook) {
     }
 }
 
-fn emit_mcp_status(a: &Agent, tx: &mpsc::Sender<AgentEvent>) {
-    let servers = a
-        .ctx
-        .mcp
-        .as_ref()
-        .and_then(|m| m.lock().ok())
-        .map(|h| {
-            h.status()
-                .iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect()
-        })
-        .unwrap_or_default();
-    let _ = tx.send(AgentEvent::McpStatus { servers });
+/// Start the outbound servers, each state told as an `McpStatus` event as
+/// it changes, for as long as the hub lives.
+fn connect_mcp(
+    servers: &BTreeMap<String, McpServerConfig>,
+    tx: &mpsc::Sender<AgentEvent>,
+) -> Option<Arc<Mutex<ryter_core::McpHub>>> {
+    let tx = tx.clone();
+    let sink: ryter_core::mcp::StatusSink = Arc::new(move |servers| {
+        let _ = tx.send(AgentEvent::McpStatus { servers });
+    });
+    ryter_core::McpHub::connect_watched(servers, Some(sink))
+        .ok()
+        .map(|h| Arc::new(Mutex::new(h)))
 }
 
 fn refresh_live(
@@ -1135,9 +1140,7 @@ fn build_agent(b: BuildAgent<'_>) -> Agent {
             always_approve: b.always_approve,
             yolo: b.yolo,
             permissions: Arc::new(b.cfg.permissions.clone()),
-            mcp: ryter_core::McpHub::connect(&b.cfg.mcp_servers)
-                .ok()
-                .map(|h| Arc::new(Mutex::new(h))),
+            mcp: connect_mcp(&b.cfg.mcp_servers, &b.ev_tx),
             hooks: if b.cfg.hooks.is_empty() {
                 None
             } else {
@@ -1291,6 +1294,117 @@ mod tests {
         ));
         assert_eq!(cfg.connections["ghost"].routing, None);
         assert_eq!(a.cfg.as_ref().unwrap().connections["ghost"].routing, None);
+    }
+
+    /// A fake stdio MCP server in `sh`: it writes its pid to `pid`, then
+    /// answers `initialize` and `tools/list` with one tool, whatever it is
+    /// sent, and waits. A builtin-only loop, so killing it ends it.
+    fn fake_server(pid: &Path) -> McpServerConfig {
+        let init = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{}}}"#;
+        let list = r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"echo","description":"says it back"}]}}"#;
+        McpServerConfig {
+            command: "sh".into(),
+            args: vec![
+                "-c".into(),
+                format!(
+                    "echo $$ > '{}'; printf '%s\\n%s\\n' '{init}' '{list}'; while read -r _; do :; done",
+                    pid.display()
+                ),
+            ],
+            enabled: true,
+            env: BTreeMap::new(),
+            timeout_secs: None,
+        }
+    }
+
+    /// The next `McpStatus` in which `fake` is as `want` says.
+    fn status_of(
+        events: &mpsc::Receiver<AgentEvent>,
+        want: impl Fn(&ryter_core::McpServerState) -> bool,
+    ) -> ryter_core::McpServerState {
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            match events.recv_timeout(left).expect("an MCP status in time") {
+                AgentEvent::McpStatus { servers } => {
+                    if let Some(s) = servers.iter().find(|s| s.name == "fake") {
+                        if want(&s.state) {
+                            return s.state.clone();
+                        }
+                    }
+                }
+                _ => continue,
+            }
+        }
+    }
+
+    /// The acceptance for #217 through the engine both screens share: kill
+    /// a server, the session says it is down; `Work::ReconnectMcp` brings
+    /// it back with its tools.
+    #[test]
+    fn a_killed_server_is_down_and_reconnect_brings_it_back() {
+        use ryter_core::McpServerState as St;
+        let home = tempfile::TempDir::new().unwrap();
+        let cwd = tempfile::TempDir::new().unwrap();
+        let pid_file = home.path().join("fake.pid");
+        let mut cfg = Config::default();
+        cfg.mcp_servers
+            .insert("fake".into(), fake_server(&pid_file));
+        let conn = cfg.connections["openrouter"].clone();
+        let session =
+            Session::create(home.path(), cwd.path(), "openrouter".into(), "m".into()).unwrap();
+        let (work_tx, work_rx) = mpsc::channel();
+        let (ev_tx, events) = mpsc::channel();
+        let (user_io, _asks) = UserIo::pair();
+        let worker = std::thread::spawn({
+            let home = home.path().to_path_buf();
+            let cwd = cwd.path().to_path_buf();
+            move || {
+                run(WorkerInit {
+                    cfg,
+                    conn,
+                    key: Some("a-key-never-used".into()),
+                    session,
+                    cwd,
+                    home,
+                    trusted: false,
+                    conn_name: "openrouter".into(),
+                    model: "m".into(),
+                    always_approve: false,
+                    yolo: false,
+                    profile: SandboxProfile::Off,
+                    work_rx,
+                    ev_tx,
+                    cancel: Cancel::new(),
+                    steer: Default::default(),
+                    live_status: Default::default(),
+                    live_spend: Default::default(),
+                    live_transcript: Default::default(),
+                    user_io,
+                })
+            }
+        });
+        status_of(&events, |s| *s == St::Up { tools: 1 });
+        let pid = std::fs::read_to_string(&pid_file).unwrap();
+        let killed = std::process::Command::new("sh")
+            .args(["-c", &format!("kill -9 {}", pid.trim())])
+            .status()
+            .unwrap();
+        assert!(killed.success());
+        let down = status_of(&events, |s| matches!(s, St::Down { .. }));
+        assert!(down.text().starts_with("down: exited"), "{}", down.text());
+
+        work_tx
+            .send(Work::ReconnectMcp {
+                name: "fake".into(),
+            })
+            .unwrap();
+        status_of(&events, |s| *s == St::Connecting);
+        status_of(&events, |s| *s == St::Up { tools: 1 });
+        let again = std::fs::read_to_string(&pid_file).unwrap();
+        assert_ne!(again.trim(), pid.trim(), "a new process");
+        work_tx.send(Work::Shutdown).unwrap();
+        worker.join().unwrap();
     }
 
     /// A note about a connection that didn't answer stands until that

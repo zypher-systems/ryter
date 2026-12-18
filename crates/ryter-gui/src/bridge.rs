@@ -148,6 +148,10 @@ struct Session {
     next: u64,
     /// The inbound MCP socket, removed at exit.
     socket: Option<PathBuf>,
+    /// The TCP address inbound MCP listens on, when it does.
+    tcp: Option<String>,
+    /// Each outbound MCP server's state, as the engine last told it.
+    mcp_status: Vec<ryter_core::McpServerStatus>,
     /// The newest undo checkpoint: what "since the last turn" compares with.
     checkpoint: Option<String>,
     /// The latest test result, for a commit's receipt.
@@ -307,6 +311,8 @@ fn start(p: Prepared, opts: StartOpts) -> Session {
         open: Vec::new(),
         next: 1,
         socket: listening.socket,
+        tcp: listening.tcp,
+        mcp_status: Vec::new(),
         checkpoint: None,
         tests: ryter_app::TestsSeen::default(),
         tool_names: HashMap::new(),
@@ -428,6 +434,8 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
         AgentEvent::ModelsListed { .. } => {
             let _ = s.engine.work.send(Work::Context);
         }
+        // Kept for the settings sheet, which can open after the event.
+        AgentEvent::McpStatus { servers } => s.mcp_status = servers.clone(),
         AgentEvent::Session { id, title } => {
             s.session_id = id.clone();
             s.session_title = title.clone();

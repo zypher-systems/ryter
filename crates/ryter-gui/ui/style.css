@@ -515,3 +515,7 @@ select:focus { outline: none; border-color: var(--mode); }
 .proj-open { display: flex; gap: 8px; }
 .proj-open input { flex: 1; background: var(--code); border: 1px solid var(--rule); border-radius: 6px; padding: 8px 10px; outline: none; color: var(--fg); font-family: var(--mono); font-size: 13px; }
 .proj-open input:focus { border-color: var(--mode); }
+.offscreen { position: fixed; left: -9999px; top: 0; opacity: 0; }
+/* Settings > MCP: a switch beside a field, and text that takes the row. */
+.row input.switch { flex: none; min-width: 0; }
+.row .grow { flex: 1; min-width: 0; }

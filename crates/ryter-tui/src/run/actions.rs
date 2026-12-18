@@ -354,6 +354,26 @@ pub fn perform(view: &mut View, cx: &mut Ctx, action: Action) {
                 servers: view.mcp_servers.clone(),
             });
         }
+        Action::ReconnectMcp(name) => {
+            view.flash(format!("reconnecting {name}…"));
+            cx.send(Work::ReconnectMcp { name });
+        }
+        Action::McpRotateToken => {
+            match ryter_app::host::rotate_token(&cx.home, ryter_app::host::DEFAULT_TOKEN) {
+                Ok((_, all)) => {
+                    view.mcp_tokens = all.into_iter().collect();
+                    view.mcp_reveal = Some(ryter_app::host::DEFAULT_TOKEN.into());
+                    view.system(
+                        "new inbound token saved · clients with the old one are refused from the next start",
+                    );
+                }
+                Err(e) => view.error(e),
+            }
+        }
+        Action::CopyText(text) => {
+            view.flash("copied");
+            cx.clip = Some(text);
+        }
         Action::WriteSkill { name, description } => {
             match ryter_core::write_skill(&cx.home, &name, &description) {
                 Ok(path) => {
@@ -1485,24 +1505,12 @@ fn start_mcp_tcp(view: &mut View, cx: &mut Ctx) {
         view.warn("set a TCP bind address first");
         return;
     };
-    let Ok(addr) = bind.parse::<std::net::SocketAddr>() else {
-        view.error(format!("bad MCP bind {bind}"));
-        return;
-    };
     let tokens: Vec<String> = view.mcp_tokens.iter().map(|(_, t)| t.clone()).collect();
-    if tokens.is_empty() {
-        view.warn("create an inbound token first");
-        return;
-    }
-    if let Err(e) = ryter_core::check_tcp(addr, &tokens[0], false) {
-        view.error(e.to_string());
+    if let Err(e) = ryter_app::host::listen_tcp(&bind, tokens, cx.mcp_host.clone()) {
+        view.error(format!("MCP tcp: {e}"));
         return;
     }
     view.mcp_tcp_listen = Some(bind.clone());
-    let host = cx.mcp_host.clone();
-    std::thread::spawn(move || {
-        let _ = ryter_core::serve_tcp(addr, host, tokens);
-    });
     view.system(format!("MCP tcp listening on {bind}"));
 }
 

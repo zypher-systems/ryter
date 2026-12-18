@@ -237,6 +237,12 @@ pub enum Action {
     SaveMcp,
     /// Bind TCP inbound on the running TUI.
     McpListenTcp,
+    /// Stop one outbound MCP server and start it again.
+    ReconnectMcp(String),
+    /// Give the default inbound token a new value, and show it.
+    McpRotateToken,
+    /// Put this text on the clipboard, and say so.
+    CopyText(String),
     /// Write a skill stub and reload the catalog.
     WriteSkill {
         /// Slash name.

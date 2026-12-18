@@ -419,7 +419,10 @@ fn apply_inner(view: &mut View, ev: &AgentEvent) {
         }
         AgentEvent::ModelsNote { note } => view.models_note = note.clone(),
         AgentEvent::McpStatus { servers } => {
-            view.mcp_status = servers.iter().cloned().collect();
+            view.mcp_status = servers
+                .iter()
+                .map(|s| (s.name.clone(), s.state.clone()))
+                .collect();
         }
         // The card was the screen's part; the event is for the log.
         AgentEvent::Asked { .. } => {}

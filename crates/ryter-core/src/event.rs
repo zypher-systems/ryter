@@ -282,11 +282,12 @@ pub enum AgentEvent {
     },
     /// In-flight turn stopped because the user (or MCP) cancelled.
     Cancelled,
-    /// Outbound MCP servers (re)connected; per-server status text.
+    /// Every outbound MCP server's state, whenever one changes: as they
+    /// start, when one stops on its own, and as one is reconnected.
     McpStatus {
-        /// `name → connected · N tools` or `error: …`.
+        /// Each server, in name order.
         #[serde(default)]
-        servers: Vec<(String, String)>,
+        servers: Vec<crate::mcp::McpServerStatus>,
     },
     /// The model's todo list, whole, as it saved it, or as the session
     /// opened with it (#128).

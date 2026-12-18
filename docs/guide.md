@@ -607,7 +607,9 @@ The plan mode has `web_search` and `web_fetch`; the build mode does not. For wha
 
 ## MCP
 
-**Outbound.** `[mcp_servers.<name>]` stdio children. The model discovers them with `search_tool` and calls one with `use_tool`. Child env does not inherit API keys unless that server’s `env` table asks. In the TUI, `/mcp` is a panel: `Enter` toggles a server, `r` reconnects, `d` removes it (it asks; `Enter` removes, `n` keeps), and `Enter` on the trailing `+ add server` row walks name → command → args → review. Each server row shows its live status (`connected · 5 tools`, `error: …`, `disabled`).
+**Outbound.** `[mcp_servers.<name>]` stdio children. The model discovers them with `search_tool` and calls one with `use_tool`. Child env does not inherit API keys unless that server’s `env` table asks. In the TUI, `/mcp` is a panel: `Enter` toggles a server, `r` on a server's row reconnects that server (on the **inbound** row it reconnects them all), `d` removes it (it asks; `Enter` removes, `n` keeps), and `Enter` on the trailing `+ add server` row walks name → command → args → review. Each server row shows its live state: `connecting…`, `up · 5 tools`, `down: …` or `disabled`. A server that stops on its own (killed, crashed) is shown down within a second, with why, without waiting for the model to call it; with a down server selected, the line under the list gives the whole reason. The rail shows `MCP 2/3 up` when a server is turned on, in red while one is down.
+
+In the window, *Settings* → *MCP* has the same: each server's state as a chip (the reason under the list when one is down), and *Reconnect* beside each.
 
 `search_tool` matches every word of its query against a tool's name and description, and lists each tool's arguments. A server has 60 seconds to start and list its tools. A tool call may run for 120 seconds, or for the server's `timeout_secs`:
 
@@ -618,7 +620,7 @@ args = ["-y", "@playwright/mcp"]
 timeout_secs = 300
 ```
 
-Esc stops a call at once. Ryter then tells the server it stopped waiting, and skips the late reply if one comes. If a server exits, the tool error says so, with the last thing it wrote to stderr; `/mcp` → `r` reconnects it.
+Esc stops a call at once. Ryter then tells the server it stopped waiting, and skips the late reply if one comes. If a server exits, the tool error says so, with the last thing it wrote to stderr; `/mcp` → `r` on its row (or *Reconnect* in the window) starts it again and lists its tools afresh.
 
 **Inbound.** `/mcp` → **inbound** shows the listener state and the links a client needs:
 
@@ -627,7 +629,9 @@ Esc stops a call at once. Ryter then tells the server it stopped waiting, and sk
 - TCP: `127.0.0.1:8765` plus a bearer token (`initialize.params.token`)
 - snippet: `{"mcpServers":{"ryter":{"command":"ryter","args":["mcp","serve"]}}}`
 
-Enter on **token** creates or rotates a `ryt_…` secret stored in `~/.ryter/keys/mcp-inbound.toml` (mode 0600); it is masked until you press `v`. Enter on a link copies it into the chat so you can paste it. Live flags persist in `~/.ryter/mcp.toml` (does not rewrite `config.toml`).
+Enter on **token** creates or rotates a `ryt_…` secret stored in `~/.ryter/keys/mcp-inbound.toml` (mode 0600); it is masked until you press `v`. A client using the old value is refused from the next start. Enter on **stdio command** or **client snippet** puts it on the clipboard and shows it in the chat. Enter on **tcp bind** turns TCP on at `127.0.0.1:8765` (making a token first if there is none) and listens at once; the address is edited in `/settings`. Live flags persist in `~/.ryter/mcp.toml` (does not rewrite `config.toml`).
+
+In the window, *Settings* → *MCP* → *Inbound* has the same controls: the inbound switch (from the next start), *TCP* with its switch and address (turned on, it listens at once; a changed address takes effect at the next start; off stops it at the next start), the token with *Reveal*, *Copy*, and *Rotate* (it asks first), and *Copy* beside the stdio command and the `mcp.json` snippet.
 
 Another agent can also spawn `ryter mcp serve` (stdio), or `ryter serve --socket /tmp/ryter.sock` or `ryter serve --bind 127.0.0.1:8765`. Tools: `ryter_prompt`, `ryter_status`, `ryter_spend`, `ryter_cancel`. Resources: `ryter://session/transcript`, `ryter://session/spend`. The transcript is a plain-text snapshot of the active conversation, refreshed after worker operations. During a running turn it shows the previous snapshot. It retains recent messages within 64 KiB, at most 4 KiB per message, with explicit omission notices. Stored provider credentials are not included; conversation content is shared with authorized MCP clients.
 
