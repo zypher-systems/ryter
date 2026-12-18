@@ -5079,6 +5079,188 @@ fn a_failed_turn_holds_the_queue_until_it_closes() {
     assert!(!v.turn_open);
 }
 
+/// #203: Enter in the gap between a turn's failure and its close joins the
+/// queue, behind what already waits, instead of starting a turn the stale
+/// close would then count as its own.
+#[test]
+fn enter_in_a_failed_turns_gap_waits_behind_the_queue() {
+    let mut v = idle();
+    let _ = v.submit_user("update the client".into(), "update the client".into());
+    let turn = v.turn;
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::TurnStarted {
+            turn,
+            role: Role::Build,
+            at: 0,
+        },
+    );
+    let _ = v.queue_user("m1".into(), "m1".into());
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::Error {
+            message: "provider said no".into(),
+        },
+    );
+    assert!(!v.busy && v.turn_open);
+    let users = |v: &View| {
+        v.messages
+            .iter()
+            .filter(|m| matches!(m.kind, MessageKind::User))
+            .count()
+    };
+    let before = users(&v);
+    assert_eq!(v.submit_user("x".into(), "x".into()), Action::None);
+    assert_eq!(v.queued.iter().collect::<Vec<_>>(), ["m1", "x"]);
+    assert_eq!(users(&v), before, "no turn started");
+    assert_eq!(v.turn, turn);
+    let frame = render_to_string(&v, 120, 30);
+    assert!(frame.contains("2 messages queued"), "{frame}");
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::TurnFinished {
+            turn,
+            tools: 0,
+            duration_ms: 1000,
+        },
+    );
+    assert_eq!(v.send_queued(), Some(Action::Submit("m1".into())));
+    assert_eq!(v.send_queued(), None, "one turn at a time");
+    // With the gap closed and the queue drained, Enter starts a turn.
+    let turn = v.turn;
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::TurnFinished {
+            turn,
+            tools: 0,
+            duration_ms: 1000,
+        },
+    );
+    assert_eq!(v.send_queued(), Some(Action::Submit("x".into())));
+    let turn = v.turn;
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::TurnFinished {
+            turn,
+            tools: 0,
+            duration_ms: 1000,
+        },
+    );
+    assert_eq!(
+        v.submit_user("y".into(), "y".into()),
+        Action::Submit("y".into())
+    );
+}
+
+/// #203: with nothing under way but messages still waiting (sent the next
+/// time the loop looks), Enter does not go ahead of them.
+#[test]
+fn enter_does_not_jump_the_queue() {
+    let mut v = idle();
+    let _ = v.submit_user("update the client".into(), "update the client".into());
+    let _ = v.queue_user("m1".into(), "m1".into());
+    let turn = v.turn;
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::TurnFinished {
+            turn,
+            tools: 0,
+            duration_ms: 1000,
+        },
+    );
+    assert!(!v.busy && !v.turn_open);
+    assert_eq!(v.submit_user("x".into(), "x".into()), Action::None);
+    assert_eq!(v.send_queued(), Some(Action::Submit("m1".into())));
+    assert_eq!(v.queued.iter().collect::<Vec<_>>(), ["x"]);
+}
+
+/// #201: Ctrl+N decides command or message on what Enter would send, so a
+/// large paste that starts with a command runs it as Enter does, rather
+/// than queueing the command's text as a message to the model.
+#[test]
+fn ctrl_n_reads_a_pasted_command_as_enter_does() {
+    let pasted = format!("/model {}", "x".repeat(2_001));
+    let mut by_enter = idle();
+    crate::run::paste_handle(&mut by_enter, &pasted);
+    assert!(!by_enter.composer.text().starts_with('/'));
+    let enter = crate::run_keys_handle(&mut by_enter, key(KeyCode::Enter));
+    let mut v = idle();
+    let _ = v.submit_user("update the client".into(), "update the client".into());
+    crate::run::paste_handle(&mut v, &pasted);
+    let a = crate::run_keys_handle(
+        &mut v,
+        KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL),
+    );
+    assert!(v.queued.is_empty(), "a command is not queued");
+    assert!(v.composer.is_empty());
+    assert_eq!(a, enter);
+}
+
+/// #131/#203: what was typed to steer a turn that ended before its next
+/// round was said during that turn, so it goes ahead of the queue as its
+/// own turn, and the prompt history holds it once, from when it was typed.
+#[test]
+fn a_steer_leftover_goes_ahead_of_the_queue() {
+    let mut v = idle();
+    let _ = v.submit_user("update the client".into(), "update the client".into());
+    let _ = v.queue_user("m1".into(), "m1".into());
+    assert_eq!(
+        v.submit_user("use v2".into(), "use v2".into()),
+        Action::Steer("use v2".into())
+    );
+    let turn = v.turn;
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::TurnFinished {
+            turn,
+            tools: 0,
+            duration_ms: 1000,
+        },
+    );
+    let history = v.history.len();
+    assert_eq!(
+        v.send_steer_leftover("use v2".into(), "use v2".into()),
+        Action::Submit("use v2".into())
+    );
+    assert_eq!(v.history.len(), history, "recorded once, when typed");
+    assert_eq!(v.queued.iter().collect::<Vec<_>>(), ["m1"]);
+    assert_eq!(v.send_queued(), None, "m1 waits for the leftover's turn");
+}
+
+/// #203: `/new` and a resume drop what is queued, and say so as Esc does,
+/// after the reset so the line is not cleared with the chat.
+#[test]
+fn a_reset_says_how_many_queued_messages_it_dropped() {
+    let home = tempfile::TempDir::new().unwrap();
+    let cwd = tempfile::TempDir::new().unwrap();
+    let s = ryter_core::Session::create(home.path(), cwd.path(), "openrouter".into(), "m".into())
+        .unwrap();
+    let mut v = idle();
+    let _ = v.submit_user("update the client".into(), "update the client".into());
+    let _ = v.queue_user("m1".into(), "m1".into());
+    let _ = v.queue_user("m2".into(), "m2".into());
+    let dropped = crate::run::fill_view_from_session(&mut v, &s);
+    assert_eq!(dropped, 2);
+    assert!(v.queued.is_empty());
+    v.say_queue_dropped(dropped);
+    let frame = render_to_string(&v, 120, 30);
+    assert!(frame.contains("2 queued messages dropped"), "{frame}");
+    let mut w = idle();
+    let _ = w.submit_user("go".into(), "go".into());
+    let _ = w.queue_user("m1".into(), "m1".into());
+    let dropped = w.reset_transcript();
+    assert_eq!(dropped, 1);
+    w.say_queue_dropped(dropped);
+    let frame = render_to_string(&w, 120, 30);
+    assert!(frame.contains("queued message dropped"), "{frame}");
+    // Nothing queued, nothing said.
+    let mut e = idle();
+    let dropped = e.reset_transcript();
+    assert_eq!(dropped, 0);
+    e.say_queue_dropped(dropped);
+    assert!(e.messages.is_empty());
+}
+
 /// #203: a worker error with no turn started (no key, say) has no close
 /// coming; the queue does not wait for one.
 #[test]

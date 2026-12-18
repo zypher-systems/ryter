@@ -746,6 +746,11 @@ impl View {
             self.steering.push(shown);
             return Action::Steer(expanded);
         }
+        // A failed turn is still open until it closes, and a message never
+        // goes ahead of those already waiting: it joins the queue (#203).
+        if self.turn_open || !self.queued.is_empty() {
+            return self.enqueue(shown, expanded);
+        }
         self.history.push(&shown);
         self.start_turn(shown, expanded)
     }
@@ -772,6 +777,12 @@ impl View {
         if !self.busy && !self.turn_open && self.queued.is_empty() {
             return self.submit_user(shown, expanded);
         }
+        self.enqueue(shown, expanded)
+    }
+
+    /// Put a message after those already waiting, recorded in the prompt
+    /// history now, and say where it stands.
+    fn enqueue(&mut self, shown: String, expanded: String) -> Action {
         self.history.push(&shown);
         self.queued.push(expanded);
         let n = self.queued.len();
@@ -783,6 +794,24 @@ impl View {
             ));
         }
         Action::None
+    }
+
+    /// Start the turn that carries what was typed to steer a turn that
+    /// ended before its next round (#131). It was said during that turn,
+    /// so it goes ahead of the queue, and it was recorded in the prompt
+    /// history when it was typed.
+    pub fn send_steer_leftover(&mut self, shown: String, expanded: String) -> Action {
+        self.start_turn(shown, expanded)
+    }
+
+    /// Say that `n` queued messages were dropped, as `Esc`, `/new` and a
+    /// resume do; nothing when none were.
+    pub fn say_queue_dropped(&mut self, n: usize) {
+        match n {
+            0 => {}
+            1 => self.system("queued message dropped"),
+            n => self.system(format!("{n} queued messages dropped")),
+        }
     }
 
     /// Send the oldest queued message once no turn is under way. One at a
@@ -864,7 +893,9 @@ impl View {
     }
 
     /// Reset transcript state for `/new` / `/resume` (`R-CHAT-04`).
-    pub fn reset_transcript(&mut self) {
+    /// Returns how many queued messages it dropped: the caller says so
+    /// once its own lines are in, since this clears the chat.
+    pub fn reset_transcript(&mut self) -> usize {
         self.rack = ryter_core::rack::Rack::default();
         self.messages.clear();
         self.reasoning.clear();
@@ -872,12 +903,13 @@ impl View {
         self.turn = 0;
         self.scroll = ChatScroll::new();
         self.activity = Activity::new(self.activity.mode);
-        self.queued.clear();
+        let dropped = self.queued.clear();
         self.steering.clear();
         self.busy = false;
         self.turn_open = false;
         self.cancelling = false;
         self.cache.borrow_mut().clear();
+        dropped
     }
 
     /// Read what is uncommitted again, for the instruments. Nothing is

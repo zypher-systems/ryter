@@ -2,8 +2,9 @@
 //!
 //! Each one is sent as a turn of its own, in the order it was queued:
 //! the first when the turn under way ends, the next when that one ends.
-//! Both screens keep their queue in this type so neither drops or
-//! replaces one when another is added (#203).
+//! The TUI keeps its queue in this type, so none is dropped or replaced
+//! when another is added (#203); the window will keep its own here too
+//! when it gets a queue.
 
 use std::collections::VecDeque;
 

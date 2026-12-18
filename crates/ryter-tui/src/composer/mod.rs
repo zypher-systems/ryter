@@ -149,14 +149,24 @@ impl Composer {
         self.scroll_row = 0;
     }
 
-    /// Take the submitted text, expanding a paste placeholder (`R-COMP-10`).
-    pub fn take(&mut self) -> String {
-        let mut out = std::mem::take(&mut self.text);
-        if let (Some(marker), Some(full)) = (self.paste_marker.take(), self.paste_buffer.take()) {
-            if let Some(at) = out.find(&marker) {
-                out.replace_range(at..at + marker.len(), &full);
+    /// The text as it would be sent, a paste placeholder expanded
+    /// (`R-COMP-10`), without taking it.
+    pub fn expanded(&self) -> String {
+        let mut out = self.text.clone();
+        if let (Some(marker), Some(full)) = (&self.paste_marker, &self.paste_buffer) {
+            if let Some(at) = out.find(marker.as_str()) {
+                out.replace_range(at..at + marker.len(), full);
             }
         }
+        out
+    }
+
+    /// Take the submitted text, expanding a paste placeholder (`R-COMP-10`).
+    pub fn take(&mut self) -> String {
+        let out = self.expanded();
+        self.text.clear();
+        self.paste_marker = None;
+        self.paste_buffer = None;
         self.cursor = 0;
         self.rejected = false;
         self.scroll_row = 0;
