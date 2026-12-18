@@ -97,7 +97,49 @@ pub fn workspace_height(view: &View, width: u16) -> u16 {
         .composer
         .rows(workspace_text_width(view, width))
         .clamp(1, MAX_ROWS);
-    u16::try_from(rows).unwrap_or(1) + 3
+    u16::try_from(rows).unwrap_or(1) + 3 + u16::from(shows_tray(view))
+}
+
+/// Whether the prompt has a row of chips: something is attached, and the
+/// prompt is taking a message.
+fn shows_tray(view: &View) -> bool {
+    !view.attachments.is_empty() && matches!(view.composer.mode, Mode::Normal)
+}
+
+/// The tray's row: each chip and what it holds, and how to take one off.
+/// `[image 1] shot.png · 1 KB  [pdf 2] spec.pdf · 40 KB  ⌫ at the start removes the last`
+fn tray_line(view: &View, theme: Theme, bg: Color, width: usize) -> Line<'static> {
+    let chip = Style::default()
+        .fg(theme.tool)
+        .bg(bg)
+        .add_modifier(Modifier::BOLD);
+    let dim = Style::default().fg(theme.dim).bg(bg);
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut used = 0;
+    let items = view.attachments.items();
+    for (i, a) in items.iter().enumerate() {
+        let head = a.chip();
+        let tail = format!(" {} · {}", a.name, ryter_core::media::size_label(a.bytes));
+        let sep = if i == 0 { "" } else { "  " };
+        let need = wrap::width(sep) + wrap::width(&head) + wrap::width(&tail);
+        if used + need > width {
+            // What is left is counted, never cut mid-chip.
+            let more = format!("{sep}+{}", items.len() - i);
+            if used + wrap::width(&more) <= width {
+                spans.push(Span::styled(more, dim));
+            }
+            return Line::from(spans);
+        }
+        spans.push(Span::styled(sep.to_string(), dim));
+        spans.push(Span::styled(head, chip));
+        spans.push(Span::styled(tail, dim));
+        used += need;
+    }
+    let hint = "  ⌫ at the start removes the last";
+    if used + wrap::width(hint) <= width {
+        spans.push(Span::styled(hint, dim));
+    }
+    Line::from(spans)
 }
 
 fn workspace_text_width(view: &View, width: u16) -> usize {
@@ -184,6 +226,19 @@ pub fn draw_workspace(
         width: box_area.width.saturating_sub(2),
         height: box_area.height.saturating_sub(2),
     };
+    // The chips sit on the prompt's first row, above the text they go with.
+    if shows_tray(view) && inner.height > 1 {
+        let row = Rect {
+            x: inner.x + 1,
+            width: inner.width.saturating_sub(2),
+            height: 1,
+            ..inner
+        };
+        let line = tray_line(view, theme, bg, usize::from(row.width));
+        frame.render_widget(Paragraph::new(line), row);
+        inner.y += 1;
+        inner.height -= 1;
+    }
     if let Some(c) = chip(view) {
         let fill = theme.mode(view.mode);
         let on = theme.bg;

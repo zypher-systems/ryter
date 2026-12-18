@@ -673,9 +673,30 @@ fn on_paste(view: &mut View, text: &str) {
     if view.panels.has_modal() && view.panels.wants_input(view).is_none() {
         return;
     }
+    // A pasted path to an image or PDF, as a terminal pastes a file dropped
+    // on it, goes on the tray as a chip instead of into the text. A drop is
+    // always a whole path, so a relative one (`public/logo.png`, named in a
+    // sentence) stays text; so does any path typed after a command
+    // (`/attach `), which takes it as its argument.
+    if view.panels.is_empty()
+        && matches!(view.composer.mode, crate::composer::Mode::Normal)
+        && !view.composer.text().trim_start().starts_with('/')
+        && looks_dropped(text)
+        && let Some(path) = ryter_app::attach::pasted_path(text, &view.attach_dir())
+    {
+        crate::palette::registry::attach(view, &path);
+        return;
+    }
     view.composer.paste(text);
     crate::palette::refresh(view);
     crate::mention::refresh(view);
+}
+
+/// Whether a paste is a whole path, as a terminal pastes a dropped file:
+/// absolute, under `~/` or a `file://` URL, quoted or not.
+fn looks_dropped(text: &str) -> bool {
+    let t = text.trim().trim_start_matches(['\'', '"']);
+    t.starts_with('/') || t.starts_with("~/") || t.starts_with("file://")
 }
 
 /// A paste, as the loop hands it on.

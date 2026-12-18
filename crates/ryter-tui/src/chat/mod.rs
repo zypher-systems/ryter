@@ -143,6 +143,9 @@ pub struct MessageMeta {
     /// A tool step's whole output, saved because it was too long for the
     /// model: the file and its size (`AgentEvent::ToolOutputSaved`).
     pub saved: Option<(String, u64)>,
+    /// Images and PDFs the message carried, as both screens say them:
+    /// `[image: shot.png · 212 KB]` (`MediaInfo::tag`).
+    pub media: Vec<String>,
 }
 
 /// One transcript entry.
@@ -391,6 +394,7 @@ pub fn render_message(msg: &Message, opts: &RenderOpts, theme: Theme) -> Vec<Lin
         }
     }
     if is_tool && msg.body.trim().is_empty() {
+        out.extend(media_rows(msg, "", theme.body(), theme, width));
         out.extend(saved_row(msg, opts, theme, width));
         return out;
     }
@@ -454,10 +458,42 @@ pub fn render_message(msg: &Message, opts: &RenderOpts, theme: Theme) -> Vec<Lin
         spans.extend(row.spans);
         out.push(Line::from(spans));
     }
+    out.extend(media_rows(msg, gutter, gutter_style, theme, width));
     if is_tool {
         out.extend(saved_row(msg, opts, theme, width));
     }
     out
+}
+
+/// The images and PDFs a message carried, one row each under its body:
+/// `[image: shot.png · 212 KB]`, in the tool color.
+fn media_rows(
+    msg: &Message,
+    gutter: &'static str,
+    gutter_style: Style,
+    theme: Theme,
+    width: usize,
+) -> Vec<Line<'static>> {
+    let inner = width.saturating_sub(2).max(8);
+    msg.meta
+        .media
+        .iter()
+        .map(|tag| {
+            let mut spans = if gutter.is_empty() {
+                Vec::new()
+            } else {
+                vec![
+                    Span::styled(gutter, gutter_style),
+                    Span::styled(" ", theme.body()),
+                ]
+            };
+            spans.push(Span::styled(
+                wrap::truncate(tag, inner),
+                theme.on_bg(theme.tool),
+            ));
+            Line::from(spans)
+        })
+        .collect()
 }
 
 /// Plain text wrapped to `width` in one style, as `wrap::wrap_plain` wraps

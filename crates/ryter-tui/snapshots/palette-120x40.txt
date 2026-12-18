@@ -6,7 +6,7 @@
   0.2.0-patch                                                                           ┊
                                                                                         ┊ MODES
       ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖      ┊ ● Plan   grok-4.6
-        Commands                                                        10 of 33        ┊ ┃ Build
+        Commands                                                        10 of 34        ┊ ┃ Build
         mo                                                                              ┊   grok-4.6
         MODEL & PROVIDERS                                                               ┊   asks when risky
     Wh ›/models         Choose models: one for every mode, or one each for p… ▸         ┊ ◇ Auto  plans and builds

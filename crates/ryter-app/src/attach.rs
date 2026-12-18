@@ -160,6 +160,11 @@ impl Attachments {
     }
 }
 
+/// Said when a message with images or PDFs is sent while a turn runs: a
+/// steer is words only, so the message and its files wait. Both screens
+/// say this.
+pub const NOT_WHILE_BUSY: &str = "Images and PDFs go with a new message, not into a running turn: wait for it to end, or stop it (Esc).";
+
 /// Said when the clipboard holds no image.
 pub const NO_IMAGE: &str = "the clipboard holds no image";
 

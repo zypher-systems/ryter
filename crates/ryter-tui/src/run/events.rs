@@ -60,7 +60,13 @@ pub fn apply(view: &mut View, ev: AgentEvent) {
         _ => {}
     }
     let closes = matches!(ev, AgentEvent::TurnFinished { .. });
+    // A turn that ends, however it ends, before the worker stored the
+    // message's files gives them back (`View::give_back`).
+    let ends = closes || matches!(ev, AgentEvent::Error { .. } | AgentEvent::Cancelled);
     apply_to_shown(view, ev);
+    if ends {
+        view.give_back();
+    }
     if closes {
         view.turn_open = false;
         view.starting_product = None;
@@ -128,8 +134,7 @@ fn apply_inner(view: &mut View, ev: &AgentEvent) {
             }
         }
         AgentEvent::ToolLive { id, tail } => on_tool_live(view, id, tail),
-        // Shown by the screens' half of 0.70.0.
-        AgentEvent::Media { .. } => {}
+        AgentEvent::Media { id, items } => on_media(view, id.as_deref(), items),
         AgentEvent::ToolOutputSaved { id, path, bytes } => {
             on_tool_output_saved(view, id, path, *bytes)
         }
@@ -618,6 +623,48 @@ fn on_tool_output_saved(view: &mut View, id: &str, path: &str, bytes: u64) {
     {
         m.meta.saved = Some((path.to_string(), bytes));
         m.touch();
+    }
+}
+
+/// Images and PDFs a message carried (0.70.0), said under it: the user's
+/// own (`id` none), which the composer already put under the message it
+/// sent, or a tool's. A read folds into the lookups row, so a `read_file`
+/// image goes under that row.
+fn on_media(view: &mut View, id: Option<&str>, items: &[ryter_core::media::MediaInfo]) {
+    // The worker stored the user's files: they are the session's now, and
+    // are not given back when the turn ends.
+    if id.is_none() {
+        view.sent = None;
+    }
+    let tags: Vec<String> = items.iter().map(|i| i.tag()).collect();
+    if tags.is_empty() {
+        return;
+    }
+    let row = match id {
+        None => view
+            .messages
+            .iter()
+            .rposition(|m| matches!(m.kind, MessageKind::User)),
+        Some(id) => view
+            .messages
+            .iter()
+            .rposition(|m| m.meta.tool_id.as_deref() == Some(id))
+            .or_else(|| {
+                let (mid, _) = view.lookups.as_ref()?;
+                view.messages.iter().rposition(|m| m.id == *mid)
+            }),
+    };
+    match row {
+        Some(i) => {
+            let m = &mut view.messages[i];
+            // Sent from this screen, the user's message already says them.
+            if id.is_none() && !m.meta.media.is_empty() {
+                return;
+            }
+            m.meta.media.extend(tags);
+            m.touch();
+        }
+        None => view.system(tags.join(" ")),
     }
 }
 
