@@ -277,13 +277,13 @@ fn cap_saying(text: &str, saved: Option<&std::path::Path>) -> String {
 /// Where a call's whole output was saved, and how big it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SavedOutput {
-    /// The file: `<session>/out/<call id>.txt`, absolute.
+    /// The file: `<session>/out/<call id>[-N].txt`, absolute, its own.
     pub path: std::path::PathBuf,
     /// Its size in bytes.
     pub bytes: u64,
 }
 
-/// The file name a call's output is saved under: its id, with anything
+/// The file name a call's output is saved under first: its id, with anything
 /// but letters, digits, `-` and `_` made `_`, so no id names another
 /// folder.
 pub fn saved_output_name(call_id: &str) -> String {
@@ -305,7 +305,8 @@ pub fn saved_output_name(call_id: &str) -> String {
     name
 }
 
-/// Write the whole of a result [`cap_output`] cut to `dir/<call id>.txt`
+/// Write the whole of a result [`cap_output`] cut to `dir/<call id>.txt`,
+/// or `dir/<call id>-N.txt` when an earlier call of the same id has it
 /// (the folder `0700`, the file `0600`: as private as the transcript
 /// beside it), and make the elision line the model reads name it. A
 /// result that was not cut is left as it is, and so is one whose file
@@ -329,22 +330,37 @@ pub fn save_full_output(
         }
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
     }
-    let path = dir.join(saved_output_name(call_id));
-    // A link left where the file goes is replaced, not written through.
-    if std::fs::symlink_metadata(&path).is_ok_and(|m| !m.file_type().is_file()) {
-        std::fs::remove_file(&path)?;
-    }
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600)
-            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
-    }
+    // Call ids are not unique within a session (a provider that sends
+    // none gets `call_1` from Ryter every round), so a name already taken
+    // is never written over: the model's earlier elision line still names
+    // that file. The next free `<id>-N.txt` is made instead, created new
+    // (`O_EXCL`, so a link left at a name is never followed either).
+    let first = saved_output_name(call_id);
+    let stem = first.strip_suffix(".txt").unwrap_or(&first).to_string();
+    let mut n: u32 = 1;
+    let (path, mut file) = loop {
+        let name = if n == 1 {
+            first.clone()
+        } else {
+            format!("{stem}-{n}.txt")
+        };
+        let path = dir.join(name);
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600)
+                .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+        }
+        match opts.open(&path) {
+            Ok(file) => break (path, file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 100_000 => n += 1,
+            Err(e) => return Err(e),
+        }
+    };
     {
         use std::io::Write;
-        let mut file = opts.open(&path)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -1957,11 +1973,31 @@ mod tests {
             "the tail and the note stay"
         );
         assert!(out.text.len() < MAX_TOOL_OUTPUT_BYTES + 400);
-        // Written again under the same id: the newest, still private.
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        let mut again = ToolOutput::ok(whole.clone());
-        save_full_output(&mut again, &out_dir, "call/1:x").unwrap();
-        assert_eq!(mode(&path), 0o600);
+        // Another call with the same id (a provider that sends none gets
+        // `call_1` every round) gets a file of its own: the first, which
+        // the model was pointed at, still holds what it was told.
+        let other: String = (1..=20_000).map(|n| format!("other {n}\n")).collect();
+        let mut again = ToolOutput::ok(other.clone());
+        let second = save_full_output(&mut again, &out_dir, "call/1:x")
+            .unwrap()
+            .unwrap();
+        let second_path = std::fs::canonicalize(out_dir.join("call_1_x-2.txt")).unwrap();
+        assert_eq!(second.path, second_path);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), whole);
+        assert_eq!(std::fs::read_to_string(&second_path).unwrap(), other);
+        assert_eq!(mode(&second_path), 0o600);
+        assert!(
+            again
+                .text
+                .contains(&format!("saved at {}", second_path.display())),
+            "{}",
+            again.text
+        );
+        let mut third = ToolOutput::ok(other.clone());
+        let third = save_full_output(&mut third, &out_dir, "call/1:x")
+            .unwrap()
+            .unwrap();
+        assert!(third.path.ends_with("call_1_x-3.txt"), "{:?}", third.path);
         // Small: nothing written, nothing said.
         let mut small = ToolOutput::ok("fine");
         assert!(small.full.is_none());
@@ -1974,8 +2010,8 @@ mod tests {
         assert_eq!(small.text, "fine");
     }
 
-    /// A link left where a saved output goes is replaced, never written
-    /// through.
+    /// A link left where a saved output goes is never written through:
+    /// the output goes to a free name of its own.
     #[cfg(unix)]
     #[test]
     fn saving_an_output_never_writes_through_a_link() {
@@ -1986,13 +2022,16 @@ mod tests {
         std::fs::write(&target, "keep").unwrap();
         std::os::unix::fs::symlink(&target, out_dir.join("c1.txt")).unwrap();
         let mut out = ToolOutput::ok("x".repeat(MAX_TOOL_OUTPUT_BYTES + 10));
-        save_full_output(&mut out, &out_dir, "c1").unwrap().unwrap();
+        let saved = save_full_output(&mut out, &out_dir, "c1").unwrap().unwrap();
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
-        assert!(
-            std::fs::symlink_metadata(out_dir.join("c1.txt"))
-                .unwrap()
-                .is_file()
-        );
+        assert!(saved.path.ends_with("c1-2.txt"), "{:?}", saved.path);
+        assert!(std::fs::symlink_metadata(&saved.path).unwrap().is_file());
+        // A link that points nowhere is not followed into a new file.
+        std::os::unix::fs::symlink(dir.path().join("made.txt"), out_dir.join("c2.txt")).unwrap();
+        let mut out = ToolOutput::ok("x".repeat(MAX_TOOL_OUTPUT_BYTES + 10));
+        let saved = save_full_output(&mut out, &out_dir, "c2").unwrap().unwrap();
+        assert!(!dir.path().join("made.txt").exists());
+        assert!(saved.path.ends_with("c2-2.txt"), "{:?}", saved.path);
     }
 
     /// A multibyte file must not panic the head/tail split.

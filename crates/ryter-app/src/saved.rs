@@ -66,6 +66,10 @@ pub struct Call {
     pub outcome: Outcome,
     /// What it returned; empty when nothing came back.
     pub output: String,
+    /// Its whole output's file and size, when the result was cut for the
+    /// model and kept (`AgentEvent::ToolOutputSaved`): this call's own,
+    /// even when its id was reused.
+    pub saved: Option<(String, u64)>,
 }
 
 /// A tool result as the session's event log has it: with the flag the
@@ -75,6 +79,9 @@ pub struct Logged {
     pub id: String,
     pub output: String,
     pub is_error: bool,
+    /// The file its whole output was saved to and its size: the
+    /// `ToolOutputSaved` of its id that came just before it.
+    pub saved: Option<(String, u64)>,
 }
 
 /// Every tool result in a session's event log (`events.jsonl` in its
@@ -85,46 +92,35 @@ pub fn logged(dir: &Path) -> Vec<Logged> {
         return Vec::new();
     };
     let mut out = Vec::new();
+    // A saved output is logged just before its call's result: it goes with
+    // the next result of its id, never with an earlier call that reused it.
+    let mut pending: HashMap<String, (String, u64)> = HashMap::new();
     for line in BufReader::new(file).lines().map_while(Result::ok) {
         // Most of a log is streamed text: skip what cannot be a result
         // before parsing. The kind is read from the parsed line, wherever
         // its key sits, never from how the line happens to start.
-        if !line.contains("\"tool_result\"") {
+        if !line.contains("\"tool_result\"") && !line.contains("\"tool_output_saved\"") {
             continue;
         }
-        if let Ok(AgentEvent::ToolResult {
-            id,
-            output,
-            is_error,
-            ..
-        }) = serde_json::from_str(&line)
-        {
-            out.push(Logged {
+        match serde_json::from_str(&line) {
+            Ok(AgentEvent::ToolResult {
                 id,
                 output,
                 is_error,
-            });
-        }
-    }
-    out
-}
-
-/// The tool calls whose whole output was saved (`AgentEvent::ToolOutputSaved`
-/// in the session's event log, `events.jsonl` in `dir`), by call id: the
-/// file and its size. A resumed row says so, as it did live, on both
-/// screens. An id seen twice keeps its newest, which is what its file
-/// holds.
-pub fn saved_outputs(dir: &Path) -> HashMap<String, (String, u64)> {
-    let mut out = HashMap::new();
-    let Ok(file) = std::fs::File::open(dir.join(ryter_core::session::EVENTS_FILE)) else {
-        return out;
-    };
-    for line in BufReader::new(file).lines().map_while(Result::ok) {
-        if !line.contains("\"tool_output_saved\"") {
-            continue;
-        }
-        if let Ok(AgentEvent::ToolOutputSaved { id, path, bytes }) = serde_json::from_str(&line) {
-            out.insert(id, (path, bytes));
+                ..
+            }) => {
+                let saved = pending.remove(&id);
+                out.push(Logged {
+                    id,
+                    output,
+                    is_error,
+                    saved,
+                });
+            }
+            Ok(AgentEvent::ToolOutputSaved { id, path, bytes }) => {
+                pending.insert(id, (path, bytes));
+            }
+            _ => {}
         }
     }
     out
@@ -219,6 +215,7 @@ pub fn calls(messages: &[Message], log: &[Logged]) -> Vec<Call> {
                         arguments: c.arguments.clone(),
                         outcome: Outcome::Interrupted,
                         output: String::new(),
+                        saved: None,
                     });
                 }
             }
@@ -243,6 +240,7 @@ pub fn calls(messages: &[Message], log: &[Logged]) -> Vec<Call> {
         left.entry(l.id.as_str()).or_default().push(l);
     }
     let mut flags: Vec<Option<bool>> = vec![None; out.len()];
+    let mut saved: Vec<Option<(String, u64)>> = vec![None; out.len()];
     let mut answered: Vec<(usize, usize)> = out
         .iter()
         .enumerate()
@@ -259,13 +257,16 @@ pub fn calls(messages: &[Message], log: &[Logged]) -> Vec<Call> {
                 })
             });
             if let Some(at) = at {
-                flags[k] = Some(same.remove(at).is_error);
+                let l = same.remove(at);
+                flags[k] = Some(l.is_error);
+                saved[k] = l.saved.clone();
             }
         }
     }
-    for (c, flag) in out.iter_mut().zip(flags) {
+    for ((c, flag), saved) in out.iter_mut().zip(flags).zip(saved) {
         if c.result.is_some() {
             c.outcome = outcome(&c.output, flag);
+            c.saved = saved;
         }
     }
     out
@@ -367,6 +368,7 @@ mod tests {
             id: id.into(),
             output: output.into(),
             is_error,
+            saved: None,
         }
     }
 

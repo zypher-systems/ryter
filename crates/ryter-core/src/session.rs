@@ -752,7 +752,7 @@ impl Session {
     }
 
     /// Where a tool result too long for the model is kept whole, one file
-    /// a call (`<call id>.txt`). Removed with the session.
+    /// a call (`<call id>.txt`, `-N` added for a reused id). Removed with the session.
     pub fn out_dir(&self) -> PathBuf {
         self.dir.join(OUT_DIR)
     }

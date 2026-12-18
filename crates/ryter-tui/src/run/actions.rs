@@ -761,10 +761,6 @@ pub fn fill_view_from_session(view: &mut View, session: &Session) -> usize {
     let model = view.model.clone();
     let log = ryter_app::saved::logged(&session.dir);
     fill_chat(view, &session.transcript, &model, &log);
-    // Steps whose whole output was saved say so again, as they did live.
-    for (id, (path, bytes)) in ryter_app::saved::saved_outputs(&session.dir) {
-        crate::run::events::apply(view, AgentEvent::ToolOutputSaved { id, path, bytes });
-    }
     view.turn = view.turn.max(1);
     view.scroll.to_bottom();
     view.agent_hat = view.mode;
@@ -828,6 +824,13 @@ fn fill_chat(
     let ended: std::collections::HashMap<usize, Outcome> = saved
         .iter()
         .filter_map(|c| c.result.map(|r| (r, c.outcome)))
+        .collect();
+    // Steps whose whole output was saved say so again, as they did live:
+    // each its own file, by the result's row, so a reused id never lends
+    // one call's file to another.
+    let kept: std::collections::HashMap<usize, (String, u64)> = saved
+        .iter()
+        .filter_map(|c| Some((c.result?, c.saved.clone()?)))
         .collect();
     for (i, m) in messages.iter().enumerate() {
         match m.role.as_str() {
@@ -923,6 +926,17 @@ fn fill_chat(
                     if outcome == Outcome::Interrupted {
                         view.stop_tool(id);
                         continue;
+                    }
+                    // Live, this came just before the result.
+                    if let Some((path, bytes)) = kept.get(&i) {
+                        crate::run::events::apply(
+                            view,
+                            AgentEvent::ToolOutputSaved {
+                                id: id.clone(),
+                                path: path.clone(),
+                                bytes: *bytes,
+                            },
+                        );
                     }
                     crate::run::events::apply(
                         view,
@@ -1806,6 +1820,81 @@ mod tests {
             .collect();
         assert_eq!(users, ["update the client", "use the v2 endpoint"]);
         assert_eq!(v.turn, 1);
+    }
+
+    /// #220: a provider that sends no call ids gets `call_1` from Ryter
+    /// every round. A resumed session's rows each name their own saved
+    /// file, from the log's order, and a round that was not cut none.
+    #[test]
+    fn a_resumed_reused_id_keeps_each_rows_own_saved_output() {
+        let msg = |role: &str, content: &str| ryter_core::Message {
+            role: role.into(),
+            content: content.into(),
+            tool_call_id: None,
+            tool_calls: None,
+            messages_blocks: None,
+            reasoning_details: None,
+        };
+        let call = |cmd: &str| {
+            let mut m = msg("assistant", "");
+            m.tool_calls = Some(vec![ryter_core::AssistantToolCall {
+                id: "call_1".into(),
+                name: "bash".into(),
+                arguments: serde_json::json!({ "command": cmd }).to_string(),
+            }]);
+            m
+        };
+        let result = |content: &str| {
+            let mut m = msg("tool", content);
+            m.tool_call_id = Some("call_1".into());
+            m
+        };
+        let messages = [
+            msg("user", "run them"),
+            call("seq 1 30000"),
+            result("1\n… seq …"),
+            call("cat big.log"),
+            result("log\n… big …"),
+            call("true"),
+            result("[exit 0]"),
+        ];
+        let dir = tempfile::TempDir::new().unwrap();
+        let saved = |path: &str, bytes: u64| AgentEvent::ToolOutputSaved {
+            id: "call_1".into(),
+            path: path.into(),
+            bytes,
+        };
+        let done = |output: &str| AgentEvent::ToolResult {
+            id: "call_1".into(),
+            output: output.into(),
+            is_error: false,
+            duration_ms: Some(1),
+            diff: None,
+        };
+        let events: String = [
+            saved("/s/out/call_1.txt", 40_000),
+            done("1\n… seq …"),
+            saved("/s/out/call_1-2.txt", 50_000),
+            done("log\n… big …"),
+            done("[exit 0]"),
+        ]
+        .iter()
+        .map(|e| format!("{}\n", serde_json::to_string(e).unwrap()))
+        .collect();
+        std::fs::write(dir.path().join(ryter_core::session::EVENTS_FILE), events).unwrap();
+        let log = ryter_app::saved::logged(dir.path());
+        let mut v = View::new("c".into(), "m".into(), "/tmp".into());
+        fill_chat(&mut v, &messages, "m", &log);
+        let rows: Vec<Option<&str>> = v
+            .messages
+            .iter()
+            .filter(|m| matches!(m.kind, MessageKind::Tool { .. }))
+            .map(|m| m.meta.saved.as_ref().map(|(p, _)| p.as_str()))
+            .collect();
+        assert_eq!(
+            rows,
+            [Some("/s/out/call_1.txt"), Some("/s/out/call_1-2.txt"), None]
+        );
     }
 
     /// The model picker shows a provider's price; the sidebar must use it

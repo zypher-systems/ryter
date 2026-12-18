@@ -1082,10 +1082,6 @@ pub fn history_of(path: &Path) -> Vec<Value> {
         .parent()
         .map(ryter_app::saved::logged)
         .unwrap_or_default();
-    let saved = path
-        .parent()
-        .map(ryter_app::saved::saved_outputs)
-        .unwrap_or_default();
     let mut calls = ryter_app::saved::calls(&messages, &log)
         .into_iter()
         .peekable();
@@ -1119,7 +1115,7 @@ pub fn history_of(path: &Path) -> Vec<Value> {
                         "summary": ryter_core::tool_summary(&c.name, &args),
                         "outcome": c.outcome.as_str(),
                         "output": clip(&c.output, HISTORY_OUTPUT),
-                        "saved": saved.get(&c.id).map(|(path, bytes)| json!({
+                        "saved": c.saved.as_ref().map(|(path, bytes)| json!({
                             "path": path,
                             "bytes": bytes,
                             "line": ryter_app::wording::saved_output(*bytes),
@@ -1345,30 +1341,63 @@ mod tests {
             );
         }
         // History: the saved call's row carries the file and the line.
+        // The provider reuses `c1` every round (as Ryter's own made-up ids
+        // do): each row links to its own file, and the round that was not
+        // cut links to none.
+        let second = s.out_dir().join("c1-2.txt");
+        std::fs::write(&second, "another command\n").unwrap();
+        let second = second.display().to_string();
+        let call = |cmd: &str| {
+            json!({"role": "assistant", "content": "", "tool_calls": [
+                {"id": "c1", "name": "bash", "arguments": json!({"command": cmd}).to_string()},
+            ]})
+        };
         let lines = [
             json!({"role": "user", "content": "run it"}),
-            json!({"role": "assistant", "content": "", "tool_calls": [
-                {"id": "c1", "name": "bash", "arguments": "{\"command\":\"seq 1 99999\"}"},
-            ]}),
+            call("seq 1 99999"),
             json!({"role": "tool", "content": "1\n…", "tool_call_id": "c1"}),
+            call("cat big.log"),
+            json!({"role": "tool", "content": "log\n…", "tool_call_id": "c1"}),
+            call("true"),
+            json!({"role": "tool", "content": "[exit 0]", "tool_call_id": "c1"}),
         ];
         let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
         std::fs::write(s.dir.join("transcript.jsonl"), text).unwrap();
-        let ev = serde_json::to_string(&AgentEvent::ToolOutputSaved {
-            id: "c1".into(),
-            path: saved[0].clone(),
-            bytes: 49_152,
-        })
-        .unwrap();
-        std::fs::write(
-            s.dir.join(ryter_core::session::EVENTS_FILE),
-            format!("{ev}\n"),
-        )
-        .unwrap();
+        let saved_ev = |path: &str, bytes: u64| {
+            serde_json::to_string(&AgentEvent::ToolOutputSaved {
+                id: "c1".into(),
+                path: path.into(),
+                bytes,
+            })
+            .unwrap()
+        };
+        let result_ev = |output: &str| {
+            serde_json::to_string(&AgentEvent::ToolResult {
+                id: "c1".into(),
+                output: output.into(),
+                is_error: false,
+                duration_ms: Some(1),
+                diff: None,
+            })
+            .unwrap()
+        };
+        let log = [
+            saved_ev(&saved[0], 49_152),
+            result_ev("1\n…"),
+            saved_ev(&second, 2048),
+            result_ev("log\n…"),
+            result_ev("[exit 0]"),
+        ];
+        let log: String = log.iter().map(|l| format!("{l}\n")).collect();
+        std::fs::write(s.dir.join(ryter_core::session::EVENTS_FILE), log).unwrap();
         let items = history_of(&s.dir.join("transcript.jsonl"));
-        let tool = items.iter().find(|i| i["kind"] == "tool").unwrap();
-        assert_eq!(tool["saved"]["path"], saved[0]);
-        assert_eq!(tool["saved"]["line"], "full output saved (48 KB)");
+        let tools: Vec<&Value> = items.iter().filter(|i| i["kind"] == "tool").collect();
+        assert_eq!(tools.len(), 3);
+        assert_eq!(tools[0]["saved"]["path"], saved[0]);
+        assert_eq!(tools[0]["saved"]["line"], "full output saved (48 KB)");
+        assert_eq!(tools[1]["saved"]["path"], second);
+        assert_eq!(tools[1]["saved"]["line"], "full output saved (2 KB)");
+        assert!(tools[2]["saved"].is_null(), "{}", tools[2]);
     }
 
     /// #205: a call whose tool failed reads as failed from the event log

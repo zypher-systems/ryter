@@ -86,7 +86,8 @@ pub enum AgentEvent {
     ToolOutputSaved {
         /// Provider tool-call id.
         id: String,
-        /// The file, absolute: `<session>/out/<call id>.txt`.
+        /// The file, absolute: `<session>/out/<call id>[-N].txt`, its own even when the
+        /// id is reused. Screens pair it with the `ToolResult` that follows it.
         path: String,
         /// Its size in bytes.
         bytes: u64,
