@@ -231,7 +231,13 @@ remember_window() {
         { print }
         END { if (!done) print line }
     ' "$SETTINGS" > "$stage" || return 1
-    mv -f "$stage" "$SETTINGS" || return 1
+    if [ -L "$SETTINGS" ]; then
+        # A link (into a dotfiles folder, say) stays a link: write through it.
+        cat "$stage" > "$SETTINGS" || return 1
+        rm -f "$stage"
+    else
+        mv -f "$stage" "$SETTINGS" || return 1
+    fi
     stage=""
 }
 case "${RYTER_GUI:-}" in

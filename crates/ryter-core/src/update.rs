@@ -96,9 +96,15 @@ const INSTALL: &str =
 fn install_into(dir: &Path) -> String {
     format!(
         "curl -fsSL https://codevault.sh/zypher-systems/Ryter/raw/main/install.sh | \
-         RYTER_INSTALL_DIR='{}' sh",
-        dir.display()
+         RYTER_INSTALL_DIR={} sh",
+        sh_quoted(dir)
     )
+}
+
+/// `path` as one shell word, to paste: in single quotes, each `'` in it
+/// closed, escaped and reopened (`'\''`).
+fn sh_quoted(path: &Path) -> String {
+    format!("'{}'", path.display().to_string().replace('\'', r"'\''"))
 }
 
 /// `MAJOR.MINOR.PATCH`.
@@ -371,6 +377,23 @@ pub fn install(
     install_within(src, avail, exe, machine, PROBE_LIMIT)
 }
 
+/// One install at a time in this process: the launch check's install and
+/// `/update` or Update now run on threads of the same Ryter, and would
+/// otherwise put the same programs and menu files in place at once.
+static INSTALLING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// A staging file's name, `.ryter.update-<pid>-<n>-<name>`: no other call,
+/// in this process or another, uses it.
+fn staging_name(name: &str) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    format!(
+        ".ryter.update-{}-{}-{name}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
 /// [`install`], giving each new binary `limit` to report its version.
 fn install_within(
     src: &Source,
@@ -379,6 +402,10 @@ fn install_within(
     machine: &Machine,
     limit: Duration,
 ) -> Result<Option<String>> {
+    // A panic in another install leaves nothing this one relies on.
+    let _one = INSTALLING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let program = Program::of(exe);
     let (asset, path) = program.asset().ok_or_else(|| {
         Error::Config(format!(
@@ -523,16 +550,21 @@ fn add_window(
         Ok(t) => t,
         Err(e) => return Some(format!("the window wasn't added: {e}")),
     };
-    let staged = unpack(&tarball, path).and_then(|binary| stage(dir, &binary, version, limit, gui));
-    let tmp = match staged {
+    let binary = match unpack(&tarball, path) {
+        Ok(b) => b,
+        Err(e) => return Some(format!("the window wasn't added: {e}")),
+    };
+    let tmp = match stage_checked(dir, &binary, version, limit, gui) {
         Ok(tmp) => tmp,
-        Err(e) => {
+        // Only a window that wouldn't run points at WebKitGTK.
+        Err(Staging::DidntRun(e)) => {
             return Some(format!(
                 "the window wasn't added: it didn't start here ({e}). It needs WebKitGTK 4.1, \
                  which most desktops have; once that is installed, add it with: {}",
                 install_with_window(dir)
             ));
         }
+        Err(Staging::Other(e)) => return Some(format!("the window wasn't added: {e}")),
     };
     // A link never replaces anything: if something appeared at `gui`
     // meanwhile, it stays and the window isn't added.
@@ -565,8 +597,8 @@ fn add_window(
 fn install_with_window(dir: &Path) -> String {
     format!(
         "curl -fsSL https://codevault.sh/zypher-systems/Ryter/raw/main/install.sh | \
-         RYTER_GUI=1 RYTER_INSTALL_DIR='{}' sh",
-        dir.display()
+         RYTER_GUI=1 RYTER_INSTALL_DIR={} sh",
+        sh_quoted(dir)
     )
 }
 
@@ -635,8 +667,7 @@ fn put_file(dest: &Path, bytes: &[u8]) -> std::result::Result<(), String> {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let tmp = dir.join(format!(".ryter.update-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_file(&tmp);
+    let tmp = dir.join(staging_name(&name));
     let written = (|| {
         let mut f = std::fs::OpenOptions::new()
             .write(true)
@@ -934,36 +965,69 @@ fn stage(
     limit: Duration,
     exe: &Path,
 ) -> Result<PathBuf> {
+    stage_checked(dir, binary, version, limit, exe).map_err(Staging::into_error)
+}
+
+/// Why [`stage`] failed: the new binary didn't run here (a library it
+/// needs is missing, say), or something else did (the write, its version).
+enum Staging {
+    DidntRun(Error),
+    Other(Error),
+}
+
+impl Staging {
+    fn into_error(self) -> Error {
+        match self {
+            Staging::DidntRun(e) | Staging::Other(e) => e,
+        }
+    }
+}
+
+/// [`stage`], saying whether the new binary failed to run.
+fn stage_checked(
+    dir: &Path,
+    binary: &[u8],
+    version: Version,
+    limit: Duration,
+    exe: &Path,
+) -> std::result::Result<PathBuf, Staging> {
     clear_leftovers(dir);
-    let tmp = dir.join(format!(
-        ".ryter.update-{}-{}",
-        std::process::id(),
-        Program::of(exe).file()
-    ));
-    if let Err(e) = std::fs::write(&tmp, binary) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(Error::Config(match e.kind() {
+    let tmp = dir.join(staging_name(Program::of(exe).file()));
+    // A new name every call: create it, and refuse whatever is there.
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .and_then(|mut f| {
+            use std::io::Write;
+            f.write_all(binary)
+        });
+    if let Err(e) = written {
+        if e.kind() != std::io::ErrorKind::AlreadyExists {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        return Err(Staging::Other(Error::Config(match e.kind() {
             std::io::ErrorKind::PermissionDenied => format!(
                 "Ryter can't write to {}. Update it as the account that installed it: {}",
                 dir.display(),
                 install_into(dir)
             ),
             _ => format!("couldn't write the update to {}: {e}", dir.display()),
-        }));
+        })));
     }
     let checked = (|| {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))
-                .map_err(|e| Error::Io(e.to_string()))?;
+                .map_err(|e| Staging::Other(Error::Io(e.to_string())))?;
         }
-        let said = probe(&tmp, limit)?;
+        let said = probe(&tmp, limit).map_err(Staging::DidntRun)?;
         if said.split_whitespace().nth(1) != Some(&version.to_string()) {
-            return Err(Error::Config(format!(
+            return Err(Staging::Other(Error::Config(format!(
                 "the new binary reported {:?}, not version {version}; nothing was installed",
                 said.trim()
-            )));
+            ))));
         }
         Ok(())
     })();
@@ -2127,6 +2191,124 @@ mod tests {
             std::fs::read_dir(data.path()).unwrap().count(),
             0,
             "no entry"
+        );
+    }
+
+    /// A window that runs but isn't the release it says (a packaging slip)
+    /// isn't added either, and the reason given is that, not WebKitGTK.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn a_window_that_isnt_its_release_is_not_blamed_on_webkit() {
+        let src = release_with("9.9.9", Some("#!/bin/sh\necho 'ryter-gui 9.9.8'\n"));
+        let avail = check(&src, Version(0, 1, 0)).unwrap().unwrap();
+        let (dir, exe) = installed();
+        let data = TempDir::new().unwrap();
+        let also = install(
+            &src,
+            &avail,
+            &exe,
+            &desktop(data.path(), WindowChoice::Auto),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(also.starts_with("the window wasn't added: "), "{also}");
+        assert!(also.contains("not version 9.9.9"), "{also}");
+        assert!(!also.contains("WebKitGTK"), "{also}");
+        assert!(!also.contains("didn't start here"), "{also}");
+        assert_eq!(version_of(&exe), "ryter 9.9.9");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    /// Only a binary that didn't run is told apart: a failed write, or a
+    /// wrong version, is something else.
+    #[test]
+    fn staging_says_whether_the_binary_ran() {
+        let (dir, exe) = installed();
+        let limit = Duration::from_secs(5);
+        let ran = |binary: &[u8]| {
+            stage_checked(dir.path(), binary, Version(9, 9, 9), limit, &exe).map(|tmp| {
+                let _ = std::fs::remove_file(tmp);
+            })
+        };
+        assert!(ran(b"#!/bin/sh\necho 'ryter 9.9.9'\n").is_ok());
+        assert!(matches!(
+            ran(b"#!/nonexistent/loader\n"),
+            Err(Staging::DidntRun(_))
+        ));
+        assert!(matches!(
+            ran(b"#!/bin/sh\nexit 3\n"),
+            Err(Staging::DidntRun(_))
+        ));
+        assert!(matches!(
+            ran(b"#!/bin/sh\necho 'ryter 1.0.0'\n"),
+            Err(Staging::Other(_))
+        ));
+        let gone = dir.path().join("gone");
+        assert!(matches!(
+            stage_checked(&gone, b"x", Version(9, 9, 9), limit, &exe),
+            Err(Staging::Other(_))
+        ));
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            1,
+            "nothing left"
+        );
+    }
+
+    /// Each staging file has its own name, even within one process.
+    #[test]
+    fn every_staging_name_is_new() {
+        let a = staging_name("ryter");
+        let b = staging_name("ryter");
+        assert_ne!(a, b);
+        assert!(a.starts_with(&format!(".ryter.update-{}-", std::process::id())));
+        assert!(a.ends_with("-ryter"), "{a}");
+    }
+
+    /// The launch check's install and `/update` run in one process: two
+    /// installs at once each stage their own file, one after the other,
+    /// and both succeed with the new binary in place and nothing left over.
+    #[test]
+    fn two_installs_at_once_dont_collide() {
+        let src = signed_script("#!/bin/sh\nsleep 0.2\necho 'ryter 9.9.9'\n");
+        let avail = check(&src, Version(0, 1, 0)).unwrap().unwrap();
+        let (dir, exe) = installed();
+        let results: Vec<_> = std::thread::scope(|s| {
+            let runs: Vec<_> = (0..2)
+                .map(|_| s.spawn(|| install(&src, &avail, &exe, &quiet())))
+                .collect();
+            runs.into_iter().map(|r| r.join().unwrap()).collect()
+        });
+        for r in &results {
+            assert!(r.is_ok(), "{r:?}");
+        }
+        assert_eq!(version_of(&exe), "ryter 9.9.9");
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            1,
+            "only ryter"
+        );
+    }
+
+    /// A folder with a `'` in it is still one word in the command to paste.
+    #[test]
+    fn the_install_command_quotes_its_folder() {
+        let dir = Path::new("/home/o'neil/.local/bin");
+        assert_eq!(sh_quoted(dir), r"'/home/o'\''neil/.local/bin'");
+        assert!(install_into(dir).contains(r"RYTER_INSTALL_DIR='/home/o'\''neil/.local/bin' sh"));
+        assert!(
+            install_with_window(dir)
+                .contains(r"RYTER_GUI=1 RYTER_INSTALL_DIR='/home/o'\''neil/.local/bin' sh")
+        );
+        // What a shell makes of it.
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("printf %s {}", sh_quoted(dir)))
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "/home/o'neil/.local/bin"
         );
     }
 

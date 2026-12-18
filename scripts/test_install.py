@@ -246,6 +246,15 @@ class Window(Installer):
         self.assertEqual(settings.read_text(),
                          'schema = 1\n\nupdate_window = "never"\n[ui]\nupdate_window = "x"\n')
         self.assertEqual(list(settings.parent.glob('.settings.*')), [])
+        # A linked settings file stays a link, and what it points at changes.
+        kept = self.root / 'dotfiles-settings.toml'
+        kept.write_text('schema = 1\n')
+        settings.unlink()
+        settings.symlink_to(kept)
+        self.assertEqual(self.install_fixture(RYTER_GUI='1').returncode, 0)
+        self.assertTrue(settings.is_symlink())
+        self.assertEqual(kept.read_text(), 'schema = 1\nupdate_window = "auto"\n')
+        self.assertEqual(list(settings.parent.glob('.settings.*')), [])
         # Where RYTER_HOME says.
         home = self.root / 'elsewhere'
         self.assertEqual(self.install_fixture(RYTER_GUI='0', RYTER_HOME=str(home)).returncode, 0)

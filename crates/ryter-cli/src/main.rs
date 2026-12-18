@@ -984,16 +984,32 @@ fn trust_cmd() -> ryter_core::Result<()> {
     Ok(())
 }
 
+/// Whether `ryter update` may add the window, from the user's config. A
+/// config that doesn't load may hold a "never", so it's taken as never, and
+/// said: Ryter itself is still updated.
+fn window_choice(cfg: ryter_core::Result<config::Config>) -> ryter_core::config::WindowChoice {
+    match cfg {
+        Ok(c) => c.update.window,
+        Err(e) => {
+            eprintln!(
+                "ryter: your settings didn't load ({e}), so the window won't be added; \
+                 fix them and run `ryter update` again to add it"
+            );
+            ryter_core::config::WindowChoice::Never
+        }
+    }
+}
+
 /// `ryter update [--check]`.
 fn update_cmd(check_only: bool) -> ryter_core::Result<()> {
     use ryter_core::update::{self, Source, Version};
     if !check_only {
         // What `/update` and the window's Update now do; the window is added
         // beside this one as `[update] window` says.
-        let window = config::load(None, false)
-            .map(|c| c.update.window)
-            .unwrap_or_default();
-        println!("{}", update::run_now(window)?);
+        println!(
+            "{}",
+            update::run_now(window_choice(config::load(None, false)))?
+        );
         return Ok(());
     }
     let src = Source::new();
@@ -1504,6 +1520,19 @@ fn open_by_id(home: &std::path::Path, id: &str) -> ryter_core::Result<Session> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A config that doesn't load may hold a "never": `ryter update` then
+    /// doesn't add the window, rather than fall back to auto.
+    #[test]
+    fn a_config_that_doesnt_load_adds_no_window() {
+        use ryter_core::config::WindowChoice;
+        let failed = Err(Error::Config("bad".into()));
+        assert_eq!(window_choice(failed), WindowChoice::Never);
+        let mut cfg = config::Config::default();
+        assert_eq!(window_choice(Ok(cfg.clone())), WindowChoice::Auto);
+        cfg.update.window = WindowChoice::Never;
+        assert_eq!(window_choice(Ok(cfg)), WindowChoice::Never);
+    }
 
     /// `[ui] start_hat` is the TUI's. A script that calls `ryter -p`
     /// expects the work done, so headless stays in build unless told.
