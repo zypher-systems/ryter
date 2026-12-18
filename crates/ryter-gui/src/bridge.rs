@@ -235,6 +235,8 @@ struct Session {
     /// says it stored them: a model that refuses them gets the tray back,
     /// so the message can go again on another model.
     sent: crate::attach::Sent,
+    /// The stop of the last side question (`/btw`) sent.
+    btw_stop: Option<ryter_app::BtwStop>,
 }
 
 /// Whether a product Ryter started is running: the window asks before it
@@ -403,6 +405,7 @@ fn start(p: Prepared, opts: StartOpts) -> Session {
         mention_waiting: None,
         tray: ryter_app::Attachments::default(),
         sent: None,
+        btw_stop: None,
     }
 }
 
@@ -1040,11 +1043,13 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
                     "line": ryter_app::wording::btw_waiting(s.mode.as_str(), &model),
                 }),
             );
-            let _ = s.engine.work.send(Work::Btw { question });
+            let stop = ryter_app::BtwStop::new();
+            s.btw_stop = Some(stop.clone());
+            let _ = s.engine.work.send(Work::Btw { question, stop });
         }
         Cmd::BtwStop => {
-            if !s.busy {
-                s.engine.cancel.cancel();
+            if let Some(stop) = s.btw_stop.take() {
+                stop.stop(&s.engine.cancel, s.busy);
             }
         }
         Cmd::SetTools(mode) => match ryter_core::ToolsMode::parse(&mode) {

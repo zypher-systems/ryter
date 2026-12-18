@@ -36,7 +36,7 @@ pub use rules::rule_draft;
 pub use sidecar_settings::SidecarSettings;
 pub use slash::{CatalogAt, Expansion, Slash};
 pub use tests_seen::{TestsSeen, test_summary};
-pub use worker::{LiveSettings, ModelChecks, Work, WorkerInit, book_for};
+pub use worker::{BtwStop, LiveSettings, ModelChecks, Work, WorkerInit, book_for};
 
 /// What is said after the model when modes that had their own now follow
 /// it: ` · all modes follow it (plan had a model of its own)`. Empty when

@@ -195,6 +195,7 @@ pub fn run(opts: TuiOpts) -> ryter_core::Result<()> {
         sandbox: profile,
         cfg,
         mcp_host: attach_host,
+        btw_stop: None,
         perm_reply: None,
         ask_reply: None,
         plan_reply: None,

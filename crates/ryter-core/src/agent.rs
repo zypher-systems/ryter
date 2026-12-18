@@ -52,6 +52,9 @@ pub struct BtwAnswer {
 /// The most rounds a side question may take: each one sends the
 /// conversation again (from the cache, mostly), so it stays short.
 const BTW_ROUNDS: u32 = 4;
+/// What follows "stopped after 4 rounds" on a side question: its cap is
+/// fixed, not `[scout] rounds`.
+const BTW_ROUNDS_NOTE: &str = " (a side question takes 4 at most: ask a narrower one)";
 
 /// What goes in front of a side question: it is answered beside the
 /// conversation, not in it.
@@ -194,9 +197,7 @@ async fn scout_rounds(
             return Err(Error::Cancelled);
         }
         if run.rounds >= cap {
-            run.stopped = Some(format!(
-                "stopped after {cap} rounds ([scout] rounds in config.toml)"
-            ));
+            run.stopped = Some(format!("stopped after {cap} rounds{}", call.rounds_note));
             return Ok(());
         }
         run.rounds += 1;
@@ -205,7 +206,7 @@ async fn scout_rounds(
             system: Some(call.system.clone()),
             messages: run.messages.clone(),
             tools: call.tools.clone(),
-            max_tokens: Some(Agent::output_allowance(call.window).min(SCOUT_MAX_OUTPUT)),
+            max_tokens: Some(Agent::output_allowance(call.window).min(call.max_output)),
             reasoning: call.reasoning.clone(),
         };
         crate::compact::ensure_fits(&req, call.window)?;
@@ -359,6 +360,12 @@ struct ScoutCall {
     /// Who reads, for the line that refuses a tool it doesn't have:
     /// `the scout's`, `a side question's`.
     who: &'static str,
+    /// What follows "stopped after N rounds": where that cap is set.
+    rounds_note: &'static str,
+    /// The most one reply may run to: the scout's [`SCOUT_MAX_OUTPUT`], a
+    /// side question the conversation's own allowance (its mode's
+    /// reasoning effort spends from the same budget).
+    max_output: u32,
     provider: Arc<dyn Provider>,
     model: String,
     connection: String,
@@ -5293,6 +5300,8 @@ impl Agent {
         let reasoning = crate::config::reasoning_effort(self.cfg.as_ref(), self.role, &model);
         let call = ScoutCall {
             who: "the scout's",
+            rounds_note: " ([scout] rounds in config.toml)",
+            max_output: SCOUT_MAX_OUTPUT,
             provider,
             model,
             connection,
@@ -5423,6 +5432,11 @@ impl Agent {
         });
         let call = ScoutCall {
             who: "a side question's",
+            rounds_note: BTW_ROUNDS_NOTE,
+            // The turn's own ceiling, not the scout's: the mode's model
+            // reasons at the mode's effort, and a high effort's thinking
+            // would take all of a scout's 4096 and leave no answer.
+            max_output: CONVERSATION_MAX_OUTPUT,
             provider,
             model: model.clone(),
             connection,
@@ -8241,6 +8255,10 @@ mod tests {
         tools: Mutex<Vec<usize>>,
         /// The conversation each call was sent.
         said: Mutex<Vec<Vec<String>>>,
+        /// The output ceiling each call was sent.
+        ceilings: Mutex<Vec<Option<u32>>>,
+        /// The reasoning effort each call was sent.
+        efforts: Mutex<Vec<Option<String>>>,
     }
 
     #[async_trait::async_trait]
@@ -8248,6 +8266,8 @@ mod tests {
         async fn stream(&self, req: CompletionRequest) -> Result<crate::llm::DeltaStream> {
             self.models.lock().unwrap().push(req.model.clone());
             self.tools.lock().unwrap().push(req.tools.len());
+            self.ceilings.lock().unwrap().push(req.max_tokens);
+            self.efforts.lock().unwrap().push(req.reasoning.clone());
             self.said.lock().unwrap().push(
                 req.messages
                     .iter()
@@ -9496,6 +9516,13 @@ mod tests {
         // The same tools as the conversation, so its cache serves it.
         let tools = asked.tools.lock().unwrap().clone();
         assert_eq!(tools[0], tools[1]);
+        // The turn's output ceiling and effort, not the scout's 4096: the
+        // mode's reasoning would take all of that and leave no answer.
+        let ceilings = asked.ceilings.lock().unwrap().clone();
+        assert_eq!(ceilings[0], ceilings[1]);
+        assert!(ceilings[1].unwrap() > SCOUT_MAX_OUTPUT, "{ceilings:?}");
+        let efforts = asked.efforts.lock().unwrap().clone();
+        assert_eq!(efforts[0], efforts[1]);
         // Nothing of it in the conversation.
         assert_eq!(agent.session.transcript, before);
         // Its spend is the plan mode's, marked as not the conversation's size.
@@ -9537,6 +9564,28 @@ mod tests {
         assert!(!cwd.path().join("made.txt").exists());
         assert!(agent.session.transcript.is_empty());
         assert!(agent.btw("   ").await.is_err());
+    }
+
+    /// A side question that runs out of rounds says its own cap, not
+    /// `[scout] rounds`, which has no say over it.
+    #[tokio::test]
+    async fn a_side_question_out_of_rounds_names_its_own_cap() {
+        let p = ReplayProvider::scripted(
+            (0..BTW_ROUNDS)
+                .map(|i| write(&format!("made{i}.txt"), "x"))
+                .collect(),
+        );
+        let (_home, cwd, mut agent) = setup(p);
+        agent.role = Role::Build;
+        agent.ctx.role = Role::Build;
+        let got = agent.btw("make files").await.unwrap();
+        let stopped = got.stopped.unwrap();
+        assert_eq!(
+            stopped,
+            format!("stopped after {BTW_ROUNDS} rounds{BTW_ROUNDS_NOTE}")
+        );
+        assert!(!stopped.contains("[scout]"), "{stopped}");
+        assert!(!cwd.path().join("made0.txt").exists());
     }
 
     /// A no with a reason: the model reads the reason verbatim, then what

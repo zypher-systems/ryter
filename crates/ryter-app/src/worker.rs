@@ -19,6 +19,37 @@ use ryter_core::{
     StatusSnapshot, UserIo,
 };
 
+/// Stops one side question (`/btw`), whether it is out or still waiting
+/// behind other work. The worker resets the shared cancel flag when it
+/// takes the question up, which would wipe a stop sent before then: this
+/// one is the question's own, and is read after that reset.
+#[derive(Clone, Debug, Default)]
+pub struct BtwStop(Arc<std::sync::atomic::AtomicBool>);
+
+impl BtwStop {
+    /// A fresh stop, for one question.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Stop the question. The shared cancel flag is raised too, to cut a
+    /// question already out short, unless a turn is running: that turn
+    /// waits behind the question and is not the one stopped.
+    pub fn stop(&self, cancel: &Cancel, turn_running: bool) {
+        // Marked before the flag is raised: the worker resets the flag,
+        // then reads this, so a stop is never lost between the two.
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        if !turn_running {
+            cancel.cancel();
+        }
+    }
+
+    /// Whether it was stopped.
+    pub fn is_stopped(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
 /// Requests from the UI thread.
 pub enum Work {
     /// Stop the product Ryter started for a test. `reply` carries how it
@@ -47,6 +78,9 @@ pub enum Work {
     Btw {
         /// The question.
         question: String,
+        /// Its stop, kept by the screen that asked: a stop sent while it
+        /// still waits behind other work drops it before it is sent.
+        stop: BtwStop,
     },
     /// Fresh session.
     New,
@@ -679,14 +713,9 @@ pub fn run(init: WorkerInit) {
                     error: result.err().map(|e| e.to_string()),
                 });
             }
-            Ok(Work::Btw { question }) => {
+            Ok(Work::Btw { question, stop }) => {
                 let ev = match &mut agent {
-                    Some(a) => {
-                        a.ctx.cancel.reset();
-                        let mode = a.role;
-                        let model = a.mode_model();
-                        btw_event(&question, mode, &model, rt.block_on(a.btw(&question)))
-                    }
+                    Some(a) => run_btw(a, &rt, &question, &stop),
                     None => AgentEvent::Btw {
                         question,
                         mode: Role::Plan,
@@ -1082,6 +1111,26 @@ fn check_model_with(
         .map_err(|e| e.to_string())?;
     let p = http_provider(conn, key);
     rt.block_on(ryter_core::probe_model(&p, model))
+}
+
+/// Ask a side question, unless it was stopped while it waited: then
+/// nothing is sent, and nothing is spent.
+fn run_btw(
+    a: &mut Agent,
+    rt: &tokio::runtime::Runtime,
+    question: &str,
+    stop: &BtwStop,
+) -> AgentEvent {
+    a.ctx.cancel.reset();
+    let mode = a.role;
+    let model = a.mode_model();
+    // Read after the reset: a stop that came while it waited is kept.
+    let got = if stop.is_stopped() {
+        Err(ryter_core::Error::Cancelled)
+    } else {
+        rt.block_on(a.btw(question))
+    };
+    btw_event(question, mode, &model, got)
 }
 
 /// What a side question came to, as the screens are told it.
@@ -1491,6 +1540,81 @@ mod tests {
         ));
         assert_eq!(cfg.connections["ghost"].routing, None);
         assert_eq!(a.cfg.as_ref().unwrap().connections["ghost"].routing, None);
+    }
+
+    /// A side question stopped while it waited behind other work is not
+    /// sent: the worker's reset of the shared cancel flag, when it takes
+    /// the question up, does not wipe the stop. One not stopped is asked.
+    #[test]
+    fn a_side_question_stopped_while_it_waits_is_never_sent() {
+        let home = tempfile::TempDir::new().unwrap();
+        let cwd = tempfile::TempDir::new().unwrap();
+        let mut cfg = Config::default();
+        let mut ghost = cfg.connections["openrouter"].clone();
+        ghost.env_key = Some("RYTER_TEST_KEY_THAT_IS_NOT_SET".into());
+        ghost.api_key = None;
+        cfg.connections.insert("ghost".into(), ghost.clone());
+        let session = Session::create(home.path(), cwd.path(), "ghost".into(), "m".into()).unwrap();
+        let (ev_tx, _ev_rx) = mpsc::channel();
+        let (user_io, _asks) = UserIo::pair();
+        let cancel = Cancel::new();
+        let mut a = build_agent(BuildAgent {
+            cfg: &cfg,
+            profile: SandboxProfile::Off,
+            conn: ghost,
+            key: "k".into(),
+            session,
+            cwd: cwd.path(),
+            home: home.path(),
+            trusted: false,
+            conn_name: "ghost".into(),
+            model: "m".into(),
+            always_approve: false,
+            yolo: false,
+            ev_tx,
+            cancel: cancel.clone(),
+            steer: Default::default(),
+            user_io,
+        });
+        let asked = Arc::new(ryter_core::llm::ReplayProvider::new(vec![
+            ryter_core::llm::StreamDelta::Text("a side answer".into()),
+            ryter_core::llm::StreamDelta::Done,
+        ]));
+        a.provider = asked;
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        // Stopped before the worker took it up: nothing goes out.
+        let stop = BtwStop::new();
+        stop.stop(&cancel, false);
+        assert!(cancel.is_cancelled());
+        match run_btw(&mut a, &rt, "what is this?", &stop) {
+            AgentEvent::Btw { answer, error, .. } => {
+                assert_eq!(answer, None);
+                assert_eq!(error.as_deref(), Some("stopped"));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(
+            a.session.spend_log().unwrap().is_empty(),
+            "nothing was sent, so nothing was spent"
+        );
+        // A stop while a turn runs marks the question, and leaves the
+        // turn's flag alone.
+        let held = BtwStop::new();
+        cancel.reset();
+        held.stop(&cancel, true);
+        assert!(held.is_stopped());
+        assert!(!cancel.is_cancelled());
+        // A question not stopped is asked, after an earlier stop.
+        match run_btw(&mut a, &rt, "what is this?", &BtwStop::new()) {
+            AgentEvent::Btw { answer, error, .. } => {
+                assert_eq!(answer.as_deref(), Some("a side answer"));
+                assert_eq!(error, None);
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     /// A model on a connection Ryter doesn't have, or one with no key,

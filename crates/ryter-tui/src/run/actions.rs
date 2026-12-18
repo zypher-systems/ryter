@@ -49,6 +49,8 @@ pub struct Ctx {
     pub cfg: Config,
     /// Inbound MCP host for TCP listeners started from `/mcp`.
     pub mcp_host: Arc<dyn InboundHost>,
+    /// The stop of the last side question (`/btw`) sent.
+    pub btw_stop: Option<ryter_app::BtwStop>,
     /// Pending permission reply.
     pub perm_reply: Option<mpsc::Sender<Permission>>,
     /// Pending `ask_user` reply.
@@ -396,14 +398,16 @@ pub fn perform(view: &mut View, cx: &mut Ctx, action: Action) {
                     mode,
                     &model,
                 )));
-                cx.send(Work::Btw { question });
+                let stop = ryter_app::BtwStop::new();
+                cx.btw_stop = Some(stop.clone());
+                cx.send(Work::Btw { question, stop });
             }
         }
         // The side question's card closed while it was out. A turn sent
         // since waits behind it, and is not the one stopped.
         Action::BtwStop => {
-            if !view.busy {
-                cx.cancel.cancel();
+            if let Some(stop) = cx.btw_stop.take() {
+                stop.stop(&cx.cancel, view.busy);
             }
         }
         Action::UseConnection(name) => use_connection(view, cx, &name),
