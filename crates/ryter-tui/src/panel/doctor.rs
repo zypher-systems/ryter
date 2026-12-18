@@ -32,6 +32,8 @@ pub struct Doctor {
     saved: Option<String>,
     /// `trusted · sandbox workspace` context for the status slot.
     context: String,
+    /// Where a bug report goes by default, as shown.
+    report_folder: String,
 }
 
 impl Doctor {
@@ -48,6 +50,9 @@ impl Doctor {
                 if env.trusted { "trusted" } else { "untrusted" },
                 env.sandbox
             ),
+            report_folder: crate::run::display_home_path(&ryter_app::diag::default_folder(
+                &env.home,
+            )),
         }
     }
 }
@@ -80,7 +85,7 @@ impl Panel for Doctor {
     fn legend(&self, _view: &View) -> String {
         match &self.saved {
             Some(p) => format!("saved {p} · esc"),
-            None => "↑↓ move · enter details · c copy/save report · esc".into(),
+            None => "↑↓ move · enter details · c copy/save report · b bug report · esc".into(),
         }
     }
 
@@ -161,6 +166,9 @@ impl Panel for Doctor {
                 Outcome::Stay
             }
             KeyCode::Char('c') if !self.running => Outcome::Act(Action::SaveDoctorReport),
+            KeyCode::Char('b') => Outcome::Push(Box::new(super::bug_report::BugReport::new(
+                self.report_folder.clone(),
+            ))),
             _ => Outcome::Stay,
         }
     }

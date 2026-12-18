@@ -46,6 +46,9 @@ pub struct Config {
     /// list_dir (`.ryterignore`). Not a security boundary.
     #[serde(default)]
     pub ignore: IgnoreConfig,
+    /// `[logs]`: the diagnostic log in `~/.ryter/logs` (off by default).
+    #[serde(default)]
+    pub logs: LogsConfig,
     /// Per-model USD rates; always wins over shipped / catalog prices.
     #[serde(default)]
     pub pricing: BTreeMap<String, PriceOverride>,
@@ -115,6 +118,7 @@ impl Default for Config {
             scout: ScoutConfig::default(),
             map: MapConfig::default(),
             ignore: IgnoreConfig::default(),
+            logs: LogsConfig::default(),
             pricing: BTreeMap::new(),
             context_windows: BTreeMap::new(),
             mcp: McpSettings::default(),
@@ -754,6 +758,30 @@ impl Default for IgnoreConfig {
             ryterignore: true,
             others: false,
         }
+    }
+}
+
+/// `[logs]`: the diagnostic log, written to `~/.ryter/logs` only. Nothing
+/// leaves the machine; no key, token or message text is written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LogsConfig {
+    /// `off`, `error`, `warn`, `info` or `debug` ([`crate::diag::LEVELS`]).
+    pub level: String,
+}
+
+impl Default for LogsConfig {
+    fn default() -> Self {
+        Self {
+            level: "off".into(),
+        }
+    }
+}
+
+impl LogsConfig {
+    /// The level in effect: a word that names none is `off`.
+    pub fn level(&self) -> crate::diag::Level {
+        crate::diag::Level::parse(&self.level).unwrap_or_default()
     }
 }
 
@@ -1773,6 +1801,9 @@ struct SettingsFile {
     /// `[ignore]`, as both screens set it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ignore: Option<IgnoreFile>,
+    /// `[logs]`, as both screens set it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    logs: Option<LogsFile>,
     /// `[reasoning_effort]` per mode, as both screens set it, laid over
     /// `config.toml`'s key by key. `auto` is the mode's own default.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -1799,6 +1830,14 @@ struct IgnoreFile {
     ryterignore: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     others: Option<bool>,
+}
+
+/// `[logs]` in `settings.toml` and `config.toml`: only the keys present win.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct LogsFile {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    level: Option<String>,
 }
 
 /// `settings.toml`'s `[map]`.
@@ -1885,6 +1924,9 @@ fn apply_settings_file(cfg: &mut Config, path: &Path) {
             cfg.ignore.others = v;
         }
     }
+    if let Some(v) = file.logs.and_then(|l| l.level) {
+        cfg.logs.level = v;
+    }
     for (k, v) in file.reasoning_effort {
         cfg.reasoning_effort
             .insert(hat_seat_name(&k).to_string(), v);
@@ -1911,6 +1953,8 @@ pub struct SettingsChanges {
     pub ryterignore: Option<bool>,
     /// `[ignore] others` (`.aiderignore`, `.cursorignore`).
     pub other_ignores: Option<bool>,
+    /// `[logs] level`.
+    pub log_level: Option<String>,
     /// `[reasoning_effort]`, per mode: only the modes named change.
     pub reasoning_effort: BTreeMap<String, String>,
 }
@@ -1956,6 +2000,11 @@ pub fn save_settings_with(home: &Path, cfg: &Config, changes: &SettingsChanges) 
         ignore.others = Some(v);
     }
     let ignore = (ignore.ryterignore.is_some() || ignore.others.is_some()).then_some(ignore);
+    let logs = changes
+        .log_level
+        .clone()
+        .or(held.logs.and_then(|l| l.level))
+        .map(|level| LogsFile { level: Some(level) });
     let mut reasoning_effort = held.reasoning_effort;
     for (k, v) in &changes.reasoning_effort {
         reasoning_effort.insert(hat_seat_name(k).to_string(), v.clone());
@@ -1977,6 +2026,7 @@ pub fn save_settings_with(home: &Path, cfg: &Config, changes: &SettingsChanges) 
         scout,
         map,
         ignore,
+        logs,
         reasoning_effort,
     };
     let body = toml::to_string(&file).map_err(|e| Error::Config(e.to_string()))?;
@@ -2115,6 +2165,7 @@ struct ConfigFile {
     // Key by key, as settings.toml's: a file that sets one key must not
     // reset the other to its default over the user's choice.
     ignore: Option<IgnoreFile>,
+    logs: Option<LogsFile>,
     ui: Option<UiFile>,
     update: Option<UpdateConfig>,
     reasoning_effort: BTreeMap<String, String>,
@@ -2333,6 +2384,9 @@ impl ConfigFile {
             if let Some(v) = i.others {
                 cfg.ignore.others = v;
             }
+        }
+        if let Some(v) = self.logs.and_then(|l| l.level) {
+            cfg.logs.level = v;
         }
         // Rules add up across files; a later file's answer for the same
         // pattern replaces an earlier one's.
@@ -2567,6 +2621,40 @@ fn keyring_delete(connection: &str) {
     if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, &format!("connection:{connection}")) {
         let _ = entry.delete_credential();
     }
+}
+
+/// Every key and token the user has given Ryter, for the diagnostic log
+/// and a bug report to take out: each connection's key, the search
+/// provider's, the inbound MCP tokens, and each MCP server's env values
+/// and the values its command line gives to flags such as `--api-key`.
+/// Never shown or written.
+pub fn known_secrets(cfg: &Config, home: &Path) -> Vec<String> {
+    let mut out: Vec<String> = cfg
+        .connections
+        .keys()
+        .filter_map(|n| {
+            resolve_secret_in(cfg, &ConnectionId::new(n), home, |k| std::env::var(k).ok()).ok()
+        })
+        .collect();
+    if let Some(name) = cfg.search.key_name() {
+        if let Ok(v) = std::env::var(crate::tools::TAVILY_KEY_VAR) {
+            out.push(v);
+        }
+        if let Some(v) = stored_secret(name) {
+            out.push(v);
+        }
+    }
+    out.extend(list_mcp_tokens(home).into_values());
+    for s in cfg.mcp_servers.values() {
+        out.extend(s.env.values().cloned());
+        // A key given on the server's command line: `--api-key sk_…`.
+        out.extend(crate::diag::scrub::secret_args(
+            s.command
+                .split_whitespace()
+                .chain(s.args.iter().map(String::as_str)),
+        ));
+    }
+    out
 }
 
 /// Whether a connection has a resolvable key (never returns the secret).

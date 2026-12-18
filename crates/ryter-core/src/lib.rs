@@ -9,6 +9,7 @@ pub mod clock;
 pub mod compact;
 pub mod config;
 pub mod decisions;
+pub mod diag;
 pub mod diff;
 pub mod doctor;
 pub mod error;

@@ -26,6 +26,8 @@ pub const TEST_EVENT: &str = "settings_test";
 pub const RUNTIME_EVENT: &str = "settings_runtime";
 /// The doctor's checks.
 pub const DOCTOR_EVENT: &str = "doctor";
+/// A bug report was saved (its path and files), or why not.
+pub const BUG_REPORT_EVENT: &str = "bug_report";
 /// What sessions and checkpoints take up, and each cleanup's plan.
 pub const STORAGE_EVENT: &str = "storage";
 /// A skill's or command's file, to edit in the window.
@@ -41,6 +43,85 @@ static UPDATING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 
 /// The modes that can have a model of their own.
 const MODES: [&str; 2] = ["plan", "build"];
+
+/// Tell the page a bug report was saved, or why not: the `bug_report`
+/// event its button waits on, and a notice.
+fn report_saved(app: &AppHandle, saved: &Result<ryter_core::diag::bundle::Saved, String>) {
+    let shown = report_shown(saved);
+    let _ = app.emit(BUG_REPORT_EVENT, &shown);
+    notice(app, shown["text"].as_str().unwrap_or_default());
+}
+
+fn report_shown(saved: &Result<ryter_core::diag::bundle::Saved, String>) -> Value {
+    match saved {
+        Ok(r) => {
+            json!({ "ok": true, "path": r.path, "files": r.files, "text": ryter_app::diag::saved_line(r) })
+        }
+        Err(why) => json!({ "ok": false, "text": why }),
+    }
+}
+
+/// The session as a bug report needs it, kept where a report can be saved
+/// without the session's thread: that thread may be the one that crashed.
+#[derive(Debug, Clone)]
+pub struct Seen {
+    /// `~/.ryter`.
+    pub home: std::path::PathBuf,
+    /// The project.
+    pub cwd: std::path::PathBuf,
+    /// The project's `.ryter/` is trusted.
+    pub trusted: bool,
+    /// The open session.
+    pub session_id: String,
+}
+
+static SEEN: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
+
+/// Remember the session for [`report_alone`]. Called when it starts and
+/// whenever another session opens.
+pub fn seen(s: Seen) {
+    // A thread that panicked holding the lock left nothing half-written.
+    *SEEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(s);
+}
+
+/// Save a bug report without the session's thread, which has ended (a
+/// panic: its crash file is in the logs). The config is read again from
+/// disk, since the session's copy went with its thread. Runs on a thread
+/// of its own and answers as the session's thread would.
+pub fn report_alone(app: AppHandle, v: Value) {
+    std::thread::spawn(move || {
+        let seen = SEEN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        report_saved(&app, &save_alone(seen.as_ref(), &v));
+    });
+}
+
+/// [`report_alone`]'s work, apart from the window.
+fn save_alone(seen: Option<&Seen>, v: &Value) -> Result<ryter_core::diag::bundle::Saved, String> {
+    let Some(seen) = seen else {
+        return Err("The session never started, so there is nothing to report from here: run ryter doctor in a terminal.".to_string());
+    };
+    let cfg = config::load_at(&seen.home, Some(&seen.cwd), seen.trusted)
+        .map_err(|e| format!("The config didn't read, so no bug report was saved: {e}"))?;
+    ryter_app::diag::save_report(&ryter_app::diag::Report {
+        home: &seen.home,
+        cwd: &seen.cwd,
+        trusted: seen.trusted,
+        sandbox: cfg
+            .sandbox
+            .profile()
+            .unwrap_or(ryter_core::sandbox::SandboxProfile::Off),
+        cfg: &cfg,
+        program: "window",
+        session_id: &seen.session_id,
+        transcript: v.get("transcript").and_then(Value::as_bool) == Some(true),
+        folder: str_of(v, "folder"),
+    })
+}
 
 /// The sheet's picture: read from the session's config and Ryter's home.
 pub fn snapshot(s: &Session) -> Value {
@@ -145,6 +226,18 @@ pub fn snapshot(s: &Session) -> Value {
         "ignore_about": ryter_core::ryterignore::ABOUT,
         "efforts": ryter_app::sidecar_settings::EFFORTS,
         "colors": ryter_app::sidecar_settings::COLORS,
+        // The log level and the bug report (Settings > Doctor), in the
+        // words /settings and /doctor use.
+        "diag": {
+            "levels": ryter_core::diag::LEVELS,
+            "log_note": ryter_app::diag::LOG_NOTE,
+            "logs": ryter_core::diag::logs_dir(&s.home),
+            "default_folder": ryter_app::diag::default_folder(&s.home),
+            "save": ryter_app::diag::SAVE_LABEL,
+            "about": ryter_app::diag::ABOUT,
+            "transcript": ryter_app::diag::TRANSCRIPT_LABEL,
+            "transcript_note": ryter_app::diag::TRANSCRIPT_NOTE,
+        },
         "permissions": s.cfg.permissions,
         "hooks": s.cfg.hooks,
         "mcp": {
@@ -548,6 +641,24 @@ pub fn act(s: &mut Session, app: &AppHandle, v: &Value) {
         "storage" => {
             let _ = app.emit(STORAGE_EVENT, &storage_view(s));
             return;
+        }
+        "bug_report" => {
+            let saved = ryter_app::diag::save_report(&ryter_app::diag::Report {
+                home: &s.home,
+                cwd: &s.cwd,
+                trusted: s.trusted,
+                sandbox: s
+                    .cfg
+                    .sandbox
+                    .profile()
+                    .unwrap_or(ryter_core::sandbox::SandboxProfile::Off),
+                cfg: &s.cfg,
+                program: "window",
+                session_id: &s.session_id,
+                transcript: v.get("transcript").and_then(Value::as_bool) == Some(true),
+                folder: str_of(v, "folder"),
+            });
+            return report_saved(app, &saved);
         }
         "storage_clean" => {
             let Some(cleanup) = cleanup_of(v) else {
@@ -1087,6 +1198,9 @@ fn read_sidecar(cfg: &config::Config, v: &Value) -> ryter_app::SidecarSettings {
     if let Some(b) = x.get("other_ignores").and_then(Value::as_bool) {
         out.other_ignores = b;
     }
+    if let Some(l) = opt_str(x, "log_level") {
+        out.log_level = l;
+    }
     out
 }
 
@@ -1355,6 +1469,40 @@ fn bench_step(p: &ryter_bench::Progress) -> Value {
 mod tests {
     use super::*;
 
+    /// With the session's thread gone, a bug report is still saved, from
+    /// the config on disk, and says so the same way; with no session ever
+    /// seen it says why not.
+    #[test]
+    fn a_bug_report_is_saved_without_the_sessions_thread() {
+        let home = tempfile::TempDir::new().unwrap();
+        let cwd = tempfile::TempDir::new().unwrap();
+        let out = tempfile::TempDir::new().unwrap();
+        let seen = Seen {
+            home: home.path().to_path_buf(),
+            cwd: cwd.path().to_path_buf(),
+            trusted: false,
+            session_id: "none".into(),
+        };
+        let v = json!({ "do": "bug_report", "transcript": false, "folder": out.path() });
+        let saved = save_alone(Some(&seen), &v).expect("saved");
+        assert!(
+            saved.path.starts_with(out.path()),
+            "{}",
+            saved.path.display()
+        );
+        let shown = report_shown(&Ok(saved));
+        assert_eq!(shown["ok"], true);
+        assert!(
+            shown["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("Bug report saved")
+        );
+        let refused = report_shown(&save_alone(None, &v));
+        assert_eq!(refused["ok"], false);
+        assert!(refused["text"].as_str().unwrap().contains("never started"));
+    }
+
     /// Settings → Updates reads both choices, and refuses a word it
     /// doesn't know without changing either.
     #[test]
@@ -1401,6 +1549,7 @@ mod tests {
                 "colors": "16",
                 "ryterignore": false,
                 "other_ignores": true,
+                "log_level": "info",
             } }),
         );
         assert_eq!(sent.effort("plan"), "auto", "not sent, kept");
@@ -1420,6 +1569,7 @@ mod tests {
         );
         assert_eq!(back.colors, "16");
         assert_eq!((back.ryterignore, back.other_ignores), (false, true));
+        assert_eq!(back.log_level, "info", "Settings > Doctor's log level");
         assert_eq!(
             std::fs::read_to_string(home.path().join("config.toml")).unwrap(),
             original
@@ -1433,6 +1583,30 @@ mod tests {
             (cleared.scout_connection, cleared.scout_model),
             (None, None)
         );
+    }
+
+    /// Settings > Doctor saves a bug report through the session, with the
+    /// transcript box and the folder, and its log level through the same
+    /// save as the TUI's /settings; the page's script errors go to the log.
+    #[test]
+    fn the_doctor_section_saves_a_report_and_the_log_level() {
+        let js = include_str!("../ui/settings.js");
+        let diag = &js[js.find("function diagParts(s)").unwrap()..];
+        let diag = &diag[..diag.find("\n}\n").unwrap()];
+        assert!(
+            diag.contains(
+                "act({ do: \"bug_report\", transcript: b.transcript, folder: b.folder.trim() })"
+            ) && diag.contains("sidecar: { log_level: v }"),
+            "{diag}"
+        );
+        assert!(
+            js.contains("bug: { transcript: false,"),
+            "the box starts unticked"
+        );
+        assert!(js.contains("listen(\"bug_report\""));
+        let app = include_str!("../ui/app.js");
+        assert!(app.contains("invoke(\"page_error\""));
+        assert!(app.contains("window.addEventListener(\"unhandledrejection\""));
     }
 
     /// Settings > Models' price fields read as the TUI's line does: all

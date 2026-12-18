@@ -269,6 +269,9 @@ fn main() -> ExitCode {
     {
         return ExitCode::from(ryter_core::sudo::helper_main() as u8);
     }
+    // A panic writes a crash file to ~/.ryter/logs (the TUI's own run
+    // also puts the terminal back first).
+    ryter_core::diag::crash::install(&config::home_dir(), "cli");
     let cli = Cli::parse();
     match cli.command {
         Some(Command::Version) => {
@@ -480,6 +483,7 @@ fn run_headless(cli: Cli) -> ryter_core::Result<ExitCode> {
         cfg.limits.rounds = r;
     }
     let profile = resolve_sandbox(cli.sandbox.as_deref(), &cfg)?;
+    ryter_app::diag::start(&config::home_dir(), &cfg, "cli");
     let rt = sandbox::runtime(profile).map_err(|e| Error::Io(e.to_string()))?;
     rt.block_on(run_prompt(cli, cfg, cwd, profile))
 }
@@ -565,6 +569,7 @@ async fn run_prompt(
         // Whether the reply so far ends mid-line, so a notice starts its own.
         let mut open_line = false;
         while let Ok(ev) = rx.recv() {
+            ryter_app::diag::note_event(&ev);
             if json {
                 // Ephemeral: several a second while a command runs.
                 if matches!(ev, AgentEvent::ToolLive { .. }) {

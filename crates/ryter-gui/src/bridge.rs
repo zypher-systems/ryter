@@ -240,6 +240,8 @@ pub fn spawn(
                 ..StartOpts::default()
             };
             let prepared = ryter_app::prepare(&opts).map_err(|e| e.to_string())?;
+            // The log (0.68.0), in ~/.ryter/logs: off unless a level is set.
+            ryter_app::diag::start(&prepared.home, &prepared.cfg, "window");
             Ok::<_, String>(start(prepared, opts))
         })();
         match started {
@@ -299,6 +301,12 @@ fn start(p: Prepared, opts: StartOpts) -> Session {
     };
     let spend = ryter_app::saved::spend(&session.meta);
     let session_id = session.meta.id.to_string();
+    settings::seen(settings::Seen {
+        home: home.clone(),
+        cwd: cwd.clone(),
+        trusted,
+        session_id: session_id.clone(),
+    });
     let session_title = session.meta.title.clone();
     let trust_needed = config::asks_for_trust(&cwd, cfg.features.claude) && !trusted;
     let engine = ryter_app::spawn(ryter_app::Spawn {
@@ -362,10 +370,14 @@ fn start(p: Prepared, opts: StartOpts) -> Session {
 
 fn run(s: &mut Session, app: &AppHandle, cmds: &Receiver<Cmd>) {
     send_init(s, app);
+    // A debug build's crash on purpose (`RYTER_TEST_PANIC=1`): the crash
+    // file is written; the session's thread ends.
+    ryter_app::diag::forced_panic();
     loop {
         // The worker's events first, so a card never comes before the tool
         // row it belongs to.
         while let Ok(ev) = s.engine.events.try_recv() {
+            ryter_app::diag::note_event(&ev);
             on_event(s, app, ev);
         }
         while let Ok(req) = s.engine.prompts.try_recv() {
@@ -491,6 +503,12 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
         AgentEvent::McpStatus { servers } => s.mcp_status = servers.clone(),
         AgentEvent::Session { id, title } => {
             s.session_id = id.clone();
+            settings::seen(settings::Seen {
+                home: s.home.clone(),
+                cwd: s.cwd.clone(),
+                trusted: s.trusted,
+                session_id: id.clone(),
+            });
             s.session_title = title.clone();
             let _ = app.emit(SESSIONS_EVENT, &sessions(&s.home, &s.cwd));
         }
@@ -1065,6 +1083,21 @@ fn answer_card(s: &mut Session, app: &AppHandle, id: u64, answer: &Value) {
         }
     }
     let _ = app.emit(ASK_DONE_EVENT, &json!({ "id": id }));
+}
+
+/// A settings change the session's thread can't take, because it has
+/// ended (a panic; the window stays open). A bug report, the one thing
+/// worth doing then, is saved without it; anything else is refused out
+/// loud rather than left waiting.
+pub fn settings_without_session(app: AppHandle, action: Value) {
+    if action.get("do").and_then(Value::as_str) == Some("bug_report") {
+        settings::report_alone(app, action);
+    } else {
+        notice(
+            &app,
+            "The session stopped (its crash file is in ~/.ryter/logs): reopen the window. Settings > Doctor can still save a bug report.",
+        );
+    }
 }
 
 fn notice(app: &AppHandle, text: &str) {

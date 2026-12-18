@@ -291,6 +291,15 @@ impl Settings {
                 Kind::Toggle(view.ui.open_pages),
             )
             .origin(origin(&view.ui.open_pages, &d.open_pages)),
+            // The diagnostic log (0.68.0): ~/.ryter/logs, never sent.
+            Field::new("g_diag", "diagnostics · never sent", Kind::Header),
+            select(
+                "log_level",
+                "log level",
+                &ryter_core::diag::LEVELS,
+                &sc.log_level,
+                &sd.log_level,
+            ),
         ];
         Self {
             form: Form::new(fields),
@@ -416,6 +425,9 @@ impl Settings {
         }
         if let Some(v) = toggle("other_ignores") {
             sc.other_ignores = v;
+        }
+        if let Some(v) = sel("log_level") {
+            sc.log_level = v;
         }
     }
 }

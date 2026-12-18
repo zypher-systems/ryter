@@ -1,0 +1,30 @@
+
+ ●●● RYTER
+
+  New session                                  ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
+ ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊
+   save a bug report                                  nothing is sent   ┊ MODES
+  ›[ ] Include this session's transcript                                ┊ ● Plan   grok-4.6
+   · folder  ~/.ryter/bug-reports                             default   ┊ ┃ Build
+   ↓ Save a bug report                                                  ┊   grok-4.6
+                                                                        ┊   asks when risky
+   Version, OS, your config with keys and tokens taken out, the         ┊ ◇ Auto  plans and builds
+   doctor's report, the recent log and crash files. Nothing is sent:    ┊
+   you choose whom to send the file to.                                 ┊
+   Your messages and the model's replies, with keys taken out. Off      ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+   unless you tick it.                                                  ┊ Context
+                                                                        ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                                                                        ┊ 12k of 256k           5%
+                                                                        ┊
+                                                                        ┊
+                                                                        ┊
+   ↑↓ move   space tick   enter change   s save   esc back              ┊
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊
+                                                                        ┊
+                                                                        ┊
+                                                                        ┊
+  ╭──────────────────────────────────────────────────────────────────╮  ┊
+  │ Build  › what should change?                                     │  ┊
+  ╰──────────────────────────────────────────────────────────────────╯  ┊
+                                                                        ┊
+

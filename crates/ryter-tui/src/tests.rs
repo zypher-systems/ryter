@@ -5992,3 +5992,39 @@ fn the_skills_panel_shows_front_matter_and_runs_with_arguments() {
     let s = render_to_string(&v, 120, 40);
     assert!(s.contains("/port names a model (opus)"), "{s}");
 }
+
+/// 0.68.0: `/doctor` → `b` saves a bug report: the transcript's box
+/// unticked, the default folder, and what a report holds.
+#[test]
+fn snapshot_bug_report_panel() {
+    let mut v = with_panel(PanelId::Doctor);
+    let _ = crate::panel::handle_key(
+        &mut v,
+        KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE),
+    );
+    assert_eq!(v.panels.top().map(|p| p.kind()), Some("bug report"));
+    // The test's home is a folder of its own: the snapshot shows the
+    // default as a user's home has it.
+    v.panels.pop();
+    v.panels
+        .push(Box::new(crate::panel::bug_report::BugReport::new(
+            "~/.ryter/bug-reports".into(),
+        )));
+    all_sizes("panel-bug-report", &v);
+}
+
+/// 0.68.0: `/settings` has the log level, off by default, with the rest
+/// of the settings saved to settings.toml.
+#[test]
+fn settings_has_the_log_level() {
+    let v = with_panel(PanelId::Settings);
+    let p = v.panels.top().unwrap();
+    let text: String = p
+        .render(&v, 100, 200, crate::theme::Theme::truecolor_dark())
+        .lines
+        .iter()
+        .flat_map(|l| l.spans.iter().map(|s| s.content.to_string()))
+        .collect();
+    assert!(text.to_lowercase().contains("diagnostics"), "{text}");
+    assert!(text.contains("log level"));
+}

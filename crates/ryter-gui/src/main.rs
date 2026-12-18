@@ -246,10 +246,20 @@ fn home() -> Option<std::path::PathBuf> {
         .and_then(|h| h.canonicalize().ok())
 }
 
+/// An error the page's scripts hit (`window.onerror`, an unhandled
+/// rejection), for the diagnostic log. Written only when a level is set.
+#[tauri::command]
+fn page_error(text: String) {
+    ryter_app::diag::page_error(&text);
+}
+
 /// The settings sheet: read it (`{"do": "get"}`) or change one thing.
 #[tauri::command]
-fn settings(action: serde_json::Value, cmds: Cmds<'_>) {
-    let _ = cmds.send(Cmd::Settings(action));
+fn settings(action: serde_json::Value, cmds: Cmds<'_>, app: tauri::AppHandle) {
+    // The session's thread is gone (it panicked: the window stays open).
+    if let Err(mpsc::SendError(Cmd::Settings(action))) = cmds.send(Cmd::Settings(action)) {
+        bridge::settings_without_session(app, action);
+    }
 }
 
 /// Ctrl+C in the terminal, or a `kill`, closes the window the way its
@@ -301,6 +311,8 @@ fn main() -> ExitCode {
     {
         return ExitCode::from(ryter_core::sudo::helper_main() as u8);
     }
+    // A panic writes a crash file to ~/.ryter/logs.
+    ryter_core::diag::crash::install(&ryter_core::config::home_dir(), "window");
     let mut latest = false;
     let mut args = std::env::args_os().skip(1).filter(|a| {
         let c = a == "--continue" || a == "-c";
@@ -361,6 +373,7 @@ fn main() -> ExitCode {
             draft_commit,
             commit,
             settings,
+            page_error,
             projects,
             choose_folder,
             open_project

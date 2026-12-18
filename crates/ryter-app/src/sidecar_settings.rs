@@ -64,6 +64,14 @@ pub struct SidecarSettings {
     /// `[ignore] others`: `.aiderignore` and `.cursorignore` do too.
     #[serde(default)]
     pub other_ignores: bool,
+    /// `[logs] level`: the diagnostic log in `~/.ryter/logs`, one of
+    /// [`ryter_core::diag::LEVELS`]. `off` writes nothing.
+    #[serde(default = "log_off")]
+    pub log_level: String,
+}
+
+fn log_off() -> String {
+    "off".into()
 }
 
 fn yes() -> bool {
@@ -116,6 +124,7 @@ impl SidecarSettings {
             colors,
             ryterignore: cfg.ignore.ryterignore,
             other_ignores: cfg.ignore.others,
+            log_level: cfg.logs.level().as_str().to_string(),
         }
     }
 
@@ -190,6 +199,14 @@ impl SidecarSettings {
                 COLORS.join(", ")
             ));
         }
+        s.log_level = self.log_level.trim().to_ascii_lowercase();
+        if !ryter_core::diag::LEVELS.contains(&s.log_level.as_str()) {
+            return Err(format!(
+                "No log level called {}: it is one of {}.",
+                s.log_level,
+                ryter_core::diag::LEVELS.join(", ")
+            ));
+        }
         Ok(s)
     }
 
@@ -213,6 +230,7 @@ impl SidecarSettings {
                 .collect(),
             ryterignore: (self.ryterignore != was.ryterignore).then_some(self.ryterignore),
             other_ignores: (self.other_ignores != was.other_ignores).then_some(self.other_ignores),
+            log_level: (self.log_level != was.log_level).then(|| self.log_level.clone()),
         }
     }
 
@@ -233,6 +251,7 @@ impl SidecarSettings {
         cfg.ui.colors = self.colors.clone();
         cfg.ignore.ryterignore = self.ryterignore;
         cfg.ignore.others = self.other_ignores;
+        cfg.logs.level = self.log_level.clone();
     }
 
     /// The ignore files these settings read.
@@ -267,6 +286,8 @@ pub fn save(home: &Path, cfg: &mut Config, new: &SidecarSettings) -> Result<(), 
     new.apply(&mut next);
     config::save_settings_with(home, &next, &new.changes_from(&was)).map_err(|e| e.to_string())?;
     *cfg = next;
+    // The log writes at the new level from now, whichever screen saved it.
+    ryter_core::diag::log::set_level(cfg.logs.level());
     Ok(())
 }
 
@@ -320,6 +341,8 @@ mod tests {
         assert!(want.ryterignore && !want.other_ignores, "the defaults");
         want.ryterignore = false;
         want.other_ignores = true;
+        assert_eq!(want.log_level, "off", "the log is off by default");
+        want.log_level = "Debug".into();
         save(home.path(), &mut cfg, &want).unwrap();
         assert_eq!(
             std::fs::read_to_string(home.path().join("config.toml")).unwrap(),
@@ -337,6 +360,13 @@ mod tests {
         assert_eq!((got.effort("plan"), got.effort("build")), ("auto", "off"));
         assert_eq!(got.colors, "256");
         assert_eq!((got.ryterignore, got.other_ignores), (false, true));
+        assert_eq!(got.log_level, "debug");
+        assert_eq!(again.logs.level(), ryter_core::diag::Level::Debug);
+        assert!(
+            std::fs::read_to_string(home.path().join("settings.toml"))
+                .unwrap()
+                .contains("[logs]\nlevel = \"debug\"")
+        );
         assert_eq!(
             ryter_core::ryterignore::Ignores::from_config(&again.ignore),
             got.ignores()
@@ -387,7 +417,8 @@ mod tests {
         let mut cfg = load(home.path());
         let good = SidecarSettings::from_config(&cfg);
         type Change = fn(&mut SidecarSettings);
-        let wrong: [(&str, Change); 6] = [
+        let wrong: [(&str, Change); 7] = [
+            ("No log level called loud", |s| s.log_level = "loud".into()),
             ("No connection called nowhere", |s| {
                 s.scout_connection = Some("nowhere".into());
             }),

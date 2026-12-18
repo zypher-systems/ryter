@@ -5,7 +5,7 @@
 // the TUI makes.
 "use strict";
 
-const ST = { ruleDraft: null, updating: false, snap: null, section: "connections", tests: {}, runtimes: {}, doctor: null, storage: null, token: null, file: null, routing: null, bench: { running: false, log: [], seats: new Set(), level: "standard", sandbox: "workspace" } };
+const ST = { bug: { transcript: false, folder: "", result: null, saving: false }, ruleDraft: null, updating: false, snap: null, section: "connections", tests: {}, runtimes: {}, doctor: null, storage: null, token: null, file: null, routing: null, bench: { running: false, log: [], seats: new Set(), level: "standard", sandbox: "workspace" } };
 
 function act(change) { return call("settings", { action: change }); }
 
@@ -125,6 +125,28 @@ function copyText(t) {
   };
   if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(() => toast("Copied."), fallback);
   else fallback();
+}
+
+// Settings > Doctor's log level and bug report, in the words the TUI's
+// /settings and /doctor use (ryter-app's diag). Nothing is sent.
+function diagParts(s) {
+  const g = s.diag, b = ST.bug;
+  const folder = text(b.folder, g.default_folder, { "aria-label": "Folder", oninput: (e) => { b.folder = e.target.value; } });
+  const r = b.result;
+  return [
+    h("Log", g.log_note),
+    field("Log level", select(g.levels.map((l) => [l, l]), s.sidecar.log_level || "off", (v) => act({ do: "save_settings", sidecar: { log_level: v } })), "Written to " + g.logs),
+    h(g.save, g.about),
+    el("div", { class: "toggles" },
+      field(g.transcript, toggle(b.transcript, (on) => { b.transcript = on; }), g.transcript_note)),
+    field("Folder", folder, "Empty: " + g.default_folder),
+    el("div", { class: "row" },
+      el("button", { type: "button", class: "btn btn-sm", disabled: b.saving || null, onclick: () => {
+        b.saving = true; b.result = null; redraw();
+        act({ do: "bug_report", transcript: b.transcript, folder: b.folder.trim() });
+      } }, b.saving ? "Saving…" : g.save)),
+    r ? el("div", { class: r.ok ? "muted" : "sys err" }, (r.ok ? "✓ " : "✗ ") + r.text) : null,
+  ];
 }
 
 const DRAW = {
@@ -514,16 +536,16 @@ const DRAW = {
     ];
   },
 
-  doctor() {
+  doctor(s) {
     const d = ST.doctor;
-    if (!d) return [h("Doctor"), el("div", { class: "muted" }, "Checking…")];
     const mark = { pass: "✓", ok: "✓", warn: "!", fail: "✗", info: "·" };
-    return [
+    const checks = !d ? [h("Doctor"), el("div", { class: "muted" }, "Checking…")] : [
       h("Doctor", d.failed ? "Something failed: see the ✗ rows." : "Environment, keys, sandbox and provider checks."),
       el("div", { class: "table" }, d.checks.map((c) => el("div", { class: "tr" },
         el("span", { class: "check-mark " + c.status }, mark[c.status] || "·"), el("span", { class: "conn-name" }, c.name), el("span", { class: "muted grow" }, c.detail)))),
       el("div", { class: "row" }, el("button", { type: "button", class: "btn btn-sm", onclick: () => { ST.doctor = null; redraw(); act({ do: "doctor" }); } }, "Run again")),
     ];
+    return checks.concat(s && s.diag ? diagParts(s) : []);
   },
 
   storage() {
@@ -697,6 +719,7 @@ listen("settings_test", (e) => { ST.tests[e.payload.name] = e.payload; redraw();
 listen("settings_runtime", (e) => { ST.runtimes[e.payload.name] = e.payload; redraw(); });
 listen("doctor", (e) => { ST.doctor = e.payload; redraw(); });
 listen("storage", (e) => { ST.storage = e.payload; redraw(); });
+listen("bug_report", (e) => { ST.bug.saving = false; ST.bug.result = e.payload; redraw(); });
 listen("settings_file", (e) => drawFile(e.payload));
 listen("bench", (e) => {
   const p = e.payload, b = ST.bench;

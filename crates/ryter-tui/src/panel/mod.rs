@@ -4,6 +4,7 @@
 //! framework draws the shared chrome, dims what is behind, and drops a shadow.
 
 pub mod benchmark;
+pub mod bug_report;
 pub mod changes;
 pub mod chrome;
 pub mod commit;
@@ -163,6 +164,8 @@ pub enum Notice {
     Doctor(Vec<(String, String, String)>),
     /// A file export finished (`/spend e`, `/doctor c`).
     Exported(String),
+    /// A bug report was saved (its line), or why not.
+    BugReport(Result<String, String>),
     /// Models arrived for the picker (`/models`).
     Models {
         /// Catalog rows.

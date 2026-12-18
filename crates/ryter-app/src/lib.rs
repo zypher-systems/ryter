@@ -8,6 +8,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod diag;
 pub mod host;
 pub mod launch;
 pub mod models;
