@@ -305,7 +305,7 @@ fn opt_str(v: &Value, k: &str) -> Option<String> {
 /// One change from the sheet: `{"do": "...", ...}`.
 pub fn act(s: &mut Session, app: &AppHandle, v: &Value) {
     let busy_refused = |s: &Session| {
-        if s.busy {
+        if s.turn.busy {
             notice(app, "A turn is running: wait for it, or stop it, first.");
             true
         } else {
@@ -331,7 +331,7 @@ pub fn act(s: &mut Session, app: &AppHandle, v: &Value) {
                     notice(app, &format!("Key saved for {name} in {store}."));
                     if s.cfg.search.key_name() == Some(name.as_str()) {
                         let _ = s.engine.work.send(Work::ReloadSearch);
-                    } else if !s.busy {
+                    } else if !s.turn.busy {
                         use_connection(s, app, &name);
                     }
                 }
@@ -1380,7 +1380,7 @@ fn start_bench(s: &mut Session, app: &AppHandle, v: &Value) {
     if s.bench.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
         return notice(app, "A benchmark run is already going.");
     }
-    if s.busy {
+    if s.turn.busy {
         return notice(app, "Wait for the turn to finish before a benchmark run.");
     }
     if let Err(why) = ryter_bench::guard_available() {

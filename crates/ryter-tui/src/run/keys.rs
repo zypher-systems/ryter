@@ -257,8 +257,9 @@ fn ctrl_c(view: &mut View) -> Action {
     Action::None
 }
 
-/// `Esc` precedence (`R-COMP-15`): panel → palette → handoff → queued →
-/// in-flight turn → clear composer.
+/// `Esc` precedence (`R-COMP-15`): panel → palette → handoff → steering →
+/// the newest queued message (one per press) → in-flight turn → clear
+/// composer.
 fn esc(view: &mut View) -> Action {
     if view.mention.is_some() {
         crate::mention::close(view);
@@ -278,9 +279,9 @@ fn esc(view: &mut View) -> Action {
         view.system("steering message dropped");
         return Action::DropSteer;
     }
-    let dropped = view.queued.clear();
-    if dropped > 0 {
-        view.say_queue_dropped(dropped);
+    // Messages waiting go before the turn: each press drops the newest,
+    // and once none waits Esc stops the turn (`^c` stops it at once).
+    if view.drop_last_queued() {
         return Action::None;
     }
     // The first Esc lets go of a pick the user can see. A pick that has
@@ -407,6 +408,12 @@ fn composer_key(view: &mut View, key: KeyEvent) -> Action {
         Some(KeyAction::Up) => {
             if view.composer.is_multiline() && view.composer.up() {
                 // moved within the buffer
+            } else if view.composer.is_empty()
+                && !view.history.browsing()
+                && matches!(view.composer.mode, ComposerMode::Normal)
+                && view.recall_queued()
+            {
+                // the newest queued message is back in the prompt
             } else if view.composer.is_empty() || view.history.browsing() {
                 let cur = view.composer.text().to_string();
                 if let Some(prev) = view.history.back(&cur).map(str::to_string) {

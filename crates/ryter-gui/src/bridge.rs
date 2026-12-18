@@ -16,7 +16,7 @@ use tauri::{AppHandle, Emitter};
 #[path = "settings.rs"]
 mod settings;
 
-use ryter_app::{Engine, Prepared, Slash, StartOpts, Work};
+use ryter_app::{Engine, Prepared, Route, Slash, StartOpts, Work};
 use ryter_core::config::{self, Config};
 use ryter_core::user_io::{PlanAnswer, UserRequest};
 use ryter_core::{AgentEvent, Permission, Role};
@@ -70,6 +70,9 @@ pub const ATTACHMENTS_EVENT: &str = "attachments";
 /// A file is being dragged over the window (`true`), or no longer is.
 pub const DROP_HOVER_EVENT: &str = "drop_hover";
 
+/// The messages waiting their turn, oldest first: the chips above the box.
+pub const QUEUE_EVENT: &str = "queue";
+
 /// What the window asks of the session.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Cmd {
@@ -78,6 +81,11 @@ pub enum Cmd {
     /// A message: a new turn, or, while one runs, a steer for its next
     /// round.
     Send(String),
+    /// A message held until the turn under way is done (*Queue*,
+    /// `Alt+Enter`); with none under way it is sent now.
+    Queue(String),
+    /// Take queued message `index` off the queue, if it is still `text`.
+    Unqueue { index: usize, text: String },
     /// Send the palette its rows for your commands and skills.
     SlashList,
     /// Stop the running turn.
@@ -181,7 +189,12 @@ struct Session {
     model: String,
     mode: Role,
     auto: bool,
-    busy: bool,
+    /// Where the turn stands: `busy` from a message handed over until its
+    /// turn ends, `open` until it closes (ryter-app's queue rules).
+    turn: ryter_app::TurnState,
+    /// Messages held for after the turn under way, sent in order by the
+    /// rules the TUI sends its own by.
+    queue: ryter_app::MessageQueue,
     session_id: String,
     session_title: String,
     trust_needed: bool,
@@ -374,7 +387,8 @@ fn start(p: Prepared, opts: StartOpts) -> Session {
         model,
         mode,
         auto,
-        busy: false,
+        turn: ryter_app::TurnState::default(),
+        queue: ryter_app::MessageQueue::new(),
         session_id,
         session_title,
         trust_needed,
@@ -417,6 +431,7 @@ fn run(s: &mut Session, app: &AppHandle, cmds: &Receiver<Cmd>) {
         while let Ok(req) = s.engine.prompts.try_recv() {
             on_prompt(s, app, req);
         }
+        send_queued(s, app);
         match cmds.recv_timeout(Duration::from_millis(16)) {
             Ok(Cmd::Quit) => break,
             Ok(c) => on_cmd(s, app, c),
@@ -463,7 +478,7 @@ fn send_init(s: &Session, app: &AppHandle) {
         "models": mode_models(s),
         "mode": s.mode,
         "auto": s.auto,
-        "busy": s.busy,
+        "busy": s.turn.busy,
         "session": { "id": s.session_id, "title": s.session_title },
         "sessions": sessions(&s.home, &s.cwd),
         "history": s.history,
@@ -485,6 +500,8 @@ fn send_init(s: &Session, app: &AppHandle) {
         "slash": ryter_app::slash::entries(&commands(s).load()),
         // What waits beside the box, drawn again on a reload.
         "attachments": crate::attach::tray_json(&s.tray),
+        // What waits its turn, drawn again on a reload.
+        "queue": queue_json(&s.queue),
     });
     let _ = app.emit(INIT_EVENT, &init);
     for ev in &s.log {
@@ -519,15 +536,14 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
     let mut note = None;
     // The screen a view read, for a monospace block under its row.
     let mut screen = None;
+    s.turn.apply(&ev);
     match &ev {
         AgentEvent::TurnStarted { .. } => {
-            s.busy = true;
             // The worker runs work in order: a turn starting after the
             // files were handed over is theirs.
             crate::attach::turn_started(&mut s.sent);
         }
         AgentEvent::TurnFinished { .. } | AgentEvent::Cancelled => {
-            s.busy = false;
             give_back(s, app);
             // A turn that ended leaves no question behind: whatever was
             // open is moot.
@@ -538,7 +554,6 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
             let _ = s.engine.work.send(Work::Context);
         }
         AgentEvent::Error { .. } => {
-            s.busy = false;
             give_back(s, app);
             close_all(s, app);
         }
@@ -753,6 +768,8 @@ fn new_session(s: &mut Session, app: &AppHandle) {
     s.history.clear();
     s.spend = ryter_app::saved::Spend::default();
     emit_history(s, app);
+    s.turn.reset();
+    drop_queue(s, app);
     let _ = s.engine.work.send(Work::New);
 }
 
@@ -835,82 +852,160 @@ fn close_all(s: &mut Session, app: &AppHandle) {
     s.pending.clear();
 }
 
+/// A message from the box: Enter (`hold` false) or *Queue* / `Alt+Enter`
+/// (`hold` true). Where it goes, steered into the running turn, held on
+/// the queue or sent as a new turn, is ryter-app's rule, the one the TUI
+/// follows. A slash line is read as the TUI reads it (ryter-app's
+/// `slash`); the page ran its own commands before sending, and a command
+/// is never held, as in the TUI.
+fn message(s: &mut Session, app: &AppHandle, text: &str, hold: bool) {
+    let text = text.trim().to_string();
+    if text.is_empty() && s.tray.is_empty() {
+        return;
+    }
+    let route = s.queue.route(s.turn, hold && !text.starts_with('/'));
+    // A steer or a held message is words only: its words go, and the
+    // images wait in the tray for a new message.
+    if route != Route::Send && text.is_empty() {
+        return say(app, crate::attach::NOT_WHILE_BUSY, Some("warn"));
+    }
+    let resolved = if text.is_empty() {
+        Slash::Text
+    } else {
+        ryter_app::slash::resolve(&commands(s).load(), &text)
+    };
+    let (shown, text) = match resolved {
+        Slash::Text => (text.clone(), text),
+        Slash::Run(e) => {
+            for n in &e.notices {
+                say(app, n, None);
+            }
+            (e.shown, e.prompt)
+        }
+        Slash::Removed(hint) => return say(app, &hint, Some("warn")),
+        Slash::BuiltIn { name, .. } => {
+            return say(
+                app,
+                &format!("/{name} is the TUI's; Ctrl+K lists the window's commands"),
+                Some("warn"),
+            );
+        }
+        Slash::Unknown(name) => {
+            return say(app, &ryter_app::slash::unknown(&name), Some("warn"));
+        }
+    };
+    match route {
+        Route::Steer => {
+            let _ = app.emit(SENT_EVENT, &json!({ "text": shown, "steer": true }));
+            // Read at the turn's next round (#131), as in the TUI.
+            s.engine.steer.push(text);
+        }
+        Route::Queue => {
+            s.queue.push(text);
+            say(app, &ryter_app::queue::queued_line(s.queue.len()), None);
+            emit_queue(s, app);
+        }
+        Route::Send => {
+            let _ = app.emit(SENT_EVENT, &json!({ "text": shown, "steer": false }));
+            start_turn(s, app, text);
+        }
+    }
+}
+
+/// Hand `text` to the worker as a new turn. The tray goes with it; a copy
+/// is kept until the worker stores it (see `give_back`).
+fn start_turn(s: &mut Session, app: &AppHandle, text: String) {
+    let attachments = crate::attach::hand_over(&mut s.tray, &mut s.sent, &text);
+    if !attachments.is_empty() {
+        emit_tray(s, app, None);
+    }
+    s.turn.sent();
+    let _ = s.engine.work.send(Work::Turn {
+        text,
+        attachments,
+        reply: None,
+        inbound: None,
+    });
+}
+
+/// The oldest queued message, sent as a turn of its own once none is
+/// under way: ryter-app's rule, the TUI's `send_queued`. A queued message
+/// is words only: the tray waits for the next message typed.
+fn send_queued(s: &mut Session, app: &AppHandle) {
+    let Some(text) = take_queued(&mut s.queue, &mut s.turn) else {
+        return;
+    };
+    let _ = app.emit(SENT_EVENT, &json!({ "text": text, "steer": false }));
+    emit_queue(s, app);
+    let _ = s.engine.work.send(Work::Turn {
+        text,
+        attachments: Vec::new(),
+        reply: None,
+        inbound: None,
+    });
+}
+
+/// The next queued message to send now, if any, with the turn marked as
+/// handed over, so the one after it waits for its end.
+fn take_queued(
+    queue: &mut ryter_app::MessageQueue,
+    turn: &mut ryter_app::TurnState,
+) -> Option<String> {
+    let text = queue.next(*turn)?;
+    turn.sent();
+    Some(text)
+}
+
+/// The queue as the page draws it: each message, and its one short line.
+fn queue_json(q: &ryter_app::MessageQueue) -> Value {
+    Value::Array(
+        q.iter()
+            .map(|t| json!({ "text": t, "line": ryter_app::queue::one_line(t) }))
+            .collect(),
+    )
+}
+
+fn emit_queue(s: &Session, app: &AppHandle) {
+    let _ = app.emit(QUEUE_EVENT, &queue_json(&s.queue));
+}
+
+/// A new or resumed session drops what was queued in the one before, as
+/// the TUI's `/new` and resume do, and says so.
+fn drop_queue(s: &mut Session, app: &AppHandle) {
+    let n = s.queue.clear();
+    if let Some(line) = ryter_app::queue::dropped_line(n) {
+        say(app, &line, None);
+        emit_queue(s, app);
+    }
+}
+
 fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
     match c {
         Cmd::Hello => send_init(s, app),
         Cmd::SlashList => {
             let _ = app.emit(SLASH_EVENT, &ryter_app::slash::entries(&commands(s).load()));
         }
-        Cmd::Send(text) => {
-            let text = text.trim().to_string();
-            if text.is_empty() && s.tray.is_empty() {
-                return;
-            }
-            // A steer is words only: its words go now, and the images wait
-            // in the tray for a new message.
-            if s.busy && text.is_empty() {
-                return say(app, crate::attach::NOT_WHILE_BUSY, Some("warn"));
-            }
-            // A slash line is read as the TUI reads it (ryter-app's `slash`);
-            // the page ran its own commands before sending.
-            let resolved = if text.is_empty() {
-                Slash::Text
-            } else {
-                ryter_app::slash::resolve(&commands(s).load(), &text)
-            };
-            let text = match resolved {
-                Slash::Text => text,
-                Slash::Run(e) => {
-                    for n in &e.notices {
-                        say(app, n, None);
-                    }
-                    let _ = app.emit(SENT_EVENT, &json!({ "text": e.shown, "steer": s.busy }));
-                    e.prompt
-                }
-                Slash::Removed(hint) => return say(app, &hint, Some("warn")),
-                Slash::BuiltIn { name, .. } => {
-                    return say(
-                        app,
-                        &format!("/{name} is the TUI's; Ctrl+K lists the window's commands"),
-                        Some("warn"),
-                    );
-                }
-                Slash::Unknown(name) => {
-                    return say(app, &ryter_app::slash::unknown(&name), Some("warn"));
-                }
-            };
-            if s.busy {
-                // Read at the turn's next round (#131), as in the TUI.
-                s.engine.steer.push(text);
-            } else {
-                // The tray goes with the message; a copy is kept until the
-                // worker stores it (see `give_back`).
-                let attachments = crate::attach::hand_over(&mut s.tray, &mut s.sent, &text);
-                if !attachments.is_empty() {
-                    emit_tray(s, app, None);
-                }
-                let _ = s.engine.work.send(Work::Turn {
-                    text,
-                    attachments,
-                    reply: None,
-                    inbound: None,
-                });
+        Cmd::Send(text) => message(s, app, &text, false),
+        Cmd::Queue(text) => message(s, app, &text, true),
+        Cmd::Unqueue { index, text } => {
+            if s.queue.remove(index, &text).is_some() {
+                emit_queue(s, app);
             }
         }
         Cmd::Stop => {
-            if s.busy {
+            if s.turn.busy {
                 s.engine.cancel.cancel();
                 close_all(s, app);
             }
         }
         Cmd::NewSession => {
-            if s.busy {
+            if s.turn.busy {
                 return notice(app, "A turn is running: stop it first.");
             }
             new_session(s, app);
         }
         Cmd::Resume(id) => {
-            if s.busy {
+            if s.turn.busy {
                 return notice(app, "A turn is running: stop it first.");
             }
             let Some(info) = ryter_core::session::Session::list(&s.home, &s.cwd)
@@ -927,6 +1022,8 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
             }
             s.auto = info.meta.auto;
             emit_history(s, app);
+            s.turn.reset();
+            drop_queue(s, app);
             let _ = s.engine.work.send(Work::Resume(id));
         }
         Cmd::SetMode { mode, auto } => {
@@ -940,13 +1037,13 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
         }
         Cmd::Answer { id, answer } => answer_card(s, app, id, &answer),
         Cmd::Undo { force } => {
-            if s.busy {
+            if s.turn.busy {
                 return notice(app, "A turn is running: stop it first.");
             }
             let _ = s.engine.work.send(Work::Undo { force });
         }
         Cmd::Model { connection, model } => {
-            if s.busy {
+            if s.turn.busy {
                 return notice(app, "A turn is running: stop it first.");
             }
             // The model for every mode, as the TUI's /model: modes that had
@@ -978,7 +1075,7 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
             let _ = app.emit(SESSIONS_EVENT, &rows);
         }
         Cmd::DeleteSession(id) => {
-            if s.busy && id == s.session_id {
+            if s.turn.busy && id == s.session_id {
                 return notice(app, "A turn is running in that session: stop it first.");
             }
             match ryter_core::session::Session::find(&s.home, Some(&s.cwd), &id) {
@@ -996,13 +1093,13 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
             }
         }
         Cmd::Redo { force } => {
-            if s.busy {
+            if s.turn.busy {
                 return notice(app, "A turn is running: stop it first.");
             }
             let _ = s.engine.work.send(Work::Redo { force });
         }
         Cmd::Compact => {
-            if s.busy {
+            if s.turn.busy {
                 return notice(app, "A turn is running: stop it first.");
             }
             let _ = s.engine.work.send(Work::Compact);
@@ -1075,13 +1172,13 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
             });
         }
         Cmd::Revert { base, path } => {
-            if s.busy {
+            if s.turn.busy {
                 return notice(app, "A turn is running: stop it first.");
             }
             let _ = s.engine.work.send(Work::Revert { base, path });
         }
         Cmd::RevertHunk { base, path, hunk } => {
-            if s.busy {
+            if s.turn.busy {
                 return notice(app, "A turn is running: stop it first.");
             }
             let _ = s.engine.work.send(Work::RevertHunk { base, path, hunk });
@@ -1126,7 +1223,7 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
             message,
             receipt: with,
         } => {
-            if s.busy {
+            if s.turn.busy {
                 return notice(app, "Wait for the turn to finish before committing.");
             }
             if paths.is_empty() || message.trim().is_empty() {
@@ -1715,6 +1812,78 @@ fn strip_note(content: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 0.72.0's accept check in the window: three messages queued while a
+    /// turn runs (the page's Queue button and Alt+Enter call `queue`),
+    /// the middle one taken off by its chip's ×, and the other two sent in
+    /// order, one turn each, by the shared rules the session thread
+    /// follows: `message`'s route, `Unqueue`'s removal, `send_queued`.
+    #[test]
+    fn queue_three_remove_the_middle_and_they_send_in_order() {
+        use ryter_core::AgentEvent;
+        let mut q = ryter_app::MessageQueue::new();
+        let mut t = ryter_app::TurnState::default();
+        let started = AgentEvent::TurnStarted {
+            turn: 1,
+            role: Role::Build,
+            at: 0,
+        };
+        let finished = AgentEvent::TurnFinished {
+            turn: 1,
+            tools: 0,
+            duration_ms: 1,
+        };
+        // Enter with nothing under way sends; the turn then runs.
+        assert_eq!(q.route(t, false), Route::Send);
+        t.sent();
+        t.apply(&started);
+        assert_eq!(q.route(t, false), Route::Steer, "Enter steers");
+        for m in ["m1", "m2", "m3"] {
+            assert_eq!(q.route(t, true), Route::Queue);
+            q.push(m.into());
+        }
+        let shown = queue_json(&q);
+        assert_eq!(shown[1]["text"], "m2");
+        assert_eq!(
+            q.remove(1, shown[1]["text"].as_str().unwrap()).as_deref(),
+            Some("m2")
+        );
+        assert_eq!(take_queued(&mut q, &mut t), None, "the turn runs");
+        let mut sent = Vec::new();
+        for _ in 0..2 {
+            t.apply(&finished);
+            sent.push(take_queued(&mut q, &mut t).unwrap());
+            assert_eq!(take_queued(&mut q, &mut t), None, "one turn at a time");
+            t.apply(&started);
+        }
+        assert_eq!(sent, ["m1", "m3"]);
+        t.apply(&finished);
+        assert_eq!(take_queued(&mut q, &mut t), None);
+
+        // The page: Queue beside Steer while a turn runs, Alt+Enter, and
+        // removable chips above the box, drawn from the session's list.
+        let js = include_str!("../ui/app.js");
+        let html = include_str!("../ui/index.html");
+        assert!(html.contains("id=\"queue-btn\"") && html.contains("Alt+Enter"));
+        assert!(html.contains("id=\"queue-list\""));
+        assert!(js.contains("$(\"queue-btn\").hidden = !S.busy;"));
+        assert!(js.contains("e.key === \"Enter\" && e.altKey && !composing(e)) { e.preventDefault(); queueMsg(); return; }"));
+        let qm = &js[js.find("function queueMsg()").unwrap()..];
+        let qm = &qm[..qm.find("\n}\n").unwrap()];
+        assert!(qm.contains("call(\"queue\", { text })"), "{qm}");
+        let dq = &js[js.find("function drawQueue(").unwrap()..];
+        let dq = &dq[..dq.find("\n}\n").unwrap()];
+        assert!(
+            dq.contains("call(\"unqueue\", { index: i, text: q.text })"),
+            "{dq}"
+        );
+        assert!(js.contains("listen(\"queue\", (e) => drawQueue(e.payload))"));
+        assert!(js.contains("drawQueue(init.queue)"));
+        // Ctrl+N stays a new session in the window (D26 is unruled).
+        assert!(js.contains("if ((e.ctrlKey || e.metaKey) && e.key === \"n\") { e.preventDefault(); $(\"new-session\").click(); }"));
+        let main = include_str!("main.rs");
+        assert!(main.contains("            queue,\n            unqueue,\n"));
+    }
 
     /// The palette's Enter with no matching row still hands the typed line
     /// to the session (through `runSlash`, then as a message), so `review`

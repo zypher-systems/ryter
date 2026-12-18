@@ -65,6 +65,7 @@
       <section class="convo" id="convo" aria-live="polite"></section>
       <form class="composer" id="composer" autocomplete="off">
         <div class="composer-box" id="composer-box">
+          <div class="queue-list" id="queue-list" hidden role="list" aria-label="Queued: each is sent after the turn before it"></div>
           <div class="attach-tray" id="attach-tray" hidden aria-label="Attached"></div>
           <textarea id="input" rows="1" placeholder="Describe a change, or ask a question" aria-label="Message"></textarea>
           <div class="menu mention-menu" id="mention-menu" hidden role="listbox" aria-label="Files"></div>
@@ -84,6 +85,7 @@
             <span class="hint" id="hint"></span>
             <div class="composer-fill"></div>
             <button type="button" class="btn btn-stop" id="stop-btn" hidden title="Stop the turn (Esc)">Stop</button>
+            <button type="button" class="btn btn-queue" id="queue-btn" hidden title="Send when this turn is done (Alt+Enter)">Queue</button>
             <button type="submit" class="btn btn-send" id="send-btn" title="Send (Enter; Shift+Enter for a new line)">Send</button>
           </div>
         </div>

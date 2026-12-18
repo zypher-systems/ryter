@@ -310,7 +310,7 @@ pub const KEYMAP: &[Binding] = &[
         Ctx::Composer,
         "Up",
         KeyAction::Up,
-        "previous line, or prompt history when empty",
+        "previous line; on an empty prompt, the newest queued message back to edit, else prompt history",
     ),
     b(
         Ctx::Composer,
