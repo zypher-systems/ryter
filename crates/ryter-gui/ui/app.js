@@ -568,7 +568,7 @@ function reasoningEnd() {
   S.reasoning = null;
 }
 
-const VERBS = { read: "read", write: "write", edit: "edit", edits: "edit", patch: "patch", search_replace: "edit", bash: "run", run_project: "run", grep: "search", glob: "find", list: "list", ls: "list", scout: "scout", web_search: "search", web_fetch: "fetch", todo_write: "todo", check_package: "check", test: "test", build: "build", check: "check", lint: "lint", format: "format", ask_user: "ask", view_terminal_app: "viewed" };
+const VERBS = { read: "read", write: "write", edit: "edit", edits: "edit", patch: "patch", search_replace: "edit", bash: "run", run_project: "run", grep: "search", glob: "find", list: "list", ls: "list", scout: "scout", web_search: "search", web_fetch: "fetch", todo_write: "todo", check_package: "check", test: "test", build: "build", check: "check", lint: "lint", format: "format", ask_user: "ask", view_terminal_app: "viewed", view_page: "viewed" };
 function verbOf(name) { return VERBS[name] || name; }
 
 // The core's line for a call starts with its verb (`read src/lib.rs`,
