@@ -62,6 +62,7 @@ pub fn with_flags(name: &str, args: &Value, target: &str) -> String {
 pub fn result_note(name: &str, output: &str) -> Option<String> {
     match name {
         "web_fetch" => web::page_range(output),
+        "view_terminal_app" => crate::termview::result_note(output),
         _ => None,
     }
 }
@@ -827,6 +828,28 @@ fn spec(name: &str) -> Option<ToolSpec> {
                 "max_chars":{"type":"integer","description":"most characters to return (24000 by default, and at most)"}
             },"required":["url"]}),
         ),
+        "view_terminal_app" => (
+            concat!(
+                "See the product's screen as a person would: Ryter runs the start command \
+                 of the approved `.ryter/run.toml` (and nothing else) in a terminal of its \
+                 own, cols×rows (80×24 by default), waits for the screen to settle, types \
+                 `keys`, waits again, and returns the screen as plain text with the cursor's \
+                 place, then stops the program. For a terminal (TUI or CLI) product: to \
+                 check a layout, a label, or what a key does. For the plan mode. ",
+                "Text is typed as it is. Keys go in braces: {Enter}, {Tab}, \
+                 {Shift+Tab}, {Esc}, {Backspace}, {Delete}, {Up}, {Down}, {Left}, {Right}, {Home}, {End}, \
+                 {PageUp}, {PageDown}, {F1}…{F12}, {Ctrl+C} (Ctrl and any letter), and {wait 500} to \
+                 pause that many milliseconds (at most 10000). {{ types a brace."
+            ),
+            json!({"type":"object","properties":{
+                "keys":{"type":"string","description":"what to type once the screen has settled, e.g. \"j{Down}{Enter}\"; none to see the first screen"},
+                "cols":{"type":"integer","description":"terminal width, 20 to 300 (80 by default)"},
+                "rows":{"type":"integer","description":"terminal height, 5 to 100 (24 by default)"},
+                "wait_for":{"type":"string","description":"text the screen must show before the keys go, for a program that takes a while to start (a build first)"},
+                "settle_ms":{"type":"integer","description":"how long nothing may be drawn for the screen to count as settled, 100 to 10000 (500 by default)"},
+                "timeout_secs":{"type":"integer","description":"the most the whole view may take, 1 to 120 (30 by default)"}
+            }}),
+        ),
         "web_search" => (
             "Search the web through the user's configured provider ([search] in config: tavily or \
              searxng) and return titles, addresses and snippets. For the plan mode. For \
@@ -877,6 +900,7 @@ pub fn tools_for(role: Role) -> &'static [&'static str] {
             "check_package",
             "web_fetch",
             "web_search",
+            "view_terminal_app",
             "scout",
         ],
         // A mode or a role that is gone: nothing runs as it.
@@ -913,7 +937,7 @@ fn execute_inner(name: &str, args: &Value, ctx: &ToolContext) -> Result<ToolOutp
         // The agent loop answers this itself: it changes who the agent is.
         "request_hat" | "present_plan" | "record_decision" | "load_skill" | "show_page"
         | "update_rules" | "propose_run" | "run_project" | "test" | "build" | "check" | "lint"
-        | "format" | "scout" => Ok(ToolOutput::err(format!(
+        | "format" | "scout" | "view_terminal_app" => Ok(ToolOutput::err(format!(
             "{name} is handled by the agent loop"
         ))),
         "check_package" => packages::check_package(args, ctx),
@@ -1963,6 +1987,23 @@ mod tests {
         let out = gated_execute("read_file", &json!({"path": "README.md"}), &c).unwrap();
         assert!(!out.is_error);
         assert!(out.text.contains("hello"));
+    }
+
+    /// The viewer's description teaches the key syntax the parser reads,
+    /// word for word, and its row says what was looked at.
+    #[test]
+    fn view_terminal_app_spec_states_the_key_syntax() {
+        let spec = spec("view_terminal_app").unwrap();
+        assert!(
+            spec.description.contains(crate::termview::KEY_SYNTAX),
+            "{}",
+            spec.description
+        );
+        assert!(spec.parameters["properties"].get("command").is_none());
+        assert_eq!(
+            crate::tool_summary("view_terminal_app", &json!({"cols": 100, "rows": 30})),
+            "viewed screen 100×30"
+        );
     }
 
     #[test]

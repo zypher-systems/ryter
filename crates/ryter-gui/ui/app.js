@@ -568,7 +568,7 @@ function reasoningEnd() {
   S.reasoning = null;
 }
 
-const VERBS = { read: "read", write: "write", edit: "edit", edits: "edit", patch: "patch", search_replace: "edit", bash: "run", run_project: "run", grep: "search", glob: "find", list: "list", ls: "list", scout: "scout", web_search: "search", web_fetch: "fetch", todo_write: "todo", check_package: "check", test: "test", build: "build", check: "check", lint: "lint", format: "format", ask_user: "ask" };
+const VERBS = { read: "read", write: "write", edit: "edit", edits: "edit", patch: "patch", search_replace: "edit", bash: "run", run_project: "run", grep: "search", glob: "find", list: "list", ls: "list", scout: "scout", web_search: "search", web_fetch: "fetch", todo_write: "todo", check_package: "check", test: "test", build: "build", check: "check", lint: "lint", format: "format", ask_user: "ask", view_terminal_app: "viewed" };
 function verbOf(name) { return VERBS[name] || name; }
 
 // The core's line for a call starts with its verb (`read src/lib.rs`,
@@ -651,7 +651,12 @@ function toolResult(ev) {
     t.node.open = true;
     (S.edits || (S.edits = [])).push(t);
   }
-  if (ev.output && (!ev.diff || ev.is_error)) {
+  if (ev.screen != null) {
+    // The screen a view read (view_terminal_app), as it stood: a monospace
+    // block the size of the terminal, shown open as the TUI shows it.
+    t.body.append(el("pre", { class: "tool-screen" }, ev.screen));
+    t.node.open = true;
+  } else if (ev.output && (!ev.diff || ev.is_error)) {
     const out = ev.output.length > 20000 ? ev.output.slice(0, 20000) + "\n… cut" : ev.output;
     t.body.append(el("pre", { class: "tool-out" }, out));
     if (ev.is_error) t.node.open = true;
@@ -1151,7 +1156,7 @@ function showHistory(items) {
         // Drawn as a live result is: ✓ or ✗, with what it returned. A
         // failure stays folded to its row, or a long session read back
         // would open every one; a click opens it.
-        toolResult({ id: it.id, is_error: it.outcome === "failed", output: it.output, note: it.note });
+        toolResult({ id: it.id, is_error: it.outcome === "failed", output: it.output, note: it.note, screen: it.screen });
         if (it.saved) savedOutput({ id: it.id, path: it.saved.path, line: it.saved.line });
         toolMedia(it.id, it.media);
         t.node.open = false;

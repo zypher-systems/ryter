@@ -709,6 +709,10 @@ fn on_tool_result(
         .find(|m| m.meta.tool_id.as_deref() == Some(id))
     {
         m.meta.detail = Some(detail);
+        // The screen a view read, drawn under its row as a block.
+        if tool == "view_terminal_app" && !is_error {
+            m.meta.screen = ryter_core::termview::screen_of(output);
+        }
         // The measured diff replaces the preview drawn from the model's
         // arguments: same lines, now with the file's numbers and context.
         if let Some(d) = diff.filter(|d| !is_error && !d.is_empty()) {
@@ -881,6 +885,62 @@ fn on_spend(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A viewed screen reads `viewed screen 80×24` on its row, says how it
+    /// ended beside it, and keeps the screen for the block under it.
+    #[test]
+    fn a_viewed_screen_is_its_row_and_its_block() {
+        let mut v = view();
+        let args = serde_json::json!({"keys": "q"});
+        apply(
+            &mut v,
+            AgentEvent::ToolCall {
+                turn: 1,
+                at: 0,
+                id: "s1".into(),
+                name: "view_terminal_app".into(),
+                summary: Some(ryter_core::tool_summary("view_terminal_app", &args)),
+                args,
+                role: Role::Plan,
+            },
+        );
+        let snap = ryter_core::termview::Snapshot {
+            cols: 80,
+            rows: 24,
+            lines: vec!["Todo list".into(), String::new(), "  [ ] milk".into()],
+            cursor: Some((3, 3)),
+            ended: ryter_core::termview::Ended::Settled,
+            keys_sent: true,
+            missed: None,
+            took: std::time::Duration::from_millis(700),
+        };
+        let req =
+            ryter_core::termview::Request::from_args(&serde_json::json!({"keys": "q"})).unwrap();
+        apply(
+            &mut v,
+            AgentEvent::ToolResult {
+                id: "s1".into(),
+                output: snap.text("sh app.sh", &req),
+                is_error: false,
+                duration_ms: Some(700),
+                diff: None,
+            },
+        );
+        let m = v
+            .messages
+            .iter()
+            .find(|m| matches!(m.kind, MessageKind::Tool { .. }))
+            .expect("the step");
+        assert!(
+            matches!(&m.kind, MessageKind::Tool { name, .. } if name == "viewed"),
+            "{:?}",
+            m.kind
+        );
+        assert_eq!(m.meta.label.as_deref(), Some("screen 80×24"));
+        assert_eq!(m.meta.detail.as_deref(), Some("settled"));
+        assert_eq!(m.meta.screen.as_deref(), Some("Todo list\n\n  [ ] milk"));
+        assert!(m.body.is_empty());
+    }
 
     /// A decision that was recorded is one line in the chat: Ryter's
     /// "decision recorded". One that wasn't keeps its step and its reason.

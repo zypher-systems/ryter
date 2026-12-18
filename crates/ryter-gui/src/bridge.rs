@@ -505,10 +505,20 @@ fn ryter_app_display(p: &Path) -> String {
     }
 }
 
+/// The screen a `view_terminal_app` call read, as the TUI draws it under
+/// its row: none for another tool, or a refusal.
+fn screen_of(name: &str, output: &str, is_error: bool) -> Option<String> {
+    (name == "view_terminal_app" && !is_error)
+        .then(|| ryter_core::termview::screen_of(output))
+        .flatten()
+}
+
 fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
     // The finished call's own words beside its outcome (a fetch's part of
     // the page), as the TUI puts them on its row.
     let mut note = None;
+    // The screen a view read, for a monospace block under its row.
+    let mut screen = None;
     match &ev {
         AgentEvent::TurnStarted { .. } => {
             s.busy = true;
@@ -581,6 +591,7 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
             if let Some(name) = s.tool_names.remove(id) {
                 s.tests.saw(&name, output, *is_error);
                 note = ryter_core::tools::result_note(&name, output).filter(|_| !*is_error);
+                screen = screen_of(&name, output, *is_error);
             }
         }
         _ => {}
@@ -632,6 +643,9 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
     }
     if let Some(note) = note {
         v["note"] = json!(note);
+    }
+    if let Some(screen) = screen {
+        v["screen"] = json!(screen);
     }
     // The check loop's stop says where the window changes it.
     if let AgentEvent::Notice { message } = &ev {
@@ -1631,6 +1645,7 @@ pub fn history_of(path: &Path) -> Vec<Value> {
                             .map(|(path, line)| json!({ "path": path, "line": line })),
                         "outcome": c.outcome.as_str(),
                         "note": ryter_core::tools::result_note(&c.name, &c.output),
+                        "screen": screen_of(&c.name, &c.output, c.outcome.as_str() == "failed"),
                         "output": clip(&c.output, HISTORY_OUTPUT),
                         "media": tool_media
                             .get(c.id.as_str())
@@ -2021,6 +2036,41 @@ mod tests {
             "web_fetch https://e.com/d (from char 24000)"
         );
         assert_eq!(items[2]["note"], "chars 24000–48000 of 95000");
+    }
+
+    /// A viewed screen reads `viewed screen 80×24` on its row, as the TUI's
+    /// does, with how it ended beside it and the screen for its block.
+    #[test]
+    fn history_draws_a_viewed_screen() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("transcript.jsonl");
+        let snap = ryter_core::termview::Snapshot {
+            cols: 80,
+            rows: 24,
+            lines: vec!["Todo list".into(), "  [ ] milk".into()],
+            cursor: None,
+            ended: ryter_core::termview::Ended::Settled,
+            keys_sent: true,
+            missed: None,
+            took: std::time::Duration::from_millis(600),
+        };
+        let req = ryter_core::termview::Request::default();
+        let lines = [
+            json!({"role": "user", "content": "look at it"}),
+            json!({"role": "assistant", "content": "", "tool_calls": [
+                {"id": "v1", "name": "view_terminal_app", "arguments": "{}"},
+            ]}),
+            json!({"role": "tool", "content": snap.text("sh app.sh", &req), "tool_call_id": "v1"}),
+        ];
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        std::fs::write(&path, text).unwrap();
+        let items = history_of(&path);
+        assert_eq!(items[1]["summary"], "viewed screen 80×24");
+        assert_eq!(items[1]["note"], "settled");
+        assert_eq!(items[1]["screen"], "Todo list\n  [ ] milk");
+        let app = include_str!("../ui/app.js");
+        assert!(app.contains("view_terminal_app: \"viewed\""));
+        assert!(app.contains("el(\"pre\", { class: \"tool-screen\" }, ev.screen)"));
     }
 
     /// #205: a resumed call that failed reads as failed, and one whose

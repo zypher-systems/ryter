@@ -100,6 +100,17 @@ pub fn decide(name: &str, args: &Value, ctx: &ToolContext) -> Decision {
                 Decision::Deny
             }
         }
+        // The product's screen, from the run file the user approved: the
+        // plan mode's, as the web tools are, until decision D6 places it.
+        // The command is the run file's, which the gate already judged as
+        // bash when it was approved and judges again each time it runs.
+        "view_terminal_app" => {
+            if ctx.role == Role::Plan {
+                Decision::Allow
+            } else {
+                Decision::Deny
+            }
+        }
         // Fixed public registries and OSV.dev, read-only, no key: the
         // hats that look ask; the hats that build and document do not
         // (the user's placing, 2026-10-05).

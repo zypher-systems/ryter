@@ -37,6 +37,7 @@ pub fn verb(tool: &str) -> &str {
         "load_skill" => "skill",
         "search_tool" => "tools",
         "use_tool" => "tool",
+        "view_terminal_app" => "viewed",
         other => other,
     }
 }
@@ -56,6 +57,7 @@ mod verbs {
             "search_replace",
             "present_plan",
             "check_package",
+            "view_terminal_app",
         ] {
             let v = super::verb(tool);
             assert!(v != tool && v.len() <= 7, "{tool} -> {v}");
@@ -110,6 +112,10 @@ pub fn target(tool: &str, args: &Value) -> String {
             [a, b] => format!("{a} and {b}"),
             [a, rest @ ..] => format!("{a} and {} more files", rest.len()),
         };
+    }
+    // `screen 80×24`: what the row says it viewed, in the window's words.
+    if tool == "view_terminal_app" {
+        return ryter_core::termview::size_words(args);
     }
     let t = match tool {
         "bash" => arg(args, &["command"]),

@@ -98,6 +98,7 @@ impl Role {
                 "[mode: plan — nothing may change; read and think. check_package tells you a \
                  dependency's latest release and its known advisories; ask it before you pin a \
                  version. web_search and web_fetch are yours for what is current on the web. \
+                 view_terminal_app shows you a terminal product's screen, keys and all. \
                  A question that takes reading several files goes to scout, which answers with \
                  paths and lines. When you have a plan, show it with present_plan: goal, steps, \
                  files, risks, and how to verify]",

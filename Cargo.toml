@@ -64,7 +64,10 @@ base64 = "0.22"
 flate2 = "1"
 tar = "0.4"
 # Kills an update probe that hangs, and what it started (its process group).
-rustix = { version = "1", features = ["process", "fs"] }
+rustix = { version = "1", features = ["process", "fs", "event"] }
+# view_terminal_app: the product in a terminal Ryter owns, and its screen read back.
+pty-process = "0.5"
+vt100 = "0.18"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

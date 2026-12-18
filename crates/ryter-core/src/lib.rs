@@ -50,6 +50,7 @@ pub mod steer;
 pub mod storage;
 #[cfg(unix)]
 pub mod sudo;
+pub mod termview;
 #[cfg(all(test, unix))]
 pub(crate) mod testing;
 pub mod todo;

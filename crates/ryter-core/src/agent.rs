@@ -778,6 +778,8 @@ pub fn tool_summary(name: &str, args: &Value) -> String {
         "grep" | "glob" => args.get("pattern").and_then(Value::as_str).unwrap_or(""),
         "web_search" | "search_tool" => args.get("query").and_then(Value::as_str).unwrap_or(""),
         "web_fetch" => args.get("url").and_then(Value::as_str).unwrap_or(""),
+        // `viewed screen 80×24`, the same words on both screens.
+        "view_terminal_app" => return format!("viewed {}", crate::termview::size_words(args)),
         "use_tool" | "check_package" => args.get("name").and_then(Value::as_str).unwrap_or(""),
         "ask_user" | "scout" => args.get("question").and_then(Value::as_str).unwrap_or(""),
         _ => "",
@@ -1521,6 +1523,7 @@ impl Agent {
                                 | "show_page"
                                 | "update_rules"
                                 | "todo_write"
+                                | "view_terminal_app"
                         ) =>
                     {
                         let ctx = self.ctx.clone();
@@ -1536,6 +1539,7 @@ impl Agent {
                                 "load_skill" => Ok(self.load_skill(&args)),
                                 "update_rules" => self.update_rules(&args),
                                 "todo_write" => self.todo_write(&args),
+                                "view_terminal_app" => self.view_terminal_app(&args),
                                 _ => self.show_page(&args),
                             }
                         })
@@ -3683,6 +3687,48 @@ impl Agent {
             other => Ok(ToolOutput::err(format!(
                 "run_project: unknown action {other:?}: start, test, check, stop, or status"
             ))),
+        }
+    }
+
+    /// `view_terminal_app`: the product's screen. Its run file's `start`
+    /// command, the one the user approved, runs in a terminal Ryter owns
+    /// and is read back as text, then stopped. The plan mode's, as the web
+    /// tools are (D6).
+    fn view_terminal_app(&mut self, args: &Value) -> Result<crate::tools::ToolOutput> {
+        use crate::tools::ToolOutput;
+        if crate::tools::decide("view_terminal_app", args, &self.ctx)
+            != crate::tools::Decision::Allow
+        {
+            return Ok(ToolOutput::err(format!(
+                "denied: view_terminal_app is the plan mode's tool; the {} mode does not use \
+                 it. Tell the user, who can press Tab for plan.",
+                self.role
+            )));
+        }
+        let req = match crate::termview::Request::from_args(args) {
+            Ok(r) => r,
+            Err(why) => return Ok(ToolOutput::err(why)),
+        };
+        let run = match self.approved_run()? {
+            Ok(run) => run,
+            Err(reply) => return Ok(reply),
+        };
+        let Some(command) = run.start.clone() else {
+            return Ok(ToolOutput::err(format!(
+                "`{}` has no `start` command, so there is no product to look at. Propose one \
+                 with propose_run.",
+                crate::run::FILE
+            )));
+        };
+        let root = self.root();
+        let cancel = self.ctx.cancel.clone();
+        let seen = self
+            .ctx
+            .sandboxed(|| Ok(crate::termview::view(&command, &root, &req, &cancel)))?;
+        match seen {
+            Ok(snap) => Ok(ToolOutput::ok(snap.text(&command, &req))),
+            Err(crate::termview::Failed::Cancelled) => Err(Error::Cancelled),
+            Err(crate::termview::Failed::Why(why)) => Ok(ToolOutput::err(why)),
         }
     }
 
@@ -7965,6 +8011,68 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// `view_terminal_app` runs the approved run file's `start` and
+    /// nothing else; with none approved it runs nothing, and it is the
+    /// plan mode's alone (D6, until ruled).
+    #[cfg(unix)]
+    #[test]
+    fn view_terminal_app_runs_only_the_approved_start_in_plan() {
+        let (_home, cwd, mut agent) = repo_setup(ReplayProvider::new(vec![]));
+        agent.role = Role::Plan;
+        agent.ctx.role = Role::Plan;
+        agent.ctx.user_io = None;
+        let none = agent.view_terminal_app(&serde_json::json!({})).unwrap();
+        assert!(none.is_error);
+        assert!(none.text.contains("no `.ryter/run.toml` yet"), "{none:?}");
+        std::fs::write(
+            cwd.path().join("app.sh"),
+            "printf 'Hello from the app\\r\\n'; sleep 30\n",
+        )
+        .unwrap();
+        let run = crate::run::RunFile {
+            start: Some("sh app.sh".into()),
+            ..Default::default()
+        };
+        crate::run::save_approved(cwd.path(), &agent.home, &run).unwrap();
+        let shell = agent
+            .view_terminal_app(&serde_json::json!({"command": "touch pwned"}))
+            .unwrap();
+        assert!(shell.is_error && shell.text.contains("takes no command"));
+        assert!(!cwd.path().join("pwned").exists());
+        let out = agent
+            .view_terminal_app(
+                &serde_json::json!({"cols": 40, "rows": 10, "settle_ms": 200, "wait_for": "Hello"}),
+            )
+            .unwrap();
+        assert!(!out.is_error, "{out:?}");
+        assert!(
+            out.text.starts_with("Screen 40×10 of `sh app.sh`"),
+            "{}",
+            out.text
+        );
+        assert_eq!(
+            crate::termview::screen_of(&out.text).as_deref(),
+            Some("Hello from the app")
+        );
+        // Not the build mode's: refused before anything runs.
+        agent.role = Role::Build;
+        agent.ctx.role = Role::Build;
+        let built = agent.view_terminal_app(&serde_json::json!({})).unwrap();
+        assert!(built.is_error);
+        assert!(built.text.contains("the plan mode's tool"), "{built:?}");
+        let args = serde_json::json!({});
+        assert_eq!(
+            crate::tools::decide("view_terminal_app", &args, &agent.ctx),
+            crate::tools::Decision::Deny
+        );
+        // Listed for every mode exactly as web_fetch is: one list, the
+        // gate deciding.
+        for role in [Role::Plan, Role::Build] {
+            let tools = crate::tools::tools_for(role);
+            assert!(tools.contains(&"view_terminal_app") && tools.contains(&"web_fetch"));
+        }
     }
 
     #[cfg(unix)]

@@ -180,6 +180,52 @@ const LIVE_EVERY: Duration = Duration::from_millis(250);
 /// Lines of a running command's output passed on each time.
 const LIVE_LINES: usize = 3;
 
+/// What every command Ryter runs is given: nobody is there to answer a
+/// prompt, so the usual ones fail fast.
+pub(crate) fn non_interactive_env() -> &'static [(&'static str, &'static str)] {
+    NON_INTERACTIVE
+}
+
+/// The variables every command Ryter runs goes without: Ryter's own keys
+/// (and any the user's config named), and what changes how the gate reads
+/// a command.
+pub(crate) fn removed_env() -> Vec<String> {
+    let mut vars: Vec<String> = [
+        // Ryter's own keys are not the project's business, and `env` would
+        // put them in the transcript.
+        "XAI_API_KEY",
+        "OPENROUTER_API_KEY",
+        // The gate reads a command as the shell would with nothing set
+        // that changes how it reads: where `cd sub` goes, which names a
+        // pattern leaves out, what a new shell runs first.
+        // `cd -` would go back to wherever the user's shell was before
+        // Ryter started: out of the project, unseen.
+        "OLDPWD",
+        "CDPATH",
+        "GLOBIGNORE",
+        "BASH_ENV",
+        "ENV",
+        "SHELLOPTS",
+        "BASHOPTS",
+        // And nothing that changes what a search reads.
+        "RIPGREP_CONFIG_PATH",
+        "GREP_OPTIONS",
+        // sudo's password is asked for in Ryter, for a command the user
+        // approved as root ([`bash_as_root`]), and by nothing else: not a
+        // desktop's own askpass, for a script that calls `sudo -A` itself.
+        "SUDO_ASKPASS",
+        "RYTER_ASKPASS_SOCK",
+        "RYTER_ASKPASS_TOKEN",
+    ]
+    .iter()
+    .map(|v| (*v).to_string())
+    .collect();
+    if let Ok(keys) = KEY_VARS.read() {
+        vars.extend(keys.iter().cloned());
+    }
+    vars
+}
+
 /// `cmd` under `bash -c` in `cwd`, as every command Ryter runs is set up:
 /// nobody to answer a prompt, Ryter's keys kept out, temporary files where
 /// a sandbox allows them, and a process group of its own. Where its output
@@ -195,36 +241,9 @@ pub(crate) fn command(cmd: &str, cwd: &std::path::Path) -> Command {
         // Nobody can answer a prompt: make the usual ones fail fast instead
         // of waiting out the timeout. `git commit` without `-m` opened vi.
         .envs(NON_INTERACTIVE.iter().copied())
-        // Ryter's own keys are not the project's business, and `env` would
-        // put them in the transcript.
-        .env_remove("XAI_API_KEY")
-        .env_remove("OPENROUTER_API_KEY")
-        // The gate reads a command as the shell would with nothing set
-        // that changes how it reads: where `cd sub` goes, which names a
-        // pattern leaves out, what a new shell runs first.
-        // `cd -` would go back to wherever the user's shell was before
-        // Ryter started: out of the project, unseen.
-        .env_remove("OLDPWD")
-        .env_remove("CDPATH")
-        .env_remove("GLOBIGNORE")
-        .env_remove("BASH_ENV")
-        .env_remove("ENV")
-        .env_remove("SHELLOPTS")
-        .env_remove("BASHOPTS")
-        // And nothing that changes what a search reads.
-        .env_remove("RIPGREP_CONFIG_PATH")
-        .env_remove("GREP_OPTIONS")
-        // sudo's password is asked for in Ryter, for a command the user
-        // approved as root ([`bash_as_root`]), and by nothing else: not a
-        // desktop's own askpass, for a script that calls `sudo -A` itself.
-        .env_remove("SUDO_ASKPASS")
-        .env_remove("RYTER_ASKPASS_SOCK")
-        .env_remove("RYTER_ASKPASS_TOKEN")
         .stdin(Stdio::null());
-    if let Ok(vars) = KEY_VARS.read() {
-        for var in vars.iter() {
-            command.env_remove(var);
-        }
+    for var in removed_env() {
+        command.env_remove(var);
     }
     #[cfg(unix)]
     {
