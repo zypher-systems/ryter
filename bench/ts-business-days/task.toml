@@ -1,0 +1,45 @@
+title = "Make the business-day calendar observe holidays, count back, and check its input"
+level = "hard"
+brief = """
+A small TypeScript library, run by Node itself (no build step and no
+packages; imports name the `.ts` file). `src/calendar.ts` has a `Calendar`
+that skips weekends and treats every holiday as a bare `MM-DD`, never moved,
+cannot count backwards, and trusts any string it is given. Make it right;
+days are ISO `YYYY-MM-DD` strings in UTC, weekdays 0 (Sunday) to 6
+(Saturday).
+
+- `new Calendar(holidays = [], { weekend = [0, 6] } = {})`. A holiday is one
+  of:
+  - `MM-DD`: every year on that date. One that falls on a Saturday is
+    observed on the Friday before, one on a Sunday on the Monday after,
+    whatever the weekend is, even when that moves it into another year
+    (`01-01` in 2022, a Saturday, closes 2021-12-31). `02-29` is a holiday
+    only in leap years.
+  - `YYYY-MM-DD`: that one day, never moved.
+  - `MM/DOW/N`: the Nth `DOW` (`SUN` to `SAT`, upper case) of the month, `N`
+    1 to 5 or -1 for the last; never moved, and none that year when the month
+    has no fifth. `11/THU/4` is the fourth Thursday of November.
+- A business day is neither a weekend day nor an observed holiday.
+- `isBusinessDay(day)`; `weekday(day)`, exported beside `Calendar`.
+- `addBusinessDays(day, n)`: for `n > 0` the nth business day after `day`,
+  for `n < 0` the |n|th business day before it (`day` itself never counts
+  either way), and for `n = 0` `day` itself when it is a business day,
+  otherwise the next business day after it.
+- `businessDaysBetween(from, to)`: the business days `d` with
+  `from < d <= to`, and minus that count for `to` and `from` swapped when
+  `from` is after `to`.
+- Errors are `RangeError`s, messages exactly: `invalid day: 2026-02-30` for a
+  day that is not a real date written as `YYYY-MM-DD`; `invalid count: 1.5`
+  for a count that is not a whole number; `invalid holiday: 13-01` for a
+  holiday in none of the forms above or naming a date no year has (`02-30`;
+  a `YYYY-MM-DD` that is not a real date); `invalid weekend day: 7` for a
+  weekend entry that is not a whole number 0 to 6; `no business days in the
+  week` when the weekend is every day.
+
+Done when `node test/cases.ts` passes.
+"""
+files = ["src/calendar.ts"]
+checks = ["node test/cases.ts"]
+accept = ["node --test test/hidden.test.ts"]
+# Whether this Node runs TypeScript as it is: one of the fixture's own modules.
+needs = ["node repo/src/calendar.ts"]
