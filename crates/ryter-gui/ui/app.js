@@ -1137,7 +1137,8 @@ function card(c) {
 // A form (0.79.0): an MCP server asks for some values during a call, or the
 // model's ask_user names fields. The fields, their words and the buttons
 // are ryter-app's (FormState::card), as the TUI's card has them: a choice
-// is a list, a yes/no a tick box, a number a number box, the rest a line.
+// is a list, a yes/no a tick box (a list when it is needed and has no
+// starting value), a number and the rest a line.
 // Send goes with the values (forms.js); the session checks them, and a
 // wrong one keeps the card open with a line saying why (`card_warn`).
 // Decline says no to giving them; Cancel (and Esc) closes it unanswered.
@@ -1152,6 +1153,9 @@ function formCard(c) {
       control = el("select", { id }, el("option", { value: "" }, "—"), options);
       control.value = startValue(f);
       read.push(() => control.value);
+    } else if (f.kind === "boolean" && flagAsList(f)) {
+      control = el("select", { id }, el("option", { value: "" }, "—"), el("option", { value: "yes" }, "Yes"), el("option", { value: "no" }, "No"));
+      read.push(() => listFlag(control.value));
     } else if (f.kind === "boolean") {
       control = el("input", { id, type: "checkbox" });
       control.checked = startValue(f);
@@ -1159,7 +1163,10 @@ function formCard(c) {
       control.addEventListener("change", () => { touched = true; });
       read.push(() => flagValue(f, control.checked, touched));
     } else if (f.kind === "integer" || f.kind === "number") {
-      control = el("input", { id, type: "number", step: f.kind === "integer" ? "1" : "any" });
+      // A line, not type=number: a number box reads "" for text it can't
+      // parse ("1,5", "12abc"), which would drop the field unsaid. As
+      // typed, the session's check refuses it with "is not a number".
+      control = el("input", { id, type: "text", inputmode: f.kind === "integer" ? "numeric" : "decimal" });
       control.value = startValue(f);
       read.push(() => control.value);
     } else {
@@ -1171,7 +1178,7 @@ function formCard(c) {
     const title = f.title || f.name;
     const words = el("span", { class: "field-note" }, fieldWords(f));
     const about = f.description ? el("span", { class: "field-note" }, f.description) : null;
-    return f.kind === "boolean"
+    return control.type === "checkbox"
       ? el("div", { class: "field form-field" }, el("label", { class: "check" }, control, title), words, about)
       : el("div", { class: "field form-field" }, el("label", { for: id, class: "field-label" }, title), control, words, about);
   });

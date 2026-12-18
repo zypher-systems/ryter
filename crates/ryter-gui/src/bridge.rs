@@ -3249,6 +3249,23 @@ mod tests {
             form_answer(&form, &json!({"values": {"count": "9"}})),
             Err("colour needs an answer · count is at most 5".into())
         );
+        // The page sends a number as typed, so text that isn't one is
+        // refused, not dropped as empty.
+        let refused = form_answer(&form, &json!({"values": {"colour": "red", "count": "1,5"}}));
+        assert!(
+            refused.as_ref().is_err_and(|e| e.starts_with("count ")),
+            "{refused:?}"
+        );
+        // A needed yes/no the page leaves out (never answered) is refused,
+        // as the TUI's card refuses it, never taken for a "no".
+        let needed = ryter_app::form::Form::from_fields(&json!([
+            {"name": "confirm", "type": "boolean", "required": true}
+        ]))
+        .unwrap();
+        assert_eq!(
+            form_answer(&needed, &json!({"values": {}})),
+            Err("confirm needs an answer".into())
+        );
         // The model's own form is a question.
         let (reply, _rx) = std::sync::mpsc::channel();
         let (card, _) = card_of(UserRequest::Form {
@@ -3261,7 +3278,8 @@ mod tests {
     }
 
     /// The page draws a form's fields as the controls they are (a select
-    /// for a choice, a checkbox for yes/no, a number input), from text
+    /// for a choice, a checkbox for yes/no or a select for a needed one
+    /// with no start, a line for a number, never type=number), from text
     /// nodes, and answers `"decline"`, `"cancel"` or `{values}`; a value
     /// the session refuses is said on the card (`card_warn`).
     #[test]
@@ -3272,7 +3290,9 @@ mod tests {
         for needed in [
             "el(\"select\"",
             "type: \"checkbox\"",
-            "type: \"number\"",
+            "inputmode:",
+            "flagAsList(f)",
+            "listFlag(control.value)",
             "type: \"text\"",
             "answer(c.id, \"decline\")",
             "answer(c.id, \"cancel\")",
@@ -3284,6 +3304,8 @@ mod tests {
         ] {
             assert!(body.contains(needed), "form card: {needed}");
         }
+        // A number box reads "" for text it can't parse, dropping the field.
+        assert!(!body.contains("type: \"number\""));
         assert!(app.contains("c.kind === \"form\""));
         assert!(app.contains(&format!("listen(\"{CARD_WARN_EVENT}\"")));
         let forms = include_str!("../ui/forms.js");

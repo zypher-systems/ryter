@@ -4,7 +4,7 @@
 "use strict";
 const assert = require("assert");
 const path = require("path");
-const { flagValue, startValue, formValues, fieldWords } = require(path.join(__dirname, "..", "forms.js"));
+const { flagValue, flagAsList, listFlag, startValue, formValues, fieldWords } = require(path.join(__dirname, "..", "forms.js"));
 
 const tests = [];
 const test = (name, fn) => tests.push([name, fn]);
@@ -23,12 +23,28 @@ test("each control starts at the card's value", () => {
   assert.strictEqual(startValue({ kind: "choice", value: "green" }), "green");
 });
 
-test("an untouched yes/no is unanswered, unless it must be answered or started with a value", () => {
+test("an untouched yes/no is unanswered, unless it started with a value", () => {
   assert.strictEqual(flagValue(fields[2], false, false), null);
   assert.strictEqual(flagValue(fields[2], true, true), true);
   assert.strictEqual(flagValue(fields[2], false, true), false);
-  assert.strictEqual(flagValue({ required: true, value: null }, false, false), false);
+  // A needed one never answered is not a "no": it is left out, and the
+  // session's check says it needs an answer, as the TUI's card does.
+  assert.strictEqual(flagValue({ required: true, value: null }, false, false), null);
+  assert.deepStrictEqual(formValues([{ name: "confirm" }], [flagValue({ required: true, value: null }, false, false)]), {});
   assert.strictEqual(flagValue({ required: false, value: false }, false, false), false);
+});
+
+test("a needed yes/no with no start is a list, and its — is unanswered", () => {
+  assert.strictEqual(flagAsList({ required: true, value: null }), true);
+  assert.strictEqual(flagAsList({ required: true, value: false }), false);
+  assert.strictEqual(flagAsList({ required: false, value: null }), false);
+  assert.strictEqual(listFlag("yes"), true);
+  assert.strictEqual(listFlag("no"), false);
+  assert.strictEqual(listFlag(""), null);
+});
+
+test("a number goes as typed, so text that isn't one reaches the check", () => {
+  assert.deepStrictEqual(formValues(fields, ["", "1,5", null, ""]), { count: "1,5" });
 });
 
 test("empty fields are left out; the rest go as shown", () => {
