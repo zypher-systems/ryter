@@ -10,6 +10,7 @@ description = "What every Ryter front end shares: session start, the worker, the
 
 [dependencies]
 ryter-core.workspace = true
+serde_json.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]

@@ -250,6 +250,10 @@ impl Seen {
 /// The file the conversation is kept in.
 const TRANSCRIPT_FILE: &str = "transcript.jsonl";
 
+/// The file every event of the session is logged to, each tool result
+/// with the live flag that said whether it failed.
+pub const EVENTS_FILE: &str = "events.jsonl";
+
 impl Session {
     /// Create a new session under `home/sessions/<slug>/<id>/`.
     pub fn create(home: &Path, cwd: &Path, connection: String, model: String) -> Result<Self> {
@@ -540,7 +544,7 @@ impl Session {
 
     /// Append an event and flush.
     pub fn emit(&mut self, ev: &AgentEvent) -> Result<()> {
-        append_jsonl(&self.dir.join("events.jsonl"), ev)?;
+        append_jsonl(&self.dir.join(EVENTS_FILE), ev)?;
         self.touch()?;
         Ok(())
     }
@@ -929,8 +933,22 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
+/// How every stand-in for a call that never ran begins: the model is
+/// told so, and a saved session read back shows the call as stopped,
+/// not as failed.
+pub const NOT_RUN: &str = "not run:";
+
 /// What stands in for a result that never came.
 pub const UNANSWERED: &str = "not run: the turn was stopped before this call ran";
+
+/// What a call still waiting is answered with when the user stops the turn.
+pub const CANCELLED: &str = "cancelled by the user";
+
+/// Whether a saved tool result is one of the stand-ins for a call that
+/// never ran ([`NOT_RUN`], [`UNANSWERED`], [`CANCELLED`]).
+pub fn never_ran(output: &str) -> bool {
+    output == CANCELLED || output.starts_with(NOT_RUN)
+}
 
 /// `messages` with a stand-in result after every tool call that has none.
 fn answer_unanswered(messages: &[Message]) -> (Vec<Message>, usize) {

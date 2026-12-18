@@ -823,10 +823,11 @@ function showHistory(items) {
         toolResult({ id: it.id, is_error: it.outcome === "failed", output: it.output });
         t.node.open = false;
       } else {
-        // No result was saved: the turn stopped before it came.
+        // It never ran, or never came back: the turn stopped first. Not
+        // running and not failed, as the TUI's resumed row says it.
         t.stat.className = "tool-stat";
-        t.stat.textContent = "◌ no result";
-        t.stat.title = "The session stopped before this call returned";
+        t.stat.textContent = "– not run";
+        t.stat.title = it.output || "The session stopped before this call returned";
       }
     }
   }

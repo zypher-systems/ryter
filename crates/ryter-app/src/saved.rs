@@ -2,8 +2,12 @@
 //! how each of its tool calls ended. The TUI and the window both read a
 //! session back from its files, and must agree on both.
 
-use ryter_core::Message;
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader};
+use std::path::Path;
+
 use ryter_core::session::Meta;
+use ryter_core::{AgentEvent, Message};
 
 /// What a session has cost, as its own files say: the TUI's rail and the
 /// window's chip start from this on resume and at startup, and a new
@@ -28,12 +32,12 @@ pub fn spend(meta: &Meta) -> Spend {
 /// How a saved tool call ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
-    /// Its result came back and read as done.
+    /// Its result came back and was not an error.
     Ok,
-    /// Its result came back and read as an error, a refusal or a failed
-    /// command.
+    /// Its result came back as an error, a refusal or a failed command.
     Failed,
-    /// No result was saved: the turn stopped, or Ryter did, before it came.
+    /// It never ran: no result was saved, or only the stand-in Ryter
+    /// answers a call with when the turn stopped before it.
     Interrupted,
 }
 
@@ -53,6 +57,8 @@ impl Outcome {
 pub struct Call {
     /// The transcript row of the assistant message that made it.
     pub message: usize,
+    /// The transcript row of its result, if one was saved.
+    pub result: Option<usize>,
     pub id: String,
     pub name: String,
     /// As the model sent them (JSON text).
@@ -62,22 +68,114 @@ pub struct Call {
     pub output: String,
 }
 
-/// Whether a saved tool result reads as a failure. The transcript keeps
-/// only the text the model was given, not the live event's flag, so this
-/// goes by what errors, refusals and failed commands begin or end with.
+/// A tool result as the session's event log has it: with the flag the
+/// live screen went by, which the transcript does not keep.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Logged {
+    pub id: String,
+    pub output: String,
+    pub is_error: bool,
+}
+
+/// Every tool result in a session's event log (`events.jsonl` in its
+/// folder), in order. A missing or unreadable log is no results: the
+/// outcomes are then read from the text alone.
+pub fn logged(dir: &Path) -> Vec<Logged> {
+    let Ok(file) = std::fs::File::open(dir.join(ryter_core::session::EVENTS_FILE)) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for line in BufReader::new(file).lines().map_while(Result::ok) {
+        // Most of a log is streamed text; only results count here.
+        if !line.starts_with("{\"kind\":\"tool_result\"") {
+            continue;
+        }
+        if let Ok(AgentEvent::ToolResult {
+            id,
+            output,
+            is_error,
+            ..
+        }) = serde_json::from_str(&line)
+        {
+            out.push(Logged {
+                id,
+                output,
+                is_error,
+            });
+        }
+    }
+    out
+}
+
+/// Whether a saved tool result reads as a failure, for a result the event
+/// log has no record of. Goes by how the tools word their errors: a
+/// leading `error` or `denied`, a first line `read_file failed: …` or
+/// `hook denied: …`, a command's last `[exit N]` other than 0, or a JSON
+/// object with an `error` key.
 pub fn failed(output: &str) -> bool {
     let c = output.trim_start();
-    c.starts_with("error")
-        || c.starts_with("denied")
-        || output.contains("[exit ")
-        || output.contains("\"error\"")
+    if c.starts_with("error") || c.starts_with("denied") || c.starts_with("unknown tool ") {
+        return true;
+    }
+    // `<tool> failed: <why>` from the tool layer, `hook denied: <why>`
+    // from a hook: one word, then the verdict.
+    let first = c.lines().next().unwrap_or("");
+    if let Some((word, _)) = first
+        .split_once(" failed: ")
+        .or_else(|| first.split_once(" denied: "))
+    {
+        if !word.is_empty() && !word.contains(char::is_whitespace) {
+            return true;
+        }
+    }
+    // A command says how it ended on its own line, after its output; one
+    // printed by the command itself mid-output is not that.
+    if let Some(last) = output.lines().rev().find(|l| !l.trim().is_empty()) {
+        let last = last.trim();
+        if last == "[killed by a signal]" {
+            return true;
+        }
+        if let Some(code) = last
+            .strip_prefix("[exit ")
+            .and_then(|r| r.strip_suffix(']'))
+            .and_then(|n| n.parse::<i64>().ok())
+        {
+            return code != 0;
+        }
+    }
+    // A tool that answers in JSON says `{"error": …}`; a file that merely
+    // mentions "error" in quotes is not a failure.
+    c.starts_with('{')
+        && serde_json::from_str::<serde_json::Value>(c)
+            .is_ok_and(|v| v.as_object().is_some_and(|o| o.contains_key("error")))
+}
+
+/// How a call with this saved result ended. A stand-in for a call that
+/// never ran says so whatever the log's flag (those are logged as errors);
+/// otherwise the log's flag is the truth when there is one, and the text
+/// is read only when there is not.
+pub fn outcome(output: &str, is_error: Option<bool>) -> Outcome {
+    if ryter_core::session::never_ran(output) {
+        return Outcome::Interrupted;
+    }
+    match is_error {
+        Some(true) => Outcome::Failed,
+        Some(false) => Outcome::Ok,
+        None if failed(output) => Outcome::Failed,
+        None => Outcome::Ok,
+    }
 }
 
 /// Every tool call in a saved conversation, in order, paired with its
 /// result. A result is matched to the latest call of its id still waiting
 /// for one, so a provider that reuses ids turn after turn pairs each with
 /// its own.
-pub fn calls(messages: &[Message]) -> Vec<Call> {
+///
+/// `log` is the session's event log ([`logged`]). Each result is matched to
+/// a logged one by id and text, from the end, so the reused ids pair with
+/// their own and a compacted transcript, missing the log's oldest rows,
+/// still pairs with the newest.
+pub fn calls(messages: &[Message], log: &[Logged]) -> Vec<Call> {
     let mut out: Vec<Call> = Vec::new();
     for (i, m) in messages.iter().enumerate() {
         match m.role.as_str() {
@@ -85,6 +183,7 @@ pub fn calls(messages: &[Message]) -> Vec<Call> {
                 for c in m.tool_calls.iter().flatten() {
                     out.push(Call {
                         message: i,
+                        result: None,
                         id: c.id.clone(),
                         name: c.name.clone(),
                         arguments: c.arguments.clone(),
@@ -98,17 +197,39 @@ pub fn calls(messages: &[Message]) -> Vec<Call> {
                 if let Some(call) = out
                     .iter_mut()
                     .rev()
-                    .find(|c| &c.id == id && c.outcome == Outcome::Interrupted)
+                    .find(|c| &c.id == id && c.result.is_none())
                 {
-                    call.outcome = if failed(&m.content) {
-                        Outcome::Failed
-                    } else {
-                        Outcome::Ok
-                    };
+                    call.result = Some(i);
                     call.output = m.content.clone();
                 }
             }
             _ => {}
+        }
+    }
+    // Pair from the end: the log and the transcript end together, while a
+    // compaction may have dropped the transcript's start.
+    let mut left: HashMap<&str, Vec<&Logged>> = HashMap::new();
+    for l in log {
+        left.entry(l.id.as_str()).or_default().push(l);
+    }
+    let mut flags: Vec<Option<bool>> = vec![None; out.len()];
+    let mut answered: Vec<(usize, usize)> = out
+        .iter()
+        .enumerate()
+        .filter_map(|(k, c)| c.result.map(|r| (r, k)))
+        .collect();
+    answered.sort_unstable();
+    for &(_, k) in answered.iter().rev() {
+        let c = &out[k];
+        if let Some(same) = left.get_mut(c.id.as_str()) {
+            if let Some(at) = same.iter().rposition(|l| l.output == c.output) {
+                flags[k] = Some(same.remove(at).is_error);
+            }
+        }
+    }
+    for (c, flag) in out.iter_mut().zip(flags) {
+        if c.result.is_some() {
+            c.outcome = outcome(&c.output, flag);
         }
     }
     out
@@ -160,7 +281,7 @@ mod tests {
             result("a", "fn main() {}"),
             result("b", "error[E0425]: cannot find value\n[exit 101]"),
         ];
-        let calls = calls(&messages);
+        let calls = calls(&messages, &[]);
         let seen: Vec<(&str, Outcome, &str)> = calls
             .iter()
             .map(|c| (c.id.as_str(), c.outcome, c.output.as_str()))
@@ -191,7 +312,7 @@ mod tests {
             result("0", "ok"),
             asks(&[("0", "bash")]),
         ];
-        let got: Vec<(usize, Outcome)> = calls(&messages)
+        let got: Vec<(usize, Outcome)> = calls(&messages, &[])
             .iter()
             .map(|c| (c.message, c.outcome))
             .collect();
@@ -203,6 +324,121 @@ mod tests {
                 (4, Outcome::Interrupted)
             ]
         );
+    }
+
+    fn log(id: &str, output: &str, is_error: bool) -> Logged {
+        Logged {
+            id: id.into(),
+            output: output.into(),
+            is_error,
+        }
+    }
+
+    /// What `with_hooks` saves when a tool's own call fails.
+    const MISSING: &str = "read_file failed: No such file or directory (os error 2)";
+
+    /// #205: the log's flag is the truth. A tool's failure is saved as
+    /// `<tool> failed: …`, which the old reading took for done.
+    #[test]
+    fn the_logs_flag_says_a_call_failed() {
+        let messages = [asks(&[("a", "read_file")]), result("a", MISSING)];
+        let got = calls(&messages, &[log("a", MISSING, true)]);
+        assert_eq!(got[0].outcome, Outcome::Failed);
+        assert_eq!(got[0].result, Some(1));
+        // And a flag that says it worked wins over text that looks bad.
+        let messages = [asks(&[("a", "bash")]), result("a", "error: none found\n")];
+        let got = calls(&messages, &[log("a", "error: none found\n", false)]);
+        assert_eq!(got[0].outcome, Outcome::Ok);
+    }
+
+    /// Without a log (an old session, or one copied without it) the text
+    /// is read, and the tool layer's wording reads as failed.
+    #[test]
+    fn without_a_log_the_text_says_a_call_failed() {
+        let messages = [asks(&[("a", "read_file")]), result("a", MISSING)];
+        assert_eq!(calls(&messages, &[])[0].outcome, Outcome::Failed);
+        let dir = tempfile::TempDir::new().unwrap();
+        assert!(logged(dir.path()).is_empty());
+        assert!(failed("hook denied: not on this branch"));
+        assert!(failed("unknown tool fly"));
+        assert!(failed("denied by user"));
+        assert!(failed("error: no such file"));
+    }
+
+    /// The stand-ins Ryter answers a call with when the turn stopped
+    /// before it ran read as stopped, not failed, though the log flags
+    /// them as errors.
+    #[test]
+    fn a_call_that_never_ran_reads_as_interrupted() {
+        use ryter_core::session::{CANCELLED, NOT_RUN, UNANSWERED};
+        let stopped = format!("{NOT_RUN} the turn was stopped");
+        for stand_in in [CANCELLED, UNANSWERED, stopped.as_str()] {
+            let messages = [asks(&[("a", "bash")]), result("a", stand_in)];
+            for log in [vec![], vec![log("a", stand_in, true)]] {
+                let got = calls(&messages, &log);
+                assert_eq!(got[0].outcome, Outcome::Interrupted, "{stand_in}");
+                assert_eq!(got[0].output, stand_in);
+            }
+        }
+    }
+
+    /// A file that mentions "error" in quotes was still read; only a
+    /// whole JSON answer with an `error` key is a failure.
+    #[test]
+    fn quoted_error_in_output_is_not_a_failure() {
+        let read = "fn parse() {\n    log(\"error\", msg);\n}";
+        let messages = [asks(&[("a", "read_file")]), result("a", read)];
+        assert_eq!(calls(&messages, &[])[0].outcome, Outcome::Ok);
+        assert!(!failed("{\"ok\": true, \"note\": \"error\"}"));
+        assert!(failed("{\"error\": \"rate limited\"}"));
+        assert!(!failed("[1, \"error\"]"));
+    }
+
+    /// A command's own `[exit N]` line: 0 worked, anything else failed.
+    #[test]
+    fn a_commands_exit_line_says_how_it_ended() {
+        assert!(!failed("all good\n[exit 0]"));
+        assert!(failed("1 test failed\n[exit 1]"));
+        assert!(failed("sleeping\n[killed by a signal]"));
+        // One printed mid-output by the command itself is not its ending.
+        assert!(!failed("echo says [exit 1]\ndone"));
+    }
+
+    /// Ids reused turn after turn and a compacted transcript, missing the
+    /// log's first rows, still pair each result with its own flag.
+    #[test]
+    fn the_log_pairs_by_id_and_text_from_the_end() {
+        let log = [
+            log("0", "gone in compaction", true),
+            log("0", "same text", true),
+            log("0", "same text", false),
+        ];
+        let messages = [
+            asks(&[("0", "bash")]),
+            result("0", "same text"),
+            asks(&[("0", "bash")]),
+            result("0", "same text"),
+        ];
+        let got: Vec<Outcome> = calls(&messages, &log).iter().map(|c| c.outcome).collect();
+        assert_eq!(got, [Outcome::Failed, Outcome::Ok]);
+    }
+
+    /// The log is read from the session's folder, results only.
+    #[test]
+    fn the_log_is_read_from_the_sessions_folder() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut s =
+            ryter_core::Session::create(dir.path(), dir.path(), "c".into(), "m".into()).unwrap();
+        s.emit(&AgentEvent::Token { text: "hi".into() }).unwrap();
+        s.emit(&AgentEvent::ToolResult {
+            id: "a".into(),
+            output: MISSING.into(),
+            is_error: true,
+            duration_ms: Some(1),
+            diff: None,
+        })
+        .unwrap();
+        assert_eq!(logged(&s.dir), [log("a", MISSING, true)]);
     }
 
     #[test]

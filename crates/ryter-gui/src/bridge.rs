@@ -1000,9 +1000,10 @@ fn changes(cwd: &Path) -> Value {
 
 /// What a saved conversation shows: what was typed, what was answered, and
 /// each tool call in a line with how it ended (`ok`, `failed`, or
-/// `interrupted` when no result was saved) and what it returned. Read
-/// straight from the transcript file, so the worker's copy of the session
-/// is never opened twice.
+/// `interrupted` when it never ran) and what it returned. Read straight
+/// from the transcript file, so the worker's copy of the session is never
+/// opened twice; how each call ended comes from the event log beside it,
+/// as the TUI reads it.
 pub fn history_of(path: &Path) -> Vec<Value> {
     let Ok(text) = std::fs::read_to_string(path) else {
         return Vec::new();
@@ -1011,7 +1012,13 @@ pub fn history_of(path: &Path) -> Vec<Value> {
         .lines()
         .filter_map(|line| serde_json::from_str(line).ok())
         .collect();
-    let mut calls = ryter_app::saved::calls(&messages).into_iter().peekable();
+    let log = path
+        .parent()
+        .map(ryter_app::saved::logged)
+        .unwrap_or_default();
+    let mut calls = ryter_app::saved::calls(&messages, &log)
+        .into_iter()
+        .peekable();
     let mut items = Vec::new();
     for (i, m) in messages.iter().enumerate() {
         match m.role.as_str() {
@@ -1183,13 +1190,50 @@ mod tests {
         assert_eq!(items[4]["output"], "");
     }
 
+    /// A cut that lands inside a character backs up to its start: the
+    /// limit falls one byte into a three-byte `€`.
     #[test]
     fn a_long_output_is_clipped_on_a_character() {
-        let long = "é".repeat(HISTORY_OUTPUT);
+        let long = format!("{}{}", "a".repeat(HISTORY_OUTPUT - 1), "€".repeat(10));
+        assert!(!long.is_char_boundary(HISTORY_OUTPUT));
         let cut = clip(&long, HISTORY_OUTPUT);
-        assert!(cut.ends_with("\n… cut"));
-        assert!(cut.len() <= HISTORY_OUTPUT + "\n… cut".len());
+        assert_eq!(cut, format!("{}\n… cut", "a".repeat(HISTORY_OUTPUT - 1)));
         assert_eq!(clip("short", HISTORY_OUTPUT), "short");
+    }
+
+    /// #205: a call whose tool failed reads as failed from the event log
+    /// beside the transcript, and one Ryter answered with a stand-in when
+    /// the turn stopped as interrupted.
+    #[test]
+    fn history_takes_each_calls_ending_from_the_log() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let missing = "read_file failed: No such file or directory (os error 2)";
+        let lines = [
+            json!({"role": "user", "content": "read it"}),
+            json!({"role": "assistant", "content": "", "tool_calls": [
+                {"id": "a", "name": "read_file", "arguments": "{\"path\":\"a.rs\"}"},
+                {"id": "b", "name": "bash", "arguments": "{\"command\":\"ls\"}"},
+            ]}),
+            json!({"role": "tool", "content": missing, "tool_call_id": "a"}),
+            json!({"role": "tool", "content": ryter_core::session::CANCELLED, "tool_call_id": "b"}),
+        ];
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        std::fs::write(dir.path().join("transcript.jsonl"), text).unwrap();
+        let events: String = [
+            json!({"kind": "tool_result", "id": "a", "output": missing, "is_error": true}),
+            json!({"kind": "tool_result", "id": "b", "output": ryter_core::session::CANCELLED, "is_error": true}),
+        ]
+        .iter()
+        .map(|l| format!("{l}\n"))
+        .collect();
+        std::fs::write(dir.path().join(ryter_core::session::EVENTS_FILE), events).unwrap();
+        let items = history_of(&dir.path().join("transcript.jsonl"));
+        let tools: Vec<&str> = items
+            .iter()
+            .filter(|i| i["kind"] == "tool")
+            .map(|i| i["outcome"].as_str().unwrap())
+            .collect();
+        assert_eq!(tools, ["failed", "interrupted"]);
     }
 
     #[test]

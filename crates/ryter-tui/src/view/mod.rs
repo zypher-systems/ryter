@@ -882,6 +882,22 @@ impl View {
         self.mode = role.hat();
     }
 
+    /// Mark a tool row whose call never ran, or never came back: a
+    /// resumed session's call the turn stopped before. Not running, and
+    /// not failed either.
+    pub fn stop_tool(&mut self, id: &str) {
+        self.tool_calls.remove(id);
+        if let Some(m) = self.messages.iter_mut().rev().find(|m| {
+            matches!(m.kind, MessageKind::Tool { .. }) && m.meta.tool_id.as_deref() == Some(id)
+        }) {
+            if let MessageKind::Tool { status, .. } = &mut m.kind {
+                *status = ToolStatus::Stopped;
+            }
+            m.meta.detail = Some("not run".into());
+            m.touch();
+        }
+    }
+
     /// Mark the last running tool row with its result.
     pub fn finish_tool(&mut self, id: &str, is_error: bool, duration_ms: Option<u64>) {
         if let Some(m) = self.messages.iter_mut().rev().find(|m| {
