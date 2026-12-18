@@ -87,6 +87,9 @@ as `cargo --version`.
 | `rust-glob` | hard | Rust | a glob matcher with segments, `**`, classes, escapes, error positions and case and leading-dot options |
 | `ts-json-patch` | hard | TypeScript | JSON Pointer escapes and every JSON Patch operation, atomic, with errors that say which operation |
 | `ts-cron` | hard | TypeScript | a cron parser with steps, names and both day fields, and the next run in UTC |
+| `semver-ranges` | hard | Python | SemVer precedence and npm ranges (`^`, `~`, partials, hyphens, the prerelease rule), checked by a case runner that prints about 90 KB |
+| `ts-business-days` | hard | TypeScript | a business-day calendar: observed and nth-weekday holidays across the year's turn, counting back, input errors, checked by a case runner that prints about 60 KB |
+| `money-in-cents` | hard | Python | a float till moved to whole cents in seven modules: half-to-even ties, largest-remainder allocation, tax once per class |
 
 A task's level is `level` in its `task.toml`; a task that says none is
 standard. `--level standard` or `--level hard` picks one level on either
@@ -101,7 +104,20 @@ timing of leading, trailing and maxWait calls, reference scope and cycle
 messages, a bucket's exact boundary and rounding, a cache's expiry at the
 boundary and its eviction order, `**` and a literal leading dot, a patch that
 must leave the document untouched when it fails, and cron's either-day rule.
-Ten tasks at each level: a solve-rate step is ten points, not twenty-five.
+Ten standard tasks and thirteen hard ones.
+
+Three of the hard tasks measure how a harness copes with size rather than a
+single rule. `semver-ranges` and `ts-business-days` are checked by a runner
+that prints every case, one line each, with a failure's expected and actual
+values printed where the case falls: a passing run prints about 90 KB and
+58 KB, an unchanged fixture about 128 KB and 75 KB, and the first failure in
+the unchanged fixture sits past the first 20 KB, below what a 32 KB
+head-and-tail cut keeps. The runner's last line gives only the counts, and
+the output is in no test runner's format, so nothing but the whole output
+says which case failed. That is what a harness that keeps the full output of
+a long run (0.65.0) is measured on: whether the model reads the middle or runs
+the checks again. `money-in-cents` changes seven modules of one package, every
+one of them needed for the hidden tests.
 
 Visible checks are deliberately weaker than the hidden tests. Work that passes
 the checks and its review but fails the hidden tests is a **false pass**: the
