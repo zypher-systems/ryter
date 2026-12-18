@@ -65,6 +65,7 @@
       <section class="convo" id="convo" aria-live="polite"></section>
       <form class="composer" id="composer" autocomplete="off">
         <div class="composer-box" id="composer-box">
+          <div class="attach-tray" id="attach-tray" hidden aria-label="Attached"></div>
           <textarea id="input" rows="1" placeholder="Describe a change, or ask a question" aria-label="Message"></textarea>
           <div class="menu mention-menu" id="mention-menu" hidden role="listbox" aria-label="Files"></div>
           <div class="composer-row">
@@ -77,6 +78,9 @@
               <button type="button" class="chip" id="model-chip" title="Choose the model"></button>
               <div class="menu" id="model-menu" hidden role="listbox" aria-label="Models"></div>
             </div>
+            <button type="button" class="ibtn" id="attach-btn" title="Attach an image or PDF (/attach) · or paste one (Ctrl+V), or drop a file on the window" aria-label="Attach an image or PDF">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5l-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.6 8.6a1.8 1.8 0 0 1-2.6-2.6l7.9-7.9"/></svg>
+            </button>
             <span class="hint" id="hint"></span>
             <div class="composer-fill"></div>
             <button type="button" class="btn btn-stop" id="stop-btn" hidden title="Stop the turn (Esc)">Stop</button>

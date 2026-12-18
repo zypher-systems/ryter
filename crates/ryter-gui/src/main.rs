@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+mod attach;
 mod bridge;
 mod projects;
 
@@ -216,6 +217,46 @@ fn commit(paths: Vec<String>, message: String, receipt: bool, cmds: Cmds<'_>) {
     });
 }
 
+/// A pasted file's bytes, sent as the request's raw body (no base64, no
+/// JSON array): the session reads what they are from the bytes themselves.
+#[tauri::command]
+fn attach_bytes(request: tauri::ipc::Request<'_>, cmds: Cmds<'_>) -> Result<(), String> {
+    match request.body() {
+        tauri::ipc::InvokeBody::Raw(bytes) => {
+            let _ = cmds.send(Cmd::AttachBytes(bytes.clone()));
+            Ok(())
+        }
+        tauri::ipc::InvokeBody::Json(_) => Err("a pasted file comes as its bytes".into()),
+    }
+}
+
+/// Ctrl+V where the page could read no image: the system clipboard's.
+#[tauri::command]
+fn paste_image(cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::PasteImage);
+}
+
+/// `/attach <path>`: a file from the project, read by the session.
+#[tauri::command]
+fn attach_path(path: String, cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::AttachTyped(path));
+}
+
+/// A chip's ×.
+#[tauri::command]
+fn remove_attachment(id: u32, cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::RemoveAttachment(id));
+}
+
+/// Attach…: the file dialog; what is chosen goes to the tray.
+#[tauri::command]
+fn choose_files(window: tauri::WebviewWindow, cmds: Cmds<'_>) -> Result<(), String> {
+    let tx = cmds.inner().clone();
+    attach::choose_files(&window, move |paths| {
+        let _ = tx.send(Cmd::AttachPaths(paths));
+    })
+}
+
 /// Debug builds only: `RYTER_GUI_DRIVE=<file.js>` runs that script in the
 /// page once it has loaded, so a test can press the window's buttons where
 /// no input can be sent (a headless compositor). A release build has no such
@@ -413,11 +454,35 @@ fn main() -> ExitCode {
             page_error,
             projects,
             choose_folder,
-            open_project
+            open_project,
+            attach_bytes,
+            paste_image,
+            attach_path,
+            remove_attachment,
+            choose_files
         ])
         // With a product Ryter started still running, closing asks first,
         // as the TUI asks before it quits: the page offers to stop it.
         .on_window_event(|window, event| {
+            // A file dropped on the window goes beside the box. Tauri hands
+            // over its path (the page never sees it); the session reads it.
+            if let tauri::WindowEvent::DragDrop(drag) = event {
+                use tauri::{Emitter, Manager};
+                // Over comes with every move of the mouse: Enter says it.
+                let hover = match drag {
+                    tauri::DragDropEvent::Over { .. } => return,
+                    tauri::DragDropEvent::Enter { .. } => true,
+                    tauri::DragDropEvent::Drop { paths, .. } => {
+                        if !paths.is_empty() {
+                            let cmds = window.state::<mpsc::Sender<Cmd>>();
+                            let _ = cmds.send(Cmd::AttachPaths(paths.clone()));
+                        }
+                        false
+                    }
+                    _ => false,
+                };
+                let _ = window.emit(bridge::DROP_HOVER_EVENT, hover);
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if bridge::PRODUCT_RUNNING.load(std::sync::atomic::Ordering::SeqCst) {
                     use tauri::Emitter;

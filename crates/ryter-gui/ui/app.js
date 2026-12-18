@@ -208,6 +208,7 @@ const S = {
   reasoning: null,     // { node, pre, text }
   checkpoint: false,
   slash: [],           // your commands and skills, for the palette (ryter-app's slash::entries)
+  attached: [],        // the tray beside the box: { id, chip, label, kind, thumb }
 };
 
 const convo = () => $("convo-inner");
@@ -430,13 +431,92 @@ function drawBanner(init) {
 
 // ── the conversation ──────────────────────────────────────────────────────
 
-function userMsg(text, steer) {
+function userMsg(text, steer, media) {
   const node = el("div", { class: "msg msg-user" },
     el("div", { class: "msg-head" }, el("span", { class: "msg-who" }, "you"), copyButton("the message", text)),
-    // The files it named with `@` as chips (mentions.js).
-    el("div", { class: "msg-body" }, typeof withMentions === "function" ? withMentions(text) : text),
+    // The files it named with `@` as chips (mentions.js). Only images
+    // went: no empty bubble above them.
+    text ? el("div", { class: "msg-body" }, typeof withMentions === "function" ? withMentions(text) : text) : null,
+    media && media.length ? mediaRow(media) : null,
     steer ? el("div", { class: "steer-note" }, "sent while it works: read at the next round") : null);
   push(node);
+}
+
+// ── images and PDFs (0.70.0) ──────────────────────────────────────────────
+// The session reads, sniffs and sizes every file (ryter-app's attach); the
+// page only draws what it is sent. A thumbnail is a `data:` image, which
+// the CSP's img-src allows.
+
+// The thumbnails of a message's or a tool result's files: an image opens
+// whole in a sheet; a PDF is its label.
+function mediaRow(items, cls) {
+  return el("div", { class: "media" + (cls ? " " + cls : "") }, items.map((m) => m.url
+    ? el("button", { type: "button", title: m.label, "aria-label": "Show " + m.label, onclick: () => showImage(m) },
+      el("img", { src: m.url, alt: m.label }))
+    : el("span", { class: "media-pdf", title: m.label }, (m.kind === "pdf" ? "PDF · " : "") + m.label + (m.pages ? ` · ${m.pages} p` : ""))));
+}
+
+function showImage(m) {
+  showSheet("dialog", el("div", { class: "sheet", role: "dialog", "aria-label": m.label },
+    sheetHead(m.label),
+    el("div", { class: "image-view" }, el("img", { src: m.url, alt: m.label }))));
+}
+
+// The tray beside the box: a chip for each file, with its ×. `restore`:
+// the words of a message a model refused for its images, put back in an
+// empty box with them.
+function drawTray(v) {
+  S.attached = (v && v.items) || [];
+  const tray = $("attach-tray");
+  tray.replaceChildren(...S.attached.map((a) => el("span", { class: "att", title: a.label },
+    a.thumb ? el("img", { src: a.thumb, alt: "" }) : el("span", { class: "att-pdf" }, "PDF"),
+    el("span", { class: "att-name" }, a.chip),
+    el("button", { type: "button", class: "att-x", title: "Remove " + a.chip, "aria-label": "Remove " + a.chip,
+      onclick: () => call("remove_attachment", { id: a.id }) }, "×"))));
+  tray.hidden = !S.attached.length;
+  if (v && v.restore && !$("input").value) { $("input").value = v.restore; grow(); }
+}
+
+// The media event: a message's or a tool result's files, as thumbnails.
+// `id` none: the user's own, under their newest message.
+function onMedia(ev) {
+  const items = ev.thumbs || [];
+  if (!items.length) return;
+  if (ev.id == null) {
+    const mine = ensureInner().querySelectorAll(".msg-user");
+    const last = mine[mine.length - 1];
+    if (!last || last.querySelector(".media")) return;
+    const note = last.querySelector(".steer-note");
+    last.insertBefore(mediaRow(items), note);
+    return;
+  }
+  toolMedia(ev.id, items);
+}
+
+function toolMedia(id, items) {
+  const t = S.tools.get(id);
+  if (!t || !items || !items.length) return;
+  t.media.replaceChildren(mediaRow(items));
+  t.media.hidden = false;
+}
+
+// Ctrl+V of an image: its bytes go to the session as they are (the
+// request's raw body), which checks what they are. With nothing the page
+// can read (no file, no text), the session reads the system clipboard.
+function onPaste(e) {
+  const dt = e.clipboardData;
+  if (!dt) return;
+  const files = Array.from(dt.items || []).filter((i) => i.kind === "file" && (/^image\//.test(i.type) || i.type === "application/pdf"));
+  if (files.length) {
+    e.preventDefault();
+    for (const f of files) {
+      const file = f.getAsFile();
+      if (file) file.arrayBuffer().then((b) => invoke("attach_bytes", new Uint8Array(b))).catch((err) => toast(String(err)));
+    }
+    return;
+  }
+  const words = Array.from(dt.types || []).some((t) => t.startsWith("text/"));
+  if (!words) { e.preventDefault(); call("paste_image"); }
 }
 
 function assistantStart() {
@@ -517,12 +597,15 @@ function toolRow(id, name, summary, done, open) {
   // link under the row opens it (see savedOutput).
   const saved = el("div", { class: "tool-saved" });
   saved.hidden = true;
+  // The images the call returned (read_file on a PNG, an MCP tool's).
+  const media = el("div", { class: "tool-media" });
+  media.hidden = true;
   const node = el("details", { class: "tool", "data-tool": name },
     el("summary", {}, el("span", { class: "tool-verb" }, verb), whatNode, stat),
     body);
-  const wrap = el("div", {}, node, live, saved);
+  const wrap = el("div", {}, node, live, saved, media);
   push(wrap);
-  S.tools.set(id, { node, stat, body, live, saved, name, what: whatNode });
+  S.tools.set(id, { node, stat, body, live, saved, media, name, what: whatNode });
   return S.tools.get(id);
 }
 
@@ -946,6 +1029,7 @@ function onAgent(ev) {
     }
     case "tool_result": toolResult(ev); break;
     case "tool_output_saved": savedOutput(ev); break;
+    case "media": onMedia(ev); break;
     case "turn_started": staleForce();
       S.busy = true; S.turnTools = 0; S.turnStart = Date.now();
       S.agentMode = ev.role === "plan" ? "plan" : "build";
@@ -1046,6 +1130,7 @@ function onInit(init) {
   S.wording = init.wording || S.wording;
   S.contextWindows = init.context_windows || {};
   S.slash = init.slash || [];
+  drawTray(init.attachments);
   $("tools-mode").textContent = toolsWords(S.toolsMode).short;
   drawBanner(init);
   drawModel(); drawSpend(); drawBusy();
@@ -1057,7 +1142,7 @@ function onInit(init) {
 
 function showHistory(items) {
   for (const it of items) {
-    if (it.kind === "user") userMsg(it.text, it.steer);
+    if (it.kind === "user") userMsg(it.text, it.steer, it.media);
     else if (it.kind === "assistant") assistantMsg(it.text);
     else if (it.kind === "system") sys(it.text);
     else if (it.kind === "tool") {
@@ -1068,6 +1153,7 @@ function showHistory(items) {
         // would open every one; a click opens it.
         toolResult({ id: it.id, is_error: it.outcome === "failed", output: it.output, note: it.note });
         if (it.saved) savedOutput({ id: it.id, path: it.saved.path, line: it.saved.line });
+        toolMedia(it.id, it.media);
         t.node.open = false;
       } else {
         // It never ran, or never came back: the turn stopped first. Not
@@ -1087,7 +1173,10 @@ function showHistory(items) {
 function send() {
   const input = $("input");
   const text = input.value.trim();
-  if (!text) return;
+  const files = S.attached.length > 0;
+  if (!text && !files) return;
+  // A steer is words only: the session says so too.
+  if (files && S.busy) { toast("Images and PDFs go with a new message, not into a running turn: wait for it to end, or stop it (Esc)."); return; }
   input.value = "";
   grow();
   // A command: the window's own run here; your commands and skills go to
@@ -1342,7 +1431,14 @@ function wire() {
   input.addEventListener("input", grow);
   input.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && !composing(e)) { e.preventDefault(); send(); }
+    // Backspace in an empty box takes the last file out, as in the TUI.
+    if (e.key === "Backspace" && !input.value && S.attached.length && !composing(e)) {
+      e.preventDefault();
+      call("remove_attachment", { id: S.attached[S.attached.length - 1].id });
+    }
   });
+  input.addEventListener("paste", onPaste);
+  $("attach-btn").addEventListener("click", () => call("choose_files"));
   $("stop-btn").addEventListener("click", () => call("stop"));
   $("new-session").addEventListener("click", () => {
     if (S.busy) { toast("A turn is running: stop it first."); return; }
@@ -1407,6 +1503,9 @@ async function main() {
     showHistory(e.payload.items || []);
   });
   await listen("notice", (e) => toast(e.payload.text));
+  await listen("attachments", (e) => drawTray(e.payload));
+  // A file dragged over the window: the box says it takes it.
+  await listen("drop_hover", (e) => $("composer-box").classList.toggle("dropping", !!e.payload));
   // Your command or skill went: its line as the message, as the TUI shows it.
   await listen("sent", (e) => { userMsg(e.payload.text, e.payload.steer); scrollDown(); });
   // A line in the chat: what the TUI says as a system or warning line.
