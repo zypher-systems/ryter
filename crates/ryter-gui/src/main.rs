@@ -130,6 +130,36 @@ fn redo(force: Option<bool>, cmds: Cmds<'_>) {
     });
 }
 
+/// Rewind to the start of turn `turn` (0.73.0): `scope` is `both`,
+/// `conversation` or `files`; `force` from the Force button on a refusal.
+#[tauri::command]
+fn rewind(turn: u64, scope: String, force: Option<bool>, cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::Rewind {
+        turn,
+        scope,
+        force: force.unwrap_or(false),
+    });
+}
+
+/// Fork a session (this one with no `id`) before turn `upto` (the whole
+/// conversation with none), and go on in the fork.
+#[tauri::command]
+fn fork(id: Option<String>, upto: Option<u64>, cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::Fork { id, upto });
+}
+
+/// Export a session (this one with no `id`) as `md` or `json`.
+#[tauri::command]
+fn export(id: Option<String>, format: String, cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::Export { id, format });
+}
+
+/// The session's turns and checkpoints, again.
+#[tauri::command]
+fn rewind_lists(cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::RewindLists);
+}
+
 /// `/compact`.
 #[tauri::command]
 fn compact(cmds: Cmds<'_>) {
@@ -470,6 +500,10 @@ fn main() -> ExitCode {
             rename,
             delete_session,
             redo,
+            rewind,
+            fork,
+            export,
+            rewind_lists,
             compact,
             btw,
             btw_stop,
