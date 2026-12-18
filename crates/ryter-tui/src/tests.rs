@@ -5731,3 +5731,49 @@ fn mcp_wizard_takes_env_and_a_timeout_and_e_edits() {
     assert_eq!(s.env["GITHUB_TOKEN"], "ghp_s3cret");
     assert_eq!(s.env["EXTRA"], "1");
 }
+
+/// 0.64.0 review: `e` straight through on a server config.toml named
+/// with a dot, whose arguments have spaces, changes neither.
+#[test]
+fn mcp_edit_keeps_a_dotted_name_and_spaced_arguments() {
+    let press = |v: &mut View, code: KeyCode| {
+        crate::run_keys_handle(v, KeyEvent::new(code, KeyModifiers::NONE))
+    };
+    let args: Vec<String> = ["--root", "/home/u/My Projects", "-v"]
+        .map(String::from)
+        .to_vec();
+    let mut v = idle();
+    v.mcp_servers.insert(
+        "brave.search".into(),
+        ryter_core::McpServerConfig {
+            command: "srv".into(),
+            args: args.clone(),
+            enabled: true,
+            env: [("KEY".to_string(), "s3cret".to_string())].into(),
+            timeout_secs: None,
+        },
+    );
+    let _ = panel::open(&mut v, PanelId::Mcp, &env());
+    press(&mut v, KeyCode::Down);
+    press(&mut v, KeyCode::Char('e'));
+    assert_eq!(v.composer.text(), "brave.search");
+    press(&mut v, KeyCode::Enter);
+    press(&mut v, KeyCode::Enter);
+    assert_eq!(v.composer.text(), "--root \"/home/u/My Projects\" -v");
+    press(&mut v, KeyCode::Enter);
+    press(&mut v, KeyCode::Enter);
+    press(&mut v, KeyCode::Enter);
+    let edit = match press(&mut v, KeyCode::Enter) {
+        Action::EditMcpServer { was, edit } => {
+            assert_eq!(was.as_deref(), Some("brave.search"));
+            edit
+        }
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(edit.args, args);
+    let name =
+        ryter_app::overrides::edit_server(&mut v.mcp_servers, Some("brave.search"), &edit).unwrap();
+    assert_eq!(name, "brave.search");
+    assert_eq!(v.mcp_servers["brave.search"].args, args);
+    assert_eq!(v.mcp_servers["brave.search"].env["KEY"], "s3cret");
+}

@@ -341,6 +341,90 @@ pub fn server_name(name: &str) -> String {
         .to_string()
 }
 
+/// A server's arguments as one line for either screen to edit: an
+/// argument with a space, a quote or a backslash in it, or an empty one,
+/// goes in double quotes, with `"` and `\` escaped. `parse_args` reads it
+/// back to the same list.
+pub fn args_text(args: &[String]) -> String {
+    args.iter()
+        .map(|a| {
+            if !a.is_empty()
+                && !a
+                    .chars()
+                    .any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '\\'))
+            {
+                a.clone()
+            } else {
+                let mut q = String::from('"');
+                for c in a.chars() {
+                    if matches!(c, '"' | '\\') {
+                        q.push('\\');
+                    }
+                    q.push(c);
+                }
+                q.push('"');
+                q
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Arguments typed into either screen: split at spaces, except inside
+/// `"…"` (where `\"` and `\\` are escapes) or `'…'` (taken as written).
+pub fn parse_args(text: &str) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut started = false;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            c if c.is_whitespace() => {
+                if started {
+                    out.push(std::mem::take(&mut cur));
+                    started = false;
+                }
+            }
+            '"' => {
+                started = true;
+                loop {
+                    match chars.next() {
+                        None => return Err("a \" is never closed".into()),
+                        Some('"') => break,
+                        Some('\\') => match chars.next() {
+                            Some(e) if matches!(e, '"' | '\\') => cur.push(e),
+                            Some(e) => {
+                                cur.push('\\');
+                                cur.push(e);
+                            }
+                            None => return Err("a \" is never closed".into()),
+                        },
+                        Some(c) => cur.push(c),
+                    }
+                }
+            }
+            '\'' => {
+                started = true;
+                loop {
+                    match chars.next() {
+                        None => return Err("a ' is never closed".into()),
+                        Some('\'') => break,
+                        Some(c) => cur.push(c),
+                    }
+                }
+            }
+            c => {
+                started = true;
+                cur.push(c);
+            }
+        }
+    }
+    if started {
+        out.push(cur);
+    }
+    Ok(out)
+}
+
 /// An environment variable's name: a letter or `_`, then letters, digits
 /// and `_`.
 pub fn env_name_ok(name: &str) -> bool {
@@ -400,13 +484,8 @@ fn build(edit: &ServerEdit, old: Option<&McpServerConfig>) -> Result<McpServerCo
     }
     Ok(McpServerConfig {
         command: command.to_string(),
-        args: edit
-            .args
-            .iter()
-            .map(|a| a.trim())
-            .filter(|a| !a.is_empty())
-            .map(str::to_string)
-            .collect(),
+        // As given: an argument may hold spaces, or be empty on purpose.
+        args: edit.args.clone(),
         enabled: edit
             .enabled
             .unwrap_or_else(|| old.is_none_or(|o| o.enabled)),
@@ -423,7 +502,12 @@ pub fn edit_server(
     was: Option<&str>,
     edit: &ServerEdit,
 ) -> Result<String, String> {
-    let name = server_name(&edit.name);
+    // A name kept as it was stays as written, even one config.toml gave
+    // characters a new name can't have; a new or changed name is made safe.
+    let name = match was {
+        Some(w) if edit.name.trim() == w => w.to_string(),
+        _ => server_name(&edit.name),
+    };
     if name.is_empty() {
         return Err("a server needs a name".into());
     }
@@ -479,7 +563,13 @@ pub fn merge_servers(
 ) -> Result<BTreeMap<String, McpServerConfig>, String> {
     let mut out = BTreeMap::new();
     for (name, edit) in edits {
-        let name = server_name(name);
+        // A saved server keeps its name as written (config.toml's names are
+        // not checked); only one the session doesn't know is made safe.
+        let name = if old.contains_key(name) {
+            name.clone()
+        } else {
+            server_name(name)
+        };
         if name.is_empty() {
             return Err("a server needs a name".into());
         }
@@ -729,5 +819,73 @@ mod tests {
         assert_eq!(merged.len(), 1);
         assert_eq!(merged["gh"].env["TOKEN"], "s3cret");
         assert!(merged["gh"].enabled);
+    }
+
+    /// An argument with a space, a quote or nothing in it survives the
+    /// round trip through either screen's one-line field.
+    #[test]
+    fn arguments_with_spaces_survive_an_edit() {
+        let args: Vec<String> = [
+            "--root",
+            "/home/u/My Projects",
+            "--header",
+            "Authorization: Bearer x",
+            "say \"hi\"",
+            "back\\slash",
+            "it's",
+            "",
+            "-y",
+        ]
+        .map(String::from)
+        .to_vec();
+        let text = args_text(&args);
+        assert_eq!(parse_args(&text), Ok(args.clone()), "{text}");
+        assert_eq!(args_text(&["-y".into(), "srv".into()]), "-y srv");
+        assert_eq!(
+            parse_args("  -y  'a b' \"c d\"e  "),
+            Ok(vec!["-y".to_string(), "a b".into(), "c de".into()])
+        );
+        assert!(parse_args("\"open").is_err());
+        assert!(parse_args("'open").is_err());
+        // Saving an edit keeps them as they were, and so does a toggle.
+        let mut servers = BTreeMap::new();
+        let mut s = server(&[]);
+        s.args = args.clone();
+        servers.insert("fs".to_string(), s);
+        let mut edit = masked(&servers["fs"]);
+        edit.name = "fs".into();
+        edit.args = parse_args(&args_text(&edit.args)).unwrap();
+        edit_server(&mut servers, Some("fs"), &edit).unwrap();
+        assert_eq!(servers["fs"].args, args);
+        let merged = merge_servers(&servers, &masked_all(&servers)).unwrap();
+        assert_eq!(merged["fs"].args, args);
+    }
+
+    /// A name config.toml gave (a dot in it, say) is kept by a toggle and
+    /// by an edit that leaves the name alone; its env values stay found.
+    #[test]
+    fn a_saved_name_is_kept_as_written() {
+        let mut old = BTreeMap::new();
+        old.insert("brave.search".to_string(), server(&[("KEY", "s3cret")]));
+        old.insert("plain".to_string(), server(&[]));
+        let merged = merge_servers(&old, &masked_all(&old)).unwrap();
+        assert_eq!(merged["brave.search"].env["KEY"], "s3cret");
+        assert!(!merged.contains_key("brave-search"));
+        let mut edit = masked(&old["brave.search"]);
+        edit.name = "brave.search".into();
+        edit.timeout_secs = Some(30);
+        assert_eq!(
+            edit_server(&mut old, Some("brave.search"), &edit),
+            Ok("brave.search".into())
+        );
+        assert_eq!(old["brave.search"].env["KEY"], "s3cret");
+        assert_eq!(old["brave.search"].timeout_secs, Some(30));
+        // A changed name is still made safe.
+        edit.name = "brave search".into();
+        assert_eq!(
+            edit_server(&mut old, Some("brave.search"), &edit),
+            Ok("brave-search".into())
+        );
+        assert_eq!(old["brave-search"].env["KEY"], "s3cret");
     }
 }

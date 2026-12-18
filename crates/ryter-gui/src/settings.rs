@@ -115,6 +115,11 @@ pub fn snapshot(s: &Session) -> Value {
         "mcp": {
             // Env values stay here: the page gets their names only.
             "servers": overrides::masked_all(&s.cfg.mcp_servers),
+            // Each server's arguments as the Edit form shows them, quoted
+            // where one has spaces, so a save gives the same list back.
+            "args_text": s.cfg.mcp_servers.iter()
+                .map(|(n, c)| (n.clone(), overrides::args_text(&c.args)))
+                .collect::<BTreeMap<_, _>>(),
             "status": s.mcp_status,
             "inbound": s.cfg.mcp.inbound,
             "bind": s.cfg.mcp.bind,
@@ -609,9 +614,12 @@ fn server_edit_of(v: &Value) -> Result<(Option<String>, overrides::ServerEdit), 
     let mut edit: overrides::ServerEdit =
         serde_json::from_value(v.get("server").cloned().unwrap_or_default())
             .map_err(|_| "it needs a name and a command".to_string())?;
-    // The page sends the timeout as typed.
+    // The page sends the timeout and the arguments as typed.
     if let Some(t) = v.get("timeout").and_then(Value::as_str) {
         edit.timeout_secs = overrides::parse_timeout(t)?;
+    }
+    if let Some(a) = v.get("args").and_then(Value::as_str) {
+        edit.args = overrides::parse_args(a)?;
     }
     Ok((was, edit))
 }
@@ -1287,6 +1295,18 @@ mod tests {
         overrides::edit_server(&mut servers, was.as_deref(), &edit).unwrap();
         assert_eq!(servers["gh"].env["TOKEN"], "s3cret");
         assert_eq!(servers["gh"].env["NEW"], "v");
+        // Arguments come as typed, quoted where one has spaces.
+        let typed = overrides::args_text(&["--root".into(), "/home/u/My Projects".into()]);
+        let (_, edit) =
+            server_edit_of(&json!({ "was": "gh", "server": page["gh"].clone(), "args": typed }))
+                .unwrap();
+        assert_eq!(
+            edit.args,
+            vec!["--root".to_string(), "/home/u/My Projects".into()]
+        );
+        assert!(
+            server_edit_of(&json!({ "server": page["gh"].clone(), "args": "\"open" })).is_err()
+        );
         assert!(
             server_edit_of(&json!({ "server": {"name": "x", "command": "y"}, "timeout": "0" }))
                 .is_err()

@@ -130,7 +130,7 @@ impl Draft {
         match step {
             Step::Name => self.name.clone(),
             Step::Command => self.command.clone(),
-            Step::Args => self.args.join(" "),
+            Step::Args => ryter_app::overrides::args_text(&self.args),
             Step::Timeout => self.timeout.map(|t| t.to_string()).unwrap_or_default(),
             _ => String::new(),
         }
@@ -242,7 +242,13 @@ impl Mcp {
                 let d = &mut self.draft;
                 match step {
                     Step::Name => {
-                        let name = ryter_app::overrides::server_name(&text);
+                        // A name kept as it was stays as written; a new or
+                        // changed one is made safe.
+                        let name = if d.was.as_deref() == Some(text.as_str()) {
+                            text.clone()
+                        } else {
+                            ryter_app::overrides::server_name(&text)
+                        };
                         if name.is_empty() {
                             self.error = Some("name required".into());
                             return Outcome::Stay;
@@ -264,10 +270,16 @@ impl Mcp {
                         d.command = text;
                         self.enter_step(view, Step::Args);
                     }
-                    Step::Args => {
-                        d.args = text.split_whitespace().map(str::to_string).collect();
-                        self.enter_step(view, Step::EnvName);
-                    }
+                    Step::Args => match ryter_app::overrides::parse_args(&text) {
+                        Ok(args) => {
+                            d.args = args;
+                            self.enter_step(view, Step::EnvName);
+                        }
+                        Err(e) => {
+                            self.error = Some(e);
+                            return Outcome::Stay;
+                        }
+                    },
                     Step::EnvName => {
                         if text.is_empty() {
                             self.enter_step(view, Step::Timeout);
@@ -619,7 +631,7 @@ impl Panel for Mcp {
                         lines.push(widgets::text("executable to spawn, e.g. `npx`", theme))
                     }
                     Step::Args => lines.push(widgets::text(
-                        "space-separated; leave empty for none",
+                        "space-separated, \"quoted\" when one has spaces; empty for none",
                         theme,
                     )),
                     Step::EnvName => {
@@ -656,7 +668,7 @@ impl Panel for Mcp {
                                 "args = [{}]",
                                 d.args
                                     .iter()
-                                    .map(|a| format!("\"{a}\""))
+                                    .map(|a| format!("{a:?}"))
                                     .collect::<Vec<_>>()
                                     .join(", ")
                             ),

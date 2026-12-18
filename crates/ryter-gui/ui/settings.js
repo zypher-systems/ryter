@@ -360,7 +360,7 @@ const DRAW = {
     // a saved one shows as dots and is kept (sent as null) unless retyped.
     const ed = ST.mcpEdit || { was: null, name: "", command: "", args: "", env: [], timeout: "" };
     const startEdit = (name, c) => {
-      ST.mcpEdit = { was: name, name, command: c.command, args: (c.args || []).join(" "), env: Object.keys(c.env || {}).map((k) => ({ key: k, value: "", saved: true })), timeout: c.timeout_secs ? String(c.timeout_secs) : "" };
+      ST.mcpEdit = { was: name, name, command: c.command, args: (m.args_text || {})[name] ?? (c.args || []).join(" "), env: Object.keys(c.env || {}).map((k) => ({ key: k, value: "", saved: true })), timeout: c.timeout_secs ? String(c.timeout_secs) : "" };
       redraw();
     };
     // A value typed but not saved yet survives a redraw as the field's
@@ -399,7 +399,7 @@ const DRAW = {
       el("div", { class: "grid2" },
         field("Name", text(ed.name, "github", { oninput: (e) => { ed.name = e.target.value; } })),
         field("Command", text(ed.command, "npx", { oninput: (e) => { ed.command = e.target.value; } })),
-        field("Arguments", text(ed.args, "-y @modelcontextprotocol/server-github", { oninput: (e) => { ed.args = e.target.value; } })),
+        field("Arguments", text(ed.args, "-y @modelcontextprotocol/server-github", { title: "Separated by spaces; put one that has spaces in \"quotes\"", oninput: (e) => { ed.args = e.target.value; } })),
         field("Timeout (seconds)", text(ed.timeout, "120", { type: "number", min: "1", oninput: (e) => { ed.timeout = e.target.value; } }), "How long a tool call may run")),
       group("Environment", el("div", { class: "table" },
         ed.env.map((x, i) => el("div", { class: "tr" },
@@ -419,7 +419,8 @@ const DRAW = {
             env[k] = x.value !== "" ? x.value : (x.saved ? null : "");
           }
           const old = ed.was ? servers[ed.was] : null;
-          act({ do: "mcp_edit", was: ed.was, timeout: ed.timeout, server: { name: ed.name.trim(), command: ed.command.trim(), args: ed.args.trim() ? ed.args.trim().split(/\s+/) : [], enabled: old ? old.enabled !== false : true, env } });
+          // The arguments go as typed: the session splits them, keeping "quoted" ones whole.
+          act({ do: "mcp_edit", was: ed.was, timeout: ed.timeout, args: ed.args, server: { name: ed.name.trim(), command: ed.command.trim(), enabled: old ? old.enabled !== false : true, env } });
           ST.mcpEdit = null;
         } }, ed.was ? "Save and reconnect" : "Add server"),
         ed.was ? el("button", { type: "button", class: "btn btn-sm", onclick: () => { ST.mcpEdit = null; redraw(); } }, "Cancel") : null),

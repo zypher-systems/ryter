@@ -1454,6 +1454,9 @@ fn apply_mcp_file(cfg: &mut Config, path: &Path) {
 }
 
 /// Persist inbound flags + outbound servers (does not rewrite `config.toml`).
+/// The file holds the servers' env values, API keys among them, so it is
+/// written 0600, and an older file left readable by others is tightened
+/// before the new body goes in.
 pub fn save_mcp(home: &Path, cfg: &Config) -> Result<()> {
     fs::create_dir_all(home).map_err(|e| Error::Config(e.to_string()))?;
     let file = McpFile {
@@ -1463,7 +1466,23 @@ pub fn save_mcp(home: &Path, cfg: &Config) -> Result<()> {
         servers: Some(cfg.mcp_servers.clone()),
     };
     let body = toml::to_string(&file).map_err(|e| Error::Config(e.to_string()))?;
-    fs::write(home.join("mcp.toml"), body).map_err(|e| Error::Config(e.to_string()))
+    let path = home.join("mcp.toml");
+    let mut open = fs::OpenOptions::new();
+    open.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open.mode(0o600);
+    }
+    let mut out = open.open(&path).map_err(|e| Error::Config(e.to_string()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        out.set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(|e| Error::Config(e.to_string()))?;
+    }
+    out.write_all(body.as_bytes())
+        .map_err(|e| Error::Config(e.to_string()))
 }
 
 fn mcp_tokens_path(home: &Path) -> PathBuf {
@@ -3625,7 +3644,40 @@ mod tests {
                 timeout_secs: None,
             },
         );
+        // An older mcp.toml left readable by others is tightened on save.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::write(dir.path().join("mcp.toml"), "").unwrap();
+            fs::set_permissions(
+                dir.path().join("mcp.toml"),
+                fs::Permissions::from_mode(0o644),
+            )
+            .unwrap();
+        }
         save_mcp(dir.path(), &cfg).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(dir.path().join("mcp.toml"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "mcp.toml holds env values: owner only");
+        }
+        fs::remove_file(dir.path().join("mcp.toml")).unwrap();
+        save_mcp(dir.path(), &cfg).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(dir.path().join("mcp.toml"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "a new mcp.toml is owner only");
+        }
         let live = load_at(dir.path(), None, false).unwrap();
         assert_eq!(live.mcp.bind.as_deref(), Some("127.0.0.1:8765"));
         assert_eq!(live.mcp_servers["github"].command, "npx");
