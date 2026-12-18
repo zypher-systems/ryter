@@ -90,6 +90,9 @@ pub enum Cmd {
     SlashList,
     /// Stop the running turn.
     Stop,
+    /// `Esc`, as in the TUI: drop the newest queued message, one per
+    /// press, and with none waiting stop the running turn.
+    Escape,
     /// Start a new session.
     NewSession,
     /// Open a saved session by id.
@@ -553,7 +556,10 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
             // the model that counted it, as the TUI's follows each call.
             let _ = s.engine.work.send(Work::Context);
         }
-        AgentEvent::Error { .. } => {
+        // Only a turn's own failure ends it; another piece of work failing
+        // (a stop of the product) leaves the turn, its files and its
+        // questions as they are.
+        AgentEvent::Error { turn: true, .. } => {
             give_back(s, app);
             close_all(s, app);
         }
@@ -904,12 +910,23 @@ fn message(s: &mut Session, app: &AppHandle, text: &str, hold: bool) {
             s.queue.push(text);
             say(app, &ryter_app::queue::queued_line(s.queue.len()), None);
             emit_queue(s, app);
+            // Only a held message leaves the tray behind: one sent now
+            // takes it (`start_turn`), so the page can't say this itself.
+            if let Some(line) = files_left(route, s.tray.is_empty()) {
+                say(app, line, Some("warn"));
+            }
         }
         Route::Send => {
             let _ = app.emit(SENT_EVENT, &json!({ "text": shown, "steer": false }));
             start_turn(s, app, text);
         }
     }
+}
+
+/// What to say of the tray's files when a message goes by `route`: a
+/// queued one leaves them for the next message; one sent now takes them.
+fn files_left(route: Route, tray_empty: bool) -> Option<&'static str> {
+    (route == Route::Queue && !tray_empty).then_some(crate::attach::NOT_QUEUED)
 }
 
 /// Hand `text` to the worker as a new turn. The tray goes with it; a copy
@@ -943,6 +960,22 @@ fn send_queued(s: &mut Session, app: &AppHandle) {
         reply: None,
         inbound: None,
     });
+}
+
+/// Stop the running turn, if one runs.
+fn stop(s: &mut Session, app: &AppHandle) {
+    if s.turn.busy {
+        s.engine.cancel.cancel();
+        close_all(s, app);
+    }
+}
+
+/// `Esc` with messages queued: the newest comes off, and the line to say;
+/// none when none waits, and `Esc` stops the turn instead (the TUI's
+/// `drop_last_queued`).
+fn drop_last(queue: &mut ryter_app::MessageQueue) -> Option<String> {
+    queue.pop_back()?;
+    Some(ryter_app::queue::dropped_last_line(queue.len()))
 }
 
 /// The next queued message to send now, if any, with the turn marked as
@@ -992,10 +1025,13 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
                 emit_queue(s, app);
             }
         }
-        Cmd::Stop => {
-            if s.turn.busy {
-                s.engine.cancel.cancel();
-                close_all(s, app);
+        Cmd::Stop => stop(s, app),
+        Cmd::Escape => {
+            if let Some(line) = drop_last(&mut s.queue) {
+                say(app, &line, None);
+                emit_queue(s, app);
+            } else {
+                stop(s, app);
             }
         }
         Cmd::NewSession => {
@@ -1879,10 +1915,40 @@ mod tests {
         );
         assert!(js.contains("listen(\"queue\", (e) => drawQueue(e.payload))"));
         assert!(js.contains("drawQueue(init.queue)"));
+        // Files in the tray: a queued message leaves them, and says so; one
+        // sent now (Queue with nothing under way) takes them, silently.
+        assert_eq!(
+            files_left(Route::Queue, false),
+            Some(crate::attach::NOT_QUEUED)
+        );
+        assert_eq!(files_left(Route::Queue, true), None);
+        assert_eq!(files_left(Route::Send, false), None);
+        assert!(
+            !qm.contains("toast("),
+            "the session says it, not the page: {qm}"
+        );
+        // Esc drops the newest queued message, one per press, and stops
+        // the turn only once none waits, as in the TUI.
+        q.push("m4".into());
+        q.push("m5".into());
+        assert_eq!(
+            drop_last(&mut q).as_deref(),
+            Some("queued message dropped · 1 still queued")
+        );
+        assert_eq!(q.iter().collect::<Vec<_>>(), ["m4"]);
+        assert_eq!(drop_last(&mut q).as_deref(), Some("queued message dropped"));
+        assert_eq!(drop_last(&mut q), None, "the next Esc stops the turn");
+        let esc = &js[js.find("if (e.key === \"Escape\") {").unwrap()..];
+        let esc = &esc[..esc.find("\n    }\n").unwrap()];
+        assert!(
+            esc.contains("if (S.busy || S.queued.length) call(\"escape\");"),
+            "{esc}"
+        );
         // Ctrl+N stays a new session in the window (D26 is unruled).
         assert!(js.contains("if ((e.ctrlKey || e.metaKey) && e.key === \"n\") { e.preventDefault(); $(\"new-session\").click(); }"));
         let main = include_str!("main.rs");
         assert!(main.contains("            queue,\n            unqueue,\n"));
+        assert!(main.contains("            escape,\n"));
     }
 
     /// The palette's Enter with no matching row still hands the typed line

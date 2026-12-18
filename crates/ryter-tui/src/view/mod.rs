@@ -1002,10 +1002,7 @@ impl View {
         if self.queued.pop_back().is_none() {
             return false;
         }
-        match self.queued.len() {
-            0 => self.system("queued message dropped"),
-            n => self.system(format!("queued message dropped · {n} still queued")),
-        }
+        self.system(ryter_app::queue::dropped_last_line(self.queued.len()));
         true
     }
 

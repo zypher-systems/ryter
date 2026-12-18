@@ -1056,6 +1056,10 @@ function onAgent(ev) {
       S.busy = false; drawBusy();
       break;
     case "error":
+      // Only a turn's own failure ends it (ev.turn); another piece of
+      // work failing (a stop of the product) is said, and the turn runs
+      // on, or its message still waits to start.
+      if (!ev.turn) { sys(ev.message, "err"); break; }
       reasoningEnd(); assistantEnd();
       foldEdits();
       sys(ev.message, "err");
@@ -1208,7 +1212,8 @@ function queueMsg() {
   if (!text || text.startsWith("/")) { send(); return; }
   input.value = "";
   grow();
-  if (S.attached.length) toast("Your words wait their turn; the images and PDFs wait for your next message.");
+  // The files go with it if it is sent now; if it is held, they wait in
+  // the tray, and the session says so (it knows which).
   call("queue", { text });
 }
 
@@ -1497,7 +1502,9 @@ function wire() {
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       if (!$("model-menu").hidden) { $("model-menu").hidden = true; return; }
-      if (S.busy) call("stop");
+      // As in the TUI: the newest queued message goes first, one per
+      // press, then the turn stops (Stop stops it at once).
+      if (S.busy || S.queued.length) call("escape");
     }
     if (e.key === "Tab" && document.activeElement === input && !input.value) {
       // Tab goes plan, build, auto, as in the TUI.

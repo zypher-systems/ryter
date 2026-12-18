@@ -5179,6 +5179,7 @@ fn a_failed_turn_holds_the_queue_until_it_closes() {
         &mut v,
         AgentEvent::Error {
             message: "provider said no".into(),
+            turn: true,
         },
     );
     assert!(!v.busy);
@@ -5225,6 +5226,7 @@ fn enter_in_a_failed_turns_gap_waits_behind_the_queue() {
         &mut v,
         AgentEvent::Error {
             message: "provider said no".into(),
+            turn: true,
         },
     );
     assert!(!v.busy && v.turn_open);
@@ -5398,9 +5400,34 @@ fn an_error_before_any_turn_starts_frees_the_queue() {
         &mut v,
         AgentEvent::Error {
             message: "no API key".into(),
+            turn: true,
         },
     );
     assert_eq!(v.send_queued(), Some(Action::Submit("m1".into())));
+}
+
+/// Another piece of work failing (a stop of the product) between a
+/// message's hand-over and its turn's start is said, and does not end that
+/// turn: what is queued still waits for it.
+#[test]
+fn another_works_error_keeps_the_queue_waiting() {
+    let mut v = idle();
+    let _ = v.submit_user("update the client".into(), "update the client".into());
+    let _ = v.queue_user("m1".into(), "m1".into());
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::Error {
+            message: "the project was not stopped: gone".into(),
+            turn: false,
+        },
+    );
+    assert!(v.busy);
+    assert_eq!(v.send_queued(), None, "the first turn is still to come");
+    assert!(
+        v.messages
+            .iter()
+            .any(|m| m.body.contains("the project was not stopped"))
+    );
 }
 
 /// #203: a second Ctrl+N adds to the queue instead of replacing the first;
@@ -6549,6 +6576,7 @@ fn a_refused_message_gets_its_chips_and_words_back() {
         &mut v,
         AgentEvent::Error {
             message: "m doesn't take images; choose a model that does in /models".into(),
+            turn: true,
         },
     );
     let chips: Vec<String> = v.attachments.items().iter().map(|a| a.chip()).collect();
@@ -6569,6 +6597,7 @@ fn a_refused_message_gets_its_chips_and_words_back() {
         &mut v,
         AgentEvent::Error {
             message: "connection reset".into(),
+            turn: true,
         },
     );
     assert!(v.attachments.is_empty() && v.composer.is_empty());

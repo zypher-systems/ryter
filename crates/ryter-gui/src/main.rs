@@ -40,6 +40,13 @@ fn unqueue(index: usize, text: String, cmds: Cmds<'_>) {
     let _ = cmds.send(Cmd::Unqueue { index, text });
 }
 
+/// `Esc`: drop the newest queued message, or with none waiting stop the
+/// running turn.
+#[tauri::command]
+fn escape(cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::Escape);
+}
+
 /// The palette's rows for your commands and skills.
 #[tauri::command]
 fn slash_list(cmds: Cmds<'_>) {
@@ -437,6 +444,7 @@ fn main() -> ExitCode {
             send,
             queue,
             unqueue,
+            escape,
             slash_list,
             mentions,
             stop,

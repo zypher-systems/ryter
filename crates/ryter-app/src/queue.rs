@@ -53,7 +53,12 @@ impl TurnState {
                 self.busy = false;
                 self.open = false;
             }
-            AgentEvent::Error { .. } | AgentEvent::Cancelled => self.busy = false,
+            // A turn's own failure, or a stop, ends it. Another piece of
+            // work failing (a stop of the product, a compaction) says
+            // nothing of the turn: not of one running, nor of a message
+            // handed over and not yet started, whose turn the worker runs
+            // after that work (#203).
+            AgentEvent::Error { turn: true, .. } | AgentEvent::Cancelled => self.busy = false,
             _ => {}
         }
     }
@@ -181,6 +186,15 @@ pub fn dropped_line(n: usize) -> Option<String> {
     }
 }
 
+/// The line a screen shows when `Esc` drops the newest queued message
+/// and `left` still wait.
+pub fn dropped_last_line(left: usize) -> String {
+    match left {
+        0 => "queued message dropped".into(),
+        n => format!("queued message dropped · {n} still queued"),
+    }
+}
+
 /// One queued message on one short line, as both screens list the queue:
 /// its words with runs of whitespace (newlines too) as one space.
 pub fn one_line(text: &str) -> String {
@@ -189,7 +203,9 @@ pub fn one_line(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{MessageQueue, Route, TurnState, dropped_line, one_line, queued_line};
+    use super::{
+        MessageQueue, Route, TurnState, dropped_last_line, dropped_line, one_line, queued_line,
+    };
     use ryter_core::AgentEvent;
 
     fn started(t: &mut TurnState) {
@@ -273,6 +289,7 @@ mod tests {
         q.push("m1".into());
         t.apply(&AgentEvent::Error {
             message: "provider said no".into(),
+            turn: true,
         });
         assert!(!t.busy && t.open);
         assert_eq!(q.next(t), None);
@@ -288,8 +305,44 @@ mod tests {
         t.sent();
         t.apply(&AgentEvent::Error {
             message: "no API key".into(),
+            turn: true,
         });
         assert!(!t.under_way());
+    }
+
+    /// Another piece of work failing between a queued message's hand-over
+    /// and its start (a stop of the product that failed) does not end that
+    /// message's turn: the next queued one waits for it.
+    #[test]
+    fn another_works_error_does_not_release_the_next_queued() {
+        let mut q = MessageQueue::new();
+        let mut t = TurnState::default();
+        t.sent();
+        started(&mut t);
+        q.push("m1".into());
+        q.push("m2".into());
+        finished(&mut t);
+        assert_eq!(q.next(t).as_deref(), Some("m1"));
+        t.sent();
+        t.apply(&AgentEvent::Error {
+            message: "the project was not stopped: gone".into(),
+            turn: false,
+        });
+        assert!(t.busy, "m1 is still to start");
+        assert_eq!(q.next(t), None, "one turn at a time");
+        started(&mut t);
+        finished(&mut t);
+        assert_eq!(q.next(t).as_deref(), Some("m2"));
+        // Nor does it end a running turn: Enter still steers it.
+        let mut t = TurnState::default();
+        t.sent();
+        started(&mut t);
+        t.apply(&AgentEvent::Error {
+            message: "the project was not stopped: gone".into(),
+            turn: false,
+        });
+        assert!(t.busy && t.open);
+        assert_eq!(q.route(t, false), Route::Steer);
     }
 
     #[test]
@@ -326,6 +379,11 @@ mod tests {
             "queued · sent when the current turn completes"
         );
         assert!(queued_line(3).starts_with("3 messages queued"));
+        assert_eq!(dropped_last_line(0), "queued message dropped");
+        assert_eq!(
+            dropped_last_line(2),
+            "queued message dropped · 2 still queued"
+        );
         assert_eq!(dropped_line(0), None);
         assert_eq!(dropped_line(1).as_deref(), Some("queued message dropped"));
         assert_eq!(
