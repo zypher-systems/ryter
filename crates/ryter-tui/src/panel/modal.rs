@@ -1745,8 +1745,11 @@ impl Panel for FormModal {
             }
             fields.push(self.field_line(i, w, theme));
             if i == self.state.focus {
-                // The field's row, and a marker above and below it.
-                let most = fields_most.saturating_sub(3).max(1);
+                // What the other fields' rows leave: `size` asks for a
+                // row per field plus every option, so a card at the height
+                // it asked for lists them all. A fixed three rows held back
+                // cut a two-field form's choice to its first option.
+                let most = fields_most.saturating_sub(self.state.len()).max(1);
                 fields.extend(self.under_lines(w, most, theme));
                 focus_end = fields.len();
             }
@@ -2946,6 +2949,36 @@ mod tests {
             form,
         );
         (FormModal::new(state, tx, opened_ms), rx)
+    }
+
+    /// A two-field form at the height it asks for lists every option of
+    /// its focused choice: the card a server's deploy question opened
+    /// showed only the first.
+    #[test]
+    fn a_short_forms_choice_lists_every_option() {
+        let theme = Theme::truecolor_dark();
+        let v = view();
+        let form = ryter_app::form::Form::from_schema(&serde_json::json!({
+            "type": "object",
+            "properties": {
+                "a_target": {"type": "string", "title": "Target", "enum": ["staging", "production"]},
+                "b_dry": {"type": "boolean", "title": "Dry run", "default": true}
+            },
+            "required": ["a_target"]
+        }))
+        .unwrap();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let m = FormModal::new(
+            FormState::new(Some("fake asks".into()), "Where should it go?".into(), form),
+            tx,
+            0,
+        );
+        let (_, h) = m.size(&v);
+        let all = text(&m.render(&v, 100, h, theme)).join("\n");
+        assert!(
+            all.contains("1 ○ staging") && all.contains("2 ○ production"),
+            "{all}"
+        );
     }
 
     fn key_in(m: &mut FormModal, v: &mut View, code: KeyCode) -> Outcome {
