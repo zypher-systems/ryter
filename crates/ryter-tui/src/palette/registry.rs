@@ -555,7 +555,13 @@ pub fn run_command(view: &mut View, raw: &str) -> Action {
             ));
             Action::None
         }
-        Slash::Unknown(_) | Slash::Text => {
+        // The first word isn't a command's name (`/etc/hosts is wrong`):
+        // an ordinary message, as the window, `-p` and inbound send it.
+        Slash::Text => {
+            let line = format!("/{raw}");
+            view.submit_user(line.clone(), line)
+        }
+        Slash::Unknown(_) => {
             view.warn(ryter_app::slash::unknown(cmd));
             Action::None
         }
@@ -768,6 +774,21 @@ mod tests {
             said.contains("went with the audit and scribe modes"),
             "{said}"
         );
+    }
+
+    /// A slash line whose first word is no command's name is a message, as
+    /// every other way in reads it; a name that is no command is unknown.
+    #[test]
+    fn a_path_is_a_message_and_a_stray_name_is_unknown() {
+        let mut v = View::new("c".into(), "m".into(), "/tmp".into());
+        let a = run_command(&mut v, "/etc/hosts is wrong, why?");
+        assert_eq!(a, Action::Submit("/etc/hosts is wrong, why?".into()));
+        assert!(v.busy);
+        let mut v = View::new("c".into(), "m".into(), "/tmp".into());
+        assert_eq!(run_command(&mut v, "/tdy"), Action::None);
+        assert!(!v.busy, "nothing was sent");
+        let said = crate::draw::render_to_string(&v, 160, 30);
+        assert!(said.contains("/tdy"), "{said}");
     }
 
     #[test]

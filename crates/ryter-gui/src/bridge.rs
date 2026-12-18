@@ -1222,6 +1222,23 @@ fn strip_note(content: &str) -> String {
 mod tests {
     use super::*;
 
+    /// The palette's Enter with no matching row still hands the typed line
+    /// to the session (through `runSlash`, then as a message), so `review`
+    /// typed there gets the removed-command hint rather than nothing.
+    #[test]
+    fn the_palettes_enter_sends_a_line_no_row_matches() {
+        let js = include_str!("../ui/panels.js");
+        let pal = &js[js.find("function openPalette()").unwrap()..];
+        let pal = &pal[..pal.find("\n}\n").unwrap()];
+        assert!(
+            pal.contains("if (shown[pick]) run(shown[pick]); else runTyped();"),
+            "{pal}"
+        );
+        let typed = &pal[pal.find("const runTyped").unwrap()..];
+        let typed = &typed[..typed.find("};").unwrap()];
+        assert!(typed.contains("runSlash(text)") && typed.contains("call(\"send\""));
+    }
+
     /// The window's own commands, and the TUI aliases it takes, are in the
     /// shared built-in list: a user command of one of those names never
     /// runs from a slash line in either screen (R-PAL-18).

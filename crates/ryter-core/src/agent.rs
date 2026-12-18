@@ -6487,7 +6487,8 @@ mod tests {
     }
 
     /// A skill the user runs with `allowed-tools` narrows that turn's tools
-    /// to those the mode offers and it lists (and `load_skill`); a call to
+    /// to those the mode offers and it lists (and `load_skill` and the
+    /// mode-control tools, so plan can still reach build); a call to
     /// another is refused unrun. The next turn has them all again.
     #[tokio::test]
     async fn a_skills_allowed_tools_narrow_its_turn_only() {
@@ -6520,7 +6521,19 @@ mod tests {
         );
         {
             let seen = provider.seen.lock().unwrap();
-            assert_eq!(seen[0], ["read_file", "grep", "load_skill"], "web is off");
+            assert_eq!(
+                seen[0],
+                [
+                    "read_file",
+                    "grep",
+                    "ask_user",
+                    "todo_write",
+                    "request_hat",
+                    "present_plan",
+                    "load_skill"
+                ],
+                "web is off; the mode's own tools stay"
+            );
         }
         assert!(agent.skills.narrowed.is_none());
         agent.turn("anything").await.unwrap();

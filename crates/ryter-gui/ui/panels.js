@@ -416,6 +416,18 @@ function openPalette() {
     if (on) on.scrollIntoView({ block: "nearest" });
   };
   const run = (c) => { const { args } = typed(); closeSheet(); c.run(args); };
+  // No row matches: the line goes to the session all the same, so a removed
+  // name (`review`) gets its hint and a stray one is said to be unknown, as
+  // in the message box and the TUI. A line that is no command is a message.
+  const runTyped = () => {
+    const raw = input.value.trim().replace(/^\//, "");
+    if (!raw) return;
+    closeSheet();
+    const text = "/" + raw;
+    if (runSlash(text)) return;
+    userMsg(text, S.busy);
+    call("send", { text });
+  };
   // The list again when your commands come back from the session.
   P.redrawPalette = () => { all = commands().concat(userCommands()); draw(); };
   call("slash_list");
@@ -425,7 +437,7 @@ function openPalette() {
     if (composing(e)) return;
     if (e.key === "ArrowDown") { e.preventDefault(); pick = Math.min(shown.length - 1, pick + 1); draw(); }
     else if (e.key === "ArrowUp") { e.preventDefault(); pick = Math.max(0, pick - 1); draw(); }
-    else if (e.key === "Enter") { e.preventDefault(); if (shown[pick]) run(shown[pick]); }
+    else if (e.key === "Enter") { e.preventDefault(); if (shown[pick]) run(shown[pick]); else runTyped(); }
   });
   showSheet("palette", el("div", { class: "sheet palette", role: "dialog", "aria-label": "Commands" }, input, list));
   draw();

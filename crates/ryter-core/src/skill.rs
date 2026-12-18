@@ -150,6 +150,18 @@ fn fill(body: &str, declared: &[String], args: &str) -> Option<String> {
     used.then_some(out)
 }
 
+/// The tools a skill's `allowed-tools` never takes away: `load_skill`, so
+/// it can read its own files, and the ones a mode needs to ask, plan and
+/// move between plan and build. Without them a narrowed turn in plan (where
+/// auto mode starts every message) could never reach build.
+pub const ALWAYS_OFFERED: &[&str] = &[
+    "load_skill",
+    "ask_user",
+    "todo_write",
+    "request_hat",
+    "present_plan",
+];
+
 /// The tools in an `allowed-tools` list, as Ryter names them, and the
 /// names that are none of Ryter's. Claude Code's names map to Ryter's
 /// (`Read` is `read_file`, `Edit` is `search_replace` and `patch`), and a
@@ -354,8 +366,10 @@ impl Skill {
     pub fn allowed_tools(&self) -> Option<Vec<String>> {
         let listed = self.allowed_tools.as_ref()?;
         let (mut known, _) = map_tools(listed);
-        if !known.iter().any(|k| k == "load_skill") {
-            known.push("load_skill".into());
+        for keep in ALWAYS_OFFERED {
+            if !known.iter().any(|k| k == keep) {
+                known.push((*keep).into());
+            }
         }
         Some(known)
     }
@@ -1353,7 +1367,16 @@ mod tests {
         assert_eq!(s.model.as_deref(), Some("opus"));
         assert_eq!(
             s.allowed_tools().unwrap(),
-            ["read_file", "grep", "bash", "load_skill"]
+            [
+                "read_file",
+                "grep",
+                "bash",
+                "load_skill",
+                "ask_user",
+                "todo_write",
+                "request_hat",
+                "present_plan"
+            ]
         );
         assert_eq!(
             s.expand("a.py rust, please"),
@@ -1381,7 +1404,17 @@ mod tests {
         assert_eq!(s.arguments, ["issue", "priority"]);
         assert_eq!(
             s.allowed_tools().unwrap(),
-            ["read_file", "search_replace", "patch", "load_skill"]
+            [
+                "read_file",
+                "search_replace",
+                "patch",
+                "load_skill",
+                "ask_user",
+                "todo_write",
+                "request_hat",
+                "present_plan"
+            ],
+            "the mode's own tools stay, so plan can reach build"
         );
         assert_eq!(
             s.expand("12 high"),
