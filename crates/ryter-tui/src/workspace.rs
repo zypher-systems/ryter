@@ -529,14 +529,23 @@ fn draw_conversation(
     };
     let below = area.height.saturating_sub(3 + comp_h);
     let prompt_h = panel::prompt_height(view, below, theme);
-    let chat_h = area.height.saturating_sub(3 + prompt_h + comp_h);
+    let mut chat_h = area.height.saturating_sub(3 + prompt_h + comp_h);
+    // `Ctrl+F`'s bar takes the chat's last row: nothing is drawn over.
+    let find_row = (view.find.is_some() && chat_h >= 3).then(|| {
+        chat_h -= 1;
+        Rect {
+            y: area.y + 3 + chat_h,
+            height: 1,
+            ..area
+        }
+    });
     let chat = Rect {
         y: area.y + 3,
         height: chat_h,
         ..area
     };
     let slot = (prompt_h > 0).then_some(Rect {
-        y: chat.y + chat.height,
+        y: chat.y + chat.height + u16::from(find_row.is_some()),
         height: prompt_h,
         ..area
     });
@@ -556,11 +565,17 @@ fn draw_conversation(
             draw_welcome(frame, chat, cf.doc_rows, view, theme);
         }
     }
-    let cursor = if comp.height > 0 {
+    let mut cursor = if comp.height > 0 {
         composer::draw::draw_workspace(frame, comp, view, theme)
     } else {
         None
     };
+    if let Some(r) = find_row {
+        let (line, caret) = crate::find::bar(view, usize::from(r.width), theme);
+        frame.render_widget(Paragraph::new(line), r);
+        // The keys go to the bar: its caret, not the prompt's.
+        cursor = caret.map(|x| (r.x + x.min(r.width.saturating_sub(1)), r.y));
+    }
     if view.panels.is_empty() {
         composer::draw::paint_cursor(frame, cursor, theme);
     }
@@ -915,7 +930,13 @@ fn draw_hint(frame: &mut Frame, area: Rect, view: &View, theme: Theme) {
         .filter_map(|item| item.split_once(' '))
         .collect();
     let mut items: Vec<(&str, &str)> = Vec::new();
-    if view.palette.is_some() {
+    if view.find.is_some() && view.panels.is_empty() {
+        items.extend([
+            ("enter", "next"),
+            ("⇧enter", "previous"),
+            ("esc", "close find"),
+        ]);
+    } else if view.palette.is_some() {
         items.extend([("↑↓", "move"), ("enter", "run"), ("esc", "close")]);
     } else if view.mention.is_some() && view.panels.is_empty() {
         items.extend([("↑↓", "move"), ("tab", "complete"), ("esc", "close")]);

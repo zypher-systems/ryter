@@ -167,6 +167,27 @@ pub enum Action {
     OpenPanel(PanelId),
     /// Load a saved session.
     Resume(String),
+    /// Load a saved session found by a word, with `Ctrl+F`'s bar open on
+    /// that word at its `nth` match (0.76.0).
+    ResumeAt {
+        /// Session id.
+        id: String,
+        /// The word.
+        query: String,
+        /// Which of the session's matches (0 is the first).
+        nth: usize,
+    },
+    /// Pin or archive a saved session, or undo either (0.76.0).
+    MarkSession {
+        /// Its folder.
+        dir: std::path::PathBuf,
+        /// Its title, for the line that says what was done.
+        label: String,
+        /// Pin (`true`) or unpin.
+        pinned: Option<bool>,
+        /// Archive (`true`) or bring back.
+        archived: Option<bool>,
+    },
     /// Delete a saved session.
     DeleteSession(String),
     /// Do a cleanup `/storage` previewed.

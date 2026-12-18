@@ -548,6 +548,8 @@ fn loop_ui(
             paint_now = false;
             view.tick(now.duration_since(epoch).as_millis() as u64);
             let theme = cx.theme;
+            // A `Ctrl+F` jump scrolls to its match in this frame.
+            crate::find::settle(view, hit.chat, theme);
             let mut painted = Hit::default();
             let now_ms = now.duration_since(epoch).as_millis() as u64;
             let drawn = terminal

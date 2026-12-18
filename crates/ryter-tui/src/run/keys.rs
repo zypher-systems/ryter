@@ -79,6 +79,14 @@ fn route(view: &mut View, key: KeyEvent) -> Action {
         return a;
     }
 
+    // `Ctrl+F`'s bar has the keys while it is open; the chat's scroll
+    // keys go on to scroll.
+    if view.find.is_some() {
+        if let Some(a) = crate::find::key(view, key) {
+            return a;
+        }
+    }
+
     // Secret capture (`R-COMP-07`): only Enter / Esc / edit keys.
     if matches!(view.composer.mode, ComposerMode::Secret { .. }) {
         return secret_key(view, key);
@@ -149,6 +157,10 @@ fn route(view: &mut View, key: KeyEvent) -> Action {
             KeyAction::PickEditUp => pick_edit(view, -1),
             KeyAction::PickEditDown => pick_edit(view, 1),
             KeyAction::EditPicked => return edit_picked(view),
+            // Not over the palette's list or the files of a mention.
+            KeyAction::Find if view.palette.is_none() && view.mention.is_none() => {
+                crate::find::open(view);
+            }
             _ => {}
         }
         return Action::None;
@@ -230,6 +242,10 @@ pub fn edit_picked(view: &mut View) -> Action {
 
 /// `Ctrl+C`: clear composer → close panels → cancel turn → quit (double-press).
 fn ctrl_c(view: &mut View) -> Action {
+    if view.find.is_some() && view.panels.is_empty() {
+        crate::find::close(view);
+        return Action::None;
+    }
     if !view.composer.is_empty() || !view.attachments.is_empty() {
         view.attachments.take();
         view.composer.end_special();
@@ -265,6 +281,10 @@ fn ctrl_c(view: &mut View) -> Action {
 /// the newest queued message (one per press) → in-flight turn → clear
 /// composer.
 fn esc(view: &mut View) -> Action {
+    if view.find.is_some() {
+        crate::find::close(view);
+        return Action::None;
+    }
     if view.mention.is_some() {
         crate::mention::close(view);
         return Action::None;

@@ -221,6 +221,30 @@ impl ChatScroll {
         self.scroll_by(target as isize - cur as isize, busy);
     }
 
+    /// `Ctrl+F`'s jump: document row `row` of a document `doc_rows` long,
+    /// in a pane `viewport` tall, a few rows below the top unless it is in
+    /// sight already. Unlike [`Self::reveal`] it lets go of the bottom
+    /// even where the document fits: following, a new turn is pinned near
+    /// the top and the rows above it are out of sight.
+    pub fn show(&mut self, row: usize, doc_rows: usize, viewport: usize, busy: bool) {
+        self.doc_rows.set(doc_rows);
+        self.viewport.set(viewport);
+        let cur = self.effective.get();
+        if row >= cur && row < cur + viewport.saturating_sub(1) {
+            return;
+        }
+        let target = row.saturating_sub(3).min(doc_rows.saturating_sub(viewport));
+        if self.follow {
+            self.detach_rows = Some(doc_rows);
+        }
+        self.follow = false;
+        self.offset = target;
+        self.effective.set(target);
+        if !busy {
+            self.anchor_turn = None;
+        }
+    }
+
     /// Mouse wheel: three rows.
     pub fn wheel(&mut self, up: bool, busy: bool) {
         self.scroll_by(if up { -3 } else { 3 }, busy);

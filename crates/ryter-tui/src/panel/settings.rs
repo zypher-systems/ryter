@@ -266,6 +266,14 @@ impl Settings {
                 &sc.colors,
                 &sd.colors,
             ),
+            // What names a session (0.76.0): saved to settings.toml.
+            select(
+                "session_titles",
+                ryter_app::sidecar_settings::SESSION_TITLES_ROW,
+                &ryter_app::sidecar_settings::SESSION_TITLES,
+                &sc.session_titles,
+                &sd.session_titles,
+            ),
             Field::new("username", "username", Kind::Text(view.ui.username.clone()))
                 .origin(origin(&view.ui.username, &d.username)),
             select(
@@ -445,6 +453,9 @@ impl Settings {
         }
         if let Some(v) = sel("log_level") {
             sc.log_level = v;
+        }
+        if let Some(v) = sel("session_titles") {
+            sc.session_titles = v;
         }
         // Checked and tidied when saved (ryter_app::sidecar_settings): an
         // empty row is none set.
@@ -637,53 +648,72 @@ impl Panel for Settings {
 
     fn render(&self, _view: &View, width: u16, height: u16, theme: Theme) -> Body {
         let mut rows = self.form.render(usize::from(width), theme, true);
-        // What the chosen starting hat means, under the field that picks it.
-        let start = self.form.fields.iter().position(|f| f.id == "start_hat");
-        let mut start_rows = 0;
-        if let Some(at) = start {
-            let note = start_hat_note(&self.form.fields[at].value_text());
-            let after = (self.row_of(at) + 1).min(rows.len());
-            rows.insert(
-                after,
-                ratatui::text::Line::from(ratatui::text::Span::styled(
-                    format!("    {note}"),
-                    theme.panel_muted(),
+        // What a field's value means, in a line under it; and under the
+        // sandbox field, the profiles compared.
+        let note = |text: &str| {
+            vec![ratatui::text::Line::from(ratatui::text::Span::styled(
+                format!("    {text}"),
+                theme.panel_muted(),
+            ))]
+        };
+        let at = |id: &str| self.form.fields.iter().position(|f| f.id == id);
+        let mut inserts: Vec<(usize, Vec<ratatui::text::Line<'static>>)> = Vec::new();
+        if let Some(i) = at("start_hat") {
+            inserts.push((i, note(start_hat_note(&self.form.fields[i].value_text()))));
+        }
+        let sandbox = at("sandbox");
+        if let Some(i) = sandbox {
+            let chosen = self.form.fields[i].value_text();
+            inserts.push((i, sandbox_table(&chosen, usize::from(width), theme)));
+        }
+        if let Some(i) = at("session_titles") {
+            inserts.push((
+                i,
+                note(ryter_app::sidecar_settings::session_titles_note(
+                    &self.form.fields[i].value_text(),
                 )),
-            );
-            start_rows = 1;
+            ));
         }
-        // The sandbox profiles, compared, under the field that picks one.
-        let sandbox = self.form.fields.iter().position(|f| f.id == "sandbox");
+        inserts.sort_by_key(|(i, _)| *i);
+        // Each field given rows, with how many rows were added up to and
+        // under it; and the sandbox table's size.
+        let mut added: Vec<(usize, usize)> = Vec::new();
+        let mut shift = 0;
         let mut table_rows = 0;
-        if let Some(at) = sandbox {
-            let chosen = self.form.fields[at].value_text();
-            let table = sandbox_table(&chosen, usize::from(width), theme);
-            table_rows = table.len();
-            let after = self.row_of(at)
-                + 1
-                + usize::from(self.form.fields[at].error.is_some())
-                + start_rows;
-            let after = after.min(rows.len());
-            rows.splice(after..after, table);
+        for (i, lines) in inserts {
+            let after =
+                (self.row_of(i) + 1 + usize::from(self.form.fields[i].error.is_some()) + shift)
+                    .min(rows.len());
+            let n = lines.len();
+            if Some(i) == sandbox {
+                table_rows = n;
+            }
+            rows.splice(after..after, lines);
+            shift += n;
+            added.push((i, shift));
         }
+        // The rows added above field `field`.
+        let above = |field: usize| -> usize {
+            added
+                .iter()
+                .rev()
+                .find(|(i, _)| *i < field)
+                .map_or(0, |(_, s)| *s)
+        };
         let total = rows.len();
         let h = usize::from(height).max(1);
         // Keep the selected row visible. On the sandbox field, that is the
         // table under it too: aim at its middle.
-        let mut sel_row = self.row_of(self.form.selected);
-        if start.is_some_and(|at| self.form.selected > at) {
-            sel_row += start_rows;
-        }
-        match sandbox {
-            Some(at) if self.form.selected > at => sel_row += table_rows,
-            Some(at) if self.form.selected == at => sel_row += table_rows.div_ceil(2),
-            _ => {}
+        let selected = self.form.selected;
+        let mut sel_row = self.row_of(selected) + above(selected);
+        if sandbox == Some(selected) {
+            sel_row += table_rows.div_ceil(2);
         }
         let mut first = super::window(sel_row, total, h);
         // On a short panel the field itself stays in view, above as much of
         // the table as fits.
-        if let Some(at) = sandbox.filter(|at| *at == self.form.selected) {
-            first = first.min(self.row_of(at) + start_rows);
+        if let Some(i) = sandbox.filter(|i| *i == selected) {
+            first = first.min(self.row_of(i) + above(i));
         }
         let mut lines: Vec<_> = rows.into_iter().skip(first).take(h).collect();
         if self.confirm_discard {
@@ -948,6 +978,40 @@ mod tests {
         s.key(enter(), &mut v);
         s.key(ctrl_s(), &mut v);
         assert_eq!(v.sidecar.browser, None);
+    }
+
+    /// `session titles` (0.76.0): first-message or plan, with what each
+    /// does under it in the words the window shows, saved through the
+    /// sidecar (settings.toml), and the rows below it still in view.
+    #[test]
+    fn the_session_titles_row_is_changed_and_saved() {
+        use ryter_app::sidecar_settings::{SESSION_TITLES_ROW, session_titles_note};
+        let mut v = view();
+        assert_eq!(v.sidecar.session_titles, "first-message");
+        let mut s = Settings::new(&v);
+        s.form.selected = at(&s, "session_titles");
+        let shown = rows(&s, &v, 90, 26).join("\n");
+        assert!(shown.contains(SESSION_TITLES_ROW), "{shown}");
+        assert!(shown.contains("‹ first-message ›"), "{shown}");
+        assert!(
+            shown.contains(session_titles_note("first-message")),
+            "{shown}"
+        );
+        s.form.adjust(1);
+        let shown = rows(&s, &v, 90, 26).join("\n");
+        assert!(shown.contains("‹ plan ›"), "{shown}");
+        assert!(shown.contains(session_titles_note("plan")), "{shown}");
+        assert!(matches!(
+            s.key(ctrl_s(), &mut v),
+            Outcome::Act(Action::SaveSettings)
+        ));
+        assert_eq!(v.sidecar.session_titles, "plan");
+        // The last row is reachable, past the notes added above it.
+        let mut s = Settings::new(&v);
+        assert_eq!(s.form.fields[at(&s, "session_titles")].value_text(), "plan");
+        s.form.selected = at(&s, "log_level");
+        let shown = rows(&s, &v, 90, 26).join("\n");
+        assert!(shown.contains("log level"), "{shown}");
     }
 
     fn at(s: &Settings, id: &str) -> usize {

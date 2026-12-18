@@ -111,10 +111,12 @@ fn flags(opts: &RenderOpts) -> u64 {
 
 /// Whether a finished turn shows as one line: every turn but the
 /// latest, unless `^O` shows everything whole.
-fn folds(view: &View, turn: u64, latest: u64) -> bool {
+/// The turn `Ctrl+F`'s match is in (`open`) shows whole too.
+fn folds(view: &View, turn: u64, latest: u64, open: Option<u64>) -> bool {
     !view.diffs_expanded
         && turn != latest
         && turn != 0
+        && open != Some(turn)
         && view.messages.iter().any(|m| {
             m.turn == turn
                 && matches!(
@@ -191,8 +193,18 @@ fn place(view: &View, width: usize, theme: Theme, pane_cap: usize) -> Laid {
     let width = width.saturating_sub(GUTTER).max(12);
     let latest = view.messages.iter().map(|m| m.turn).max().unwrap_or(0);
     let mut folded_done: Vec<u64> = Vec::new();
+    // `Ctrl+F`: its matches are marked, and its turn shown whole.
+    let open = crate::find::open_turn(view);
+    let finding = view
+        .find
+        .as_ref()
+        .filter(|f| !f.query.trim().is_empty())
+        .map(|f| (f.query.clone(), f.current));
+    if let Some(f) = &view.find {
+        f.row.set(None);
+    }
     for (i, msg) in view.messages.iter().enumerate() {
-        if folds(view, msg.turn, latest) {
+        if folds(view, msg.turn, latest, open) {
             if folded_done.contains(&msg.turn) {
                 continue;
             }
@@ -288,7 +300,25 @@ fn place(view: &View, width: usize, theme: Theme, pane_cap: usize) -> Laid {
             generation: theme.generation ^ view.theme_generation,
             flags: flags(&opts),
         };
-        let entry = cache.get_or_insert(key, || render_message(msg, &opts, theme));
+        let mut entry = cache.get_or_insert(key, || render_message(msg, &opts, theme));
+        // Only a message that holds the word is gone over row by row.
+        if let Some((q, current)) = finding.as_ref().filter(|(q, _)| {
+            crate::find::searched(&msg.kind)
+                && !ryter_core::search::find_in(&msg.body, q).is_empty()
+        }) {
+            let nth = current.and_then(|(id, nth)| (id == msg.id).then_some(nth));
+            let from = usize::from(!opts.continuation);
+            let (lines, at) = crate::find::mark(&entry.lines, from, q, nth, theme);
+            if let (Some(f), Some(_)) = (&view.find, nth) {
+                // Not drawn as found (a match across a wrapped line, say):
+                // the message's top, then.
+                f.row.set(Some(row + at.unwrap_or(0)));
+            }
+            entry = Rc::new(Entry {
+                lines,
+                bytes: entry.bytes,
+            });
+        }
         let gutter = if !ledger {
             Gutter::None
         } else {
@@ -577,6 +607,14 @@ pub fn rows(
         Line::from(Span::styled(String::new(), theme.body())),
     );
     lines
+}
+
+/// Lay the chat out `width` wide and `height` tall, and say where
+/// `Ctrl+F`'s current match is and how many rows the document has.
+pub fn find_row(view: &View, width: usize, height: usize, theme: Theme) -> (Option<usize>, usize) {
+    let pane_cap = (height / 3).clamp(3, 12);
+    let laid = place(view, width.max(12), theme, pane_cap);
+    (view.find.as_ref().and_then(|f| f.row.get()), laid.rows)
 }
 
 /// A question's time in the gutter, unless `[ui] timestamps` is off.

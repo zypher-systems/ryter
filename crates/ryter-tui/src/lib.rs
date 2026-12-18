@@ -8,6 +8,7 @@ mod chat;
 mod clipboard;
 mod composer;
 mod draw;
+mod find;
 mod glyphs;
 mod keymap;
 mod links;
@@ -27,6 +28,8 @@ pub use draw::{render_to_string, render_with_theme};
 pub use run::{TuiOpts, run};
 pub use view::View;
 
+#[cfg(test)]
+mod find_tests;
 #[cfg(test)]
 mod rewind_tests;
 #[cfg(test)]

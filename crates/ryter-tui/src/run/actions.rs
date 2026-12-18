@@ -217,6 +217,39 @@ pub fn perform(view: &mut View, cx: &mut Ctx, action: Action) {
         Action::DropSteer => cx.steer.clear(),
         Action::OpenPanel(id) => open_panel(view, cx, id),
         Action::Resume(id) => resume(view, cx, &id),
+        Action::ResumeAt { id, query, nth } => {
+            if id == view.session_id {
+                view.panels.clear();
+                panel::sync_composer(view);
+            } else {
+                resume(view, cx, &id);
+            }
+            // Opened (or open already): the word found, at its match. A
+            // resume refused (a turn running) leaves the bar shut.
+            if view.session_id == id {
+                crate::find::open_at(view, &query, nth);
+            }
+        }
+        Action::MarkSession {
+            dir,
+            label,
+            pinned,
+            archived,
+        } => {
+            let done = match (pinned, archived) {
+                (Some(true), _) => "pinned",
+                (Some(false), _) => "unpinned",
+                (_, Some(true)) => "archived",
+                _ => "brought back",
+            };
+            cx.send(Work::MarkSession {
+                dir,
+                title: None,
+                pinned,
+                archived,
+            });
+            view.flash(format!("{done} \u{201c}{label}\u{201d}"));
+        }
         Action::ChangesSince { sha, turn } => changes_since(view, cx, sha, turn),
         a @ (Action::Rewind { .. } | Action::Fork { .. }) if view.busy => {
             let what = if matches!(a, Action::Fork { .. }) {

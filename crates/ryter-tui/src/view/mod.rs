@@ -226,6 +226,8 @@ pub struct View {
     /// The edit row `Alt+↑`/`Alt+↓` picked (a message id): `Alt+E` opens
     /// its file in the editor.
     pub picked_edit: Option<u64>,
+    /// `Ctrl+F`'s bar, while it is open (0.76.0).
+    pub find: Option<crate::find::FindBar>,
     /// Project path shown in the header (`~/workspace/ryter`).
     pub cwd: String,
     /// Current git branch, if any.
@@ -620,6 +622,7 @@ impl View {
             cancelling: false,
             diffs_expanded: false,
             picked_edit: None,
+            find: None,
             cwd,
             git_branch: None,
             perm_mode: "ask".into(),
@@ -1141,6 +1144,7 @@ impl View {
         self.rack = ryter_core::rack::Rack::default();
         self.messages.clear();
         self.picked_edit = None;
+        self.find = None;
         self.reasoning.clear();
         self.history.clear();
         self.turn = 0;

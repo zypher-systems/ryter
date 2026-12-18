@@ -87,6 +87,8 @@ pub enum KeyAction {
     PickEditDown,
     /// Open the picked edit row's file in the editor at its change.
     EditPicked,
+    /// Find a word in the conversation (0.76.0).
+    Find,
     /// Send.
     Send,
     /// Send once the turn under way is done, instead of steering it.
@@ -282,6 +284,12 @@ pub const KEYMAP: &[Binding] = &[
         "Alt+E",
         KeyAction::EditPicked,
         "open the picked edit (or the newest) in $VISUAL/$EDITOR at its line",
+    ),
+    b(
+        Ctx::Scroll,
+        "Ctrl+F",
+        KeyAction::Find,
+        "find in the conversation: enter or n next, shift+enter or N previous, esc closes",
     ),
     // Composer
     b(
