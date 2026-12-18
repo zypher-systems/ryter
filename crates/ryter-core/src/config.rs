@@ -5230,9 +5230,12 @@ mod tests {
                 s.add_exact(known_proxy_passwords(&cfg, &none));
                 s
             };
+            // Where it stands as an address's password, with no host
+            // after it, so only the known word finds it (a short one is
+            // left alone as a word in other text).
             if let Some(pw) = want {
-                let out = scrub.scrub(&format!("the proxy refused {pw} today"));
-                assert_eq!(out, "the proxy refused [redacted] today", "{url}");
+                let out = scrub.scrub(&format!("the proxy refused alice:{pw}@ today"));
+                assert_eq!(out, "the proxy refused alice:[redacted]@ today", "{url}");
             }
         }
         // The environment's, however short.

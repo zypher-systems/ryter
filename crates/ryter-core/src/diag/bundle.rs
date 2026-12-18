@@ -80,7 +80,8 @@ fn redact_value(v: &mut toml::Value, all: bool, scrub: &Scrubber) {
             *s = if all {
                 REDACTED.to_string()
             } else {
-                scrub.scrub(s)
+                // A string's whole value, as if in its quotes.
+                scrub.scrub_value(s)
             };
         }
         toml::Value::Array(a) => {
@@ -220,7 +221,9 @@ pub fn write(input: &Input<'_>) -> io::Result<Saved> {
          written:  {}\n\
          log level: {}\n\
          transcript: {}\n\n\
-         {REDACTED_NOTE}\n",
+         {REDACTED_NOTE}\n\n\
+         Text shaped like an address with a password (`name:word@host`) may show\n\
+         [redacted] where it was no password: more is taken out rather than one left in.\n",
         crate::VERSION,
         input.program,
         super::platform(),
@@ -509,8 +512,26 @@ mod tests {
                 "password",
                 "user:[redacted]@proxy:3128",
             ),
+            // A space at either end of the password, in quotes (#243's
+            // third review).
+            (
+                "http://alice: pass@proxy:3128",
+                " pass",
+                "http://alice:[redacted]@proxy:3128",
+            ),
+            (
+                "alice:pass @proxy:3128",
+                "pass ",
+                "alice:[redacted]@proxy:3128",
+            ),
         ];
         for (url, password, shown) in cases {
+            // Shapes alone find a password with a space only in quotes.
+            let said = if password.contains(' ') {
+                format!("proxy = \"{url}\" refused the tunnel")
+            } else {
+                format!("proxy {url} refused the tunnel")
+            };
             let home = tempfile::tempdir().unwrap();
             fs::write(
                 home.path().join("config.toml"),
@@ -525,12 +546,8 @@ mod tests {
                 scrub.clone(),
                 "test",
             );
-            log.write(
-                super::super::log::Level::Warn,
-                "net",
-                &format!("proxy {url} refused the tunnel"),
-            )
-            .unwrap();
+            log.write(super::super::log::Level::Warn, "net", &said)
+                .unwrap();
             // The log as written, before any report scrubs it again.
             let written = fs::read_to_string(super::super::log::current_path(&logs)).unwrap();
             assert!(!written.contains(password), "{url}: the log: {written}");
@@ -563,8 +580,17 @@ mod tests {
     fn leaked(out: &str, pw: &str, plain: &str) -> Option<String> {
         let chars: Vec<char> = pw.chars().collect();
         if chars.len() < 4 {
-            let marked = super::super::scrub::replace_exact(out, pw, "\u{1}");
-            return (marked.contains('\u{1}')).then(|| pw.to_string());
+            // Anywhere it stands as a word of its own, not only where the
+            // log takes it out (in an address): a leak elsewhere counts.
+            let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+            let open = word(chars.first().copied());
+            let close = word(chars.last().copied());
+            let alone = out.match_indices(pw).any(|(i, _)| {
+                let end = i + pw.len();
+                !((open && word(out[..i].chars().next_back()))
+                    || (close && word(out[end..].chars().next())))
+            });
+            return alone.then(|| pw.to_string());
         }
         chars
             .windows(4)
@@ -599,6 +625,9 @@ mod tests {
             "p;s,s=!",
             "pa\"ss",
             "a@b:c/d",
+            // Spaces at either end (#243's third review).
+            " pass",
+            "pass ",
         ];
         let plain = "proxy  refused the tunnel; via  (as typed: proxy = \"\")";
         let mut table = Vec::new();
@@ -691,11 +720,7 @@ mod tests {
                     known.add_exact(crate::net::proxy_passwords(&url));
                     let mut forms = crate::net::proxy_passwords(&url);
                     forms.push(pw.to_string());
-                    let spaced = pw.contains(' ');
                     for (who, scrub) in [("known", known), ("shapes", Scrubber::default())] {
-                        if who == "shapes" && spaced {
-                            continue;
-                        }
                         let out = tempfile::tempdir().unwrap();
                         let mut inp = input(home.path(), out.path(), &scrub, None);
                         inp.effective_config = Some(format!("[network]\nproxy = {quoted}\n"));

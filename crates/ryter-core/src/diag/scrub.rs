@@ -180,6 +180,17 @@ impl Scrubber {
 
     /// `text` with every secret replaced by [`REDACTED`].
     pub fn scrub(&self, text: &str) -> String {
+        self.scrub_with(text, false)
+    }
+
+    /// [`Self::scrub`] for a whole quoted value (a TOML string), read as if
+    /// in quotes: an address's password in it may hold a space, or start
+    /// or end with one.
+    pub fn scrub_value(&self, text: &str) -> String {
+        self.scrub_with(text, true)
+    }
+
+    fn scrub_with(&self, text: &str, quoted: bool) -> String {
         let mut out = text.to_string();
         for k in &self.secrets {
             if out.contains(k.as_str()) {
@@ -189,7 +200,7 @@ impl Scrubber {
         for p in &self.exact {
             out = replace_exact(&out, p, REDACTED);
         }
-        out = hide_userinfo(&out);
+        out = hide_userinfo_with(&out, quoted);
         for re in shapes() {
             out = re.replace_all(&out, REDACTED).into_owned();
         }
@@ -214,10 +225,12 @@ impl Scrubber {
 }
 
 /// `text` with `secret` put as `with`. A secret shorter than a key's least
-/// ([`MIN_SECRET`]) goes only where it is not part of a longer word: where
-/// its first or last character is a letter or a digit, the character
-/// beside it there is not. Within an address (`alice:x@proxy`) a password
-/// always stands so.
+/// ([`MIN_SECRET`]) goes only where it stands as an address's password:
+/// after a `:` and before an `@` (`alice:x@proxy`, `alice:pa%20ss@proxy`),
+/// and not as part of a longer word (where its first or last character is
+/// a letter or a digit, the character beside it there is not). So a
+/// password `test` leaves "the test failed" alone, and `//` every URL's
+/// `//`; elsewhere [`hide_userinfo`] finds what is shaped as an address.
 pub fn replace_exact(text: &str, secret: &str, with: &str) -> String {
     if secret.is_empty() || !text.contains(secret) {
         return text.to_string();
@@ -232,9 +245,12 @@ pub fn replace_exact(text: &str, secret: &str, with: &str) -> String {
     let mut last = 0;
     for (i, _) in text.match_indices(secret) {
         let end = i + secret.len();
-        if (open && word(text[..i].chars().next_back()))
-            || (close && word(text[end..].chars().next()))
-        {
+        let before = text[..i].chars().next_back();
+        let after = text[end..].chars().next();
+        if (open && word(before)) || (close && word(after)) {
+            continue;
+        }
+        if before != Some(':') || after != Some('@') {
             continue;
         }
         out.push_str(&text[last..i]);
@@ -281,6 +297,16 @@ fn host_after(text: &str, i: usize) -> Option<usize> {
     (!rest[j..].starts_with('@')).then_some(i + j)
 }
 
+/// A URI scheme's word, which before `:` starts a link (`mailto:bob@host`,
+/// `ssh:git@host`), not a user's name.
+fn scheme_word(user: &str) -> bool {
+    [
+        "mailto", "ssh", "git", "http", "https", "ftp", "file", "news",
+    ]
+    .iter()
+    .any(|w| user.eq_ignore_ascii_case(w))
+}
+
 /// The password of a user part that ends at the `@` at `at` and starts at
 /// `from`: what lies between the user's `:` and the `@`, as
 /// `net::password_span` reads an address. With a scheme (`socks5://`,
@@ -301,17 +327,21 @@ fn password_from(
             let open = seg[..colon]
                 .rfind(['"', '\'', '=', '(', '<', '[', '{', ',', ';'])
                 .map_or(0, |k| k + 1);
-            (from + open, |u: &str| !u.is_empty() && !u.contains('/'))
+            // `mailto:bob@host` is a link, not a user and a password.
+            (from + open, |u: &str| {
+                !u.is_empty() && !u.contains('/') && !scheme_word(u)
+            })
         }
     };
     let user_part = &text[start..at];
     let colon = user_part.find(':')?;
     let user = &user_part[..colon];
     let pw = &user_part[colon + 1..];
+    // In quotes a password may start or end with a space as well as hold
+    // one; unquoted, a space ends the word it is in.
     if !user_ok(user)
         || user.chars().any(char::is_whitespace)
         || pw.is_empty()
-        || pw.starts_with(char::is_whitespace)
         || (!spaces && pw.chars().any(char::is_whitespace))
     {
         return None;
@@ -328,9 +358,19 @@ fn password_from(
 /// value); elsewhere only the configured one, word for word, is
 /// ([`Scrubber::add_exact`]). An email (`me@example.org`), `git@host:repo`
 /// and an address with no password stay: there is no `user:` before the
-/// `@`. Text shaped `X:Y@host` that is no address may lose its `Y`: more
-/// taken out rather than a password left in.
+/// `@`; nor does a link whose `user` is a scheme's word (`mailto:`,
+/// `ssh:`, `git:`, `http:`, `https:`, `ftp:`, `file:`, `news:`). Other
+/// text shaped `X:Y@host` that is no address may lose its `Y`
+/// (`Reply-To:me@example.org`, which can't be told from a user
+/// `Reply-To` with the password `me`): more taken out rather than a
+/// password left in.
 pub fn hide_userinfo(text: &str) -> String {
+    hide_userinfo_with(text, false)
+}
+
+/// [`hide_userinfo`]; `quoted` reads `text` as a quoted value's inside,
+/// so a password with spaces is found in it without quotes of its own.
+fn hide_userinfo_with(text: &str, quoted: bool) -> String {
     if !text.contains('@') {
         return text.to_string();
     }
@@ -357,6 +397,9 @@ pub fn hide_userinfo(text: &str) -> String {
                 }
                 end = q;
             }
+        }
+        if found.is_none() && quoted {
+            found = password_from(text, line, at, true);
         }
         if let Some(r) = found {
             spans.push(r);
@@ -496,13 +539,91 @@ mod tests {
         s.add_exact(["x", "***", "", "k!"]);
         assert_eq!(s.known(), 2, "the stand-in and blank are no password");
         assert_eq!(
+            s.scrub("proxy alice:x@proxy refused bob:k!@[::1] at max"),
+            "proxy alice:[redacted]@proxy refused bob:[redacted]@[::1] at max"
+        );
+        // Not where it stands outside an address (#243's third review).
+        assert_eq!(
             s.scrub("proxy x refused k! at max"),
-            "proxy [redacted] refused [redacted] at max"
+            "proxy x refused k! at max"
         );
         assert_eq!(
-            replace_exact("pa ss in pa ss", "pa ss", "*"),
-            "* in *",
+            replace_exact("a:pa ss@p in pa ss", "pa ss", "*"),
+            "a:*@p in pa ss",
             "a space inside is fine"
+        );
+        assert_eq!(
+            replace_exact("http://a:pa%20ss@p:1/", "pa%20ss", "*"),
+            "http://a:*@p:1/"
+        );
+    }
+
+    /// A short password that is also a word, or punctuation, takes nothing
+    /// out of the log but the password (#243's third review).
+    #[test]
+    fn a_short_password_leaves_ordinary_text_alone() {
+        let cases = [
+            ("test", "the test failed", "alice:test@proxy:3128"),
+            ("a", "send a request to a host", "alice:a@proxy"),
+            (
+                "//",
+                "fetched https://example.org//path and http://proxy:3128/",
+                "http://alice://@proxy:3128",
+            ),
+            (":", "at 10:30: done", "alice::@proxy"),
+        ];
+        for (pw, plain, url) in cases {
+            let mut s = Scrubber::default();
+            s.add_exact([pw]);
+            assert_eq!(s.scrub(plain), plain, "{pw:?}");
+            let out = s.scrub(&format!("{plain} via {url}"));
+            assert!(out.starts_with(plain), "{pw:?}: {out}");
+            assert!(out.contains("alice:[redacted]@proxy"), "{pw:?}: {out}");
+        }
+    }
+
+    /// A quoted password may start or end with a space; shapes alone find
+    /// it (#243's third review).
+    #[test]
+    fn a_quoted_password_with_a_space_at_either_end_goes() {
+        let s = Scrubber::default();
+        for (text, want) in [
+            (
+                "note = \"http://alice: pass@proxy:3128\"",
+                "note = \"http://alice:[redacted]@proxy:3128\"",
+            ),
+            (
+                "note = \"http://alice:pass @proxy:3128\"",
+                "note = \"http://alice:[redacted]@proxy:3128\"",
+            ),
+            (
+                "proxy = 'alice:  pa ss  @proxy.corp'",
+                "proxy = 'alice:[redacted]@proxy.corp'",
+            ),
+        ] {
+            assert_eq!(s.scrub(text), want, "{text}");
+        }
+    }
+
+    /// A link that only looks like an address keeps its text: a scheme's
+    /// word is no user.
+    #[test]
+    fn a_link_shaped_like_an_address_stays() {
+        let s = Scrubber::default();
+        for plain in [
+            "mailto:bob@example.com",
+            "write to MAILTO:bob@example.com today",
+            "<a href=\"mailto:bob@example.com\">",
+            "Reply-To: me@example.org",
+            "news:alt@example.org",
+        ] {
+            assert_eq!(s.scrub(plain), plain);
+        }
+        // With no space, a header can't be told from a user and its
+        // password: it goes, as `corp-user:me@proxy` would.
+        assert_eq!(
+            s.scrub("Reply-To:me@example.org"),
+            "Reply-To:[redacted]@example.org"
         );
     }
 

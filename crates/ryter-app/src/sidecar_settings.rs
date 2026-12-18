@@ -782,7 +782,10 @@ mod tests {
             ryter_core::diag::Scrubber::default(),
             "test",
         );
-        let line = "the upstream said q7 and k! were refused";
+        // Where each password stands as one (after a `:`, before an `@`),
+        // here with no host after it, so only the known word finds it;
+        // never as a word in other text (#243's third review).
+        let line = "the upstream said alice:q7@ and bob:k!@ were refused (q7, k!)";
         assert_eq!(ryter_core::diag::log::scrubber().scrub(line), line);
         let mut s = SidecarSettings::from_config(&cfg);
         s.proxy = Some("http://alice:q7@[::1]:3128".into());
@@ -792,7 +795,7 @@ mod tests {
         save(home.path(), &mut cfg, &s).unwrap();
         let out = ryter_core::diag::log::scrubber().scrub(line);
         assert_eq!(
-            out, "the upstream said [redacted] and [redacted] were refused",
+            out, "the upstream said alice:[redacted]@ and bob:[redacted]@ were refused (q7, k!)",
             "both the new password and the one before"
         );
     }
