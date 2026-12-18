@@ -75,11 +75,12 @@ What it has:
 - sudo's password prompt;
 - `@` in the message box, which lists the project's files under the text as the TUI does (`↑↓`, `Tab` or `Enter` to complete, `Esc` to close; see "Naming files with `@`"), and a sent message shows the files it named as chips;
 - the project's sessions on the left;
-- the rail on the right: the modes, the context gauge, the todo list and the uncommitted files.
+- the rail on the right: the modes, the context gauge, the todo list and the uncommitted files;
+- on each of your messages, *Edit and resend*, *Rewind to here* and *Fork from here* (see [Rewind, fork and export](#rewind-fork-and-export)).
 
 Typing while a turn runs steers it, as in the TUI, and *Stop* stops it. *Queue* beside *Steer* (or `Alt+Enter`) holds the message instead, until the turn is done: each held message is a numbered chip above the box, sent in order as a turn of its own when the one before it ends, and its `×` takes it off before it goes. `Esc` drops the newest held message, one per press, as in the TUI, and with none held stops the turn. Words only: images and PDFs in the tray wait for the next message you send. A new session or a resume drops what is still held, and says how many. `Ctrl+N` stays a new session in the window. The window takes inbound MCP prompts when `[mcp] inbound` is on.
 
-The title bar's *Commands* (or `Ctrl+K`, or `/` in an empty box) lists every command the TUI has. In the window, these work: new, rename and delete a session; undo and redo; *Changes*, comparing with the last build turn or the last commit, where a file or one change can be put back; *Commit*, with a drafted message and the receipt; the context breakdown and *Compact*; *btw*, a side question; the tools mode (also on the rail, under *Build*); and *Stop it* when Ryter started the project.
+The title bar's *Commands* (or `Ctrl+K`, or `/` in an empty box) lists every command the TUI has. In the window, these work: new, rename, fork, export and delete a session; undo and redo; rewind; *Changes*, comparing with the last build turn, the last commit, a turn of yours or a checkpoint in its undo history, where a file or one change can be put back; *Commit*, with a drafted message and the receipt; the context breakdown and *Compact*; *btw*, a side question; the tools mode (also on the rail, under *Build*); and *Stop it* when Ryter started the project.
 
 The title bar's *Settings* has what the TUI's panels have: connections (use, add, remove, set a key, test) and web search; one model for every mode or one each, and each model's reasoning level; rounds, the tools mode, the start mode, the sandbox, updates, web tools, Claude Code's files, receipts and inbound MCP; permissions; hooks; MCP servers and client tokens; your skills and commands, edited in the window; your rules and the project's; the doctor; storage and its cleanups; and the window's theme (dark, light, or the system's). An OpenRouter connection has *Routing…*: which hosts serve it, the order they're tried in, what they may keep, and the most to pay. *Benchmark* runs the bench's tasks on the models you pick, with the `ryter` binary beside the window (or on `PATH`), and shows each task as it goes; the table lands under `~/.ryter/bench/`. Each saves to the same file in `~/.ryter` as the TUI's panel. Both read and write the same `~/.ryter`, so a key set in the TUI works in the window. Run one at a time in a project.
 
@@ -575,6 +576,13 @@ Your messages are the conversation's turns, numbered from 1 over the whole sessi
 - **Export** writes a session out, locally: `md` is a readable transcript, `json` its raw messages. Tool output can hold secrets (a key a command printed), and Ryter does not redact it yet, so every export says so at the top: read it before you share it. From a screen it goes to `~/.ryter/exports/`, out of the project, readable by you alone. `ryter sessions export <id> [--format md|json] [-o file]` prints it, or writes it to the file (readable by you alone) with the warning on stderr.
 
 Checkpoints taken before 0.73.0 were not numbered by turn: where they stand in the way, a rewind of files says it can't match them to the turn, and `/undo` walks them back one turn at a time.
+
+**In the window**, hovering one of your messages shows its turn's actions beside *Copy*:
+- *Edit and resend* asks first, naming the prompt cache, then rewinds the conversation and the files to just before that message and puts its words back in the box: change them and send.
+- *Rewind to here* asks which to take back: *Conversation and files*, *Conversation only* or *Files only*. Refused over your own edits, the line in the chat has *Force rewind*, which goes ahead as `/undo force` does.
+- *Fork from here* opens a new session with the conversation before that message, and goes on in it; the session it came from stays as it is.
+
+A message folded into a compaction shows "compacted" there instead, greyed, with no actions. *Commands* (`Ctrl+K`) has `rewind` too: every turn, newest first, the compacted ones greyed; pick one for the same three-way choice. A session's `⋯` menu on the left has *Fork* (the whole conversation) and *Export…* (Markdown or JSON, also `export` in *Commands*); the chat says where the file went, with *Copy* for its path, and the warning about secrets. The *Changes* sheet compares with the last build turn, the last commit, or *Since turn…*, the files as a turn of yours found them; its *Undo history* lists each checkpoint with its turn, what that turn asked, how many files it changed and when, and a click shows the diff since it, where a file or one change can be put back as from any other scope.
 
 ### Review and commit
 

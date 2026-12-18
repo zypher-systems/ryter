@@ -210,6 +210,10 @@ const S = {
   slash: [],           // your commands and skills, for the palette (ryter-app's slash::entries)
   attached: [],        // the tray beside the box: { id, chip, label, kind, thumb }
   queued: [],          // messages waiting their turn: { text, line }, oldest first
+  turns: [],           // the session's turns (0.73.0): { number, message, text, rewindable, checkpoint }, oldest first
+  checkpoints: [],     // its checkpoints, newest first: { sha, turn, prompt, at, files }
+  editTurn: null,      // the turn an "Edit and resend" rewinds: its words come back in the box
+  rewind: null,        // rewind, fork and export in the TUI's words (init.rewind)
 };
 
 const convo = () => $("convo-inner");
@@ -434,14 +438,97 @@ function drawBanner(init) {
 // ── the conversation ──────────────────────────────────────────────────────
 
 function userMsg(text, steer, media) {
-  const node = el("div", { class: "msg msg-user" },
-    el("div", { class: "msg-head" }, el("span", { class: "msg-who" }, "you"), copyButton("the message", text)),
+  const node = el("div", { class: "msg msg-user" + (steer ? " steer" : "") },
+    // Its turn's actions (rewind, edit, fork) once the session has numbered
+    // it: `markTurns`.
+    el("div", { class: "msg-head" }, el("span", { class: "msg-who" }, "you"), el("span", { class: "turn-acts" }), copyButton("the message", text)),
     // The files it named with `@` as chips (mentions.js). Only images
     // went: no empty bubble above them.
     text ? el("div", { class: "msg-body" }, typeof withMentions === "function" ? withMentions(text) : text) : null,
     media && media.length ? mediaRow(media) : null,
     steer ? el("div", { class: "steer-note" }, "sent while it works: read at the next round") : null);
+  node.dataset.text = text || "";
   push(node);
+}
+
+// ── turns: rewind, edit and resend, fork (0.73.0) ─────────────────────────
+// The session numbers the user's turns (ryter-core's rewind::turns) and
+// sends the list after every turn; turns.js matches the bubbles to it.
+// Each dialog quotes the turn's own words, so a rewind always says what it
+// goes back to.
+
+function rewindWords() {
+  return S.rewind || {
+    cache: "A rewind loses the prompt cache: the next message is read in full, at the full price.",
+    choices: [{ value: "both", label: "Conversation and files" }, { value: "conversation", label: "Conversation only" }, { value: "files", label: "Files only" }],
+    compacted: "compacted",
+    fork_no_checkpoints: "",
+    export_warning: "",
+  };
+}
+
+function markTurns() {
+  const bubbles = [...document.querySelectorAll("#convo-inner .msg-user:not(.steer)")];
+  const found = matchTurns(bubbles.map((b) => b.dataset.text || ""), S.turns);
+  bubbles.forEach((b, i) => turnActs(b, found[i]));
+}
+
+function turnActs(node, t) {
+  const box = node.querySelector(".turn-acts");
+  if (!box) return;
+  delete node.dataset.turn;
+  if (t === "compacted") {
+    box.replaceChildren(el("span", { class: "turn-compacted", title: "Folded into a compaction: only its words are left, so it can't be rewound to, edited or forked from" }, rewindWords().compacted));
+    return;
+  }
+  if (!t) { box.replaceChildren(); return; }
+  node.dataset.turn = String(t.number);
+  const act = (label, title, run) => el("button", { type: "button", class: "turn-btn", title, onclick: (e) => { e.stopPropagation(); run(t); } }, label);
+  box.replaceChildren(
+    act("Edit and resend", `Rewind to before turn ${t.number}, conversation and files, and put this message back in the box to edit`, editResend),
+    act("Rewind to here", `Go back to before turn ${t.number}: the conversation, the files, or both`, rewindTo),
+    act("Fork from here", `A new session with the conversation before turn ${t.number}; this one stays as it is`, forkFrom));
+}
+
+function onRewound(ev) {
+  staleForce();
+  if (ev.done) {
+    sys(ev.message);
+    if (S.editTurn === ev.turn) {
+      const input = $("input");
+      input.value = ev.text || "";
+      grow();
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+    }
+    S.editTurn = null;
+    scrollDown();
+    return;
+  }
+  // Refused over the user's own edits: Force goes ahead, as /undo force.
+  if (ev.clash && ev.clash.length) {
+    const btn = el("button", { class: "btn force", title: "Rewind anyway, over your edits to these files" }, "Force rewind");
+    btn.addEventListener("click", () => {
+      if (btn.disabled) return;
+      btn.disabled = true;
+      S.force = null;
+      call("rewind", { turn: ev.turn, scope: ev.scope, force: true });
+    });
+    S.force = btn;
+    push(el("div", { class: "sys warn" }, el("span", {}, ev.message), " ", btn));
+    return;
+  }
+  S.editTurn = null;
+  sys(ev.message, "warn");
+}
+
+// Where an export went, with the path to copy, and what it may hold.
+function onExported(ev) {
+  if (!ev.path) { sys(ev.line, "err"); return; }
+  push(el("div", { class: "sys" }, el("span", {}, ev.line), " ", copyButton("the path", ev.path)));
+  if (ev.warning) sys(ev.warning, "warn");
+  toast(ev.line);
+  scrollDown();
 }
 
 // ── images and PDFs (0.70.0) ──────────────────────────────────────────────
@@ -1086,6 +1173,13 @@ function onAgent(ev) {
       break;
     case "notice": staleForce(); sys(ev.message); break;
     case "undo_refused": forceOffer(ev); break;
+    case "rewound": onRewound(ev); break;
+    // The fork is the session now: its conversation came as history, and
+    // its session event mustn't clear it.
+    case "forked": S.resuming = true; break;
+    case "exported": onExported(ev); break;
+    case "turns": S.turns = ev.items || []; markTurns(); break;
+    case "checkpoints": S.checkpoints = ev.items || []; break;
     case "spend":
       if (ev.total_usd == null) S.spendUnknown = true; else S.spend += ev.total_usd;
       if (ev.incomplete) S.spendUnknown = true;
@@ -1161,6 +1255,8 @@ function onInit(init) {
   S.wording = init.wording || S.wording;
   S.contextWindows = init.context_windows || {};
   S.slash = init.slash || [];
+  S.rewind = init.rewind || null;
+  S.turns = [];
   drawTray(init.attachments);
   drawQueue(init.queue);
   $("tools-mode").textContent = toolsWords(S.toolsMode).short;
@@ -1172,7 +1268,7 @@ function onInit(init) {
   showHistory(init.history || []);
 }
 
-function showHistory(items) {
+function showHistory(items, line) {
   for (const it of items) {
     if (it.kind === "user") userMsg(it.text, it.steer, it.media);
     else if (it.kind === "assistant") assistantMsg(it.text);
@@ -1196,7 +1292,9 @@ function showHistory(items) {
       }
     }
   }
-  if (items.length) sys("— resumed —");
+  // `line`: the session's own ("— forked —"), none (""), or the usual.
+  const end = line === undefined || line === null ? "— resumed —" : line;
+  if (items.length && end) sys(end);
   scrollDown();
 }
 
@@ -1569,7 +1667,9 @@ async function main() {
     S.auto = !!e.payload.auto;
     setSpend(e.payload.spend); drawSpend();
     drawMode();
-    showHistory(e.payload.items || []);
+    // Numbered again once the session sends its turns.
+    S.turns = [];
+    showHistory(e.payload.items || [], e.payload.line);
   });
   await listen("notice", (e) => toast(e.payload.text));
   await listen("attachments", (e) => drawTray(e.payload));
