@@ -111,8 +111,17 @@ fn effort_word(v: Option<&String>) -> String {
 }
 
 impl SidecarSettings {
-    /// The values in effect in `cfg`.
+    /// The values in effect in `cfg`, as either screen shows them: a
+    /// password in the proxy is `***` ([`Self::checked`] puts the saved
+    /// one back when the row comes back as shown).
     pub fn from_config(cfg: &Config) -> Self {
+        let mut s = Self::held(cfg);
+        s.proxy = s.proxy.as_deref().map(ryter_core::net::shown_proxy);
+        s
+    }
+
+    /// The values in effect in `cfg`, as they are.
+    fn held(cfg: &Config) -> Self {
         let colors = cfg.ui.colors.trim().to_ascii_lowercase();
         let colors = match colors.as_str() {
             "24bit" => "truecolor".to_string(),
@@ -209,8 +218,11 @@ impl SidecarSettings {
                     .map_err(|why| format!("The CA file wasn't set: {why}."))?;
             }
         }
-        s.proxy = match named(&self.proxy) {
-            Some(p) if Some(&p) == cfg.network.proxy.as_ref() => Some(p),
+        let saved_proxy = cfg.network.proxy.as_deref();
+        // The row as the screen showed it keeps the saved password.
+        let typed = named(&self.proxy).map(|p| ryter_core::net::restore_password(&p, saved_proxy));
+        s.proxy = match typed {
+            Some(p) if Some(p.as_str()) == saved_proxy => Some(p),
             Some(p) => ryter_core::net::check_proxy(&p)?,
             None => None,
         };
@@ -218,6 +230,17 @@ impl SidecarSettings {
             .no_proxy
             .as_deref()
             .and_then(ryter_core::net::tidy_no_proxy);
+        // The same list as `cfg`'s, spelled another way, is `cfg`'s as
+        // written: tidying it alone is no change to save.
+        if s.no_proxy
+            == cfg
+                .network
+                .no_proxy
+                .as_deref()
+                .and_then(ryter_core::net::tidy_no_proxy)
+        {
+            s.no_proxy = cfg.network.no_proxy.clone();
+        }
         s.colors = self.colors.trim().to_ascii_lowercase();
         if !COLORS.contains(&s.colors.as_str()) {
             return Err(format!(
@@ -304,7 +327,7 @@ impl SidecarSettings {
 /// fails, leaves `cfg` as it was.
 pub fn save(home: &Path, cfg: &mut Config, new: &SidecarSettings) -> Result<(), String> {
     let new = new.checked(cfg)?;
-    let was = SidecarSettings::from_config(cfg);
+    let was = SidecarSettings::held(cfg);
     let mut next = cfg.clone();
     new.apply(&mut next);
     config::save_settings_with(home, &next, &new.changes_from(&was)).map_err(|e| e.to_string())?;
@@ -610,6 +633,57 @@ mod tests {
         let mut cfg = load(home.path());
         save(home.path(), &mut cfg, &back).unwrap();
         assert_eq!(load(home.path()).network, Default::default());
+    }
+
+    /// A proxy password is never shown on either screen, and the row sent
+    /// back as shown keeps it; config.toml's network values, however they
+    /// are spelled, are not copied into settings.toml by another save.
+    #[test]
+    fn the_proxy_password_is_hidden_and_config_toml_stays_its_own() {
+        let home = home_with(
+            "[network]\nproxy = \"http://alice:S3cret@proxy.corp:3128\"\nno_proxy = \"localhost, .corp\"\n",
+        );
+        let mut cfg = load(home.path());
+        let shown = SidecarSettings::from_config(&cfg);
+        assert_eq!(
+            shown.proxy.as_deref(),
+            Some("http://alice:***@proxy.corp:3128")
+        );
+        let mut s = shown.clone();
+        s.colors = "mono".into();
+        save(home.path(), &mut cfg, &s).unwrap();
+        let text = std::fs::read_to_string(home.path().join("settings.toml")).unwrap();
+        assert!(!text.contains("[network]"), "{text}");
+        assert_eq!(
+            cfg.network.proxy.as_deref(),
+            Some("http://alice:S3cret@proxy.corp:3128")
+        );
+        assert_eq!(cfg.network.no_proxy.as_deref(), Some("localhost, .corp"));
+        // A password typed in the screen is saved, and shown hidden after.
+        let mut s = SidecarSettings::from_config(&cfg);
+        s.proxy = Some("bob:Pa55@proxy.corp:8080".into());
+        save(home.path(), &mut cfg, &s).unwrap();
+        let text = std::fs::read_to_string(home.path().join("settings.toml")).unwrap();
+        assert!(text.contains("http://bob:Pa55@proxy.corp:8080"), "{text}");
+        let mut cfg = load(home.path());
+        let again = SidecarSettings::from_config(&cfg);
+        assert_eq!(
+            again.proxy.as_deref(),
+            Some("http://bob:***@proxy.corp:8080")
+        );
+        save(home.path(), &mut cfg, &again).unwrap();
+        assert_eq!(
+            load(home.path()).network.proxy.as_deref(),
+            Some("http://bob:Pa55@proxy.corp:8080")
+        );
+        // Only the port changed, the password left as shown: it is kept.
+        let mut moved = again.clone();
+        moved.proxy = Some("http://bob:***@proxy.corp:3129".into());
+        save(home.path(), &mut cfg, &moved).unwrap();
+        assert_eq!(
+            load(home.path()).network.proxy.as_deref(),
+            Some("http://bob:Pa55@proxy.corp:3129")
+        );
     }
 
     /// ISRG Root X1, a public root: a file Ryter can read as a CA.

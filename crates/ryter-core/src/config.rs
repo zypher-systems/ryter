@@ -2060,7 +2060,31 @@ pub fn save_settings_with(home: &Path, cfg: &Config, changes: &SettingsChanges) 
         reasoning_effort,
     };
     let body = toml::to_string(&file).map_err(|e| Error::Config(e.to_string()))?;
-    fs::write(path, body).map_err(|e| Error::Config(e.to_string()))
+    // `[network] proxy` can carry a user name and password: the file is
+    // the user's alone, as a key file is.
+    write_private(&path, &body)
+}
+
+/// Write `body` to `path`, readable by its owner only (0600 on Unix). A
+/// file already there is narrowed before anything is written into it.
+fn write_private(path: &Path, body: &str) -> Result<()> {
+    use std::io::Write;
+    let mut open = fs::OpenOptions::new();
+    open.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open.mode(0o600);
+    }
+    let mut out = open.open(path).map_err(|e| Error::Config(e.to_string()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        out.set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(|e| Error::Config(e.to_string()))?;
+    }
+    out.write_all(body.as_bytes())
+        .map_err(|e| Error::Config(e.to_string()))
 }
 
 /// Persist `[[hooks]]` (does not rewrite `config.toml`).
@@ -5047,6 +5071,31 @@ mod tests {
         assert_eq!(cfg.network.ca_file.as_deref(), Some("~/corp.pem"));
         assert_eq!(cfg.network.proxy, None, "cleared over config.toml");
         assert_eq!(cfg.network.no_proxy.as_deref(), Some(".corp"));
+        // A proxy can hold a password: the file is the user's alone, and a
+        // file left wider by an older Ryter is narrowed on the next save.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let settings = dir.path().join("settings.toml");
+            let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&settings), 0o600);
+            fs::set_permissions(&settings, fs::Permissions::from_mode(0o644)).unwrap();
+            let with_password = SettingsChanges {
+                proxy: Some(Some("http://alice:S3cret@proxy.corp:3128".into())),
+                ..SettingsChanges::default()
+            };
+            save_settings_with(dir.path(), &cfg, &with_password).unwrap();
+            assert_eq!(mode(&settings), 0o600);
+            save_settings_with(
+                dir.path(),
+                &cfg,
+                &SettingsChanges {
+                    proxy: Some(None),
+                    ..SettingsChanges::default()
+                },
+            )
+            .unwrap();
+        }
         // Another save keeps them.
         save_settings(dir.path(), &cfg).unwrap();
         assert_eq!(

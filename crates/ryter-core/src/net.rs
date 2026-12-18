@@ -198,8 +198,9 @@ pub fn check_proxy(raw: &str) -> Result<Option<String>, String> {
     } else {
         format!("http://{v}")
     };
-    let url =
-        reqwest::Url::parse(&full).map_err(|e| format!("The proxy {v} doesn't read: {e}."))?;
+    let shown = shown_proxy(v);
+    let url = reqwest::Url::parse(&full)
+        .map_err(|e| hide_password(&format!("The proxy {shown} doesn't read: {e}."), v))?;
     if !matches!(url.scheme(), "http" | "https") {
         return Err(format!(
             "The proxy is an http:// or https:// address (not {}://), or none.",
@@ -207,9 +208,10 @@ pub fn check_proxy(raw: &str) -> Result<Option<String>, String> {
         ));
     }
     if url.host_str().is_none_or(str::is_empty) {
-        return Err(format!("The proxy {v} names no host."));
+        return Err(format!("The proxy {shown} names no host."));
     }
-    reqwest::Proxy::all(full.as_str()).map_err(|e| format!("The proxy {v} doesn't read: {e}."))?;
+    reqwest::Proxy::all(full.as_str())
+        .map_err(|e| hide_password(&format!("The proxy {shown} doesn't read: {e}."), v))?;
     Ok(Some(full))
 }
 
@@ -223,14 +225,49 @@ pub fn tidy_no_proxy(raw: &str) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(","))
 }
 
+/// Where a proxy address's password is, as a byte range: the text between
+/// the first `:` and the last `@` of its user part. It is found in the text
+/// as written, so an address with no scheme (`user:pass@proxy:3128`, which
+/// reqwest reads as `http://`) or one that doesn't parse is covered too.
+fn password_span(url: &str) -> Option<std::ops::Range<usize>> {
+    let start = url.find("://").map_or(0, |i| i + 3);
+    let rest = &url[start..];
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let at = rest[..end].rfind('@')?;
+    let colon = rest[..at].find(':')?;
+    Some(start + colon + 1..start + at)
+}
+
 /// A proxy address for a screen: a password in it is never shown.
 pub fn shown_proxy(url: &str) -> String {
-    match reqwest::Url::parse(url) {
-        Ok(mut u) if u.password().is_some() => {
-            let _ = u.set_password(Some("***"));
-            u.to_string().trim_end_matches('/').to_string()
+    let url = url.trim_end_matches('/');
+    match password_span(url) {
+        Some(r) => format!("{}***{}", &url[..r.start], &url[r.end..]),
+        None => url.to_string(),
+    }
+}
+
+/// A proxy row as typed over one [`shown_proxy`] gave: a password still
+/// `***` is `saved`'s, so editing the host or port keeps it. Anything else
+/// is `typed` as it is.
+pub fn restore_password(typed: &str, saved: Option<&str>) -> String {
+    let (Some(t), Some(saved)) = (password_span(typed), saved) else {
+        return typed.to_string();
+    };
+    match password_span(saved) {
+        Some(r) if &typed[t.clone()] == "***" => {
+            format!("{}{}{}", &typed[..t.start], &saved[r], &typed[t.end..])
         }
-        _ => url.trim_end_matches('/').to_string(),
+        _ => typed.to_string(),
+    }
+}
+
+/// `text` with `url`'s password (if it has one) put as `***`: for an
+/// error that may quote the address it is about.
+fn hide_password(text: &str, url: &str) -> String {
+    match password_span(url) {
+        Some(r) if !r.is_empty() => text.replace(&url[r], "***"),
+        _ => text.to_string(),
     }
 }
 
@@ -305,7 +342,7 @@ impl Net {
                     format!("{} (settings){except}", shown_proxy(url)),
                 ),
                 Err(e) => {
-                    proxy_problem = Some(e.to_string());
+                    proxy_problem = Some(hide_password(&e.to_string(), url));
                     (ProxyPlan::Environment, "none (direct)".to_string())
                 }
             },
@@ -324,7 +361,9 @@ impl Net {
                                     list.push(p.no_proxy(bypass()));
                                     said.push(format!("{} ({name})", shown_proxy(u)));
                                 }
-                                Err(e) => proxy_problem = Some(format!("{name}: {e}")),
+                                Err(e) => {
+                                    proxy_problem = Some(hide_password(&format!("{name}: {e}"), u));
+                                }
                             }
                         }
                     };
@@ -866,6 +905,49 @@ mod tests {
             shown_proxy("http://me:secret@proxy:3128"),
             "http://me:***@proxy:3128"
         );
+        // No scheme (reqwest reads it as http://), a password with an `@`,
+        // and no password at all.
+        assert_eq!(
+            shown_proxy("alice:S3cret@proxy.corp:3128"),
+            "alice:***@proxy.corp:3128"
+        );
+        assert_eq!(shown_proxy("http://a:b@c@p:1/"), "http://a:***@p:1");
+        assert_eq!(shown_proxy("http://me@proxy:3128"), "http://me@proxy:3128");
+        assert_eq!(shown_proxy("proxy:3128"), "proxy:3128");
+        let saved = Some("http://alice:S3cret@proxy.corp:3128");
+        assert_eq!(
+            restore_password("http://alice:***@proxy.corp:8080", saved),
+            "http://alice:S3cret@proxy.corp:8080"
+        );
+        assert_eq!(
+            restore_password("http://alice:new@proxy.corp:3128", saved),
+            "http://alice:new@proxy.corp:3128"
+        );
+        assert_eq!(restore_password("alice:***@p:1", None), "alice:***@p:1");
+        // A setting that doesn't read never says its password either.
+        let bad = check_proxy("http://alice:S3cret@proxy:99999").unwrap_err();
+        assert!(
+            !bad.contains("S3cret") && bad.contains("alice:***@"),
+            "{bad}"
+        );
+        let env = ProcessEnv {
+            https_proxy: Some("alice:S3cret@proxy.corp:3128".into()),
+            ..ProcessEnv::default()
+        };
+        for cfg in [
+            NetworkConfig::default(),
+            NetworkConfig {
+                no_proxy: Some(".corp".into()),
+                ..NetworkConfig::default()
+            },
+            NetworkConfig {
+                proxy: Some("http://alice:S3cret@proxy:99999".into()),
+                ..NetworkConfig::default()
+            },
+        ] {
+            let (_, line) = Net::build(&cfg, &env, None).proxy_line();
+            assert!(!line.contains("S3cret"), "{line}");
+        }
         let dir = tempfile::tempdir().unwrap();
         let junk = dir.path().join("junk.pem");
         std::fs::write(&junk, "not a certificate").unwrap();
