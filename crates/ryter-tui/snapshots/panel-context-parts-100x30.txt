@@ -1,0 +1,30 @@
+
+ ●●● RYTER
+
+ ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ ryter  ⎇ 0.2.0-patch
+   context                                                         5% ┃ ┊
+   used ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌  5%  12.4k / 256k tokens             ┃ ┊ MODES
+   6 transcript messages                                              ┃ ┊ ● Plan   grok-4.6
+                                                                      ┃ ┊ ┃ Build
+   contributor    tokens  share                                       ┃ ┊   grok-4.6
+   system prompt    9.8k    60%                                       ┃ ┊   asks when risky
+   tool output      2.1k    12%                                       ┃ ┊ ◇ Auto  plans and builds
+   tool schemas     4.3k    26%                                       ┃ ┊
+                                                                      ┃ ┊
+   what the prompt holds                                              ┃ ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+   part          from                                         tokens  ┃ ┊ Context
+  ›prompt        shipped                                        4.1k  ┃ ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+   rules         ~/.ryter/RYTER.md                               300  ┃ ┊ 12k of 256k           5%
+   instructions  RYTER.md                                       1.2k  ┆ ┊
+   instructions  docs/style.md · imported by RYTER.md            400  ┆ ┊
+   instructions  AGENTS.md                                       800  ┆ ┊
+   skills        2 listed                                        150  ┆ ┊
+   ↑↓ part   enter open   c compact   r refresh   esc                 ┆ ┊
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊
+                                                                        ┊
+                                                                        ┊
+  ╭──────────────────────────────────────────────────────────────────╮  ┊
+  │ Build  › what should change?                                     │  ┊
+  ╰──────────────────────────────────────────────────────────────────╯  ┊
+                                                                        ┊
+

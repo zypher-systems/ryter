@@ -635,6 +635,7 @@ fn new_session(view: &mut View, cx: &mut Ctx) {
     view.ctx_pct = Some(0);
     view.ctx_messages = None;
     view.ctx_breakdown.clear();
+    view.ctx_parts.clear();
     view.session_title.clear();
     cx.send(Work::New);
     view.system("new session");

@@ -17,6 +17,7 @@ pub mod failures;
 pub mod git;
 pub mod hooks;
 pub mod ids;
+pub mod instructions;
 pub mod llm;
 pub mod map;
 pub mod mcp;

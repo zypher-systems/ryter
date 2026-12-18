@@ -1310,6 +1310,7 @@ fn build_agent(b: BuildAgent<'_>) -> Agent {
         last_check: None,
         session_turns: 0,
         skills: Default::default(),
+        nested_instructions: Vec::new(),
     }
 }
 

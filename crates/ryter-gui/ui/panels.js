@@ -6,7 +6,7 @@
 // ── an overlay: one sheet at a time ───────────────────────────────────────
 
 const P = {
-  open: null,        // "palette" | "changes" | "commit" | "context" | "saved" | "dialog"
+  open: null,        // "palette" | "changes" | "commit" | "context" | "saved" | "prompt_file" | "dialog"
   changes: null,     // the last changes_view payload
   pick: 0,           // the file shown in Changes
   scope: "turn",
@@ -281,18 +281,50 @@ function openContext() {
 
 function drawContextSheet(ev) {
   const rows = (ev.breakdown || []).slice().sort((a, b) => b[1] - a[1]);
+  // What the system prompt holds, part by part, as the TUI's /context
+  // lists it: a part with a file opens it in a read-only viewer.
+  const parts = ev.parts || [];
+  const head = (S.wording && S.wording.context_parts_head) || "what the prompt holds";
+  const partRows = parts.length ? el("div", { class: "ctx-parts" },
+    el("div", { class: "ctx-parts-head" }, head[0].toUpperCase() + head.slice(1)),
+    el("div", { class: "ctx-rows ctx-rows3" },
+      parts.flatMap((p) => [
+        el("span", {}, p.name),
+        p.file
+          ? el("button", { type: "button", class: "linkish ctx-file", title: p.file, onclick: () => call("prompt_file", { file: p.file }) }, p.where || p.path || p.file)
+          : el("span", { class: "v left" }, p.where || ""),
+        el("span", { class: "v" }, "~" + kTokens(p.tokens)),
+      ]))) : null;
   showSheet("context", el("div", { class: "sheet narrow", role: "dialog", "aria-label": "Context" },
     sheetHead("Context", `${kTokens(ev.tokens)} of ${kTokens(ev.window)}${ev.window_assumed ? " (assumed: the model's list didn't say)" : ""} · ${ev.pct}%`),
     el("div", { class: "sheet-body" },
       el("div", { class: "ctx-rows" },
         el("span", {}, "Messages"), el("span", { class: "v" }, ev.messages),
-        rows.flatMap(([k, v]) => [el("span", {}, k), el("span", { class: "v" }, "~" + kTokens(v))]))),
+        rows.flatMap(([k, v]) => [el("span", {}, k), el("span", { class: "v" }, "~" + kTokens(v))])),
+      partRows),
     el("div", { class: "sheet-foot" },
       el("span", { class: "sheet-sub" }, "Compacting keeps what was said and drops the bulk of old tool output."),
       el("span", { class: "sheet-fill" }),
       // The TUI's /context points to /models for the same thing.
       ev.window_assumed ? el("button", { type: "button", class: "btn", title: "Set this model's window in Settings > Models", onclick: () => { closeSheet(); openSettings("models"); } }, "Set the window") : null,
       el("button", { type: "button", class: "btn", disabled: S.busy || null, onclick: () => { closeSheet(); call("compact"); } }, "Compact now"))));
+}
+
+// A file the prompt holds, opened from the Context sheet: read only, as the
+// TUI's /context opens it. The session reads only a file the last context
+// event named.
+function drawPromptFile(v) {
+  const title = (S.wording && S.wording.prompt_file_title) || "prompt file";
+  const body = el("div", { class: "sheet-body" });
+  if (v.error) body.append(el("div", { class: "dialog-body muted" }, "Can't show it: " + v.error));
+  else body.append(el("pre", { class: "saved-out" }, v.text || "(empty)"));
+  showSheet("prompt_file", el("div", { class: "sheet", role: "dialog", "aria-label": title },
+    sheetHead(title[0].toUpperCase() + title.slice(1), v.path || v.file || ""),
+    body,
+    el("div", { class: "sheet-foot" },
+      el("span", { class: "sheet-sub", title: v.file || "" }, (S.wording && S.wording.prompt_file_note) || "Read only."),
+      el("span", { class: "sheet-fill" }),
+      el("button", { type: "button", class: "btn", onclick: openContext }, "Back to Context"))));
 }
 
 // ── the command palette ───────────────────────────────────────────────────
@@ -478,6 +510,7 @@ listen("confirm_close", () => {
 });
 listen("changes_view", (e) => drawChangesView(e.payload));
 listen("saved_output", (e) => drawSavedOutput(e.payload));
+listen("prompt_file", (e) => drawPromptFile(e.payload));
 listen("commit_view", (e) => {
   const v = e.payload;
   if (!v.files.length) { toast("Nothing to commit: the files match the last commit."); return; }

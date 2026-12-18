@@ -651,6 +651,7 @@ async fn run_prompt(
         last_check: None,
         session_turns: 0,
         skills: Default::default(),
+        nested_instructions: Vec::new(),
     };
     agent.fire_session_start()?;
     let result = agent.turn(&prompt).await;
@@ -1258,6 +1259,7 @@ fn mcp_serve() -> ryter_core::Result<()> {
         last_check: None,
         session_turns: 0,
         skills: Default::default(),
+        nested_instructions: Vec::new(),
     };
     if let Err(e) = agent.fire_session_start() {
         eprintln!("{e}");
@@ -1399,6 +1401,7 @@ fn serve_host_from_config(
         last_check: None,
         session_turns: 0,
         skills: Default::default(),
+        nested_instructions: Vec::new(),
     };
     agent.fire_session_start()?;
     Ok(ServeHost::new(agent, rt))

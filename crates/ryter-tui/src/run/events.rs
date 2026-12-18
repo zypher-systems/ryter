@@ -341,6 +341,7 @@ fn apply_inner(view: &mut View, ev: &AgentEvent) {
             pct,
             messages,
             breakdown,
+            parts,
             ..
         } => {
             view.ctx_pct = Some(*pct);
@@ -349,6 +350,7 @@ fn apply_inner(view: &mut View, ev: &AgentEvent) {
             view.ctx_window_assumed = *window_assumed;
             view.ctx_messages = Some(*messages);
             view.ctx_breakdown = breakdown.clone();
+            view.ctx_parts = parts.clone();
         }
         AgentEvent::Compacted {
             before,

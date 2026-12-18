@@ -466,6 +466,9 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .welcome-act { margin-top: 18px; }
 .ctx-rows { display: grid; grid-template-columns: 1fr auto; gap: 6px 16px; font-size: 13px; padding: 16px; }
 .ctx-rows .v { font-family: var(--mono); color: var(--dim); text-align: right; }
+.ctx-rows3 { grid-template-columns: auto 1fr auto; padding-top: 4px; }
+.ctx-parts-head { font-size: 11.5px; font-weight: 600; color: var(--faint); text-transform: uppercase; letter-spacing: .04em; padding: 0 16px; }
+.ctx-file { text-align: left; color: var(--mode); text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; }
 .dialog-body { padding: 16px; display: flex; flex-direction: column; gap: 10px; }
 .dialog-body input { background: var(--code); border: 1px solid var(--rule); border-radius: 6px; padding: 8px 10px; outline: none; }
 .dialog-body input:focus { border-color: var(--mode); }

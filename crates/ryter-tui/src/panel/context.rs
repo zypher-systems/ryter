@@ -14,6 +14,8 @@ use crate::view::View;
 #[derive(Debug, Clone, Default)]
 pub struct Context {
     requested: bool,
+    /// The row of what the prompt holds that ↑↓ are on.
+    at: usize,
 }
 
 impl Panel for Context {
@@ -29,19 +31,32 @@ impl Panel for Context {
         format!("{}%", (view.ctx_frac() * 100.0).round() as u32)
     }
 
-    fn legend(&self, _view: &View) -> String {
-        "c compact · r refresh · esc".into()
+    fn legend(&self, view: &View) -> String {
+        if view.ctx_parts.is_empty() {
+            "c compact · r refresh · esc".into()
+        } else {
+            "↑↓ part · enter open · c compact · r refresh · esc".into()
+        }
     }
 
     fn size(&self, view: &View) -> (u16, u16) {
         let assumed = usize::from(view.ctx_window_assumed);
+        let parts = if view.ctx_parts.is_empty() {
+            0
+        } else {
+            view.ctx_parts.len() + 3
+        };
         (
-            super::MEDIUM,
-            (8 + assumed + view.ctx_breakdown.len()).min(24) as u16,
+            if parts == 0 {
+                super::MEDIUM
+            } else {
+                super::WIDE
+            },
+            (8 + assumed + view.ctx_breakdown.len() + parts).min(34) as u16,
         )
     }
 
-    fn render(&self, view: &View, width: u16, _height: u16, theme: Theme) -> Body {
+    fn render(&self, view: &View, width: u16, height: u16, theme: Theme) -> Body {
         let w = usize::from(width);
         let used = view.ctx_tokens.unwrap_or(0);
         let window = view.ctx_window_or_default();
@@ -109,6 +124,35 @@ impl Panel for Context {
                 theme,
             ));
         }
+        // What the system prompt holds, part by part: Enter opens a part's
+        // file (0.67.0).
+        let mut selected_line = None;
+        if !view.ctx_parts.is_empty() {
+            lines.push(widgets::blank(theme));
+            lines.push(widgets::note(ryter_app::wording::CONTEXT_PARTS_HEAD, theme));
+            let at = self.at.min(view.ctx_parts.len() - 1);
+            let rows: Vec<Vec<String>> = view
+                .ctx_parts
+                .iter()
+                .map(|p| {
+                    vec![
+                        p.name.clone(),
+                        ryter_app::wording::context_part_where(p),
+                        format_tokens(p.tokens),
+                    ]
+                })
+                .collect();
+            // The table's head is a line before its first row.
+            selected_line = Some(lines.len() + 1 + at);
+            lines.extend(widgets::table(
+                &["part", "from", "tokens"],
+                &rows,
+                &[widgets::Al::L, widgets::Al::L, widgets::Al::R],
+                Some(at),
+                w,
+                theme,
+            ));
+        }
         lines.push(widgets::blank(theme));
         let transcript = view
             .ctx_breakdown
@@ -142,16 +186,46 @@ impl Panel for Context {
                 theme,
             ));
         }
+        // Taller than the panel: the rows around the chosen one.
+        let h = usize::from(height).max(1);
+        let total = lines.len();
+        if total <= h {
+            return Body {
+                lines,
+                scroll: None,
+            };
+        }
+        let first = selected_line.map_or(0, |l| (l + 2).saturating_sub(h).min(total - h));
         Body {
-            lines,
-            scroll: None,
+            lines: lines.into_iter().skip(first).take(h).collect(),
+            scroll: Some((first, total)),
         }
     }
 
-    fn key(&mut self, key: KeyEvent, _view: &mut View) -> Outcome {
+    fn key(&mut self, key: KeyEvent, view: &mut View) -> Outcome {
+        let last = view.ctx_parts.len().saturating_sub(1);
         match key.code {
             KeyCode::Esc => Outcome::Close,
             KeyCode::Char('c') => Outcome::CloseAct(Action::Compact),
+            KeyCode::Up => {
+                self.at = self.at.min(last).saturating_sub(1);
+                Outcome::Stay
+            }
+            KeyCode::Down => {
+                self.at = (self.at + 1).min(last);
+                Outcome::Stay
+            }
+            // A part with a file opens it, read only; Esc comes back here.
+            KeyCode::Enter if !view.ctx_parts.is_empty() => {
+                match view
+                    .ctx_parts
+                    .get(self.at.min(last))
+                    .and_then(super::output::PromptFile::open)
+                {
+                    Some(p) => Outcome::Push(Box::new(p)),
+                    None => Outcome::Stay,
+                }
+            }
             KeyCode::Char('r') | KeyCode::Enter => {
                 self.requested = true;
                 Outcome::Act(Action::Context)
@@ -181,6 +255,92 @@ mod tests {
             .iter()
             .flat_map(|l| l.spans.iter().map(|s| s.content.to_string()))
             .collect()
+    }
+
+    fn part(
+        name: &str,
+        path: &str,
+        file: Option<&str>,
+        note: Option<&str>,
+    ) -> ryter_core::event::ContextPart {
+        ryter_core::event::ContextPart {
+            name: name.into(),
+            path: Some(path.into()),
+            file: file.map(str::to_string),
+            tokens: 1200,
+            note: note.map(str::to_string),
+        }
+    }
+
+    /// Every part is named with where it comes from and its size; Enter on
+    /// one with a file opens it read only, and on one without does nothing.
+    #[test]
+    fn the_prompt_is_listed_part_by_part_and_enter_opens_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("pkg/a")).unwrap();
+        std::fs::write(dir.path().join("RYTER.md"), "never invent APIs\n").unwrap();
+        let file = |rel: &str| dir.path().join(rel).to_string_lossy().into_owned();
+        let mut v = View::new("c".into(), "m".into(), "/tmp".into());
+        v.ctx_parts = vec![
+            part("prompt", "shipped", None, None),
+            part("instructions", "RYTER.md", Some(&file("RYTER.md")), None),
+            part(
+                "instructions",
+                "pkg/a/AGENTS.md",
+                Some(&file("pkg/a/AGENTS.md")),
+                Some("comes with the first read in pkg/a/"),
+            ),
+        ];
+        let body = Context::default().render(&v, 100, 40, Theme::truecolor_dark());
+        let text: Vec<String> = body
+            .lines
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.to_string()).collect())
+            .collect();
+        let all = text.join("\n");
+        assert!(all.contains("what the prompt holds"), "{all}");
+        assert!(
+            text.iter().any(|l| l.contains("instructions")
+                && l.contains("RYTER.md")
+                && l.contains("1.2k")),
+            "{all}"
+        );
+        assert!(
+            all.contains("pkg/a/AGENTS.md · comes with the first read in pkg/a/"),
+            "{all}"
+        );
+        let mut p = Context::default();
+        let key = |c| KeyEvent::new(c, crossterm::event::KeyModifiers::NONE);
+        // The shipped prompt has no file.
+        assert!(matches!(p.key(key(KeyCode::Enter), &mut v), Outcome::Stay));
+        p.key(key(KeyCode::Down), &mut v);
+        let Outcome::Push(mut opened) = p.key(key(KeyCode::Enter), &mut v) else {
+            panic!("Enter opens RYTER.md");
+        };
+        assert_eq!(opened.kind(), "prompt_file");
+        let shown: String = opened
+            .render(&v, 80, 10, Theme::truecolor_dark())
+            .lines
+            .iter()
+            .flat_map(|l| l.spans.iter().map(|s| s.content.to_string()))
+            .collect();
+        assert!(shown.contains("never invent APIs"), "{shown}");
+        assert!(matches!(
+            opened.key(key(KeyCode::Esc), &mut v),
+            Outcome::Close
+        ));
+        // Not there yet: said, not shown.
+        p.key(key(KeyCode::Down), &mut v);
+        let Outcome::Push(missing) = p.key(key(KeyCode::Enter), &mut v) else {
+            panic!("a waiting file opens too");
+        };
+        let shown: String = missing
+            .render(&v, 80, 10, Theme::truecolor_dark())
+            .lines
+            .iter()
+            .flat_map(|l| l.spans.iter().map(|s| s.content.to_string()))
+            .collect();
+        assert!(shown.contains("can't show it"), "{shown}");
     }
 
     /// A gauge against a guess reads as exact unless it says it is one.

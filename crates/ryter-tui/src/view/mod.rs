@@ -238,6 +238,8 @@ pub struct View {
     pub ctx_messages: Option<usize>,
     /// Per-contributor token estimates.
     pub ctx_breakdown: Vec<(String, u64)>,
+    /// What the system prompt holds, part by part (`/context`).
+    pub ctx_parts: Vec<ryter_core::event::ContextPart>,
     /// `$2/M input / $6/M output` for the active model.
     pub price_label: String,
     /// Last known USD / million input.
@@ -573,6 +575,7 @@ impl View {
             ctx_window_assumed: false,
             ctx_messages: None,
             ctx_breakdown: Vec::new(),
+            ctx_parts: Vec::new(),
             price_label: String::new(),
             price_in: None,
             catalog_rates: BTreeMap::new(),

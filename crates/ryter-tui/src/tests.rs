@@ -398,6 +398,61 @@ fn snapshot_every_panel() {
     }
 }
 
+/// `/context` with what the prompt holds, part by part (0.67.0): each
+/// part with where it comes from and its tokens, a folder's own file with
+/// where it is, the first row chosen.
+#[test]
+fn snapshot_context_parts() {
+    let part = |name: &str, path: &str, file: bool, tokens: u64, note: Option<&str>| {
+        ryter_core::event::ContextPart {
+            name: name.into(),
+            path: Some(path.into()),
+            file: file.then(|| format!("/work/shop/{path}")),
+            tokens,
+            note: note.map(str::to_string),
+        }
+    };
+    let mut v = idle();
+    v.ctx_messages = Some(6);
+    v.ctx_breakdown = vec![
+        ("system prompt".into(), 9_800),
+        ("tool output".into(), 2_100),
+        ("tool schemas".into(), 4_300),
+    ];
+    v.ctx_parts = vec![
+        part("prompt", "shipped", false, 4_100, None),
+        part("rules", "~/.ryter/RYTER.md", true, 300, None),
+        part("instructions", "RYTER.md", true, 1_200, None),
+        part(
+            "instructions",
+            "docs/style.md",
+            true,
+            400,
+            Some("imported by RYTER.md"),
+        ),
+        part("instructions", "AGENTS.md", true, 800, None),
+        part("skills", "2 listed", false, 150, None),
+        part("map", "the project's files", false, 2_900, None),
+        part(
+            "instructions",
+            "pkg/a/AGENTS.md",
+            true,
+            90,
+            Some("in a tool result"),
+        ),
+        part(
+            "instructions",
+            "pkg/b/AGENTS.md",
+            true,
+            70,
+            Some("comes with the first read in pkg/b/"),
+        ),
+        part("tools", "their schemas", false, 4_300, None),
+    ];
+    let _ = panel::open(&mut v, PanelId::Context, &env());
+    all_sizes("panel-context-parts", &v);
+}
+
 /// Every panel opens at every width, beside the rail and without it.
 /// `/models` asks for 124 columns; beside the rail, on a screen under 158
 /// wide, it was drawn past the right edge and the program crashed.

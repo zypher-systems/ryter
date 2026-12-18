@@ -4,6 +4,25 @@ use serde::{Deserialize, Serialize};
 
 use crate::role::Role;
 
+/// One row of what fills the window: a part of the system prompt, or a
+/// folder's own instruction file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextPart {
+    /// What it is: one of [`crate::prompt::PART_NAMES`].
+    pub name: String,
+    /// Where it comes from, as the user knows it.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// The file a screen opens to show it, when there is one.
+    #[serde(default)]
+    pub file: Option<String>,
+    /// Its size, by the gauge's own estimate.
+    pub tokens: u64,
+    /// Where it is when not in the system prompt, or who imported it.
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
 /// A unit of progress from the session.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -261,6 +280,10 @@ pub enum AgentEvent {
         /// Per-contributor token estimates (`system prompt`, `tool output`, …).
         #[serde(default)]
         breakdown: Vec<(String, u64)>,
+        /// What the system prompt holds, part by part, and the folders'
+        /// own instruction files (`/context`, 0.67.0).
+        #[serde(default)]
+        parts: Vec<ContextPart>,
     },
     /// Transcript was compacted.
     Compacted {

@@ -1,0 +1,40 @@
+
+ ●●● RYTER
+
+
+  New session                                                  ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
+ ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊
+   context                                                                         5%   ┊ MODES
+   used ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌  5%  12.4k / 256k tokens                               ┊ ● Plan   grok-4.6
+   6 transcript messages                                                                ┊ ┃ Build
+                                                                                        ┊   grok-4.6
+   contributor    tokens  share                                                         ┊   asks when risky
+   system prompt    9.8k    60%                                                         ┊ ◇ Auto  plans and builds
+   tool output      2.1k    12%                                                         ┊
+   tool schemas     4.3k    26%                                                         ┊
+                                                                                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+   what the prompt holds                                                                ┊ Context
+   part          from                                                   tokens          ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+  ›prompt        shipped                                                  4.1k          ┊ 12k of 256k               5%
+   rules         ~/.ryter/RYTER.md                                         300          ┊
+   instructions  RYTER.md                                                 1.2k          ┊
+   instructions  docs/style.md · imported by RYTER.md                      400          ┊
+   instructions  AGENTS.md                                                 800          ┊
+   skills        2 listed                                                  150          ┊
+   map           the project's files                                      2.9k          ┊
+   instructions  pkg/a/AGENTS.md · in a tool result                         90          ┊
+   instructions  pkg/b/AGENTS.md · comes with the first read in pkg/b/      70          ┊
+   tools         their schemas                                            4.3k          ┊
+                                                                                        ┊
+   c compact · would reclaim about 4.8k tokens                                          ┊
+                                                                                        ┊
+                                                                                        ┊
+   ↑↓ part   enter open   c compact   r refresh   esc                                   ┊
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊
+                                                                                        ┊
+                                                                                        ┊
+  ╭──────────────────────────────────────────────────────────────────────────────────╮  ┊
+  │ Build  › what should change?                                                     │  ┊
+  ╰──────────────────────────────────────────────────────────────────────────────────╯  ┊
+                                                                                        ┊
+

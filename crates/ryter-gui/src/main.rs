@@ -145,6 +145,13 @@ fn saved_output(path: String, cmds: Cmds<'_>) {
     let _ = cmds.send(Cmd::SavedOutput(path));
 }
 
+/// A file the system prompt holds, from the Context sheet: the read-only
+/// viewer's text.
+#[tauri::command]
+fn prompt_file(file: String, cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::PromptFile(file));
+}
+
 /// Put a file back, or one change of it.
 #[tauri::command]
 fn revert(base: String, path: String, hunk: Option<usize>, cmds: Cmds<'_>) {
@@ -348,6 +355,7 @@ fn main() -> ExitCode {
             stop_product,
             changes_view,
             saved_output,
+            prompt_file,
             revert,
             commit_open,
             draft_commit,

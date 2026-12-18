@@ -2,7 +2,7 @@
 //! project's (`.ryter/prompts/solo.md`), with what this session adds to it.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const SOLO: &str = include_str!("../../../prompts/solo.md");
 const SCOUT: &str = include_str!("../../../prompts/scout.md");
@@ -25,35 +25,41 @@ pub fn shipped() -> &'static str {
 
 /// Load a prompt with overrides: project (if trusted) > user home > shipped.
 pub fn load(home: &Path, project_root: Option<&Path>, trusted: bool) -> String {
+    load_from(home, project_root, trusted).0
+}
+
+/// [`load`], and the file it came from: `None` for the shipped prompt.
+fn load_from(home: &Path, project_root: Option<&Path>, trusted: bool) -> (String, Option<PathBuf>) {
     let name = "solo.md";
     if trusted {
         if let Some(root) = project_root {
-            if let Ok(s) =
-                crate::project_file::read(root, Path::new(".ryter/prompts/solo.md"), 48_000)
-            {
-                return s;
+            let rel = Path::new(".ryter/prompts/solo.md");
+            if let Ok(s) = crate::project_file::read(root, rel, 48_000) {
+                return (s, Some(root.join(rel)));
             }
         }
     }
     let user = home.join("prompts").join(name);
     if let Ok(s) = fs::read_to_string(&user) {
-        return s;
+        return (s, Some(user));
     }
-    SOLO.to_string()
+    (SOLO.to_string(), None)
 }
 
-/// `RYTER.md`, or `AGENTS.md` if that file is missing. Loaded from the project
-/// root without a trust gate (markdown instructions, not executable hooks).
+/// The project's instructions: `RYTER.md`, then `AGENTS.md`, each under
+/// its own path ([`crate::instructions`]). Loaded from the project root
+/// without a trust gate (markdown instructions, not executable hooks).
 pub fn load_project_instructions(project_root: Option<&Path>) -> Option<String> {
-    let root = project_root?;
-    for name in ["RYTER.md", "AGENTS.md"] {
-        if let Ok(s) = crate::project_file::read(root, Path::new(name), 48_000) {
-            if !s.trim().is_empty() {
-                return Some(s);
-            }
-        }
-    }
-    None
+    let files = crate::instructions::project(project_root?);
+    let parts = crate::instructions::section(&files)?;
+    Some(
+        parts
+            .into_iter()
+            .map(|(_, _, t)| t)
+            .collect::<String>()
+            .trim_start_matches("\n## Project instructions\n")
+            .to_string(),
+    )
 }
 
 /// `YYYY-MM-DD` in UTC, from the system clock.
@@ -79,6 +85,50 @@ pub(crate) fn civil_date(days: u64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
+/// One named part of the system prompt, for `/context`: the prompt is
+/// these parts' texts, in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptPart {
+    /// What it is: one of [`PART_NAMES`].
+    pub name: &'static str,
+    /// Where it comes from, as the user knows it (`RYTER.md`,
+    /// `~/.ryter/RYTER.md`); `None` for what Ryter makes itself.
+    pub path: Option<String>,
+    /// The file to open to see it, when there is one.
+    pub file: Option<PathBuf>,
+    /// The file that imported this one (`@path`), for an import.
+    pub by: Option<String>,
+    /// Its text, as it goes to the model.
+    pub text: String,
+}
+
+/// The parts' names, in the order the prompt holds them. Both screens
+/// show these words.
+pub const PART_NAMES: [&str; 10] = [
+    "prompt",
+    "rules",
+    "instructions",
+    "decisions",
+    "skills",
+    "memory",
+    "machine",
+    "map",
+    "notes",
+    "tools",
+];
+
+impl PromptPart {
+    fn made(name: &'static str, text: String) -> Self {
+        Self {
+            name,
+            path: None,
+            file: None,
+            by: None,
+            text,
+        }
+    }
+}
+
 /// The system prompt for a conversation: the prompt, the date, the user's
 /// rules, the project's instructions, the skills on offer, and the
 /// project's memory. Nothing in it changes with the hat, so a hat switch
@@ -95,17 +145,39 @@ pub fn system_with(
     trusted: bool,
     claude: bool,
 ) -> String {
-    let mut s = load(home, project_root, trusted);
+    parts_with(home, project_root, trusted, claude)
+        .into_iter()
+        .map(|p| p.text)
+        .collect()
+}
+
+/// [`system_with`], as its named parts.
+pub fn parts_with(
+    home: &Path,
+    project_root: Option<&Path>,
+    trusted: bool,
+    claude: bool,
+) -> Vec<PromptPart> {
+    let mut parts = Vec::new();
+    let (mut s, from) = load_from(home, project_root, trusted);
     s.push('\n');
     // Without it the model dated DECISIONS entries from its training data.
     // Changes once a day, so it costs the prompt cache nothing within a day.
     s.push_str(&format!("\nToday's date (UTC) is {}.\n", today_utc()));
+    parts.push(PromptPart {
+        path: Some(match &from {
+            Some(file) => shown_file(project_root, file),
+            None => "shipped".to_string(),
+        }),
+        file: from,
+        ..PromptPart::made("prompt", s)
+    });
     // The user's rules come before the project's, and say which wins. They
     // are part of the prompt, not a file to go and read: a model told to
     // read one may skip it, and tools can't read Ryter's home folder.
     if let Some((source, rules)) = crate::rules::load_with(home, claude) {
         let shown = crate::rules::shown_source(home, &source);
-        let change = match source {
+        let change = match &source {
             crate::rules::Source::Own => {
                 "Change them only with `update_rules`, after loading the `rules` skill.".to_string()
             }
@@ -119,36 +191,54 @@ pub fn system_with(
                  tools read, so you don't change it: tell the user what to change."
                 .to_string(),
         };
-        s.push_str(&format!(
+        let mut s = format!(
             "\n## The user's rules (every project)\nThe user's own standing rules, from \
              `{shown}`. Follow them in every project. Where this project's \
              instructions say otherwise, the project's win. {change}\n\n"
-        ));
+        );
         s.push_str(&rules);
         s.push('\n');
+        let file = match &source {
+            crate::rules::Source::Claude(file) => file.clone(),
+            _ => crate::rules::path(home),
+        };
+        parts.push(PromptPart {
+            path: Some(shown_file(None, &file)),
+            file: Some(file),
+            ..PromptPart::made("rules", s)
+        });
     }
-    if let Some(inst) = load_project_instructions(project_root) {
-        s.push_str("\n## Project instructions\n");
-        s.push_str(&inst);
-        if !inst.ends_with('\n') {
-            s.push('\n');
+    if let Some(root) = project_root {
+        let files = crate::instructions::project(root);
+        for (rel, by, text) in crate::instructions::section(&files).unwrap_or_default() {
+            parts.push(PromptPart {
+                path: Some(rel.clone()),
+                file: Some(root.join(&rel)),
+                by,
+                ..PromptPart::made("instructions", text)
+            });
         }
     }
     // The decisions made in this project, in the prompt rather than a file
     // to go and read: a model told to read one may skip it, and a decision
     // it did not know of is one it redoes.
-    if let Some(decided) =
-        project_root.and_then(|root| crate::decisions::shown(root, crate::decisions::SHOWN_CHARS))
-    {
-        s.push_str(&format!(
+    if let Some((root, decided)) = project_root.and_then(|root| {
+        crate::decisions::shown(root, crate::decisions::SHOWN_CHARS).map(|d| (root, d))
+    }) {
+        let mut s = format!(
             "\n## Decisions in this project\nFrom `{}`: where the work differed from an \
              approved plan, and the choices made in the work, each with its reason. A \
              decision recorded here was decided: build on it, and don't redo it unasked. \
              When the user changes one, record the new decision.\n\n",
             crate::decisions::FILE
-        ));
+        );
         s.push_str(&decided);
         s.push('\n');
+        parts.push(PromptPart {
+            path: Some(crate::decisions::FILE.to_string()),
+            file: Some(root.join(crate::decisions::FILE)),
+            ..PromptPart::made("decisions", s)
+        });
     }
     // Listed, not loaded: the model reads one with `load_skill` when a task
     // needs it. The list changes only when skills do, so the cache holds.
@@ -160,10 +250,11 @@ pub fn system_with(
         .into_iter()
         .partition(|sk| !sk.paths.is_empty());
     if !skills.is_empty() || !by_path.is_empty() {
-        s.push_str(
+        let mut s = String::from(
             "\n## Skills\nInstructions for particular kinds of work. When a task matches \
              one, call load_skill with its name before you start, and follow it.\n",
         );
+        let count = skills.len() + by_path.len();
         for sk in skills {
             s.push_str(&format!("- {}: {}\n", sk.name, sk.description));
         }
@@ -173,14 +264,168 @@ pub fn system_with(
                  file one covers, the tool's result names it.\n",
             );
         }
+        parts.push(PromptPart {
+            path: Some(format!("{count} listed")),
+            ..PromptPart::made("skills", s)
+        });
     }
     if let Some(mem) = crate::memory::load_project_memory(project_root) {
-        s.push_str("\n## Project memory (roadmap, decisions, notes)\n");
+        let mut s = String::from("\n## Project memory (roadmap, decisions, notes)\n");
         s.push_str("When the user asks why something is the way it is, read this and the files named in it. Update ROADMAP.md and DECISIONS.md as work changes.\n\n");
         s.push_str(&mem);
+        parts.push(PromptPart {
+            path: Some("ROADMAP.md, DECISIONS.md, notes/".to_string()),
+            ..PromptPart::made("memory", s)
+        });
     }
+    parts
+}
 
-    s
+/// A part's file as the user knows it: relative to the project, `~/…` in
+/// their home folder, else whole.
+fn shown_file(project_root: Option<&Path>, file: &Path) -> String {
+    if let Some(rel) = project_root.and_then(|r| file.strip_prefix(r).ok()) {
+        return rel.to_string_lossy().replace('\\', "/");
+    }
+    match dirs::home_dir().and_then(|h| file.strip_prefix(h).ok().map(Path::to_path_buf)) {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => file.display().to_string(),
+    }
+}
+
+/// The parts that come after [`parts_with`]'s in the agent's prompt: the
+/// machine's notes, the project map and what Ryter has seen here.
+pub fn tail_parts(machine: &str, map: Option<&str>, observed: Option<&str>) -> Vec<PromptPart> {
+    let mut parts = Vec::new();
+    if !machine.is_empty() {
+        parts.push(PromptPart::made("machine", machine.to_string()));
+    }
+    if let Some(map) = map.filter(|m| !m.is_empty()) {
+        parts.push(PromptPart {
+            path: Some("the project's files".to_string()),
+            ..PromptPart::made("map", format!("\n{}", crate::map::section(map)))
+        });
+    }
+    if let Some(seen) = observed.filter(|o| !o.is_empty()) {
+        parts.push(PromptPart {
+            path: Some("what Ryter has seen here".to_string()),
+            ..PromptPart::made("notes", format!("\n{seen}"))
+        });
+    }
+    parts
+}
+
+/// What `/context` shows of the prompt: a row for each part, the same
+/// file's runs as one; the tools' schemas; and every folder's own
+/// instruction file, given in a tool result this session or still waiting
+/// for a read in its folder.
+pub fn context_parts(
+    parts: &[PromptPart],
+    tools_tokens: u64,
+    project_root: Option<&Path>,
+    given: &[crate::instructions::Loaded],
+    waiting: &[String],
+) -> Vec<crate::event::ContextPart> {
+    let tok = |n: usize| u64::try_from(n).unwrap_or(u64::MAX).div_ceil(4);
+    let mut rows: Vec<(crate::event::ContextPart, usize)> = Vec::new();
+    let mut add = |name: &str,
+                   path: Option<String>,
+                   file: Option<String>,
+                   note: Option<String>,
+                   bytes: usize| {
+        if let Some((_, n)) = rows
+            .iter_mut()
+            .find(|(r, _)| r.name == name && r.path == path && r.note == note)
+        {
+            *n += bytes;
+        } else {
+            rows.push((
+                crate::event::ContextPart {
+                    name: name.to_string(),
+                    path,
+                    file,
+                    tokens: 0,
+                    note,
+                },
+                bytes,
+            ));
+        }
+    };
+    let file_of = |p: &Path| Some(p.to_string_lossy().into_owned());
+    for p in parts {
+        add(
+            p.name,
+            p.path.clone(),
+            p.file.as_deref().and_then(file_of),
+            p.by.as_ref().map(|by| imported_by(by)),
+            p.text.len(),
+        );
+    }
+    for l in given {
+        for piece in &l.pieces {
+            let note = match &piece.by {
+                Some(by) => imported_by(by),
+                None => GIVEN.to_string(),
+            };
+            add(
+                "instructions",
+                Some(piece.rel.clone()),
+                project_root.and_then(|r| file_of(&r.join(&piece.rel))),
+                Some(note),
+                piece.text.len(),
+            );
+        }
+    }
+    for rel in waiting {
+        if given.iter().any(|l| &l.rel == rel) {
+            continue;
+        }
+        let Some(root) = project_root else { continue };
+        let bytes = root
+            .join(rel)
+            .metadata()
+            .map_or(0, |m| usize::try_from(m.len()).unwrap_or(usize::MAX));
+        let folder = Path::new(rel)
+            .parent()
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_default();
+        add(
+            "instructions",
+            Some(rel.clone()),
+            file_of(&root.join(rel)),
+            Some(waiting_note(&folder)),
+            bytes,
+        );
+    }
+    let mut out: Vec<crate::event::ContextPart> = rows
+        .into_iter()
+        .map(|(mut r, n)| {
+            r.tokens = tok(n);
+            r
+        })
+        .collect();
+    out.push(crate::event::ContextPart {
+        name: "tools".to_string(),
+        path: Some("their schemas".to_string()),
+        file: None,
+        tokens: tools_tokens,
+        note: None,
+    });
+    out
+}
+
+/// A folder's own instruction file a tool result brought, as `/context`
+/// says it.
+pub const GIVEN: &str = "in a tool result";
+
+/// An import, as `/context` says it.
+pub fn imported_by(by: &str) -> String {
+    format!("imported by {by}")
+}
+
+/// A folder's own instruction file not read yet, as `/context` says it.
+pub fn waiting_note(folder: &str) -> String {
+    format!("comes with the first read in {folder}/")
 }
 
 /// Whether `docker` and `podman` are on `path` (the `PATH` variable).
@@ -458,7 +703,10 @@ mod tests {
         let sys = system(home.path(), Some(cwd.path()), false);
         assert!(sys.contains("## Project instructions"));
         assert!(sys.contains("never invent APIs"));
-        assert!(!sys.contains("agents file"));
+        // Both, RYTER.md first, each under its path (0.67.0).
+        let ryter = sys.find("### From `RYTER.md`\nnever invent APIs").unwrap();
+        let agents = sys.find("### From `AGENTS.md`\nagents file").unwrap();
+        assert!(ryter < agents, "{sys}");
     }
 
     /// The user's rules are in the prompt, ahead of the project's, with
@@ -481,13 +729,81 @@ mod tests {
         assert!(sys.contains("the project's win") && sys.contains("`update_rules`"));
     }
 
+    /// The prompt is its parts, in order, each named; `/context` gets a
+    /// row for each, an import under its own path, with its tokens.
+    #[test]
+    fn the_prompt_is_its_named_parts() {
+        let home = TempDir::new().unwrap();
+        let proj = TempDir::new().unwrap();
+        crate::rules::save(home.path(), "- Use British spelling.").unwrap();
+        fs::create_dir_all(proj.path().join("docs")).unwrap();
+        fs::write(proj.path().join("RYTER.md"), "see @docs/style.md\nafter\n").unwrap();
+        fs::write(proj.path().join("docs/style.md"), "tabs\n").unwrap();
+        fs::write(proj.path().join("AGENTS.md"), "agents\n").unwrap();
+        fs::write(proj.path().join("ROADMAP.md"), "# Roadmap\n## Now\n- x\n").unwrap();
+        let parts = parts_with(home.path(), Some(proj.path()), false, false);
+        let joined: String = parts.iter().map(|p| p.text.as_str()).collect();
+        assert_eq!(
+            joined,
+            system_with(home.path(), Some(proj.path()), false, false)
+        );
+        let mut last = 0;
+        for p in &parts {
+            let at = PART_NAMES.iter().position(|n| *n == p.name).unwrap();
+            assert!(at >= last, "{} out of order", p.name);
+            last = at;
+        }
+        let rows = context_parts(&parts, 42, Some(proj.path()), &[], &[]);
+        let named: Vec<(&str, Option<&str>, Option<&str>)> = rows
+            .iter()
+            .map(|r| (r.name.as_str(), r.path.as_deref(), r.note.as_deref()))
+            .collect();
+        assert!(
+            named.contains(&("instructions", Some("RYTER.md"), None)),
+            "{named:?}"
+        );
+        assert!(
+            named.contains(&(
+                "instructions",
+                Some("docs/style.md"),
+                Some("imported by RYTER.md")
+            )),
+            "{named:?}"
+        );
+        assert!(
+            named.contains(&("instructions", Some("AGENTS.md"), None)),
+            "{named:?}"
+        );
+        assert!(rows.iter().any(|r| r.name == "rules" && r.file.is_some()));
+        assert!(rows.iter().any(|r| r.name == "memory"));
+        assert_eq!(rows.last().unwrap().name, "tools");
+        assert_eq!(rows.last().unwrap().tokens, 42);
+        // RYTER.md's own runs, before and after its import, are one row.
+        assert_eq!(
+            rows.iter()
+                .filter(|r| r.path.as_deref() == Some("RYTER.md"))
+                .count(),
+            1
+        );
+        let total: u64 = rows
+            .iter()
+            .filter(|r| r.name != "tools")
+            .map(|r| r.tokens)
+            .sum();
+        let whole = u64::try_from(joined.len()).unwrap().div_ceil(4);
+        assert!(
+            total >= whole && total <= whole + rows.len() as u64,
+            "{total} vs {whole}"
+        );
+    }
+
     #[test]
     fn agents_md_when_ryter_md_absent() {
         let proj = TempDir::new().unwrap();
         fs::write(proj.path().join("AGENTS.md"), "from agents").unwrap();
         assert_eq!(
             load_project_instructions(Some(proj.path())).as_deref(),
-            Some("from agents")
+            Some("\n### From `AGENTS.md`\nfrom agents\n")
         );
     }
 }

@@ -118,6 +118,9 @@ pub struct Agent {
     /// What skills do to this turn and session: the tools a skill the user
     /// ran narrows the turn to, and the skills offered by path.
     pub skills: SkillState,
+    /// The folders' own instruction files a tool result has brought this
+    /// session ([`crate::instructions::for_folder`]), each once.
+    pub nested_instructions: Vec<crate::instructions::Loaded>,
 }
 
 /// What skills do to the agent's turns.
@@ -1518,6 +1521,12 @@ impl Agent {
                     if let Some(offer) = self.offer_path_skills(&call.name, &args) {
                         out.text.push_str(&offer);
                     }
+                    // A folder's own instructions come with the first look
+                    // in it, once a session; the system prompt stays as it
+                    // was, and its cache with it.
+                    if let Some(found) = self.offer_nested_instructions(&call.name, &args) {
+                        out.text.push_str(&found);
+                    }
                 }
                 // What the formatter changed is this round's edit too,
                 // whether or not it then failed: the check runs after it,
@@ -1804,6 +1813,98 @@ impl Agent {
             }
         }
         (!lines.is_empty()).then(|| format!("\n\n{}", lines.join("\n")))
+    }
+
+    /// The folders' own instruction files that apply where `name` read,
+    /// listed, searched or changed, and that this session hasn't been
+    /// given yet: their text, for the call's result.
+    fn offer_nested_instructions(&mut self, name: &str, args: &Value) -> Option<String> {
+        let root = self.project_root.clone()?;
+        let mut named: Vec<(String, bool)> = edited_paths(name, args)
+            .into_iter()
+            .map(|p| (p, false))
+            .collect();
+        let path = || args.get("path").and_then(Value::as_str).map(str::to_string);
+        match name {
+            "read_file" => {
+                named.extend(path().map(|p| (p, false)));
+                if let Some(list) = args.get("paths").and_then(Value::as_array) {
+                    named.extend(
+                        list.iter()
+                            .filter_map(|p| p.get("path").and_then(Value::as_str))
+                            .map(|p| (p.to_string(), false)),
+                    );
+                }
+            }
+            // A folder: the instructions in it apply.
+            "list_dir" | "grep" => named.push((path().unwrap_or_else(|| ".".into()), true)),
+            // The folder the pattern starts in, before its first wildcard.
+            "glob" => {
+                let pattern = args.get("pattern").and_then(Value::as_str).unwrap_or("");
+                let fixed: Vec<&str> = pattern
+                    .split('/')
+                    .take_while(|p| !p.contains(['*', '?', '[', '{']))
+                    .collect();
+                let whole = fixed.len() == pattern.split('/').count();
+                let dir = if whole {
+                    // No wildcard at all: a file, in its folder.
+                    fixed[..fixed.len().saturating_sub(1)].join("/")
+                } else {
+                    fixed.join("/")
+                };
+                named.push((if dir.is_empty() { ".".into() } else { dir }, true));
+            }
+            _ => {}
+        }
+        if named.is_empty() {
+            return None;
+        }
+        let real_root = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+        let mut found: Vec<String> = Vec::new();
+        // The files the call itself read or wrote: one of those the model
+        // has already, and it is not given again.
+        let mut own: Vec<String> = Vec::new();
+        for (p, folder) in named {
+            let Some(abs) = crate::tools::resolve(&self.ctx, &p) else {
+                continue;
+            };
+            let Ok(rel) = abs.strip_prefix(&real_root) else {
+                continue;
+            };
+            if !folder {
+                own.push(rel.to_string_lossy().replace('\\', "/"));
+            }
+            let dir = if folder && abs.is_dir() {
+                rel.to_path_buf()
+            } else {
+                rel.parent()
+                    .map(std::path::Path::to_path_buf)
+                    .unwrap_or_default()
+            };
+            let dir = dir.to_string_lossy().replace('\\', "/");
+            for file in crate::instructions::for_folder(&real_root, &dir) {
+                if !found.contains(&file) && !self.nested_instructions.iter().any(|l| l.rel == file)
+                {
+                    found.push(file);
+                }
+            }
+        }
+        let mut out = String::new();
+        for rel in found {
+            // Kept as given even when it can't be read, so it isn't tried
+            // again on every look.
+            let loaded = crate::instructions::load(&real_root, &rel).unwrap_or_else(|| {
+                crate::instructions::Loaded {
+                    rel: rel.clone(),
+                    pieces: Vec::new(),
+                }
+            });
+            if !loaded.pieces.is_empty() && !own.contains(&rel) {
+                out.push_str(&crate::instructions::for_tool_result(&loaded));
+            }
+            self.nested_instructions.push(loaded);
+        }
+        (!out.is_empty()).then_some(out)
     }
 
     /// Say a call is starting: its row on the screen and in the log.
@@ -4467,6 +4568,18 @@ impl Agent {
         if r.from_provider {
             breakdown.insert(0, ("provider input".into(), r.tokens));
         }
+        let waiting = self
+            .project_root
+            .as_deref()
+            .map(crate::instructions::nested)
+            .unwrap_or_default();
+        let parts = crate::prompt::context_parts(
+            &self.prompt_parts(),
+            schemas,
+            self.project_root.as_deref(),
+            &self.nested_instructions,
+            &waiting,
+        );
         let (_, model, connection) = self.hat_stack();
         let (_, stated) = self.stated_window(&model, &connection);
         self.emit(AgentEvent::Context {
@@ -4476,6 +4589,7 @@ impl Agent {
             pct: r.pct,
             messages: r.messages,
             breakdown,
+            parts,
         })
     }
 
@@ -4511,6 +4625,9 @@ impl Agent {
             self.session.replace_transcript(next)?;
             // The last provider count was for the pre-compact prompt.
             self.last_input_tokens = None;
+            // The folders' instructions went with the tool results they
+            // came in: the next look in a folder brings them again.
+            self.nested_instructions.clear();
         }
         let mut rep = self.report_for(&sys, &model, &connection);
         rep.compacted = changed;
@@ -4543,6 +4660,7 @@ impl Agent {
         self.last_check = None;
         self.session_turns = 0;
         self.skills.offered.clear();
+        self.nested_instructions.clear();
         // What the old session was told about its hosts is not this one's.
         self.told_dearer.clear();
         // What the old session read is not what this one has seen: a
@@ -4899,24 +5017,25 @@ impl Agent {
     }
 
     pub(crate) fn system_prompt(&self) -> Result<String> {
+        Ok(self.prompt_parts().into_iter().map(|p| p.text).collect())
+    }
+
+    /// The system prompt as its named parts, in order (`/context`).
+    pub fn prompt_parts(&self) -> Vec<crate::prompt::PromptPart> {
         // Every hat shares one prompt: the hat is a note on each message, so
         // switching doesn't change the prompt's prefix (or its cache).
-        let mut system = crate::prompt::system_with(
+        let mut parts = crate::prompt::parts_with(
             &self.home,
             self.project_root.as_deref(),
             self.trusted,
             self.claude(),
         );
-        system.push_str(&self.machine);
-        if let Some(map) = self.project_map.as_deref().filter(|m| !m.is_empty()) {
-            system.push('\n');
-            system.push_str(&crate::map::section(map));
-        }
-        if let Some(seen) = self.observed.as_deref().filter(|o| !o.is_empty()) {
-            system.push('\n');
-            system.push_str(seen);
-        }
-        Ok(system)
+        parts.extend(crate::prompt::tail_parts(
+            &self.machine,
+            self.project_map.as_deref(),
+            self.observed.as_deref(),
+        ));
+        parts
     }
 
     /// Make the project map and the notes of what Ryter has seen here if
@@ -5304,6 +5423,7 @@ mod tests {
             last_check: None,
             session_turns: 0,
             skills: Default::default(),
+            nested_instructions: Vec::new(),
         }
     }
 
@@ -6598,6 +6718,90 @@ mod tests {
             "{got:?}"
         );
         assert!(!got[1].1.contains("notes skill"), "once: {got:?}");
+    }
+
+    /// A monorepo's folder instructions (0.67.0): `pkg/a/AGENTS.md` is not
+    /// in the system prompt; the first read in `pkg/a` brings it, a second
+    /// doesn't, and the prompt's bytes are the same before and after, so
+    /// the provider's cache holds. `/context` names every instruction file.
+    #[tokio::test]
+    async fn a_folders_instructions_come_with_the_first_read_there() {
+        let (_home, cwd, mut agent) = setup(ReplayProvider::scripted(vec![
+            call("read_file", serde_json::json!({"path": "pkg/a/src/lib.rs"})),
+            say("read"),
+            call("list_dir", serde_json::json!({"path": "pkg/a"})),
+            say("listed"),
+            call(
+                "grep",
+                serde_json::json!({"pattern": "fn", "path": "pkg/b"}),
+            ),
+            say("searched"),
+            call("read_file", serde_json::json!({"path": "pkg/c/AGENTS.md"})),
+            say("read it"),
+        ]));
+        let root = cwd.path();
+        std::fs::create_dir_all(root.join("pkg/a/src")).unwrap();
+        std::fs::create_dir_all(root.join("pkg/b")).unwrap();
+        std::fs::write(root.join("RYTER.md"), "TOP_RULE\n").unwrap();
+        std::fs::write(root.join("AGENTS.md"), "TOP_AGENTS\n").unwrap();
+        std::fs::write(root.join("pkg/a/AGENTS.md"), "PKG_A_RULE\n").unwrap();
+        std::fs::write(root.join("pkg/a/src/lib.rs"), "pub fn a() {}\n").unwrap();
+        std::fs::write(root.join("pkg/b/AGENTS.md"), "PKG_B_RULE\n").unwrap();
+        std::fs::write(root.join("pkg/b/lib.rs"), "pub fn b() {}\n").unwrap();
+        std::fs::create_dir_all(root.join("pkg/c")).unwrap();
+        std::fs::write(root.join("pkg/c/AGENTS.md"), "PKG_C_RULE\n").unwrap();
+        // As the first turn makes it: with the map.
+        agent.ensure_project_map();
+        let before = agent.system_prompt().unwrap();
+        assert!(before.contains("TOP_RULE") && before.contains("TOP_AGENTS"));
+        assert!(!before.contains("PKG_A_RULE") && !before.contains("PKG_B_RULE"));
+        agent.turn("read a").await.unwrap();
+        agent.turn("list a").await.unwrap();
+        agent.turn("search b").await.unwrap();
+        let got = answers(&agent);
+        assert!(
+            got[0].1.contains("pub fn a()")
+                && got[0].1.contains("PKG_A_RULE")
+                && got[0].1.contains("from `pkg/a/AGENTS.md`"),
+            "{got:?}"
+        );
+        assert!(!got[1].1.contains("PKG_A_RULE"), "once: {got:?}");
+        assert!(got[2].1.contains("PKG_B_RULE"), "{got:?}");
+        // Read itself, it is not given a second time in the same result.
+        agent.turn("read c").await.unwrap();
+        let got = answers(&agent);
+        assert_eq!(got[3].1.matches("PKG_C_RULE").count(), 1, "{got:?}");
+        assert!(!got[3].1.contains("from `pkg/c/AGENTS.md`"), "{got:?}");
+        assert_eq!(agent.system_prompt().unwrap(), before, "no cache break");
+        // Every instruction file is named, the given ones as given.
+        let parts = crate::prompt::context_parts(
+            &agent.prompt_parts(),
+            0,
+            Some(root),
+            &agent.nested_instructions,
+            &crate::instructions::nested(root),
+        );
+        let named: Vec<(&str, Option<&str>)> = parts
+            .iter()
+            .filter(|p| p.name == "instructions")
+            .map(|p| (p.path.as_deref().unwrap(), p.note.as_deref()))
+            .collect();
+        assert_eq!(
+            named,
+            [
+                ("RYTER.md", None),
+                ("AGENTS.md", None),
+                ("pkg/a/AGENTS.md", Some(crate::prompt::GIVEN)),
+                ("pkg/b/AGENTS.md", Some(crate::prompt::GIVEN)),
+                ("pkg/c/AGENTS.md", Some(crate::prompt::GIVEN)),
+            ]
+        );
+        // A new session is given them again.
+        let fresh =
+            crate::session::Session::create(&agent.home.clone(), root, "c".into(), "m".into())
+                .unwrap();
+        agent.swap_session(fresh);
+        assert!(agent.nested_instructions.is_empty());
     }
 
     fn answers(agent: &Agent) -> Vec<(String, String)> {

@@ -42,6 +42,9 @@ pub const NOTICE_EVENT: &str = "notice";
 pub const CHANGES_VIEW_EVENT: &str = "changes_view";
 /// A saved tool output's text, for the read-only viewer, or why not.
 pub const SAVED_OUTPUT_EVENT: &str = "saved_output";
+
+/// A file the system prompt holds, for the read-only viewer, or why not.
+pub const PROMPT_FILE_EVENT: &str = "prompt_file";
 /// The commit panel: the files to commit and the receipt's line.
 pub const COMMIT_VIEW_EVENT: &str = "commit_view";
 /// The model each mode runs on, after any change to one of them.
@@ -105,6 +108,9 @@ pub enum Cmd {
     /// Show a tool output saved whole (#220): only a file in this
     /// session's own `out/` folder is read.
     SavedOutput(String),
+    /// Show a file the system prompt holds, opened from the Context
+    /// sheet: only a file the last context event named is read.
+    PromptFile(String),
     /// Put one file back as `base` had it.
     Revert { base: String, path: String },
     /// Put one change of a file back.
@@ -174,6 +180,9 @@ struct Session {
     mcp_status: Vec<ryter_core::McpServerStatus>,
     /// The newest undo checkpoint: what "since the last turn" compares with.
     checkpoint: Option<String>,
+    /// What the system prompt held at the last context event: the only
+    /// files the Context sheet's viewer reads.
+    ctx_parts: Vec<ryter_core::event::ContextPart>,
     /// The latest test result, for a commit's receipt.
     tests: ryter_app::TestsSeen,
     /// Each tool call's name, by id, for reading its result.
@@ -340,6 +349,7 @@ fn start(p: Prepared, opts: StartOpts) -> Session {
         tcp: listening.tcp,
         mcp_status: Vec::new(),
         checkpoint: None,
+        ctx_parts: Vec::new(),
         tests: ryter_app::TestsSeen::default(),
         tool_names: HashMap::new(),
         tools_mode,
@@ -491,6 +501,7 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
             let _ = app.emit(CHANGES_EVENT, &changes(&s.cwd));
         }
         AgentEvent::Checkpoint { sha } => s.checkpoint = sha.clone(),
+        AgentEvent::Context { parts, .. } => s.ctx_parts = parts.clone(),
         AgentEvent::Product { running, .. } => {
             PRODUCT_RUNNING.store(*running, std::sync::atomic::Ordering::SeqCst);
         }
@@ -522,6 +533,14 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
     } = &ev
     {
         v["line"] = json!(ryter_app::wording::model_unusable(seat, model, why));
+    }
+    // Each part of the prompt says where it comes from in the TUI's words.
+    if let AgentEvent::Context { parts, .. } = &ev {
+        if let Some(rows) = v["parts"].as_array_mut() {
+            for (row, part) in rows.iter_mut().zip(parts) {
+                row["where"] = json!(ryter_app::wording::context_part_where(part));
+            }
+        }
     }
     // A saved output is named in the TUI's words.
     if let AgentEvent::ToolOutputSaved { bytes, .. } = &ev {
@@ -853,6 +872,9 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
             let view = saved_output_view(&s.home, &s.session_id, &path);
             let _ = app.emit(SAVED_OUTPUT_EVENT, &view);
         }
+        Cmd::PromptFile(file) => {
+            let _ = app.emit(PROMPT_FILE_EVENT, &prompt_file_view(&s.ctx_parts, &file));
+        }
         Cmd::Revert { base, path } => {
             if s.busy {
                 return notice(app, "A turn is running: stop it first.");
@@ -1147,6 +1169,20 @@ fn saved_output_view(home: &Path, session_id: &str, path: &str) -> Value {
     match ryter_core::session::read_saved_output(home, session_id, Path::new(path)) {
         Ok(text) => json!({ "path": path, "name": name, "bytes": text.len(), "text": text }),
         Err(e) => json!({ "path": path, "name": name, "error": e.to_string() }),
+    }
+}
+
+/// What the window's viewer shows of a file the system prompt holds: its
+/// text, read as the TUI's /context reads it, or why it can't be shown.
+/// Only a file the last context event named is read.
+fn prompt_file_view(parts: &[ryter_core::event::ContextPart], file: &str) -> Value {
+    let Some(part) = parts.iter().find(|p| p.file.as_deref() == Some(file)) else {
+        return json!({ "file": file, "error": "it is not part of the prompt" });
+    };
+    let path = part.path.clone().unwrap_or_else(|| file.to_string());
+    match ryter_core::instructions::read_for_view(part) {
+        Ok(text) => json!({ "file": file, "path": path, "bytes": text.len(), "text": text }),
+        Err(e) => json!({ "file": file, "path": path, "error": e.to_string() }),
     }
 }
 
@@ -1682,5 +1718,29 @@ mod tests {
     #[test]
     fn a_missing_transcript_is_an_empty_history() {
         assert!(history_of(Path::new("/nonexistent/transcript.jsonl")).is_empty());
+    }
+
+    /// The Context sheet's viewer reads only a file the prompt holds, and
+    /// a project file only through the project's checks.
+    #[test]
+    fn the_prompt_file_viewer_reads_only_the_prompts_files() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("RYTER.md"), "never invent APIs").unwrap();
+        std::fs::write(dir.path().join("other.md"), "FAKE_PRIVATE_SENTINEL").unwrap();
+        let file = dir.path().join("RYTER.md").to_string_lossy().into_owned();
+        let parts = vec![ryter_core::event::ContextPart {
+            name: "instructions".into(),
+            path: Some("RYTER.md".into()),
+            file: Some(file.clone()),
+            tokens: 5,
+            note: None,
+        }];
+        let shown = prompt_file_view(&parts, &file);
+        assert_eq!(shown["text"], "never invent APIs");
+        assert_eq!(shown["path"], "RYTER.md");
+        let other = dir.path().join("other.md").to_string_lossy().into_owned();
+        let refused = prompt_file_view(&parts, &other);
+        assert!(refused["text"].is_null(), "{refused}");
+        assert_eq!(refused["error"], "it is not part of the prompt");
     }
 }
