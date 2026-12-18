@@ -1006,10 +1006,20 @@ fn drain_user_prompts(
             view.panels
                 .push(Box::new(AskModal::new(question, options).titled(title)));
         }
-        // Screens part of 0.79.0: the ask_user card gains the form's fields
-        // (ryter_app::form::FormState). Until then a form is closed unanswered.
-        UserRequest::Form { reply, .. } => {
-            let _ = reply.send(ryter_app::form::FormReply::Cancel);
+        // The question card with fields: an MCP server's elicitation, or
+        // `ask_user` with fields. The reply goes back from the card.
+        UserRequest::Form {
+            title,
+            message,
+            form,
+            reply,
+        } => {
+            let opened = view.now_ms;
+            let state = ryter_app::form::FormState::new(title, message, form);
+            view.panels
+                .push(Box::new(crate::panel::modal::FormModal::new(
+                    state, reply, opened,
+                )));
         }
         UserRequest::Password {
             prompt,

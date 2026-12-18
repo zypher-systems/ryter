@@ -666,10 +666,10 @@ pub fn run_command(view: &mut View, raw: &str) -> Action {
             view.warn(hint);
             Action::None
         }
-        // Screens part of 0.79.0: sent as `Work::McpPrompt`.
-        Slash::McpPrompt(_) => {
-            view.warn(ryter_app::slash::mcp_prompt_needs_screen(cmd));
-            Action::None
+        // A prompt from an MCP server: the worker gets its text.
+        Slash::McpPrompt(call) => {
+            view.note_recent(cmd);
+            view.submit_mcp_prompt(call)
         }
         // The window's own (`/open`).
         Slash::BuiltIn { name, .. } => {

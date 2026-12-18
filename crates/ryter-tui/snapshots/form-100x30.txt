@@ -1,0 +1,30 @@
+
+ ●●● RYTER
+
+  New session                       ● Waiting for you · asks when risky ┊ ryter  ⎇ 0.2.0-patch
+  0.2.0-patch                                                           ┊
+ ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ MODES
+   github asks                                               4 fields   ┊ ● Plan   grok-4.6
+   Where should this deploy go?                                         ┊ ┃ Build
+                                                                        ┊   grok-4.6
+  › Environment*      — ‹›                         one of the choices   ┊   asks when risky
+                      1 ○ staging                                       ┊ ◇ Auto  plans and builds
+                      2 ○ production                                    ┊
+    replicas                               a whole number from 1 to 5   ┊
+    Notify the team   —                                     yes or no   ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+    reason*                                                      text   ┊ Context
+   tab ↑↓ field   ←→ or 1-9 choose   enter send   ctrl+d decline        ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊ 12k of 256k           5%
+                                                                        ┊
+                                                                        ┊
+                                                                        ┊
+                                                                        ┊
+                                                                        ┊
+                                                                        ┊
+                                                                        ┊
+                                                                        ┊
+  ╭──────────────────────────────────────────────────────────────────╮  ┊
+  │ Build  › type to steer this turn · ctrl+n to send after it       │  ┊
+  ╰──────────────────────────────────────────────────────────────────╯  ┊
+                                                                        ┊
+ tab ↑↓ field  ←→ or 1-9 choose  enter send  ctrl+d decline  esc cancel  tab mode  / commands

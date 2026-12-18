@@ -25,6 +25,8 @@ pub enum Source {
     Skill,
     /// `~/.ryter/commands/*.md` (`⌘`).
     UserCommand,
+    /// A prompt an MCP server offers (`mcp`), 0.79.0.
+    McpPrompt,
 }
 
 /// One palette row candidate.
@@ -103,6 +105,22 @@ pub fn entries(view: &View) -> Vec<Entry> {
             opens_panel: false,
             keybinding: None,
             shadowed: e.shadowed,
+        });
+    }
+    // The running MCP servers' prompts, after them: `/mcp__server__prompt`
+    // with the arguments it takes.
+    for e in ryter_app::slash::mcp_entries(&view.mcp_prompts) {
+        out.push(Entry {
+            name: e.name,
+            aliases: Vec::new(),
+            description: format!("{} · {}", e.description, e.arguments)
+                .trim_end_matches(" · ")
+                .to_string(),
+            category: Category::User,
+            source: Source::McpPrompt,
+            opens_panel: false,
+            keybinding: None,
+            shadowed: false,
         });
     }
     out
@@ -503,6 +521,7 @@ fn match_line(m: &Match, selected: bool, width: usize, theme: Theme) -> Line<'st
     let right = match (m.entry.source, m.entry.opens_panel, m.entry.keybinding) {
         (Source::Skill, _, _) => "⌁".to_string(),
         (Source::UserCommand, _, _) => "⌘".to_string(),
+        (Source::McpPrompt, _, _) => "mcp".to_string(),
         (_, true, _) => "▸".to_string(),
         (_, false, Some(k)) => crate::keymap::display(k),
         _ => String::new(),

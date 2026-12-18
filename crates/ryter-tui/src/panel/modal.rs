@@ -3,6 +3,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
+use ryter_app::form::{FieldKind, FieldValue, FormReply, FormState};
 use ryter_core::Permission;
 
 use super::{Body, ModalKind, Outcome, Panel, TypedUnder, widgets};
@@ -1318,6 +1319,449 @@ impl Panel for AskModal {
     }
 }
 
+/// The question card with fields (0.79.0): an MCP server's elicitation, or
+/// the model's `ask_user` with `fields`. The editing state, the words and
+/// the checking are ryter-app's [`FormState`], which the window's card
+/// shares. Each field is a row: its title (`*` when it needs an answer),
+/// its value, and what it takes. The focused choice lists its options under
+/// it; a field that was wrong at the last send says why in place of its
+/// words.
+///
+/// Guarded as the other cards are: keys typed amid a message go to the
+/// prompt, and an Enter that came with the card or is still held sends
+/// nothing. The reply goes straight back to who asked; dropping the card
+/// (a cancelled turn) is a cancel.
+#[derive(Debug, Clone)]
+pub struct FormModal {
+    state: FormState,
+    reply: std::sync::mpsc::Sender<FormReply>,
+    opened_ms: u64,
+    last_enter_ms: Option<u64>,
+}
+
+/// The widest a field's title column grows.
+const FORM_LABEL_MAX: usize = 24;
+
+impl FormModal {
+    /// Build. `opened_ms` is `view.now_ms` as it opens, for the Enter guard.
+    pub fn new(
+        state: FormState,
+        reply: std::sync::mpsc::Sender<FormReply>,
+        opened_ms: u64,
+    ) -> Self {
+        Self {
+            state,
+            reply,
+            opened_ms,
+            last_enter_ms: None,
+        }
+    }
+
+    fn answer(&mut self, view: &mut View, reply: FormReply) -> Outcome {
+        let _ = self.reply.send(reply);
+        if view.activity.busy() {
+            let now = view.now_ms;
+            view.activity.note_reply(now);
+        }
+        Outcome::Close
+    }
+
+    fn focused_kind(&self) -> Option<&FieldKind> {
+        self.state.field(self.state.focus).map(|f| &f.kind)
+    }
+
+    /// The title column's width: the longest title and its mark.
+    fn label_width(&self) -> usize {
+        self.state
+            .form
+            .fields
+            .iter()
+            .map(|f| wrap::width(&f.title) + 2)
+            .max()
+            .unwrap_or(0)
+            .clamp(6, FORM_LABEL_MAX)
+    }
+
+    /// Rows under the focused field: its options, or its description.
+    fn under_focus(&self) -> usize {
+        match self.state.field(self.state.focus) {
+            Some(f) => match &f.kind {
+                FieldKind::Choice { options, .. } => options.len(),
+                _ => usize::from(
+                    !f.description
+                        .as_deref()
+                        .unwrap_or_default()
+                        .trim()
+                        .is_empty(),
+                ),
+            },
+            None => 0,
+        }
+    }
+
+    fn why(&self, title: &str) -> Option<&str> {
+        self.state
+            .errors
+            .iter()
+            .find(|(t, _)| t == title)
+            .map(|(_, why)| why.as_str())
+    }
+
+    fn field_line(&self, i: usize, width: usize, theme: Theme) -> Line<'static> {
+        let Some(f) = self.state.field(i) else {
+            return widgets::blank(theme);
+        };
+        let focused = i == self.state.focus;
+        let bg = if focused {
+            theme.selection_bg
+        } else {
+            theme.panel_bg
+        };
+        let base = Style::default().fg(theme.fg).bg(bg);
+        let dim = Style::default().fg(theme.dim).bg(bg);
+        let why = self.why(&f.title);
+        let label_w = self.label_width();
+        let mut spans = vec![
+            Span::styled(
+                if focused { "›" } else { " " },
+                Style::default().fg(theme.accent).bg(bg),
+            ),
+            Span::styled(" ", base),
+        ];
+        let title = wrap::truncate(&f.title, label_w.saturating_sub(2));
+        let title_w = wrap::width(&title);
+        spans.push(Span::styled(
+            title,
+            if why.is_some() {
+                Style::default().fg(theme.warn).bg(bg)
+            } else if focused {
+                base.add_modifier(Modifier::BOLD)
+            } else {
+                base
+            },
+        ));
+        spans.push(Span::styled(
+            if f.required { "*" } else { " " },
+            Style::default().fg(theme.accent).bg(bg),
+        ));
+        spans.push(Span::styled(
+            " ".repeat(label_w.saturating_sub(title_w + 1) + 1),
+            base,
+        ));
+        let used = 2 + label_w + 1;
+        // What it takes, at the right: or why it was wrong.
+        let words = match why {
+            Some(why) => why.to_string(),
+            None => ryter_app::form::kind_words(&f.kind),
+        };
+        let room = width.saturating_sub(used + 2);
+        let value_room = room.saturating_sub(wrap::width(&words).min(room / 2) + 2);
+        let mut value: Vec<Span<'static>> = Vec::new();
+        match (self.state.value(i), &f.kind) {
+            (Some(FieldValue::Flag(b)), _) if focused => {
+                let on = |yes: bool| {
+                    if *b == Some(yes) {
+                        Style::default()
+                            .fg(theme.accent)
+                            .bg(bg)
+                            .add_modifier(Modifier::BOLD)
+                    } else {
+                        dim
+                    }
+                };
+                value.push(Span::styled(
+                    if *b == Some(true) {
+                        "● yes"
+                    } else {
+                        "○ yes"
+                    },
+                    on(true),
+                ));
+                value.push(Span::styled("  ", base));
+                value.push(Span::styled(
+                    if *b == Some(false) {
+                        "● no"
+                    } else {
+                        "○ no"
+                    },
+                    on(false),
+                ));
+            }
+            (Some(FieldValue::Typed(t)), _) => {
+                // The end of what was typed, when it is longer than the room.
+                let chars: Vec<char> = t.chars().collect();
+                let keep = value_room.saturating_sub(1);
+                let shown: String = chars[chars.len().saturating_sub(keep)..].iter().collect();
+                value.push(Span::styled(shown, base));
+                if focused {
+                    value.push(Span::styled("▏", Style::default().fg(theme.accent).bg(bg)));
+                }
+            }
+            _ => {
+                let shown = self.state.shown(i);
+                if shown.is_empty() {
+                    value.push(Span::styled("—", dim));
+                } else {
+                    value.push(Span::styled(wrap::truncate(&shown, value_room), base));
+                }
+                if focused && matches!(f.kind, FieldKind::Choice { .. }) {
+                    value.push(Span::styled(" ‹›", dim));
+                }
+            }
+        }
+        let value_w: usize = value.iter().map(|s| wrap::width(&s.content)).sum();
+        spans.extend(value);
+        let words = wrap::truncate(&words, room.saturating_sub(value_w + 2));
+        let pad = width.saturating_sub(used + value_w + wrap::width(&words) + 1);
+        spans.push(Span::styled(" ".repeat(pad), base));
+        spans.push(Span::styled(
+            words,
+            if why.is_some() {
+                Style::default().fg(theme.warn).bg(bg)
+            } else {
+                dim
+            },
+        ));
+        spans.push(Span::styled(" ", base));
+        Line::from(spans)
+    }
+
+    /// The rows under the focused field: a choice's options, numbered, the
+    /// one chosen marked; else its description.
+    fn under_lines(&self, width: usize, theme: Theme) -> Vec<Line<'static>> {
+        let i = self.state.focus;
+        let Some(f) = self.state.field(i) else {
+            return Vec::new();
+        };
+        let indent = " ".repeat(2 + self.label_width() + 1);
+        match &f.kind {
+            FieldKind::Choice { labels, .. } => {
+                let chosen = match self.state.value(i) {
+                    Some(FieldValue::Chosen(c)) => *c,
+                    _ => None,
+                };
+                labels
+                    .iter()
+                    .enumerate()
+                    .map(|(n, label)| {
+                        let on = chosen == Some(n);
+                        let key = if n < 9 {
+                            format!("{} ", n + 1)
+                        } else {
+                            "  ".into()
+                        };
+                        let text = wrap::truncate(
+                            &format!("{key}{} {label}", if on { "●" } else { "○" }),
+                            width.saturating_sub(indent.len() + 1),
+                        );
+                        Line::from(vec![
+                            Span::styled(indent.clone(), theme.panel()),
+                            Span::styled(
+                                text,
+                                if on {
+                                    theme.panel().fg(theme.accent).add_modifier(Modifier::BOLD)
+                                } else {
+                                    theme.panel_muted()
+                                },
+                            ),
+                        ])
+                    })
+                    .collect()
+            }
+            _ if !f
+                .description
+                .as_deref()
+                .unwrap_or_default()
+                .trim()
+                .is_empty() =>
+            {
+                vec![Line::from(vec![
+                    Span::styled(indent.clone(), theme.panel()),
+                    Span::styled(
+                        wrap::truncate(
+                            f.description.as_deref().unwrap_or_default().trim(),
+                            width.saturating_sub(indent.len() + 1),
+                        ),
+                        theme.panel_muted(),
+                    ),
+                ])]
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+impl Panel for FormModal {
+    fn kind(&self) -> &'static str {
+        "form"
+    }
+
+    fn title(&self, _view: &View) -> String {
+        self.state.heading()
+    }
+
+    fn status(&self, _view: &View) -> String {
+        match self.state.len() {
+            1 => "1 field".into(),
+            n => format!("{n} fields"),
+        }
+    }
+
+    fn legend(&self, _view: &View) -> String {
+        let choose = match self.focused_kind() {
+            Some(FieldKind::Choice { .. }) => " · ←→ or 1-9 choose",
+            Some(FieldKind::Boolean { .. }) => " · space or y/n set",
+            _ => "",
+        };
+        format!(
+            "tab ↑↓ field{choose} · enter {} · ctrl+d {} · esc {}",
+            ryter_app::form::SEND.to_lowercase(),
+            ryter_app::form::DECLINE.to_lowercase(),
+            ryter_app::form::CANCEL.to_lowercase(),
+        )
+    }
+
+    fn size(&self, _view: &View) -> (u16, u16) {
+        let text = usize::from(super::WIDE).saturating_sub(4).max(1);
+        let message: usize = self
+            .state
+            .message
+            .lines()
+            .map(|l| wrap::width(l).div_ceil(text).max(1))
+            .sum();
+        let errors = usize::from(!self.state.errors.is_empty());
+        let rows = message + 1 + self.state.len() + self.under_focus() + errors;
+        (super::WIDE, rows.clamp(4, 24) as u16)
+    }
+
+    fn modal(&self) -> Option<ModalKind> {
+        Some(ModalKind::Ask)
+    }
+
+    fn takes_text(&self) -> bool {
+        true
+    }
+
+    fn typed_under(&self) -> TypedUnder {
+        TypedUnder::Guard
+    }
+
+    fn paste(&mut self, text: &str) -> bool {
+        let line = text.split(['\n', '\r']).next().unwrap_or_default();
+        for c in line.chars() {
+            self.state.type_char(c);
+        }
+        true
+    }
+
+    fn render(&self, _view: &View, width: u16, height: u16, theme: Theme) -> Body {
+        let w = usize::from(width);
+        let height = usize::from(height);
+        let mut foot: Vec<Line<'static>> = vec![widgets::blank(theme)];
+        for i in 0..self.state.len() {
+            foot.push(self.field_line(i, w, theme));
+            if i == self.state.focus {
+                foot.extend(self.under_lines(w, theme));
+            }
+        }
+        if !self.state.errors.is_empty() {
+            foot.push(widgets::colored(
+                &wrap::truncate(&self.state.errors_line(), w.saturating_sub(2)),
+                theme.warn,
+                theme,
+            ));
+        }
+        let mut message: Vec<Line<'static>> = Vec::new();
+        for para in self.state.message.lines() {
+            for row in wrap::wrap_plain(para, w.saturating_sub(2)) {
+                message.push(widgets::text(&row, theme));
+            }
+        }
+        // The fields are never cut; the message gives way, at least a row.
+        let room = height.saturating_sub(foot.len()).max(1);
+        if message.len() > room {
+            message.truncate(room.saturating_sub(1));
+            message.push(widgets::note("…", theme));
+        }
+        let mut lines = message;
+        lines.extend(foot);
+        lines.truncate(height);
+        Body {
+            lines,
+            scroll: None,
+        }
+    }
+
+    fn key(&mut self, key: KeyEvent, view: &mut View) -> Outcome {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let chord = key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        let kind = self.focused_kind().cloned();
+        let choice = matches!(kind, Some(FieldKind::Choice { .. }));
+        let flag = matches!(kind, Some(FieldKind::Boolean { .. }));
+        match key.code {
+            KeyCode::Esc => self.answer(view, FormReply::Cancel),
+            KeyCode::Char('d') if ctrl => self.answer(view, FormReply::Decline),
+            KeyCode::Enter => {
+                if enter_held(self.opened_ms, &mut self.last_enter_ms, view.now_ms) {
+                    return Outcome::Stay;
+                }
+                match self.state.submit() {
+                    Some(reply) => self.answer(view, reply),
+                    None => Outcome::Stay,
+                }
+            }
+            KeyCode::Tab | KeyCode::Down => {
+                self.state.step(1);
+                Outcome::Stay
+            }
+            KeyCode::BackTab | KeyCode::Up => {
+                self.state.step(-1);
+                Outcome::Stay
+            }
+            KeyCode::Left | KeyCode::Right if choice || flag => {
+                self.state
+                    .cycle(if key.code == KeyCode::Left { -1 } else { 1 });
+                Outcome::Stay
+            }
+            KeyCode::Char(' ') if choice || flag => {
+                self.state.cycle(1);
+                Outcome::Stay
+            }
+            KeyCode::Char(c) if choice && !chord && ('1'..='9').contains(&c) => {
+                self.state.choose(usize::from(c as u8 - b'1'));
+                Outcome::Stay
+            }
+            KeyCode::Backspace => {
+                self.state.backspace();
+                Outcome::Stay
+            }
+            KeyCode::Char('u') if ctrl => {
+                self.state.set_text(self.state.focus, "");
+                Outcome::Stay
+            }
+            // A number takes what a number is written with.
+            KeyCode::Char(c)
+                if !chord
+                    && matches!(kind, Some(FieldKind::Number { .. }))
+                    && !(c.is_ascii_digit() || matches!(c, '-' | '+' | '.' | 'e' | 'E')) =>
+            {
+                Outcome::Stay
+            }
+            KeyCode::Char(c) if !chord => {
+                self.state.type_char(c);
+                Outcome::Stay
+            }
+            _ => Outcome::Stay,
+        }
+    }
+
+    fn box_clone(&self) -> Box<dyn Panel> {
+        Box::new(self.clone())
+    }
+}
+
 /// Generic yes/no confirmation that runs an action on yes (`R-POP-09`):
 /// Enter is yes, `n` is no, as on every question.
 #[derive(Debug, Clone)]
@@ -2392,5 +2836,151 @@ mod tests {
             m.key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE), &mut v),
             Outcome::CloseAct(Action::AskUserReply(ref a)) if a == "b"
         ));
+    }
+
+    /// An elicitation's form, as an MCP server asks it: a choice (its
+    /// enum), a whole number from 1 to 5, a yes/no, and text it needs.
+    fn form_card(opened_ms: u64) -> (FormModal, std::sync::mpsc::Receiver<FormReply>) {
+        let form = ryter_app::form::Form::from_fields(&serde_json::json!([
+            {"name": "env", "type": "choice", "options": ["staging", "production"],
+             "title": "Environment", "required": true},
+            {"name": "replicas", "type": "integer", "minimum": 1, "maximum": 5},
+            {"name": "notify", "type": "boolean", "title": "Notify the team"},
+            {"name": "reason", "type": "text", "required": true,
+             "description": "Said in the deploy log"}
+        ]))
+        .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let state = FormState::new(
+            Some("github asks".into()),
+            "Where should this deploy go?".into(),
+            form,
+        );
+        (FormModal::new(state, tx, opened_ms), rx)
+    }
+
+    fn key_in(m: &mut FormModal, v: &mut View, code: KeyCode) -> Outcome {
+        m.key(KeyEvent::new(code, KeyModifiers::NONE), v)
+    }
+
+    /// The fields are filled in by keys: the enum is a choice list, the
+    /// number is checked, the yes/no toggles, and what is wrong is said on
+    /// the card, which stays open, until it is right.
+    #[test]
+    fn a_form_card_is_filled_in_by_keys() {
+        let theme = Theme::truecolor_dark();
+        let mut v = view();
+        v.now_ms = 10_000;
+        let (mut m, rx) = form_card(0);
+        assert_eq!(m.title(&v), "github asks");
+        let (_, h) = m.size(&v);
+        let rows = text(&m.render(&v, 100, h, theme));
+        let all = rows.join("\n");
+        // The enum is focused: its options are listed under it, numbered.
+        assert!(all.contains("Where should this deploy go?"), "{all}");
+        assert!(all.contains("› Environment*"), "{all}");
+        assert!(
+            all.contains("1 ○ staging") && all.contains("2 ○ production"),
+            "{all}"
+        );
+        assert!(all.contains("a whole number from 1 to 5"), "{all}");
+        assert!(all.contains("yes or no"), "{all}");
+        assert!(m.legend(&v).contains("1-9 choose"), "{}", m.legend(&v));
+        // Sent empty: what is needed is said, and the card stays.
+        assert!(matches!(
+            key_in(&mut m, &mut v, KeyCode::Enter),
+            Outcome::Stay
+        ));
+        let all = text(&m.render(&v, 100, h + 1, theme)).join("\n");
+        assert!(
+            all.contains("Environment needs an answer · reason needs an answer"),
+            "{all}"
+        );
+        assert!(rx.try_recv().is_err());
+        // 2 picks production; → wraps back round to staging, ← to production.
+        v.now_ms += 1_000;
+        key_in(&mut m, &mut v, KeyCode::Char('2'));
+        key_in(&mut m, &mut v, KeyCode::Right);
+        key_in(&mut m, &mut v, KeyCode::Left);
+        assert!(
+            text(&m.render(&v, 100, h + 1, theme))
+                .join("\n")
+                .contains("● production")
+        );
+        // The number takes digits only, and is checked against its range.
+        key_in(&mut m, &mut v, KeyCode::Tab);
+        for c in "x9".chars() {
+            key_in(&mut m, &mut v, KeyCode::Char(c));
+        }
+        // The yes/no flips with space; the text takes what is typed.
+        key_in(&mut m, &mut v, KeyCode::Tab);
+        key_in(&mut m, &mut v, KeyCode::Char(' '));
+        key_in(&mut m, &mut v, KeyCode::Down);
+        assert!(m.paste("hotfix\nsecond line"));
+        v.now_ms += 1_000;
+        assert!(matches!(
+            key_in(&mut m, &mut v, KeyCode::Enter),
+            Outcome::Stay
+        ));
+        let all = text(&m.render(&v, 100, h + 1, theme)).join("\n");
+        assert!(all.contains("replicas is at most 5"), "{all}");
+        assert!(
+            all.contains("› replicas"),
+            "the wrong field has the focus: {all}"
+        );
+        key_in(&mut m, &mut v, KeyCode::Backspace);
+        key_in(&mut m, &mut v, KeyCode::Char('3'));
+        v.now_ms += 1_000;
+        assert!(matches!(
+            key_in(&mut m, &mut v, KeyCode::Enter),
+            Outcome::Close
+        ));
+        let Ok(FormReply::Accept(values)) = rx.try_recv() else {
+            panic!("no answer")
+        };
+        assert_eq!(
+            serde_json::Value::Object(values),
+            serde_json::json!({
+                "env": "production", "replicas": 3, "notify": true, "reason": "hotfix"
+            })
+        );
+    }
+
+    /// Guarded as the other cards: an Enter that came with the card sends
+    /// nothing; ctrl+d declines and esc cancels; a dropped card cancels.
+    #[test]
+    fn a_form_card_is_guarded_and_answers_no() {
+        let mut v = view();
+        v.now_ms = 100;
+        let (mut m, rx) = form_card(0);
+        key_in(&mut m, &mut v, KeyCode::Char('1'));
+        key_in(&mut m, &mut v, KeyCode::Tab);
+        key_in(&mut m, &mut v, KeyCode::Tab);
+        key_in(&mut m, &mut v, KeyCode::Tab);
+        key_in(&mut m, &mut v, KeyCode::Char('x'));
+        assert!(matches!(
+            key_in(&mut m, &mut v, KeyCode::Enter),
+            Outcome::Stay
+        ));
+        assert!(rx.try_recv().is_err(), "an Enter held from before sent it");
+        assert_eq!(m.typed_under(), TypedUnder::Guard);
+        assert!(m.takes_text());
+        assert!(matches!(
+            m.key(
+                KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL),
+                &mut v
+            ),
+            Outcome::Close
+        ));
+        assert_eq!(rx.try_recv(), Ok(FormReply::Decline));
+        let (mut m, rx) = form_card(0);
+        assert!(matches!(
+            key_in(&mut m, &mut v, KeyCode::Esc),
+            Outcome::Close
+        ));
+        assert_eq!(rx.try_recv(), Ok(FormReply::Cancel));
+        let (m, rx) = form_card(0);
+        drop(m);
+        assert!(rx.try_recv().is_err());
     }
 }

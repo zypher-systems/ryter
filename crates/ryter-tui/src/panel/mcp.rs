@@ -856,10 +856,7 @@ impl Panel for Mcp {
 
     fn on_event(&mut self, ev: &AgentEvent, view: &mut View) {
         if let AgentEvent::McpStatus { servers } = ev {
-            view.mcp_status = servers
-                .iter()
-                .map(|s| (s.name.clone(), s.state.clone()))
-                .collect();
+            view.take_mcp_status(servers);
         }
     }
 

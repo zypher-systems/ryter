@@ -182,6 +182,12 @@ pub fn mcp_prompt_needs_screen(name: &str) -> String {
     format!("/{name} is a prompt from an MCP server; it runs in the TUI and the window")
 }
 
+/// What both screens say for an MCP prompt sent while a turn is under way
+/// or messages wait: it is put back on the prompt, to send after.
+pub fn mcp_prompt_waits(name: &str) -> String {
+    format!("/{name} is a prompt from an MCP server: send it once the turn under way has ended")
+}
+
 /// `/mcp__server__prompt` read, or `None` when the name is not of that
 /// shape.
 fn mcp_prompt(cmd: &str, rest: &str) -> Option<McpPromptCall> {
