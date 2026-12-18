@@ -525,6 +525,7 @@ fn new_session(view: &mut View, cx: &mut Ctx) {
     view.reset_transcript();
     view.spend = None;
     view.spend_unknown = false;
+    view.turn_spend_from = None;
     view.unpriced_calls = 0;
     view.spend_by_role.clear();
     view.spend_by_conn.clear();
@@ -640,8 +641,12 @@ pub fn fill_view_from_session(view: &mut View, session: &Session) {
             .map_or(ryter_core::Role::Build, ryter_core::Role::hat),
     );
     view.agent_hat = view.mode;
-    view.spend = session.meta.spend_usd_total;
-    view.spend_unknown = session.meta.spend_unknown;
+    let spend = ryter_app::saved::spend(&session.meta);
+    view.spend = spend.usd;
+    view.spend_unknown = spend.unknown;
+    // No turn of this session has run here yet: the drawer's "this turn"
+    // must not count from the session shown before it.
+    view.turn_spend_from = None;
     // A session saved under a connection's old name (`spacexai`) keeps it
     // on disk and runs on the new one: the worker fetches, tags and prices
     // by the new name, and the view must ask by the same.
@@ -779,11 +784,9 @@ fn fill_chat(view: &mut View, messages: &[ryter_core::Message], model: &str) {
             }
             "tool" => {
                 if let Some(id) = &m.tool_call_id {
-                    let c = m.content.trim_start();
-                    let is_err = c.starts_with("error")
-                        || c.starts_with("denied")
-                        || m.content.contains("[exit ")
-                        || m.content.contains("\"error\"");
+                    // Read as the window reads it, so a resumed call
+                    // failed or worked on both screens alike.
+                    let is_err = ryter_app::saved::failed(&m.content);
                     crate::run::events::apply(
                         view,
                         AgentEvent::ToolResult {

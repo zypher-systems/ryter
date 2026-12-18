@@ -68,10 +68,15 @@ impl Panel for SpendDrawer {
             Line::from(cells.into_iter().flatten().collect::<Vec<_>>())
         };
 
-        let turn = view
-            .spent()
-            .map(|now| turn_usd(now - view.turn_spend_from.unwrap_or(0.0)))
-            .unwrap_or_else(|| "$?.??".into());
+        // Before a turn starts in this session there is none to show: a
+        // resumed session's total is not its last turn's.
+        let turn = match view.turn_spend_from {
+            None => "—".into(),
+            Some(from) => view
+                .spent()
+                .map(|now| turn_usd(now - from))
+                .unwrap_or_else(|| "$?.??".into()),
+        };
         let title = if view.session_title.trim().is_empty() {
             "session".to_string()
         } else {

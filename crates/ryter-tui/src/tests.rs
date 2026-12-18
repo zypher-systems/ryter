@@ -1343,6 +1343,36 @@ fn a_session_saved_under_the_old_name_fills_the_view_with_the_new() {
     assert_eq!(s.meta.connection, "spacexai", "the file keeps its name");
 }
 
+/// #209: a resumed session's drawer shows no turn until one starts here,
+/// whatever the session before it had spent: a $3 session read after a
+/// $1 one is not a $2 turn.
+#[test]
+fn a_resumed_session_has_no_turn_from_the_one_before() {
+    let home = tempfile::TempDir::new().unwrap();
+    let cwd = tempfile::TempDir::new().unwrap();
+    let mut s =
+        ryter_core::Session::create(home.path(), cwd.path(), "c".into(), "m".into()).unwrap();
+    s.meta.spend_usd_total = Some(3.0);
+    let drawer = |before: Option<f64>| {
+        let mut v = conversation();
+        v.spend = before;
+        v.turn_spend_from = before;
+        crate::run::fill_view_from_session(&mut v, &s);
+        let _ = panel::open(&mut v, PanelId::SpendDrawer, &env());
+        let text = render_to_string(&v, 120, 40);
+        let at = text
+            .lines()
+            .position(|l| l.contains("this turn"))
+            .unwrap_or_else(|| panic!("no drawer\n{text}"));
+        squash(text.lines().nth(at + 1).unwrap())
+    };
+    let fresh = drawer(None);
+    let after = drawer(Some(1.0));
+    assert_eq!(fresh, after);
+    assert!(!after.contains("$2"), "{after}");
+    assert!(after.contains("— $3"), "{after}");
+}
+
 /// The opening screen is priced from the book the agent is built with:
 /// this connection's last list over the shipped tables, not the tables
 /// alone, so the header shows what the turns are charged at from the

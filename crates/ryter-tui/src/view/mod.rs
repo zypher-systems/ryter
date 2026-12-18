@@ -216,7 +216,8 @@ pub struct View {
     pub lookups: Option<(u64, crate::chat::toolview::Lookups)>,
     /// What this turn has done, for its closing line.
     pub tally: crate::chat::toolview::TurnTally,
-    /// Session spend when the running turn started, for its closing line.
+    /// Session spend when the latest turn started, for the drawer's "this
+    /// turn". `None` until a turn starts in this session here.
     pub turn_spend_from: Option<f64>,
     /// Tool call id → (tool, target), for its result.
     pub tool_calls: BTreeMap<String, (String, String)>,
