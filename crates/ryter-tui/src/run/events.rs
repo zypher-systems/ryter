@@ -60,7 +60,13 @@ pub fn apply(view: &mut View, ev: AgentEvent) {
         _ => {}
     }
     let closes = matches!(ev, AgentEvent::TurnFinished { .. });
+    // A turn that ends, however it ends, before the worker stored the
+    // message's files gives them back (`View::give_back`).
+    let ends = closes || matches!(ev, AgentEvent::Error { .. } | AgentEvent::Cancelled);
     apply_to_shown(view, ev);
+    if ends {
+        view.give_back();
+    }
     if closes {
         view.turn_open = false;
         view.starting_product = None;
@@ -625,6 +631,11 @@ fn on_tool_output_saved(view: &mut View, id: &str, path: &str, bytes: u64) {
 /// sent, or a tool's. A read folds into the lookups row, so a `read_file`
 /// image goes under that row.
 fn on_media(view: &mut View, id: Option<&str>, items: &[ryter_core::media::MediaInfo]) {
+    // The worker stored the user's files: they are the session's now, and
+    // are not given back when the turn ends.
+    if id.is_none() {
+        view.sent = None;
+    }
     let tags: Vec<String> = items.iter().map(|i| i.tag()).collect();
     if tags.is_empty() {
         return;

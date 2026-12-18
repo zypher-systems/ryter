@@ -511,11 +511,11 @@ fn submit(view: &mut View) -> Action {
         return palette::run(view);
     }
     // Images go with a new turn: while one runs, the message and its chips
-    // both stay where they are.
+    // both stay where they are, and the line says so as the window does.
     if !view.composer.text().trim_start().starts_with('/')
         && let Some(why) = view.attachments_wait()
     {
-        view.flash(why);
+        view.warn(why);
         return Action::None;
     }
     let text = view.composer.take();
@@ -555,7 +555,7 @@ fn queue(view: &mut View) -> Action {
         return submit(view);
     }
     if let Some(why) = view.attachments_wait() {
-        view.flash(why);
+        view.warn(why);
         return Action::None;
     }
     let text = view.composer.take().trim().to_string();

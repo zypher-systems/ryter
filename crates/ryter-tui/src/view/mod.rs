@@ -182,6 +182,11 @@ pub struct View {
     /// What the turn being started sends with its text: the tray, moved
     /// here when the message went, and taken by the loop's `Submit`.
     pub outgoing: Vec<ryter_core::media::Part>,
+    /// The tray and the words of the message that took it, kept until the
+    /// worker says it stored them (its `Media` for the user's parts). A
+    /// turn that ends first was refused (a model without vision), and they
+    /// come back to the prompt ([`View::give_back`]), as in the window.
+    pub sent: Option<(ryter_app::Attachments, String)>,
     /// Command palette when open.
     pub palette: Option<Palette>,
     /// The list of project files while an `@` mention is typed (#219).
@@ -572,6 +577,7 @@ impl View {
             attachments: ryter_app::Attachments::default(),
             clipboard: Clipboard::default(),
             outgoing: Vec::new(),
+            sent: None,
             palette: None,
             mention: None,
             mention_closed: None,
@@ -877,6 +883,11 @@ impl View {
         }
         self.history.push(&shown);
         // The tray goes with this message, and is shown under it.
+        // A copy is kept until the worker stores it; `take` keeps the
+        // count of pasted images, so the next is `pasted image 2`.
+        if !self.attachments.is_empty() {
+            self.sent = Some((self.attachments.clone(), expanded.clone()));
+        }
         let parts = self.attachments.take();
         let action = self.start_turn(shown, expanded);
         if !parts.is_empty()
@@ -902,7 +913,25 @@ impl View {
     /// go with a new turn, never with a steer or a queued message.
     pub fn attachments_wait(&self) -> Option<&'static str> {
         (!self.attachments.is_empty() && (self.busy || self.turn_open || !self.queued.is_empty()))
-            .then_some("images and PDFs go with a new message: they wait here until this turn ends")
+            .then_some(ryter_app::attach::NOT_WHILE_BUSY)
+    }
+
+    /// The turn ended before the worker stored the files that went with
+    /// its message (a model without vision refused them, before anything
+    /// was sent): they go back on the tray, and the message's words into an
+    /// empty prompt, to send again on another model. A tray filled since is
+    /// left as it is.
+    pub fn give_back(&mut self) {
+        let Some((back, text)) = self.sent.take() else {
+            return;
+        };
+        if !self.attachments.is_empty() {
+            return;
+        }
+        self.attachments = back;
+        if self.composer.is_empty() {
+            self.composer.set_text(&text);
+        }
     }
 
     /// A chip and what it holds, as the prompt's tray row says it:

@@ -428,6 +428,11 @@ pub fn from_path(path: &Path) -> Result<Part, String> {
         |n| n.to_string_lossy().into_owned(),
     );
     let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    // A device or pipe reports no length and is never read: `/dev/zero`
+    // would fill memory, a FIFO would block for good.
+    if !meta.is_file() {
+        return Err(format!("{name} is not a file; attach an image or a PDF"));
+    }
     // Refuse a file that is far too big before reading it whole.
     if meta.len() > PDF_MAX_BYTES.max(IMAGE_MAX_BYTES) {
         let mut head = [0u8; 16];
@@ -642,6 +647,21 @@ pub(crate) mod tests {
         b.extend(h.to_be_bytes());
         b.extend(&PNG_1X1[24..]);
         b
+    }
+
+    /// A device or pipe is refused before it is read: `/dev/zero` would
+    /// never end, a FIFO would block.
+    #[cfg(unix)]
+    #[test]
+    fn a_device_is_not_read() {
+        let why = from_path(Path::new("/dev/zero")).unwrap_err();
+        assert_eq!(why, "zero is not a file; attach an image or a PDF");
+        let dir = tempfile::tempdir().unwrap();
+        let err = from_path(dir.path()).unwrap_err();
+        assert!(
+            err.ends_with("is not a file; attach an image or a PDF"),
+            "{err}"
+        );
     }
 
     /// Both screens show a part by the same words.

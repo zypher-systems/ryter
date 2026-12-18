@@ -6405,14 +6405,77 @@ fn a_pasted_or_dropped_image_path_becomes_a_chip() {
     crate::run::paste_handle(&mut v, &format!("'{}'", shot.display()));
     assert!(v.composer.is_empty());
     assert_eq!(v.attachments.items()[0].name, "my shot.png");
-    // Relative to the project, as a terminal escapes a space.
-    crate::run::paste_handle(&mut v, "my\\ shot.png");
+    // Unquoted, as a terminal escapes a space.
+    let escaped = shot.display().to_string().replace(' ', "\\ ");
+    crate::run::paste_handle(&mut v, &escaped);
     assert_eq!(v.attachments.items().len(), 2);
     assert_eq!(v.attachments.items()[1].chip(), "[image 2]");
-    // Not an image: the path is text.
-    crate::run::paste_handle(&mut v, "notes.txt");
-    assert_eq!(v.composer.text(), "notes.txt");
+    // A relative path is a file named in a sentence, never a drop: text.
+    crate::run::paste_handle(&mut v, "my\\ shot.png");
+    assert_eq!(v.composer.text(), "my\\ shot.png");
     assert_eq!(v.attachments.items().len(), 2);
+    // Not an image: the path is text.
+    v.composer.clear();
+    let notes = dir.path().join("notes.txt").display().to_string();
+    crate::run::paste_handle(&mut v, &notes);
+    assert_eq!(v.composer.text(), notes);
+    assert_eq!(v.attachments.items().len(), 2);
+}
+
+/// A path pasted after `/attach ` is the command's argument, not a chip:
+/// Enter then attaches it once, with no usage line.
+#[test]
+fn a_path_pasted_after_slash_attach_is_its_argument() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let shot = dir.path().join("shot.png");
+    std::fs::write(&shot, ryter_core::media::SAMPLE_PNG).unwrap();
+    let mut v = idle();
+    type_text(&mut v, "/attach ");
+    crate::run::paste_handle(&mut v, &format!("'{}'", shot.display()));
+    assert!(v.attachments.is_empty(), "not a chip yet");
+    assert_eq!(v.composer.text(), format!("/attach '{}'", shot.display()));
+    crate::run_keys_handle(&mut v, key(KeyCode::Enter));
+    assert_eq!(v.attachments.items().len(), 1);
+    assert!(warnings(&v).is_empty(), "{:?}", warnings(&v));
+}
+
+/// A model without vision refuses the message before anything is stored:
+/// its chips and words come back to the prompt, as in the window. Once the
+/// worker has stored them, a failed turn gives nothing back.
+#[test]
+fn a_refused_message_gets_its_chips_and_words_back() {
+    let mut v = with_clipboard(Some(ryter_core::media::SAMPLE_PNG));
+    crate::run_keys_handle(&mut v, ctrl('v'));
+    type_text(&mut v, "what is wrong?");
+    crate::run_keys_handle(&mut v, key(KeyCode::Enter));
+    assert!(v.attachments.is_empty() && v.composer.is_empty());
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::Error {
+            message: "m doesn't take images; choose a model that does in /models".into(),
+        },
+    );
+    let chips: Vec<String> = v.attachments.items().iter().map(|a| a.chip()).collect();
+    assert_eq!(chips, ["[image 1]"]);
+    assert_eq!(v.composer.text(), "what is wrong?");
+    // Sent again and stored this time: a later failure keeps them.
+    let a = crate::run_keys_handle(&mut v, key(KeyCode::Enter));
+    assert_eq!(a, Action::Submit("what is wrong?".into()));
+    let info = v.outgoing[0].info();
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::Media {
+            id: None,
+            items: vec![info],
+        },
+    );
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::Error {
+            message: "connection reset".into(),
+        },
+    );
+    assert!(v.attachments.is_empty() && v.composer.is_empty());
 }
 
 /// `/attach <path>` from the palette; a file it can't send says why.
@@ -6476,6 +6539,8 @@ fn chips_wait_for_a_new_turn_and_can_go_alone() {
     );
     assert_eq!(v.composer.text(), "and this");
     assert_eq!(v.attachments.items().len(), 1);
+    // The same line as the window's.
+    assert_eq!(warnings(&v), [ryter_app::attach::NOT_WHILE_BUSY]);
     assert_eq!(crate::run_keys_handle(&mut v, ctrl('n')), Action::None);
     assert!(v.queued.is_empty());
     // The turn ends: the image goes, with nothing typed.
@@ -6553,6 +6618,15 @@ fn snapshot_attachments() {
     let mut v = with_clipboard(Some(ryter_core::media::SAMPLE_PNG));
     crate::run_keys_handle(&mut v, ctrl('v'));
     let _ = v.submit_user("why is the sidebar cut off?".into(), "x".into());
+    // The worker stores the image, as it does before the model is called.
+    let info = v.outgoing[0].info();
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::Media {
+            id: None,
+            items: vec![info],
+        },
+    );
     crate::run_events_apply(
         &mut v,
         AgentEvent::TurnFinished {
