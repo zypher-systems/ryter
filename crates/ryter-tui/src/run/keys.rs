@@ -76,6 +76,27 @@ fn route(view: &mut View, key: KeyEvent) -> Action {
         return secret_key(view, key);
     }
 
+    // The list of files under an `@` mention (#219): arrows move, Tab or
+    // Enter completes, Esc (in `esc`) closes.
+    if view.mention.is_some() && key.modifiers.difference(KeyModifiers::SHIFT).is_empty() {
+        match key.code {
+            KeyCode::Up => {
+                crate::mention::step(view, -1);
+                return Action::None;
+            }
+            KeyCode::Down => {
+                crate::mention::step(view, 1);
+                return Action::None;
+            }
+            KeyCode::Tab | KeyCode::Enter if key.modifiers.is_empty() => {
+                crate::mention::complete(view);
+                crate::mention::refresh(view);
+                return Action::None;
+            }
+            _ => {}
+        }
+    }
+
     // Palette navigation (`R-PAL-*`).
     if view.palette.is_some() {
         if let Some(a) = keymap::lookup(Ctx::Palette, key) {
@@ -140,6 +161,7 @@ fn ctrl_c(view: &mut View) -> Action {
     if !view.composer.is_empty() {
         view.composer.end_special();
         view.palette = None;
+        view.mention = None;
         view.quit_armed_until = None;
         return Action::None;
     }
@@ -169,6 +191,10 @@ fn ctrl_c(view: &mut View) -> Action {
 /// `Esc` precedence (`R-COMP-15`): panel → palette → handoff → queued →
 /// in-flight turn → clear composer.
 fn esc(view: &mut View) -> Action {
+    if view.mention.is_some() {
+        crate::mention::close(view);
+        return Action::None;
+    }
     if view.palette.is_some() {
         palette::close(view);
         return Action::None;
@@ -364,6 +390,7 @@ fn composer_key(view: &mut View, key: KeyEvent) -> Action {
     if edited {
         view.quit_armed_until = None;
         palette::refresh(view);
+        crate::mention::refresh(view);
     }
     result
 }

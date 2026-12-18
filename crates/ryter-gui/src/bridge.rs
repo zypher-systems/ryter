@@ -46,6 +46,8 @@ pub const SAVED_OUTPUT_EVENT: &str = "saved_output";
 pub const COMMIT_VIEW_EVENT: &str = "commit_view";
 /// The model each mode runs on, after any change to one of them.
 pub const MODELS_EVENT: &str = "models";
+/// The project files that match an `@` mention being typed (#219).
+pub const MENTIONS_EVENT: &str = "mentions";
 
 /// What the window asks of the session.
 #[derive(Debug, Clone, PartialEq)]
@@ -112,6 +114,8 @@ pub enum Cmd {
     },
     /// A change from the settings sheet: `{"do": ..., ...}`.
     Settings(Value),
+    /// The project files for an `@` mention being typed: what follows `@`.
+    Mentions(String),
     /// The window is closing.
     Quit,
 }
@@ -169,6 +173,8 @@ struct Session {
     trusted: bool,
     /// A benchmark run in progress: what stops it.
     bench: std::sync::Arc<std::sync::Mutex<Option<ryter_bench::Cancel>>>,
+    /// The project's files for `@` mentions, walked when first asked for.
+    mention_index: Option<ryter_core::mention::FileIndex>,
 }
 
 /// Whether a product Ryter started is running: the window asks before it
@@ -324,6 +330,7 @@ fn start(p: Prepared, opts: StartOpts) -> Session {
         tools_mode,
         trusted,
         bench: Default::default(),
+        mention_index: None,
     }
 }
 
@@ -807,6 +814,12 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
             }
             let _ = s.engine.work.send(Work::RevertHunk { base, path, hunk });
         }
+        Cmd::Mentions(query) => {
+            let _ = app.emit(
+                MENTIONS_EVENT,
+                &mention_matches(&mut s.mention_index, &s.cwd, &query),
+            );
+        }
         Cmd::CommitOpen => {
             let base = ryter_core::review::head_base(&s.cwd);
             let files = match ryter_core::review::changes(&s.cwd, &base) {
@@ -1153,8 +1166,24 @@ fn clip(text: &str, max: usize) -> String {
     format!("{}\n… cut", &text[..end])
 }
 
+/// The files the page lists under an `@` mention, best first, as the
+/// TUI's list has them (`ryter_core::mention`), with the query they are for
+/// and the hint the TUI shows under its list.
+fn mention_matches(
+    index: &mut Option<ryter_core::mention::FileIndex>,
+    cwd: &Path,
+    query: &str,
+) -> Value {
+    let files = index
+        .get_or_insert_with(|| ryter_core::mention::FileIndex::build(cwd))
+        .matches(cwd, query, 50);
+    json!({ "query": query, "files": files, "hint": ryter_core::mention::HINT })
+}
+
 /// A saved user message without the mode note Ryter puts in front of it.
 fn strip_note(content: &str) -> String {
+    // And without the block naming the files it mentioned (#219).
+    let content = ryter_core::mention::strip(content);
     match Role::note_rest(content) {
         Some(rest) => match rest.split_once("]\n\n") {
             Some((_, typed)) => typed.to_string(),
@@ -1167,6 +1196,37 @@ fn strip_note(content: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The page's list under `@`: `src/ma` finds `src/main.rs`, and `.env`
+    /// and what `.gitignore` names are never offered (#219). A saved
+    /// message is shown without the block naming its files.
+    #[test]
+    fn the_mention_list_is_the_tuis() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        std::fs::create_dir_all(p.join("src")).unwrap();
+        std::fs::write(p.join("src/main.rs"), "fn main() {}").unwrap();
+        std::fs::write(p.join(".env"), "TOKEN=x").unwrap();
+        std::fs::write(p.join(".gitignore"), "out.log\n").unwrap();
+        std::fs::write(p.join("out.log"), "x").unwrap();
+        let mut index = None;
+        let got = mention_matches(&mut index, p, "src/ma");
+        assert_eq!(got["files"], json!(["src/main.rs"]));
+        assert_eq!(got["query"], "src/ma");
+        let all = mention_matches(&mut index, p, "");
+        assert_eq!(all["files"], json!([".gitignore", "src/main.rs"]));
+        assert!(
+            mention_matches(&mut index, p, ".env")["files"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        let saved = format!(
+            "[mode: build]\n\nfix @src/main.rs\n\n{}\n- src/main.rs",
+            ryter_core::mention::BLOCK_HEAD
+        );
+        assert_eq!(strip_note(&saved), "fix @src/main.rs");
+    }
 
     /// A permission card carries the rule ryter-app drafts for it, the
     /// pattern the TUI's `r` prefills; a card that can't take a rule

@@ -712,6 +712,8 @@ fn clean_storage(view: &mut View, cx: &mut Ctx, plan: &ryter_core::storage::Plan
 /// The hat note Ryter puts in front of a solo message is for the model; the
 /// chat shows what the user typed.
 fn strip_hat_note(content: &str) -> String {
+    // And without the block naming the files it mentioned (#219).
+    let content = ryter_core::mention::strip(content);
     match ryter_core::Role::note_rest(content) {
         Some(rest) => match rest.split_once("]\n\n") {
             Some((_, typed)) => typed.to_string(),
@@ -858,6 +860,7 @@ fn fill_chat(
             // steered, as typed.
             "user" if m.content.starts_with(ryter_core::steer::NOTE) => {
                 let typed = m.content[ryter_core::steer::NOTE.len()..].trim_start();
+                let typed = ryter_core::mention::strip(typed);
                 view.push(MessageKind::User, typed.to_string());
             }
             "user" if !m.content.trim().is_empty() => {

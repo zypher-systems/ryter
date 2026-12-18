@@ -159,6 +159,12 @@ pub struct View {
     pub composer: Composer,
     /// Command palette when open.
     pub palette: Option<Palette>,
+    /// The list of project files while an `@` mention is typed (#219).
+    pub mention: Option<crate::mention::Popup>,
+    /// Where the mention starts whose list Esc closed: it stays closed.
+    pub mention_closed: Option<usize>,
+    /// The project's files for that list, walked when it first opens.
+    pub mention_index: Option<ryter_core::mention::FileIndex>,
     /// Popouts.
     pub panels: PanelStack,
     /// Prompt history.
@@ -527,6 +533,9 @@ impl View {
             activity: Activity::new(ActivityMode::Collapsed),
             composer: Composer::new(),
             palette: None,
+            mention: None,
+            mention_closed: None,
+            mention_index: None,
             panels: PanelStack::default(),
             history: History::default(),
             panel_visible: true,

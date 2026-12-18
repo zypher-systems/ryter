@@ -92,6 +92,7 @@ pub fn draw(frame: &mut Frame, view: &View, theme: Theme) -> draw::Hit {
     let ground = margin(stage);
     if view.panels.is_empty() {
         palette::draw(frame, ground, composer_rect.y, view, theme);
+        crate::mention::draw(frame, ground, composer_rect.y, view, theme);
     }
     // A panel floats over the conversation and stops at the prompt: a tall
     // one (`/help`, a plan) used to cover the prompt's top rows and leave
@@ -915,6 +916,8 @@ fn draw_hint(frame: &mut Frame, area: Rect, view: &View, theme: Theme) {
     let mut items: Vec<(&str, &str)> = Vec::new();
     if view.palette.is_some() {
         items.extend([("↑↓", "move"), ("enter", "run"), ("esc", "close")]);
+    } else if view.mention.is_some() && view.panels.is_empty() {
+        items.extend([("↑↓", "move"), ("tab", "complete"), ("esc", "close")]);
     } else if !view.panels.is_empty() && !asking {
         // A panel has the keys, and names them on its own last row: Tab
         // moves through its form, not through the hats, so the hats' keys

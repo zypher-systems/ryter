@@ -636,6 +636,7 @@ fn on_paste(view: &mut View, text: &str) {
     }
     view.composer.paste(text);
     crate::palette::refresh(view);
+    crate::mention::refresh(view);
 }
 
 /// A paste, as the loop hands it on.

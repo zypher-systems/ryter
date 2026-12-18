@@ -390,7 +390,8 @@ function drawBanner(init) {
 function userMsg(text, steer) {
   const node = el("div", { class: "msg msg-user" },
     el("div", { class: "msg-head" }, el("span", { class: "msg-who" }, "you")),
-    el("div", { class: "msg-body" }, text),
+    // The files it named with `@` as chips (mentions.js).
+    el("div", { class: "msg-body" }, typeof withMentions === "function" ? withMentions(text) : text),
     steer ? el("div", { class: "steer-note" }, "sent while it works: read at the next round") : null);
   push(node);
 }

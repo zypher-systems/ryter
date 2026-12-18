@@ -139,6 +139,15 @@ impl Composer {
         self.scroll_row = 0;
     }
 
+    /// Put the cursor at byte `at` (clamped to a character boundary).
+    pub fn set_cursor(&mut self, at: usize) {
+        let mut at = at.min(self.text.len());
+        while !self.text.is_char_boundary(at) {
+            at -= 1;
+        }
+        self.cursor = at;
+    }
+
     /// Clear text and paste state (keeps mode).
     pub fn clear(&mut self) {
         self.text.clear();
