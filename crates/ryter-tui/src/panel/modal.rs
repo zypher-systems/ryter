@@ -1342,6 +1342,69 @@ pub struct FormModal {
 /// The widest a field's title column grows.
 const FORM_LABEL_MAX: usize = 24;
 
+/// Which of `total` rows to show in `room`, keeping `focus_start..focus_end`
+/// in sight: `(start, end, above, below)`, where `above` and `below` say
+/// whether a row at that edge gives way to a count of what is cut.
+fn window(
+    total: usize,
+    focus_start: usize,
+    focus_end: usize,
+    room: usize,
+) -> (usize, usize, bool, bool) {
+    if total <= room {
+        return (0, total, false, false);
+    }
+    if room < 3 {
+        // No room for markers: the start of the focused block.
+        let start = focus_start.min(total.saturating_sub(room));
+        return (start, start + room, false, false);
+    }
+    let inner = room - 2;
+    let block = focus_end.saturating_sub(focus_start).max(1);
+    let mut start = focus_start.saturating_sub(inner.saturating_sub(block) / 2);
+    let mut end = (start + inner).min(total);
+    start = end.saturating_sub(inner).min(start);
+    if start == 0 {
+        // Nothing above: the top marker's row goes to the rows below.
+        end = room - 1;
+        return (0, end, false, true);
+    }
+    if end == total {
+        start = total - (room - 1);
+        return (start, total, true, false);
+    }
+    (start, end, true, true)
+}
+
+/// `rows` cut to `room` round `focus_start..focus_end` (see `window`), what
+/// is cut above and below said in a dim row of its own.
+fn window_lines(
+    rows: Vec<Line<'static>>,
+    focus_start: usize,
+    focus_end: usize,
+    room: usize,
+    indent: &str,
+    theme: Theme,
+) -> Vec<Line<'static>> {
+    let total = rows.len();
+    let marker = |text: String| {
+        Line::from(vec![
+            Span::styled(indent.to_string(), theme.panel()),
+            Span::styled(text, theme.panel_muted()),
+        ])
+    };
+    let (start, end, above, below) = window(total, focus_start, focus_end, room);
+    let mut out = Vec::with_capacity(room);
+    if above {
+        out.push(marker(format!("↑ {start} more")));
+    }
+    out.extend(rows.into_iter().skip(start).take(end - start));
+    if below {
+        out.push(marker(format!("↓ {} more", total - end)));
+    }
+    out
+}
+
 impl FormModal {
     /// Build. `opened_ms` is `view.now_ms` as it opens, for the Enter guard.
     pub fn new(
@@ -1527,8 +1590,10 @@ impl FormModal {
     }
 
     /// The rows under the focused field: a choice's options, numbered, the
-    /// one chosen marked; else its description.
-    fn under_lines(&self, width: usize, theme: Theme) -> Vec<Line<'static>> {
+    /// one chosen marked; else its description. At most `most` rows: a
+    /// longer list is cut round the option chosen (or the first), with what
+    /// is cut above and below counted.
+    fn under_lines(&self, width: usize, most: usize, theme: Theme) -> Vec<Line<'static>> {
         let i = self.state.focus;
         let Some(f) = self.state.field(i) else {
             return Vec::new();
@@ -1540,7 +1605,7 @@ impl FormModal {
                     Some(FieldValue::Chosen(c)) => *c,
                     _ => None,
                 };
-                labels
+                let rows: Vec<Line<'static>> = labels
                     .iter()
                     .enumerate()
                     .map(|(n, label)| {
@@ -1566,7 +1631,9 @@ impl FormModal {
                             ),
                         ])
                     })
-                    .collect()
+                    .collect();
+                let at = chosen.unwrap_or(0);
+                window_lines(rows, at, at + 1, most, &indent, theme)
             }
             _ if !f
                 .description
@@ -1657,34 +1724,56 @@ impl Panel for FormModal {
     fn render(&self, _view: &View, width: u16, height: u16, theme: Theme) -> Body {
         let w = usize::from(width);
         let height = usize::from(height);
-        let mut foot: Vec<Line<'static>> = vec![widgets::blank(theme)];
-        for i in 0..self.state.len() {
-            foot.push(self.field_line(i, w, theme));
-            if i == self.state.focus {
-                foot.extend(self.under_lines(w, theme));
-            }
-        }
-        if !self.state.errors.is_empty() {
-            foot.push(widgets::colored(
-                &wrap::truncate(&self.state.errors_line(), w.saturating_sub(2)),
-                theme.warn,
-                theme,
-            ));
-        }
         let mut message: Vec<Line<'static>> = Vec::new();
         for para in self.state.message.lines() {
             for row in wrap::wrap_plain(para, w.saturating_sub(2)) {
                 message.push(widgets::text(&row, theme));
             }
         }
-        // The fields are never cut; the message gives way, at least a row.
-        let room = height.saturating_sub(foot.len()).max(1);
-        if message.len() > room {
-            message.truncate(room.saturating_sub(1));
+        // The errors line keeps the bottom row; the message gives way to
+        // the fields, down to a row; and when the fields are still more than
+        // the card, they scroll to keep the focused one, and its options
+        // (themselves cut round the one chosen), in sight.
+        let errors = usize::from(!self.state.errors.is_empty());
+        let avail = height.saturating_sub(errors);
+        let fields_most = avail.saturating_sub(1 + usize::from(!message.is_empty()));
+        let mut fields: Vec<Line<'static>> = Vec::new();
+        let (mut focus_start, mut focus_end) = (0, 0);
+        for i in 0..self.state.len() {
+            if i == self.state.focus {
+                focus_start = fields.len();
+            }
+            fields.push(self.field_line(i, w, theme));
+            if i == self.state.focus {
+                // The field's row, and a marker above and below it.
+                let most = fields_most.saturating_sub(3).max(1);
+                fields.extend(self.under_lines(w, most, theme));
+                focus_end = fields.len();
+            }
+        }
+        let message_room = avail.saturating_sub(1 + fields.len()).max(1);
+        if message.len() > message_room {
+            message.truncate(message_room.saturating_sub(1));
             message.push(widgets::note("…", theme));
         }
+        let fields_room = avail.saturating_sub(message.len() + 1);
         let mut lines = message;
-        lines.extend(foot);
+        lines.push(widgets::blank(theme));
+        lines.extend(window_lines(
+            fields,
+            focus_start,
+            focus_end,
+            fields_room,
+            "  ",
+            theme,
+        ));
+        if errors > 0 {
+            lines.push(widgets::colored(
+                &wrap::truncate(&self.state.errors_line(), w.saturating_sub(2)),
+                theme.warn,
+                theme,
+            ));
+        }
         lines.truncate(height);
         Body {
             lines,
@@ -2944,6 +3033,94 @@ mod tests {
                 "env": "production", "replicas": 3, "notify": true, "reason": "hotfix"
             })
         );
+    }
+
+    /// The window keeps the focused block in sight, uses the marker rows
+    /// only where something is cut, and never runs past either end.
+    #[test]
+    fn the_form_window_keeps_the_focus_in_sight() {
+        assert_eq!(window(5, 2, 3, 10), (0, 5, false, false));
+        assert_eq!(window(30, 0, 1, 10), (0, 9, false, true));
+        assert_eq!(window(30, 29, 30, 10), (21, 30, true, false));
+        let (s, e, above, below) = window(30, 15, 16, 10);
+        assert!(above && below && s <= 15 && 16 <= e && e - s == 8);
+        assert_eq!(window(30, 20, 22, 2), (20, 22, false, false));
+        for room in 1..12 {
+            for at in 0..30 {
+                let (s, e, above, below) = window(30, at, at + 1, room);
+                let shown = e - s + usize::from(above) + usize::from(below);
+                assert!(shown <= room, "room {room} at {at}");
+                assert!(s <= at && at < e, "room {room} at {at}: {s}..{e}");
+                assert_eq!(above, s > 0 && room >= 3);
+                assert_eq!(below, e < 30 && room >= 3);
+            }
+        }
+    }
+
+    /// A form taller than the card: a choice with many options and fields
+    /// after it. The options are cut round the one chosen, the fields
+    /// scroll to keep the focused one on the card, and the errors line
+    /// keeps the bottom row.
+    #[test]
+    fn a_tall_form_keeps_the_focused_field_on_the_card() {
+        let theme = Theme::truecolor_dark();
+        let mut v = view();
+        v.now_ms = 10_000;
+        let options: Vec<String> = (1..=25).map(|n| format!("region-{n:02}")).collect();
+        let mut fields = vec![serde_json::json!({
+            "name": "region", "type": "choice", "options": options, "required": true
+        })];
+        for n in 1..=8 {
+            fields.push(serde_json::json!({"name": format!("note{n}"), "type": "text"}));
+        }
+        fields.push(serde_json::json!({"name": "reason", "type": "text", "required": true}));
+        let form = ryter_app::form::Form::from_fields(&serde_json::Value::Array(fields)).unwrap();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let state = FormState::new(Some("github asks".into()), "Pick one.".into(), form);
+        let mut m = FormModal::new(state, tx, 0);
+        let (_, h) = m.size(&v);
+        assert_eq!(h, 24);
+        let rows = text(&m.render(&v, 100, h, theme));
+        let all = rows.join("\n");
+        assert!(rows.len() <= usize::from(h), "{all}");
+        assert!(all.contains("› region*"), "{all}");
+        assert!(all.contains("1 ○ region-01"), "{all}");
+        assert!(all.contains("more"), "nothing says what is cut: {all}");
+        // 9 then → to the 25th: the chosen option stays in sight.
+        key_in(&mut m, &mut v, KeyCode::Char('9'));
+        for _ in 0..16 {
+            key_in(&mut m, &mut v, KeyCode::Right);
+        }
+        let all = text(&m.render(&v, 100, h, theme)).join("\n");
+        assert!(all.contains("● region-25"), "{all}");
+        assert!(all.contains("↑ "), "{all}");
+        // Sent without the reason: the focus goes to it, on the card, and
+        // the errors line is the last row.
+        assert!(matches!(
+            key_in(&mut m, &mut v, KeyCode::Enter),
+            Outcome::Stay
+        ));
+        let rows = text(&m.render(&v, 100, h, theme));
+        let all = rows.join("\n");
+        assert!(rows.len() <= usize::from(h), "{all}");
+        assert!(all.contains("› reason*"), "{all}");
+        assert!(
+            rows.last().unwrap().contains("reason needs an answer"),
+            "{all}"
+        );
+        // On a short card every field, focused in turn, is drawn.
+        for small in [6u16, 8, 11] {
+            for _ in 0..10 {
+                key_in(&mut m, &mut v, KeyCode::Tab);
+                let rows = text(&m.render(&v, 100, small, theme));
+                assert!(rows.len() <= usize::from(small));
+                assert!(
+                    rows.iter().any(|r| r.starts_with('›')),
+                    "no focused field at {small} rows: {}",
+                    rows.join("\n")
+                );
+            }
+        }
     }
 
     /// Guarded as the other cards: an Enter that came with the card sends
