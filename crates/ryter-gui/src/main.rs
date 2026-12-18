@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+mod attach;
 mod bridge;
 mod projects;
 
@@ -145,6 +146,46 @@ fn saved_output(path: String, cmds: Cmds<'_>) {
     let _ = cmds.send(Cmd::SavedOutput(path));
 }
 
+/// A file the system prompt holds, from the Context sheet: the read-only
+/// viewer's text.
+#[tauri::command]
+fn prompt_file(file: String, cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::PromptFile(file));
+}
+
+/// A code block's highlighted runs (the TUI's highlighter), no session
+/// needed. Off the main thread: the first block loads the syntaxes.
+#[tauri::command]
+async fn highlight(lang: Option<String>, hint: Option<String>, code: String) -> serde_json::Value {
+    tauri::async_runtime::spawn_blocking(move || {
+        bridge::highlight_view(lang.as_deref(), hint.as_deref(), &code)
+    })
+    .await
+    .unwrap_or(serde_json::Value::Null)
+}
+
+/// A link from a reply: checked, then given to the system's browser. The
+/// window itself never goes to it.
+/// Off the main thread: the opener may take a moment to answer.
+#[tauri::command]
+async fn open_link(url: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || bridge::open_link(&url, &ryter_core::page::open))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// A file a reply or a tool row names, for the read-only viewer.
+#[tauri::command]
+fn view_file(path: String, cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::ViewFile(path));
+}
+
+/// Open a file in the user's editor (or with the system's opener).
+#[tauri::command]
+fn open_in_editor(path: String, line: Option<u32>, cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::OpenInEditor { path, line });
+}
+
 /// Put a file back, or one change of it.
 #[tauri::command]
 fn revert(base: String, path: String, hunk: Option<usize>, cmds: Cmds<'_>) {
@@ -174,6 +215,64 @@ fn commit(paths: Vec<String>, message: String, receipt: bool, cmds: Cmds<'_>) {
         message,
         receipt,
     });
+}
+
+/// A pasted file's bytes, sent as the request's raw body (no base64, no
+/// JSON array): the session reads what they are from the bytes themselves.
+#[tauri::command]
+fn attach_bytes(request: tauri::ipc::Request<'_>, cmds: Cmds<'_>) -> Result<(), String> {
+    match request.body() {
+        tauri::ipc::InvokeBody::Raw(bytes) => {
+            // Over every limit: refused here, not copied to the session.
+            if let Some(why) = pasted_too_big(bytes) {
+                return Err(why);
+            }
+            let _ = cmds.send(Cmd::AttachBytes(bytes.clone()));
+            Ok(())
+        }
+        tauri::ipc::InvokeBody::Json(_) => Err("a pasted file comes as its bytes".into()),
+    }
+}
+
+/// Why a pasted file's bytes are refused before the session sees them:
+/// over the most a PDF or an image is sent at, by their kind.
+fn pasted_too_big(bytes: &[u8]) -> Option<String> {
+    use ryter_core::media;
+    let size = bytes.len() as u64;
+    let pdf = media::sniff(bytes) == Some("application/pdf");
+    let cap = if pdf {
+        media::PDF_MAX_BYTES
+    } else {
+        media::IMAGE_MAX_BYTES
+    };
+    (size > cap).then(|| media::too_big("the pasted file", size, pdf))
+}
+
+/// Ctrl+V where the page could read no image: the system clipboard's.
+#[tauri::command]
+fn paste_image(cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::PasteImage);
+}
+
+/// `/attach <path>`: a file from the project, read by the session.
+#[tauri::command]
+fn attach_path(path: String, cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::AttachTyped(path));
+}
+
+/// A chip's ×.
+#[tauri::command]
+fn remove_attachment(id: u32, cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::RemoveAttachment(id));
+}
+
+/// Attach…: the file dialog; what is chosen goes to the tray.
+#[tauri::command]
+fn choose_files(window: tauri::WebviewWindow, cmds: Cmds<'_>) -> Result<(), String> {
+    let tx = cmds.inner().clone();
+    attach::choose_files(&window, move |paths| {
+        let _ = tx.send(Cmd::AttachPaths(paths));
+    })
 }
 
 /// Debug builds only: `RYTER_GUI_DRIVE=<file.js>` runs that script in the
@@ -239,10 +338,20 @@ fn home() -> Option<std::path::PathBuf> {
         .and_then(|h| h.canonicalize().ok())
 }
 
+/// An error the page's scripts hit (`window.onerror`, an unhandled
+/// rejection), for the diagnostic log. Written only when a level is set.
+#[tauri::command]
+fn page_error(text: String) {
+    ryter_app::diag::page_error(&text);
+}
+
 /// The settings sheet: read it (`{"do": "get"}`) or change one thing.
 #[tauri::command]
-fn settings(action: serde_json::Value, cmds: Cmds<'_>) {
-    let _ = cmds.send(Cmd::Settings(action));
+fn settings(action: serde_json::Value, cmds: Cmds<'_>, app: tauri::AppHandle) {
+    // The session's thread is gone (it panicked: the window stays open).
+    if let Err(mpsc::SendError(Cmd::Settings(action))) = cmds.send(Cmd::Settings(action)) {
+        bridge::settings_without_session(app, action);
+    }
 }
 
 /// Ctrl+C in the terminal, or a `kill`, closes the window the way its
@@ -294,6 +403,8 @@ fn main() -> ExitCode {
     {
         return ExitCode::from(ryter_core::sudo::helper_main() as u8);
     }
+    // A panic writes a crash file to ~/.ryter/logs.
+    ryter_core::diag::crash::install(&ryter_core::config::home_dir(), "window");
     let mut latest = false;
     let mut args = std::env::args_os().skip(1).filter(|a| {
         let c = a == "--continue" || a == "-c";
@@ -348,18 +459,48 @@ fn main() -> ExitCode {
             stop_product,
             changes_view,
             saved_output,
+            prompt_file,
+            highlight,
+            open_link,
+            view_file,
+            open_in_editor,
             revert,
             commit_open,
             draft_commit,
             commit,
             settings,
+            page_error,
             projects,
             choose_folder,
-            open_project
+            open_project,
+            attach_bytes,
+            paste_image,
+            attach_path,
+            remove_attachment,
+            choose_files
         ])
         // With a product Ryter started still running, closing asks first,
         // as the TUI asks before it quits: the page offers to stop it.
         .on_window_event(|window, event| {
+            // A file dropped on the window goes beside the box. Tauri hands
+            // over its path (the page never sees it); the session reads it.
+            if let tauri::WindowEvent::DragDrop(drag) = event {
+                use tauri::{Emitter, Manager};
+                // Over comes with every move of the mouse: Enter says it.
+                let hover = match drag {
+                    tauri::DragDropEvent::Over { .. } => return,
+                    tauri::DragDropEvent::Enter { .. } => true,
+                    tauri::DragDropEvent::Drop { paths, .. } => {
+                        if !paths.is_empty() {
+                            let cmds = window.state::<mpsc::Sender<Cmd>>();
+                            let _ = cmds.send(Cmd::AttachPaths(paths.clone()));
+                        }
+                        false
+                    }
+                    _ => false,
+                };
+                let _ = window.emit(bridge::DROP_HOVER_EVENT, hover);
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if bridge::PRODUCT_RUNNING.load(std::sync::atomic::Ordering::SeqCst) {
                     use tauri::Emitter;
@@ -392,4 +533,31 @@ fn main() -> ExitCode {
         }
     });
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A paste over its kind's limit is refused before it is copied to the
+    /// session, said in the session's own words.
+    #[test]
+    fn a_pasted_file_over_its_limit_is_refused_at_once() {
+        use ryter_core::media;
+        assert_eq!(pasted_too_big(media::SAMPLE_PNG), None);
+        let mut png = media::SAMPLE_PNG.to_vec();
+        png.resize(media::IMAGE_MAX_BYTES as usize + 1, 0);
+        let why = pasted_too_big(&png).unwrap();
+        assert!(why.contains("an image is sent up to"), "{why}");
+        // A PDF has its own, larger limit.
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        pdf.resize(media::IMAGE_MAX_BYTES as usize + 1, b' ');
+        assert_eq!(pasted_too_big(&pdf), None);
+        pdf.resize(media::PDF_MAX_BYTES as usize + 1, b' ');
+        assert!(
+            pasted_too_big(&pdf)
+                .unwrap()
+                .contains("a PDF is sent up to")
+        );
+    }
 }

@@ -1,8 +1,9 @@
 //! Settings that were `config.toml`-only until 0.64.0, saved the same way
 //! by both screens: the scout (`[scout]`), check rounds
 //! (`[limits] check_rounds`), the project map's size (`[map] chars`), each
-//! mode's reasoning effort (`[reasoning_effort]`) and the terminal's colors
-//! (`[ui] colors`).
+//! mode's reasoning effort (`[reasoning_effort]`), the terminal's colors
+//! (`[ui] colors`), the ignore files read (`[ignore]`, `.ryterignore`) and
+//! the network's CA file and proxy (`[network]`, #222).
 //!
 //! They go to `~/.ryter/settings.toml` with the rest of `/settings`, never
 //! to `config.toml`. As for the settings already saved there, the saved
@@ -57,6 +58,41 @@ pub struct SidecarSettings {
     pub reasoning_effort: BTreeMap<String, String>,
     /// `[ui] colors`, one of [`COLORS`].
     pub colors: String,
+    /// `[ignore] ryterignore`: `.ryterignore` narrows the map, grep, glob
+    /// and list_dir. Not a security boundary.
+    #[serde(default = "yes")]
+    pub ryterignore: bool,
+    /// `[ignore] others`: `.aiderignore` and `.cursorignore` do too.
+    #[serde(default)]
+    pub other_ignores: bool,
+    /// `[logs] level`: the diagnostic log in `~/.ryter/logs`, one of
+    /// [`ryter_core::diag::LEVELS`]. `off` writes nothing.
+    #[serde(default = "log_off")]
+    pub log_level: String,
+    /// `[network] ca_file`: extra roots to trust; `None` is none.
+    #[serde(default)]
+    pub ca_file: Option<String>,
+    /// `[network] proxy`: `None` is the environment's (`HTTPS_PROXY`),
+    /// `none` is no proxy at all.
+    #[serde(default)]
+    pub proxy: Option<String>,
+    /// `[network] no_proxy`: hosts that go direct; `None` is `NO_PROXY`'s.
+    #[serde(default)]
+    pub no_proxy: Option<String>,
+}
+
+fn log_off() -> String {
+    "off".into()
+}
+
+/// Where the TUI sets the network, for the words both screens share.
+pub const TUI_NETWORK: &str = "/settings → network";
+
+/// Where the window sets it.
+pub const WINDOW_NETWORK: &str = "Settings → Connections → Network";
+
+fn yes() -> bool {
+    true
 }
 
 /// A mode's effort as the screens name it, from what a config file says:
@@ -83,8 +119,17 @@ fn effort_word(v: Option<&String>) -> String {
 }
 
 impl SidecarSettings {
-    /// The values in effect in `cfg`.
+    /// The values in effect in `cfg`, as either screen shows them: a
+    /// password in the proxy is `***` ([`Self::checked`] puts the saved
+    /// one back when the row comes back as shown).
     pub fn from_config(cfg: &Config) -> Self {
+        let mut s = Self::held(cfg);
+        s.proxy = s.proxy.as_deref().map(ryter_core::net::shown_proxy);
+        s
+    }
+
+    /// The values in effect in `cfg`, as they are.
+    fn held(cfg: &Config) -> Self {
         let colors = cfg.ui.colors.trim().to_ascii_lowercase();
         let colors = match colors.as_str() {
             "24bit" => "truecolor".to_string(),
@@ -103,6 +148,12 @@ impl SidecarSettings {
                 .map(|m| ((*m).to_string(), effort_word(cfg.reasoning_effort.get(*m))))
                 .collect(),
             colors,
+            ryterignore: cfg.ignore.ryterignore,
+            other_ignores: cfg.ignore.others,
+            log_level: cfg.logs.level().as_str().to_string(),
+            ca_file: cfg.network.ca_file.clone(),
+            proxy: cfg.network.proxy.clone(),
+            no_proxy: cfg.network.no_proxy.clone(),
         }
     }
 
@@ -169,12 +220,50 @@ impl SidecarSettings {
             efforts.insert((*mode).to_string(), v);
         }
         s.reasoning_effort = efforts;
+        s.ca_file = named(&self.ca_file);
+        if let Some(f) = &s.ca_file {
+            if s.ca_file != cfg.network.ca_file {
+                ryter_core::net::read_ca_file(&ryter_core::net::expand_home(f))
+                    .map_err(|why| format!("The CA file wasn't set: {why}."))?;
+            }
+        }
+        let saved_proxy = cfg.network.proxy.as_deref();
+        // The row as the screen showed it keeps the saved password.
+        let typed = named(&self.proxy).map(|p| ryter_core::net::restore_password(&p, saved_proxy));
+        s.proxy = match typed {
+            Some(p) if Some(p.as_str()) == saved_proxy => Some(p),
+            Some(p) => ryter_core::net::check_proxy(&p)?,
+            None => None,
+        };
+        s.no_proxy = self
+            .no_proxy
+            .as_deref()
+            .and_then(ryter_core::net::tidy_no_proxy);
+        // The same list as `cfg`'s, spelled another way, is `cfg`'s as
+        // written: tidying it alone is no change to save.
+        if s.no_proxy
+            == cfg
+                .network
+                .no_proxy
+                .as_deref()
+                .and_then(ryter_core::net::tidy_no_proxy)
+        {
+            s.no_proxy = cfg.network.no_proxy.clone();
+        }
         s.colors = self.colors.trim().to_ascii_lowercase();
         if !COLORS.contains(&s.colors.as_str()) {
             return Err(format!(
                 "No colors called {}: they are one of {}.",
                 s.colors,
                 COLORS.join(", ")
+            ));
+        }
+        s.log_level = self.log_level.trim().to_ascii_lowercase();
+        if !ryter_core::diag::LEVELS.contains(&s.log_level.as_str()) {
+            return Err(format!(
+                "No log level called {}: it is one of {}.",
+                s.log_level,
+                ryter_core::diag::LEVELS.join(", ")
             ));
         }
         Ok(s)
@@ -198,6 +287,12 @@ impl SidecarSettings {
                 .filter(|m| self.effort(m) != was.effort(m))
                 .map(|m| ((*m).to_string(), effort_saved(self.effort(m)).to_string()))
                 .collect(),
+            ryterignore: (self.ryterignore != was.ryterignore).then_some(self.ryterignore),
+            other_ignores: (self.other_ignores != was.other_ignores).then_some(self.other_ignores),
+            log_level: (self.log_level != was.log_level).then(|| self.log_level.clone()),
+            ca_file: (self.ca_file != was.ca_file).then(|| self.ca_file.clone()),
+            proxy: (self.proxy != was.proxy).then(|| self.proxy.clone()),
+            no_proxy: (self.no_proxy != was.no_proxy).then(|| self.no_proxy.clone()),
         }
     }
 
@@ -216,6 +311,20 @@ impl SidecarSettings {
             );
         }
         cfg.ui.colors = self.colors.clone();
+        cfg.ignore.ryterignore = self.ryterignore;
+        cfg.ignore.others = self.other_ignores;
+        cfg.logs.level = self.log_level.clone();
+        cfg.network.ca_file = self.ca_file.clone();
+        cfg.network.proxy = self.proxy.clone();
+        cfg.network.no_proxy = self.no_proxy.clone();
+    }
+
+    /// The ignore files these settings read.
+    pub fn ignores(&self) -> ryter_core::ryterignore::Ignores {
+        ryter_core::ryterignore::Ignores {
+            ryterignore: self.ryterignore,
+            others: self.other_ignores,
+        }
     }
 
     /// What the scout runs on, in a few words, for either screen.
@@ -237,11 +346,17 @@ impl SidecarSettings {
 /// fails, leaves `cfg` as it was.
 pub fn save(home: &Path, cfg: &mut Config, new: &SidecarSettings) -> Result<(), String> {
     let new = new.checked(cfg)?;
-    let was = SidecarSettings::from_config(cfg);
+    let was = SidecarSettings::held(cfg);
     let mut next = cfg.clone();
     new.apply(&mut next);
     config::save_settings_with(home, &next, &new.changes_from(&was)).map_err(|e| e.to_string())?;
+    // Every request from here on, the session's provider's included.
+    if next.network != cfg.network {
+        ryter_core::net::configure(&next.network);
+    }
     *cfg = next;
+    // The log writes at the new level from now, whichever screen saved it.
+    ryter_core::diag::log::set_level(cfg.logs.level());
     Ok(())
 }
 
@@ -292,6 +407,11 @@ mod tests {
         want.reasoning_effort.insert("plan".into(), "auto".into());
         want.reasoning_effort.insert("build".into(), "off".into());
         want.colors = "256".into();
+        assert!(want.ryterignore && !want.other_ignores, "the defaults");
+        want.ryterignore = false;
+        want.other_ignores = true;
+        assert_eq!(want.log_level, "off", "the log is off by default");
+        want.log_level = "Debug".into();
         save(home.path(), &mut cfg, &want).unwrap();
         assert_eq!(
             std::fs::read_to_string(home.path().join("config.toml")).unwrap(),
@@ -308,6 +428,23 @@ mod tests {
         );
         assert_eq!((got.effort("plan"), got.effort("build")), ("auto", "off"));
         assert_eq!(got.colors, "256");
+        assert_eq!((got.ryterignore, got.other_ignores), (false, true));
+        assert_eq!(got.log_level, "debug");
+        assert_eq!(again.logs.level(), ryter_core::diag::Level::Debug);
+        assert!(
+            std::fs::read_to_string(home.path().join("settings.toml"))
+                .unwrap()
+                .contains("[logs]\nlevel = \"debug\"")
+        );
+        assert_eq!(
+            ryter_core::ryterignore::Ignores::from_config(&again.ignore),
+            got.ignores()
+        );
+        assert!(
+            std::fs::read_to_string(home.path().join("settings.toml"))
+                .unwrap()
+                .contains("[ignore]\nryterignore = false\nothers = true")
+        );
         assert_eq!(got, SidecarSettings::from_config(&cfg), "as saved");
         // What the engine reads: plan is back to its own default, build
         // sends nothing, and config.toml's review level is kept.
@@ -349,7 +486,8 @@ mod tests {
         let mut cfg = load(home.path());
         let good = SidecarSettings::from_config(&cfg);
         type Change = fn(&mut SidecarSettings);
-        let wrong: [(&str, Change); 6] = [
+        let wrong: [(&str, Change); 7] = [
+            ("No log level called loud", |s| s.log_level = "loud".into()),
             ("No connection called nowhere", |s| {
                 s.scout_connection = Some("nowhere".into());
             }),
@@ -476,6 +614,173 @@ mod tests {
         std::fs::write(home.path().join("config.toml"), "[map]\nchars = 300\n").unwrap();
         assert_eq!(load(home.path()).map.chars, 300);
     }
+
+    /// The CA file and proxy are checked before they're saved, saved to
+    /// settings.toml only, and read back.
+    #[test]
+    fn the_network_settings_are_checked_and_saved() {
+        let home = home_with("");
+        let mut cfg = load(home.path());
+        let good = SidecarSettings::from_config(&cfg);
+        assert_eq!(
+            (&good.ca_file, &good.proxy, &good.no_proxy),
+            (&None, &None, &None)
+        );
+        let mut s = good.clone();
+        s.ca_file = Some(home.path().join("missing.pem").display().to_string());
+        assert!(
+            save(home.path(), &mut cfg, &s)
+                .unwrap_err()
+                .starts_with("The CA file wasn't set:")
+        );
+        let mut s = good.clone();
+        s.proxy = Some("socks5://p:1080".into());
+        assert!(
+            save(home.path(), &mut cfg, &s)
+                .unwrap_err()
+                .contains("http://")
+        );
+        assert!(!home.path().join("settings.toml").exists());
+        let pem = home.path().join("ca.pem");
+        std::fs::write(&pem, TEST_CA).unwrap();
+        let mut s = good.clone();
+        s.ca_file = Some(format!(" {} ", pem.display()));
+        s.proxy = Some("Direct".into());
+        s.no_proxy = Some("localhost  .corp".into());
+        save(home.path(), &mut cfg, &s).unwrap();
+        let again = SidecarSettings::from_config(&load(home.path()));
+        assert_eq!(again.ca_file, Some(pem.display().to_string()));
+        assert_eq!(again.proxy.as_deref(), Some("none"));
+        assert_eq!(again.no_proxy.as_deref(), Some("localhost,.corp"));
+        assert_eq!(
+            std::fs::read_to_string(home.path().join("config.toml")).unwrap(),
+            ""
+        );
+        // Cleared again: the environment's proxy, and no CA file.
+        let mut back = again.clone();
+        back.ca_file = Some(String::new());
+        back.proxy = None;
+        back.no_proxy = Some(" ".into());
+        let mut cfg = load(home.path());
+        save(home.path(), &mut cfg, &back).unwrap();
+        assert_eq!(load(home.path()).network, Default::default());
+    }
+
+    /// A proxy password is never shown on either screen, and the row sent
+    /// back as shown keeps it; config.toml's network values, however they
+    /// are spelled, are not copied into settings.toml by another save.
+    #[test]
+    fn the_proxy_password_is_hidden_and_config_toml_stays_its_own() {
+        let home = home_with(
+            "[network]\nproxy = \"http://alice:S3cret@proxy.corp:3128\"\nno_proxy = \"localhost, .corp\"\n",
+        );
+        let mut cfg = load(home.path());
+        let shown = SidecarSettings::from_config(&cfg);
+        assert_eq!(
+            shown.proxy.as_deref(),
+            Some("http://alice:***@proxy.corp:3128")
+        );
+        let mut s = shown.clone();
+        s.colors = "mono".into();
+        save(home.path(), &mut cfg, &s).unwrap();
+        let text = std::fs::read_to_string(home.path().join("settings.toml")).unwrap();
+        assert!(!text.contains("[network]"), "{text}");
+        assert_eq!(
+            cfg.network.proxy.as_deref(),
+            Some("http://alice:S3cret@proxy.corp:3128")
+        );
+        assert_eq!(cfg.network.no_proxy.as_deref(), Some("localhost, .corp"));
+        // A password typed in the screen is saved, and shown hidden after.
+        let mut s = SidecarSettings::from_config(&cfg);
+        s.proxy = Some("bob:Pa55@proxy.corp:8080".into());
+        save(home.path(), &mut cfg, &s).unwrap();
+        let text = std::fs::read_to_string(home.path().join("settings.toml")).unwrap();
+        assert!(text.contains("http://bob:Pa55@proxy.corp:8080"), "{text}");
+        let mut cfg = load(home.path());
+        let again = SidecarSettings::from_config(&cfg);
+        assert_eq!(
+            again.proxy.as_deref(),
+            Some("http://bob:***@proxy.corp:8080")
+        );
+        save(home.path(), &mut cfg, &again).unwrap();
+        assert_eq!(
+            load(home.path()).network.proxy.as_deref(),
+            Some("http://bob:Pa55@proxy.corp:8080")
+        );
+        // Only the port changed, the password left as shown: it is kept.
+        let mut moved = again.clone();
+        moved.proxy = Some("http://bob:***@proxy.corp:3129".into());
+        save(home.path(), &mut cfg, &moved).unwrap();
+        assert_eq!(
+            load(home.path()).network.proxy.as_deref(),
+            Some("http://bob:Pa55@proxy.corp:3129")
+        );
+    }
+
+    /// A proxy changed in either screen's settings is taken out of the
+    /// live log from then on, however short its password (#243's review):
+    /// the log started before it knew nothing of it.
+    #[test]
+    fn a_saved_proxy_refreshes_the_logs_secrets() {
+        let home = home_with("");
+        let mut cfg = load(home.path());
+        ryter_core::diag::log::init(
+            home.path(),
+            ryter_core::diag::Level::Debug,
+            ryter_core::diag::Scrubber::default(),
+            "test",
+        );
+        // Where each password stands as one (after a `:`, before an `@`),
+        // here with no host after it, so only the known word finds it;
+        // never as a word in other text (#243's third review).
+        let line = "the upstream said alice:q7@ and bob:k!@ were refused (q7, k!)";
+        assert_eq!(ryter_core::diag::log::scrubber().scrub(line), line);
+        let mut s = SidecarSettings::from_config(&cfg);
+        s.proxy = Some("http://alice:q7@[::1]:3128".into());
+        save(home.path(), &mut cfg, &s).unwrap();
+        let mut s = SidecarSettings::from_config(&cfg);
+        s.proxy = Some("bob:k!@proxy.corp".into());
+        save(home.path(), &mut cfg, &s).unwrap();
+        let out = ryter_core::diag::log::scrubber().scrub(line);
+        assert_eq!(
+            out, "the upstream said alice:[redacted]@ and bob:[redacted]@ were refused (q7, k!)",
+            "both the new password and the one before"
+        );
+    }
+
+    /// ISRG Root X1, a public root: a file Ryter can read as a CA.
+    const TEST_CA: &str = "-----BEGIN CERTIFICATE-----
+MIIFazCCA1OgAwIBAgIRAIIQz7DSQONZRGPgu2OCiwAwDQYJKoZIhvcNAQELBQAw
+TzELMAkGA1UEBhMCVVMxKTAnBgNVBAoTIEludGVybmV0IFNlY3VyaXR5IFJlc2Vh
+cmNoIEdyb3VwMRUwEwYDVQQDEwxJU1JHIFJvb3QgWDEwHhcNMTUwNjA0MTEwNDM4
+WhcNMzUwNjA0MTEwNDM4WjBPMQswCQYDVQQGEwJVUzEpMCcGA1UEChMgSW50ZXJu
+ZXQgU2VjdXJpdHkgUmVzZWFyY2ggR3JvdXAxFTATBgNVBAMTDElTUkcgUm9vdCBY
+MTCCAiIwDQYJKoZIhvcNAQEBBQADggIPADCCAgoCggIBAK3oJHP0FDfzm54rVygc
+h77ct984kIxuPOZXoHj3dcKi/vVqbvYATyjb3miGbESTtrFj/RQSa78f0uoxmyF+
+0TM8ukj13Xnfs7j/EvEhmkvBioZxaUpmZmyPfjxwv60pIgbz5MDmgK7iS4+3mX6U
+A5/TR5d8mUgjU+g4rk8Kb4Mu0UlXjIB0ttov0DiNewNwIRt18jA8+o+u3dpjq+sW
+T8KOEUt+zwvo/7V3LvSye0rgTBIlDHCNAymg4VMk7BPZ7hm/ELNKjD+Jo2FR3qyH
+B5T0Y3HsLuJvW5iB4YlcNHlsdu87kGJ55tukmi8mxdAQ4Q7e2RCOFvu396j3x+UC
+B5iPNgiV5+I3lg02dZ77DnKxHZu8A/lJBdiB3QW0KtZB6awBdpUKD9jf1b0SHzUv
+KBds0pjBqAlkd25HN7rOrFleaJ1/ctaJxQZBKT5ZPt0m9STJEadao0xAH0ahmbWn
+OlFuhjuefXKnEgV4We0+UXgVCwOPjdAvBbI+e0ocS3MFEvzG6uBQE3xDk3SzynTn
+jh8BCNAw1FtxNrQHusEwMFxIt4I7mKZ9YIqioymCzLq9gwQbooMDQaHWBfEbwrbw
+qHyGO0aoSCqI3Haadr8faqU9GY/rOPNk3sgrDQoo//fb4hVC1CLQJ13hef4Y53CI
+rU7m2Ys6xt0nUW7/vGT1M0NPAgMBAAGjQjBAMA4GA1UdDwEB/wQEAwIBBjAPBgNV
+HRMBAf8EBTADAQH/MB0GA1UdDgQWBBR5tFnme7bl5AFzgAiIyBpY9umbbjANBgkq
+hkiG9w0BAQsFAAOCAgEAVR9YqbyyqFDQDLHYGmkgJykIrGF1XIpu+ILlaS/V9lZL
+ubhzEFnTIZd+50xx+7LSYK05qAvqFyFWhfFQDlnrzuBZ6brJFe+GnY+EgPbk6ZGQ
+3BebYhtF8GaV0nxvwuo77x/Py9auJ/GpsMiu/X1+mvoiBOv/2X/qkSsisRcOj/KK
+NFtY2PwByVS5uCbMiogziUwthDyC3+6WVwW6LLv3xLfHTjuCvjHIInNzktHCgKQ5
+ORAzI4JMPJ+GslWYHb4phowim57iaztXOoJwTdwJx4nLCgdNbOhdjsnvzqvHu7Ur
+TkXWStAmzOVyyghqpZXjFaH3pO3JLF+l+/+sKAIuvtd7u+Nxe5AW0wdeRlN8NwdC
+jNPElpzVmbUq4JUagEiuTDkHzsxHpFKVK7q4+63SM1N95R1NbdWhscdCb+ZAJzVc
+oyi3B43njTOQ5yOf+1CceWxG1bQVs5ZufpsMljq4Ui0/1lvh+wjChP4kqKOJ2qxq
+4RgqsahDYVvTH9w7jXbyLeiNdd8XM2w9U/t7y0Ff/9yi0GE44Za4rF2LN9d11TPA
+mRGunUHBcnWEvgJBQl9nJEiU0Zsnvgc/ubhPgXRR4Xq37Z0j4r7g1SgEEzwxA57d
+emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
+-----END CERTIFICATE-----
+";
 
     #[test]
     fn the_stop_notice_points_to_each_screen() {

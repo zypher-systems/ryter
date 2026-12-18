@@ -10,7 +10,7 @@ pub use transcript::transcript_snapshot;
 
 pub use client::{
     LiveServer, McpHub, McpServerState, McpServerStatus, RemoteTool, StatusSink, call_tool,
-    mcp_summary, search_tools, use_tool,
+    call_tool_parts, mcp_summary, search_tools, use_tool,
 };
 pub use listen::{check_tcp, default_socket_path, serve_tcp};
 pub use rpc::{RpcError, RpcId, RpcRequest, RpcResponse};

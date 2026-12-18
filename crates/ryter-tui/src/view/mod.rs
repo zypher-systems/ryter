@@ -22,6 +22,23 @@ use scroll::ChatScroll;
 /// it: shared with the window.
 pub use ryter_app::followed;
 
+/// The clipboard `^v` reads an image from: the system's
+/// ([`ryter_app::SystemClipboard`]), or a fake a test puts in.
+#[derive(Clone)]
+pub struct Clipboard(pub std::sync::Arc<dyn ryter_app::ClipboardProvider>);
+
+impl Default for Clipboard {
+    fn default() -> Self {
+        Self(std::sync::Arc::new(ryter_app::SystemClipboard::new()))
+    }
+}
+
+impl std::fmt::Debug for Clipboard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Clipboard")
+    }
+}
+
 /// How long a word on the last row stays (`copied 3 lines`).
 const FLASH_MS: u64 = 1800;
 /// How often the conversation scrolls a row while a selection is held past
@@ -157,6 +174,19 @@ pub struct View {
     pub activity: Activity,
     /// Composer.
     pub composer: Composer,
+    /// Images and PDFs waiting to go with the next message: the chips on
+    /// the prompt's first row (0.70.0).
+    pub attachments: ryter_app::Attachments,
+    /// Where `^v` reads an image from: the system clipboard, or a test's.
+    pub clipboard: Clipboard,
+    /// What the turn being started sends with its text: the tray, moved
+    /// here when the message went, and taken by the loop's `Submit`.
+    pub outgoing: Vec<ryter_core::media::Part>,
+    /// The tray and the words of the message that took it, kept until the
+    /// worker says it stored them (its `Media` for the user's parts). A
+    /// turn that ends first was refused (a model without vision), and they
+    /// come back to the prompt ([`View::give_back`]), as in the window.
+    pub sent: Option<(ryter_app::Attachments, String)>,
     /// Command palette when open.
     pub palette: Option<Palette>,
     /// The list of project files while an `@` mention is typed (#219).
@@ -193,6 +223,9 @@ pub struct View {
     pub cancelling: bool,
     /// `Ctrl+O`: every edit's diff shown whole instead of folded.
     pub diffs_expanded: bool,
+    /// The edit row `Alt+↑`/`Alt+↓` picked (a message id): `Alt+E` opens
+    /// its file in the editor.
+    pub picked_edit: Option<u64>,
     /// Project path shown in the header (`~/workspace/ryter`).
     pub cwd: String,
     /// Current git branch, if any.
@@ -238,6 +271,11 @@ pub struct View {
     pub ctx_messages: Option<usize>,
     /// Per-contributor token estimates.
     pub ctx_breakdown: Vec<(String, u64)>,
+    /// What the system prompt holds, part by part (`/context`).
+    pub ctx_parts: Vec<ryter_core::event::ContextPart>,
+    /// What `/context` says of the ignore files: how many paths
+    /// `.ryterignore` leaves out (`ryter_core::ryterignore::context_line`).
+    pub ctx_ignored: Option<String>,
     /// `$2/M input / $6/M output` for the active model.
     pub price_label: String,
     /// Last known USD / million input.
@@ -349,6 +387,9 @@ pub struct View {
     pub recent_commands: Vec<String>,
     /// Connectivity test status per connection.
     pub conn_tests: BTreeMap<String, String>,
+    /// A local runtime's state per connection, as `/provider` asked it
+    /// (`Ollama · running · qwen3:8b loaded`).
+    pub runtime_states: BTreeMap<String, String>,
     /// Last export path reported by `/spend`.
     pub last_export: Option<String>,
     /// Monotonic clock in ms, advanced by the loop.
@@ -533,6 +574,10 @@ impl View {
             reasoning: BTreeMap::new(),
             activity: Activity::new(ActivityMode::Collapsed),
             composer: Composer::new(),
+            attachments: ryter_app::Attachments::default(),
+            clipboard: Clipboard::default(),
+            outgoing: Vec::new(),
+            sent: None,
             palette: None,
             mention: None,
             mention_closed: None,
@@ -549,6 +594,7 @@ impl View {
             bench_sandbox: "workspace",
             cancelling: false,
             diffs_expanded: false,
+            picked_edit: None,
             cwd,
             git_branch: None,
             perm_mode: "ask".into(),
@@ -573,6 +619,8 @@ impl View {
             ctx_window_assumed: false,
             ctx_messages: None,
             ctx_breakdown: Vec::new(),
+            ctx_parts: Vec::new(),
+            ctx_ignored: None,
             price_label: String::new(),
             price_in: None,
             catalog_rates: BTreeMap::new(),
@@ -618,6 +666,7 @@ impl View {
             caps_terminal: false,
             recent_commands: Vec::new(),
             conn_tests: BTreeMap::new(),
+            runtime_states: BTreeMap::new(),
             last_export: None,
             now_ms: 0,
             last_typed_ms: None,
@@ -814,6 +863,9 @@ impl View {
 
     /// Start a turn from user text: push the message, anchor, mark busy.
     pub fn submit_user(&mut self, shown: String, expanded: String) -> Action {
+        // A pick belongs to what was on screen before this message: it
+        // never outlives it, so a later Esc cancels the turn instead.
+        self.picked_edit = None;
         // While the model works, a message steers it: it is handed over at
         // the model's next round (#131).
         if self.busy {
@@ -830,13 +882,74 @@ impl View {
             return self.enqueue(shown, expanded);
         }
         self.history.push(&shown);
-        self.start_turn(shown, expanded)
+        // The tray goes with this message, and is shown under it.
+        // A copy is kept until the worker stores it; `take` keeps the
+        // count of pasted images, so the next is `pasted image 2`.
+        if !self.attachments.is_empty() {
+            self.sent = Some((self.attachments.clone(), expanded.clone()));
+        }
+        let parts = self.attachments.take();
+        let action = self.start_turn(shown, expanded);
+        if !parts.is_empty()
+            && let Some(m) = self.messages.last_mut()
+        {
+            m.meta.media = parts.iter().map(|p| p.info().tag()).collect();
+            m.touch();
+        }
+        self.outgoing = parts;
+        action
+    }
+
+    /// Where a relative path given to `/attach`, or pasted, starts: the
+    /// project's folder.
+    pub fn attach_dir(&self) -> std::path::PathBuf {
+        self.workspace
+            .clone()
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_default()
+    }
+
+    /// Why a message can't take the tray now, if it can't: images and PDFs
+    /// go with a new turn, never with a steer or a queued message.
+    pub fn attachments_wait(&self) -> Option<&'static str> {
+        (!self.attachments.is_empty() && (self.busy || self.turn_open || !self.queued.is_empty()))
+            .then_some(ryter_app::attach::NOT_WHILE_BUSY)
+    }
+
+    /// The turn ended before the worker stored the files that went with
+    /// its message (a model without vision refused them, before anything
+    /// was sent): they go back on the tray, and the message's words into an
+    /// empty prompt, to send again on another model. A tray filled since is
+    /// left as it is.
+    pub fn give_back(&mut self) {
+        let Some((back, text)) = self.sent.take() else {
+            return;
+        };
+        if !self.attachments.is_empty() {
+            return;
+        }
+        self.attachments = back;
+        if self.composer.is_empty() {
+            self.composer.set_text(&text);
+        }
+    }
+
+    /// A chip and what it holds, as the prompt's tray row says it:
+    /// `[image 1] shot.png · 1 KB`.
+    pub fn attachment_line(a: &ryter_app::Attachment) -> String {
+        format!(
+            "{} {} · {}",
+            a.chip(),
+            a.name,
+            ryter_core::media::size_label(a.bytes)
+        )
     }
 
     /// Show `shown` as the user's message of a new turn and mark busy.
     /// Recording it in the prompt history is the caller's: a queued message
     /// was recorded when it was queued.
     fn start_turn(&mut self, shown: String, expanded: String) -> Action {
+        self.picked_edit = None;
         self.turn += 1;
         let turn = self.turn;
         self.push(MessageKind::User, shown);
@@ -976,6 +1089,7 @@ impl View {
     pub fn reset_transcript(&mut self) -> usize {
         self.rack = ryter_core::rack::Rack::default();
         self.messages.clear();
+        self.picked_edit = None;
         self.reasoning.clear();
         self.history.clear();
         self.turn = 0;
@@ -1246,6 +1360,8 @@ fn model_row(id: &str, window: u64, input: f64, output: f64) -> ryter_core::Mode
         connection: None,
         created: None,
         tools: None,
+        images: None,
+        runtime: None,
     }
 }
 

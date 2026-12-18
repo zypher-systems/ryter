@@ -1,0 +1,24 @@
+ ●●● RYTER
+    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
+      context                                                           5% ┃
+      used ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌  5%  12.4k / 256k tokens               ┃
+      6 transcript messages                                                ┃
+                                                                           ┃
+      contributor    tokens  share                                         ┃
+      system prompt    9.8k    60%                                         ┃
+      tool output      2.1k    12%                                         ┃
+      tool schemas     4.3k    26%                                         ┆
+                                                                           ┆
+      what the prompt holds                                                ┆
+      part          from                                           tokens  ┆
+     ›prompt        shipped                                          4.1k  ┆
+      rules         ~/.ryter/RYTER.md                                 300  ┆
+      ↑↓ part   enter open   c compact   r refresh   esc                   ┆
+    ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
+
+
+  ╭──────────────────────────────────────────────────────────────────────────╮
+  │ Build  › what should change?                                             │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+
+                                                                          Build

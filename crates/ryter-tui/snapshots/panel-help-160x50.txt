@@ -17,7 +17,7 @@
        ^g         release/grab the mouse (release it to select and copy text)                                    ┃  ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
        f1         open /help                                                                                     ┃  ┊ 12k of 256k                           5%
        esc        back one level                                                                                 ┃  ┊
-                                                                                                                 ┃  ┊
+                                                                                                                 ┆  ┊
       CHAT SCROLL                                                                                                ┆  ┊
        pgup       scroll one viewport up                                                                         ┆  ┊
        pgdn       scroll one viewport down                                                                       ┆  ┊
@@ -29,12 +29,12 @@
        ^↓         next turn                                                                                      ┆  ┊
        ⌥pgup      reasoning pane up                                                                              ┆  ┊
        ⌥pgdn      reasoning pane down                                                                            ┆  ┊
+       ⌥↑         pick an edit row in the conversation, newer to older                                           ┆  ┊
+       ⌥↓         pick the next edit row; past the newest, none                                                  ┆  ┊
+       ⌥e         open the picked edit (or the newest) in $VISUAL/$EDITOR at its line                            ┆  ┊
                                                                                                                  ┆  ┊
       COMPOSER                                                                                                   ┆  ┊
        enter      send (while working: steer); on an empty prompt, open the newest full output saved             ┆  ┊
-       ^n         send when the turn is done                                                                     ┆  ┊
-       ⇧enter     newline                                                                                        ┆  ┊
-       ⌥enter     newline                                                                                        ┆  ┊
       ←→ section   ↑↓ scroll   pgup pgdn page   esc close                                                        ┆  ┊
     ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘  ┊
                                                                                                                     ┊

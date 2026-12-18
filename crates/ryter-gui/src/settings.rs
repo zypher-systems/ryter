@@ -22,8 +22,12 @@ use super::{Session, models_changed, notice};
 pub const SETTINGS_EVENT: &str = "settings";
 /// A connection's test: how its model list answered.
 pub const TEST_EVENT: &str = "settings_test";
+/// A local runtime's state: `{"name", "line", "reachable"}`.
+pub const RUNTIME_EVENT: &str = "settings_runtime";
 /// The doctor's checks.
 pub const DOCTOR_EVENT: &str = "doctor";
+/// A bug report was saved (its path and files), or why not.
+pub const BUG_REPORT_EVENT: &str = "bug_report";
 /// What sessions and checkpoints take up, and each cleanup's plan.
 pub const STORAGE_EVENT: &str = "storage";
 /// A skill's or command's file, to edit in the window.
@@ -39,6 +43,85 @@ static UPDATING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 
 /// The modes that can have a model of their own.
 const MODES: [&str; 2] = ["plan", "build"];
+
+/// Tell the page a bug report was saved, or why not: the `bug_report`
+/// event its button waits on, and a notice.
+fn report_saved(app: &AppHandle, saved: &Result<ryter_core::diag::bundle::Saved, String>) {
+    let shown = report_shown(saved);
+    let _ = app.emit(BUG_REPORT_EVENT, &shown);
+    notice(app, shown["text"].as_str().unwrap_or_default());
+}
+
+fn report_shown(saved: &Result<ryter_core::diag::bundle::Saved, String>) -> Value {
+    match saved {
+        Ok(r) => {
+            json!({ "ok": true, "path": r.path, "files": r.files, "text": ryter_app::diag::saved_line(r) })
+        }
+        Err(why) => json!({ "ok": false, "text": why }),
+    }
+}
+
+/// The session as a bug report needs it, kept where a report can be saved
+/// without the session's thread: that thread may be the one that crashed.
+#[derive(Debug, Clone)]
+pub struct Seen {
+    /// `~/.ryter`.
+    pub home: std::path::PathBuf,
+    /// The project.
+    pub cwd: std::path::PathBuf,
+    /// The project's `.ryter/` is trusted.
+    pub trusted: bool,
+    /// The open session.
+    pub session_id: String,
+}
+
+static SEEN: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
+
+/// Remember the session for [`report_alone`]. Called when it starts and
+/// whenever another session opens.
+pub fn seen(s: Seen) {
+    // A thread that panicked holding the lock left nothing half-written.
+    *SEEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(s);
+}
+
+/// Save a bug report without the session's thread, which has ended (a
+/// panic: its crash file is in the logs). The config is read again from
+/// disk, since the session's copy went with its thread. Runs on a thread
+/// of its own and answers as the session's thread would.
+pub fn report_alone(app: AppHandle, v: Value) {
+    std::thread::spawn(move || {
+        let seen = SEEN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        report_saved(&app, &save_alone(seen.as_ref(), &v));
+    });
+}
+
+/// [`report_alone`]'s work, apart from the window.
+fn save_alone(seen: Option<&Seen>, v: &Value) -> Result<ryter_core::diag::bundle::Saved, String> {
+    let Some(seen) = seen else {
+        return Err("The session never started, so there is nothing to report from here: run ryter doctor in a terminal.".to_string());
+    };
+    let cfg = config::load_at(&seen.home, Some(&seen.cwd), seen.trusted)
+        .map_err(|e| format!("The config didn't read, so no bug report was saved: {e}"))?;
+    ryter_app::diag::save_report(&ryter_app::diag::Report {
+        home: &seen.home,
+        cwd: &seen.cwd,
+        trusted: seen.trusted,
+        sandbox: cfg
+            .sandbox
+            .profile()
+            .unwrap_or(ryter_core::sandbox::SandboxProfile::Off),
+        cfg: &cfg,
+        program: "window",
+        session_id: &seen.session_id,
+        transcript: v.get("transcript").and_then(Value::as_bool) == Some(true),
+        folder: str_of(v, "folder"),
+    })
+}
 
 /// The sheet's picture: read from the session's config and Ryter's home.
 pub fn snapshot(s: &Session) -> Value {
@@ -58,6 +141,8 @@ pub fn snapshot(s: &Session) -> Value {
                 "openrouter": c.is_openrouter(),
                 "routing": c.routing,
                 "removable": user.iter().any(|u| u == name),
+                // A local runtime, whose state Connections asks.
+                "local": ryter_core::llm::runtime::may_be_local(c),
                 "active": *name == s.connection,
             })
         })
@@ -137,8 +222,22 @@ pub fn snapshot(s: &Session) -> Value {
         // and the terminal's colors, as ryter-app saves them for both
         // screens.
         "sidecar": ryter_app::SidecarSettings::from_config(&s.cfg),
+        // What the ignore files do, in the words /settings and /context use.
+        "ignore_about": ryter_core::ryterignore::ABOUT,
         "efforts": ryter_app::sidecar_settings::EFFORTS,
         "colors": ryter_app::sidecar_settings::COLORS,
+        // The log level and the bug report (Settings > Doctor), in the
+        // words /settings and /doctor use.
+        "diag": {
+            "levels": ryter_core::diag::LEVELS,
+            "log_note": ryter_app::diag::LOG_NOTE,
+            "logs": ryter_core::diag::logs_dir(&s.home),
+            "default_folder": ryter_app::diag::default_folder(&s.home),
+            "save": ryter_app::diag::SAVE_LABEL,
+            "about": ryter_app::diag::ABOUT,
+            "transcript": ryter_app::diag::TRANSCRIPT_LABEL,
+            "transcript_note": ryter_app::diag::TRANSCRIPT_NOTE,
+        },
         "permissions": s.cfg.permissions,
         "hooks": s.cfg.hooks,
         "mcp": {
@@ -171,6 +270,8 @@ pub fn snapshot(s: &Session) -> Value {
             "project": std::fs::read_to_string(&project_rules_path).unwrap_or_default(),
             "project_where": project_rules_label,
         },
+        // No RYTER.md or AGENTS.md yet: Settings > Rules offers /init.
+        "rules_missing": !project_rules_path.is_file(),
     })
 }
 
@@ -237,7 +338,12 @@ pub fn act(s: &mut Session, app: &AppHandle, v: &Value) {
                 Err(e) => notice(app, &format!("Couldn't save the key: {e}")),
             }
         }
-        "test_connection" => test_connection(s, app, str_of(v, "name")),
+        "test_connection" => {
+            let name = str_of(v, "name").to_string();
+            runtime_states(s, app, Some(&name));
+            test_connection(s, app, &name);
+        }
+        "runtime_states" => runtime_states(s, app, None),
         "list_models" => {
             let _ = s.engine.work.send(Work::ListAllModels);
         }
@@ -511,7 +617,7 @@ pub fn act(s: &mut Session, app: &AppHandle, v: &Value) {
             }
         }
         "doctor" => {
-            let report = ryter_core::doctor::run(ryter_core::doctor::DoctorOpts {
+            let mut report = ryter_core::doctor::run(ryter_core::doctor::DoctorOpts {
                 home: &s.home,
                 cwd: &s.cwd,
                 trusted: s.trusted,
@@ -521,20 +627,46 @@ pub fn act(s: &mut Session, app: &AppHandle, v: &Value) {
                     .profile()
                     .unwrap_or(ryter_core::sandbox::SandboxProfile::Off),
             });
-            let rows: Vec<Value> = report
+            // The active connection is reached on a thread of its own, as
+            // the TUI does: its row waits, the rest show at once, and the
+            // whole report comes again when it answers.
+            report
                 .checks
-                .iter()
-                .map(|c| json!({ "name": c.name, "status": format!("{:?}", c.status).to_lowercase(), "detail": c.detail }))
-                .collect();
-            let _ = app.emit(
-                DOCTOR_EVENT,
-                &json!({ "checks": rows, "failed": report.failed() }),
-            );
+                .push(ryter_core::doctor::reach_pending(&s.connection));
+            let _ = app.emit(DOCTOR_EVENT, &doctor_view(&report));
+            let cfg = s.cfg.clone();
+            let connection = s.connection.clone();
+            let app = app.clone();
+            std::thread::spawn(move || {
+                let answered = ryter_core::doctor::reach(&cfg, &connection);
+                if let Some(row) = report.checks.iter_mut().find(|c| c.name == answered.name) {
+                    *row = answered;
+                }
+                let _ = app.emit(DOCTOR_EVENT, &doctor_view(&report));
+            });
             return;
         }
         "storage" => {
             let _ = app.emit(STORAGE_EVENT, &storage_view(s));
             return;
+        }
+        "bug_report" => {
+            let saved = ryter_app::diag::save_report(&ryter_app::diag::Report {
+                home: &s.home,
+                cwd: &s.cwd,
+                trusted: s.trusted,
+                sandbox: s
+                    .cfg
+                    .sandbox
+                    .profile()
+                    .unwrap_or(ryter_core::sandbox::SandboxProfile::Off),
+                cfg: &s.cfg,
+                program: "window",
+                session_id: &s.session_id,
+                transcript: v.get("transcript").and_then(Value::as_bool) == Some(true),
+                folder: str_of(v, "folder"),
+            });
+            return report_saved(app, &saved);
         }
         "storage_clean" => {
             let Some(cleanup) = cleanup_of(v) else {
@@ -856,6 +988,28 @@ fn save_hats(s: &mut Session, app: &AppHandle) {
     });
 }
 
+/// Ask each local connection's runtime (or only `only`'s) how it stands,
+/// each on a thread of its own, as the TUI's `/provider` does on opening.
+/// The answers come back as [`RUNTIME_EVENT`]. Cloud connections are never
+/// asked.
+fn runtime_states(s: &Session, app: &AppHandle, only: Option<&str>) {
+    for (name, conn) in &s.cfg.connections {
+        if only.is_some_and(|o| o != name) || !ryter_core::llm::runtime::may_be_local(conn) {
+            continue;
+        }
+        let key = resolve_secret(&s.cfg, &ConnectionId::new(name)).unwrap_or_default();
+        let (app, conn, name) = (app.clone(), conn.clone(), name.clone());
+        std::thread::spawn(move || {
+            if let Some(st) = ryter_core::llm::runtime::state_blocking(&conn, &key) {
+                let _ = app.emit(
+                    RUNTIME_EVENT,
+                    &json!({ "name": name, "line": st.line, "reachable": st.reachable }),
+                );
+            }
+        });
+    }
+}
+
 /// A connection's model list, timed, on a thread of its own, as the TUI's
 /// test does. The answer comes back as [`TEST_EVENT`].
 fn test_connection(s: &Session, app: &AppHandle, name: &str) {
@@ -1046,7 +1200,42 @@ fn read_sidecar(cfg: &config::Config, v: &Value) -> ryter_app::SidecarSettings {
     if let Some(c) = opt_str(x, "colors") {
         out.colors = c;
     }
+    if let Some(b) = x.get("ryterignore").and_then(Value::as_bool) {
+        out.ryterignore = b;
+    }
+    if let Some(b) = x.get("other_ignores").and_then(Value::as_bool) {
+        out.other_ignores = b;
+    }
+    if let Some(l) = opt_str(x, "log_level") {
+        out.log_level = l;
+    }
+    // The network rows: an empty one (or null) is none set; the save
+    // checks and tidies them.
+    for (key, into) in [
+        ("ca_file", &mut out.ca_file),
+        ("proxy", &mut out.proxy),
+        ("no_proxy", &mut out.no_proxy),
+    ] {
+        if let Some(v) = x.get(key) {
+            *into = v
+                .as_str()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string);
+        }
+    }
     out
+}
+
+/// The doctor's report as the sheet draws it: each row's status is `ok`,
+/// `warn`, `fail`, or `pending` while it is still being checked.
+fn doctor_view(report: &ryter_core::doctor::Report) -> Value {
+    let rows: Vec<Value> = report
+        .checks
+        .iter()
+        .map(|c| json!({ "name": c.name, "status": format!("{:?}", c.status).to_lowercase(), "detail": c.detail }))
+        .collect();
+    json!({ "checks": rows, "failed": report.failed() })
 }
 
 /// The sheet's two update choices, into `update`; what's wrong, if one
@@ -1314,6 +1503,40 @@ fn bench_step(p: &ryter_bench::Progress) -> Value {
 mod tests {
     use super::*;
 
+    /// With the session's thread gone, a bug report is still saved, from
+    /// the config on disk, and says so the same way; with no session ever
+    /// seen it says why not.
+    #[test]
+    fn a_bug_report_is_saved_without_the_sessions_thread() {
+        let home = tempfile::TempDir::new().unwrap();
+        let cwd = tempfile::TempDir::new().unwrap();
+        let out = tempfile::TempDir::new().unwrap();
+        let seen = Seen {
+            home: home.path().to_path_buf(),
+            cwd: cwd.path().to_path_buf(),
+            trusted: false,
+            session_id: "none".into(),
+        };
+        let v = json!({ "do": "bug_report", "transcript": false, "folder": out.path() });
+        let saved = save_alone(Some(&seen), &v).expect("saved");
+        assert!(
+            saved.path.starts_with(out.path()),
+            "{}",
+            saved.path.display()
+        );
+        let shown = report_shown(&Ok(saved));
+        assert_eq!(shown["ok"], true);
+        assert!(
+            shown["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("Bug report saved")
+        );
+        let refused = report_shown(&save_alone(None, &v));
+        assert_eq!(refused["ok"], false);
+        assert!(refused["text"].as_str().unwrap().contains("never started"));
+    }
+
     /// Settings → Updates reads both choices, and refuses a word it
     /// doesn't know without changing either.
     #[test]
@@ -1340,6 +1563,41 @@ mod tests {
     /// ryter-app, it loads back as the TUI's /settings reads it, and
     /// config.toml is the same to the byte.
     #[test]
+    fn the_network_rows_are_read_as_the_tui_sends_them() {
+        let cfg = config::Config::default();
+        let sent = read_sidecar(
+            &cfg,
+            &json!({ "sidecar": { "ca_file": " ~/corp.pem ", "proxy": "proxy.corp:3128", "no_proxy": "" } }),
+        );
+        assert_eq!(sent.ca_file.as_deref(), Some("~/corp.pem"));
+        assert_eq!(sent.proxy.as_deref(), Some("proxy.corp:3128"));
+        assert_eq!(sent.no_proxy, None, "empty is none set");
+        // What the save makes of the proxy, the CA file left out.
+        let mut p = sent.clone();
+        p.ca_file = None;
+        assert_eq!(
+            p.checked(&cfg).unwrap().proxy.as_deref(),
+            Some("http://proxy.corp:3128")
+        );
+        // Not sent: kept.
+        let mut with = cfg.clone();
+        with.network.proxy = Some("none".into());
+        assert_eq!(
+            read_sidecar(&with, &json!({ "sidecar": { "colors": "16" } }))
+                .proxy
+                .as_deref(),
+            Some("none")
+        );
+        // The doctor's rows, a waiting one included, as the sheet reads them.
+        let report = ryter_core::doctor::Report {
+            checks: vec![ryter_core::doctor::reach_pending("openrouter")],
+        };
+        let v = doctor_view(&report);
+        assert_eq!(v["checks"][0]["status"], "pending");
+        assert_eq!(v["checks"][0]["name"], "reach openrouter");
+    }
+
+    #[test]
     fn the_sidecar_settings_are_read_and_saved() {
         let home = tempfile::TempDir::new().unwrap();
         let original = "[scout]\nmodel = \"hand-typed\"\n";
@@ -1358,6 +1616,9 @@ mod tests {
                 "map_chars": 4000,
                 "reasoning_effort": { "build": "high" },
                 "colors": "16",
+                "ryterignore": false,
+                "other_ignores": true,
+                "log_level": "info",
             } }),
         );
         assert_eq!(sent.effort("plan"), "auto", "not sent, kept");
@@ -1376,6 +1637,8 @@ mod tests {
             ("auto", "high")
         );
         assert_eq!(back.colors, "16");
+        assert_eq!((back.ryterignore, back.other_ignores), (false, true));
+        assert_eq!(back.log_level, "info", "Settings > Doctor's log level");
         assert_eq!(
             std::fs::read_to_string(home.path().join("config.toml")).unwrap(),
             original
@@ -1389,6 +1652,30 @@ mod tests {
             (cleared.scout_connection, cleared.scout_model),
             (None, None)
         );
+    }
+
+    /// Settings > Doctor saves a bug report through the session, with the
+    /// transcript box and the folder, and its log level through the same
+    /// save as the TUI's /settings; the page's script errors go to the log.
+    #[test]
+    fn the_doctor_section_saves_a_report_and_the_log_level() {
+        let js = include_str!("../ui/settings.js");
+        let diag = &js[js.find("function diagParts(s)").unwrap()..];
+        let diag = &diag[..diag.find("\n}\n").unwrap()];
+        assert!(
+            diag.contains(
+                "act({ do: \"bug_report\", transcript: b.transcript, folder: b.folder.trim() })"
+            ) && diag.contains("sidecar: { log_level: v }"),
+            "{diag}"
+        );
+        assert!(
+            js.contains("bug: { transcript: false,"),
+            "the box starts unticked"
+        );
+        assert!(js.contains("listen(\"bug_report\""));
+        let app = include_str!("../ui/app.js");
+        assert!(app.contains("invoke(\"page_error\""));
+        assert!(app.contains("window.addEventListener(\"unhandledrejection\""));
     }
 
     /// Settings > Models' price fields read as the TUI's line does: all

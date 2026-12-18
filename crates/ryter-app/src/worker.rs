@@ -31,6 +31,10 @@ pub enum Work {
     Turn {
         /// Prompt.
         text: String,
+        /// Images and PDFs sent with it ([`crate::attach::Attachments::take`]).
+        /// A model that can't take them refuses the turn with a plain line,
+        /// and nothing is sent.
+        attachments: Vec<ryter_core::media::Part>,
         /// Optional reply channel.
         reply: Option<mpsc::Sender<String>>,
         /// Per-request cancellation when this turn came from MCP.
@@ -421,6 +425,7 @@ pub fn run(init: WorkerInit) {
             Err(RecvTimeoutError::Timeout) => {}
             Ok(Work::Turn {
                 text,
+                attachments,
                 reply,
                 inbound,
             }) => {
@@ -432,7 +437,7 @@ pub fn run(init: WorkerInit) {
                     } else {
                         a.ctx.cancel.reset();
                     }
-                    let out = match rt.block_on(a.turn(&text)) {
+                    let out = match rt.block_on(a.turn_with(&text, attachments)) {
                         Ok(r) => r.text,
                         // The agent reported it, before closing the turn.
                         Err(_) => String::new(),
@@ -700,6 +705,11 @@ pub fn run(init: WorkerInit) {
                 saved.apply(&mut cfg);
                 if let Some(c) = agent.as_mut().and_then(|a| a.cfg.as_mut()) {
                     saved.apply(c);
+                }
+                // The tools read the ignore files from the next call on,
+                // and the map is remade at the next turn to match.
+                if let Some(a) = agent.as_mut() {
+                    a.set_ignores(saved.ignores());
                 }
             }
             Ok(Work::ListAllModels) => {
@@ -1284,6 +1294,7 @@ fn build_agent(b: BuildAgent<'_>) -> Agent {
             sessions: Vec::new(),
             search: ryter_core::tools::Search::from_config(&b.cfg.search),
             seen: Default::default(),
+            ignores: ryter_core::ryterignore::Ignores::from_config(&b.cfg.ignore),
         },
         connection: b.conn_name,
         model: b.model,
@@ -1310,6 +1321,7 @@ fn build_agent(b: BuildAgent<'_>) -> Agent {
         last_check: None,
         session_turns: 0,
         skills: Default::default(),
+        nested_instructions: Vec::new(),
     }
 }
 

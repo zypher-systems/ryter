@@ -19,7 +19,7 @@
       not a git repository                                                                                          ┊
                                                                                                                     ┊
                                                                                                                     ┊
-      ↑↓ file   ←→ change   x drop change   X undo file   tab scope   c commit   esc                                ┊
+      ↑↓ file   ←→ change   e edit   x drop change   X undo file   tab scope   c commit   esc                       ┊
     ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘  ┊
                                                                                                                     ┊
                                                                                                                     ┊

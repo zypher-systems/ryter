@@ -176,7 +176,7 @@ impl RunFile {
              # model's verbs for those. Change it here or ask the build mode to propose\n\
              # a new one; Ryter asks you to approve it again.\n",
         );
-        s.push_str(&format!("schema = {}\n", crate::schema::SCHEMA));
+        s.push_str(&format!("schema = {}\n", crate::schema::WRITES));
         if let Some(v) = &self.start {
             s.push_str(&format!("start = {}\n", quoted(v)));
         }
@@ -511,7 +511,9 @@ pub fn ask(url: &str, timeout: Duration) -> Answer {
     // created and dropped outside that runtime. HTTPS must complete TLS
     // and return an HTTP response, rather than merely accept a TCP socket.
     std::thread::spawn(move || {
-        let result = reqwest::blocking::Client::builder()
+        // The product is on this machine: its CA file applies, the proxy
+        // never does.
+        let result = crate::net::blocking()
             .no_proxy()
             .timeout(timeout)
             .redirect(reqwest::redirect::Policy::none())

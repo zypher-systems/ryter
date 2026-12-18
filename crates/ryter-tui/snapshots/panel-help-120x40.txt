@@ -27,8 +27,8 @@
     ^↓         next turn                                                              ┆ ┊
     ⌥pgup      reasoning pane up                                                      ┆ ┊
     ⌥pgdn      reasoning pane down                                                    ┆ ┊
-                                                                                      ┆ ┊
-   COMPOSER                                                                           ┆ ┊
+    ⌥↑         pick an edit row in the conversation, newer to older                   ┆ ┊
+    ⌥↓         pick the next edit row; past the newest, none                          ┆ ┊
    ←→ section   ↑↓ scroll   pgup pgdn page   esc close                                ┆ ┊
  ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊
                                                                                         ┊

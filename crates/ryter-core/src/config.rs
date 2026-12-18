@@ -42,6 +42,13 @@ pub struct Config {
     /// `[map]`: the project map put in front of the model at a session's start.
     #[serde(default)]
     pub map: MapConfig,
+    /// `[ignore]`: the ignore files that narrow the map, grep, glob and
+    /// list_dir (`.ryterignore`). Not a security boundary.
+    #[serde(default)]
+    pub ignore: IgnoreConfig,
+    /// `[logs]`: the diagnostic log in `~/.ryter/logs` (off by default).
+    #[serde(default)]
+    pub logs: LogsConfig,
     /// Per-model USD rates; always wins over shipped / catalog prices.
     #[serde(default)]
     pub pricing: BTreeMap<String, PriceOverride>,
@@ -66,6 +73,10 @@ pub struct Config {
     /// Where `web_search` looks.
     #[serde(default)]
     pub search: SearchConfig,
+    /// `[network]`: a CA file and a proxy for every request Ryter makes
+    /// (`crate::net`). The user's own files only: a project's is ignored.
+    #[serde(default)]
+    pub network: NetworkConfig,
     /// What the build and test hats ask about, beyond the gate's fixed
     /// rules: the user's own answers, by pattern.
     #[serde(default)]
@@ -110,6 +121,8 @@ impl Default for Config {
             limits: LimitsConfig::default(),
             scout: ScoutConfig::default(),
             map: MapConfig::default(),
+            ignore: IgnoreConfig::default(),
+            logs: LogsConfig::default(),
             pricing: BTreeMap::new(),
             context_windows: BTreeMap::new(),
             mcp: McpSettings::default(),
@@ -118,6 +131,7 @@ impl Default for Config {
             sandbox: SandboxConfig::default(),
             features: FeaturesConfig::default(),
             search: SearchConfig::default(),
+            network: NetworkConfig::default(),
             permissions: crate::permissions::Permissions::default(),
             tools_mode: default_tools_mode(),
             ui: UiConfig::default(),
@@ -388,6 +402,29 @@ impl SearchConfig {
             .eq_ignore_ascii_case("tavily")
             .then_some("tavily")
     }
+}
+
+/// `[network]`: what a corporate network needs, for every request Ryter
+/// makes (`crate::net`). Set in `/settings` or the window's Settings →
+/// Connections, saved to `settings.toml`; `config.toml` may name them too.
+/// A project's own file never does: a CA or a proxy from a repository
+/// could read every request.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NetworkConfig {
+    /// A PEM (or DER) file of extra roots to trust, beside the bundled
+    /// ones and the system's store. `~/` is the home folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ca_file: Option<String>,
+    /// `http://host:port` (credentials allowed) for every request, over
+    /// `HTTPS_PROXY` and the rest; `none` turns every proxy off. Unset,
+    /// the environment's proxy is used.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<String>,
+    /// Hosts, domains and ranges that go direct, comma-separated; replaces
+    /// `NO_PROXY`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub no_proxy: Option<String>,
 }
 
 /// One named LLM endpoint.
@@ -726,6 +763,53 @@ impl Default for MapConfig {
         Self {
             chars: crate::map::DEFAULT_CHARS,
         }
+    }
+}
+
+/// `[ignore]`: the ignore files Ryter reads beside `.gitignore`. They
+/// narrow what the map, `grep`, `glob` and `list_dir` show the model, in
+/// gitignore syntax. They are not a security boundary: `read_file` and
+/// `bash` still reach every file (the gate's secrets rule is what keeps
+/// files back).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IgnoreConfig {
+    /// Read `.ryterignore` files.
+    pub ryterignore: bool,
+    /// Read `.aiderignore` and `.cursorignore` files too.
+    pub others: bool,
+}
+
+impl Default for IgnoreConfig {
+    fn default() -> Self {
+        Self {
+            ryterignore: true,
+            others: false,
+        }
+    }
+}
+
+/// `[logs]`: the diagnostic log, written to `~/.ryter/logs` only. Nothing
+/// leaves the machine; no key, token or message text is written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LogsConfig {
+    /// `off`, `error`, `warn`, `info` or `debug` ([`crate::diag::LEVELS`]).
+    pub level: String,
+}
+
+impl Default for LogsConfig {
+    fn default() -> Self {
+        Self {
+            level: "off".into(),
+        }
+    }
+}
+
+impl LogsConfig {
+    /// The level in effect: a word that names none is `off`.
+    pub fn level(&self) -> crate::diag::Level {
+        crate::diag::Level::parse(&self.level).unwrap_or_default()
     }
 }
 
@@ -1143,7 +1227,10 @@ pub fn home_dir() -> PathBuf {
 pub fn load(project_root: Option<&Path>, trusted: bool) -> Result<Config> {
     let home = home_dir();
     let _ = write_default_config(&home);
-    load_at(&home, project_root, trusted)
+    let cfg = load_at(&home, project_root, trusted)?;
+    // Every client built from here on carries the CA file and the proxy.
+    crate::net::configure(&cfg.network);
+    Ok(cfg)
 }
 
 /// Write `config.example.toml` to `home/config.toml` when missing.
@@ -1209,6 +1296,7 @@ pub fn load_at(home: &Path, project_root: Option<&Path>, trusted: bool) -> Resul
                 // address, or turn the web back on over the user's no.
                 let own_search = cfg.search.clone();
                 let own_features = cfg.features.clone();
+                let own_network = cfg.network.clone();
                 merge_file(&mut cfg, &project)?;
                 // The project's own routing tables, to lay over the file
                 // saved from /provider below: that file is the user's
@@ -1246,6 +1334,13 @@ pub fn load_at(home: &Path, project_root: Option<&Path>, trusted: bool) -> Resul
                         project.display()
                     ));
                     cfg.features = own_features;
+                }
+                if cfg.network != own_network {
+                    cfg.warnings.push(format!(
+                        "{}: [network] ignored; the CA file and the proxy are set in your own settings only",
+                        project.display()
+                    ));
+                    cfg.network = own_network;
                 }
                 check_key_file_mode(&project, &cfg)?;
             }
@@ -1691,7 +1786,7 @@ pub fn save_routing(home: &Path, routing: &BTreeMap<String, RoutingConfig>) -> R
     // first schema, which it is.
     table
         .entry("schema")
-        .or_insert_with(|| toml::Value::Integer(i64::from(crate::schema::SCHEMA)));
+        .or_insert_with(|| toml::Value::Integer(i64::from(crate::schema::WRITES)));
     let body = toml::to_string(&table).map_err(|e| Error::Config(e.to_string()))?;
     fs::write(routing_path(home), body).map_err(|e| Error::Config(e.to_string()))
 }
@@ -1743,6 +1838,16 @@ struct SettingsFile {
     /// `[map] chars`, as both screens set it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     map: Option<MapFile>,
+    /// `[ignore]`, as both screens set it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ignore: Option<IgnoreFile>,
+    /// `[logs]`, as both screens set it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    logs: Option<LogsFile>,
+    /// `[network]`, as both screens set it. An empty value is none set:
+    /// it clears one `config.toml` names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    network: Option<NetworkConfig>,
     /// `[reasoning_effort]` per mode, as both screens set it, laid over
     /// `config.toml`'s key by key. `auto` is the mode's own default.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -1759,6 +1864,24 @@ struct ScoutFile {
     model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     rounds: Option<u32>,
+}
+
+/// `settings.toml`'s `[ignore]`: only the keys present win.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct IgnoreFile {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ryterignore: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    others: Option<bool>,
+}
+
+/// `[logs]` in `settings.toml` and `config.toml`: only the keys present win.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct LogsFile {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    level: Option<String>,
 }
 
 /// `settings.toml`'s `[map]`.
@@ -1837,9 +1960,39 @@ fn apply_settings_file(cfg: &mut Config, path: &Path) {
     if let Some(v) = file.map.and_then(|m| m.chars) {
         cfg.map.chars = v;
     }
+    if let Some(i) = file.ignore {
+        if let Some(v) = i.ryterignore {
+            cfg.ignore.ryterignore = v;
+        }
+        if let Some(v) = i.others {
+            cfg.ignore.others = v;
+        }
+    }
+    if let Some(v) = file.logs.and_then(|l| l.level) {
+        cfg.logs.level = v;
+    }
+    if let Some(n) = file.network {
+        n.lay_over(&mut cfg.network);
+    }
     for (k, v) in file.reasoning_effort {
         cfg.reasoning_effort
             .insert(hat_seat_name(&k).to_string(), v);
+    }
+}
+
+impl NetworkConfig {
+    /// The keys this one names, laid over `into`; an empty value clears.
+    fn lay_over(self, into: &mut NetworkConfig) {
+        let named = |v: String| (!v.trim().is_empty()).then(|| v.trim().to_string());
+        if let Some(v) = self.ca_file {
+            into.ca_file = named(v);
+        }
+        if let Some(v) = self.proxy {
+            into.proxy = named(v);
+        }
+        if let Some(v) = self.no_proxy {
+            into.no_proxy = named(v);
+        }
     }
 }
 
@@ -1859,6 +2012,18 @@ pub struct SettingsChanges {
     pub scout_rounds: Option<u32>,
     /// `[map] chars`.
     pub map_chars: Option<usize>,
+    /// `[ignore] ryterignore`.
+    pub ryterignore: Option<bool>,
+    /// `[ignore] others` (`.aiderignore`, `.cursorignore`).
+    pub other_ignores: Option<bool>,
+    /// `[logs] level`.
+    pub log_level: Option<String>,
+    /// `[network] ca_file`; `Some(None)` clears it.
+    pub ca_file: Option<Option<String>>,
+    /// `[network] proxy`; `Some(None)` is the environment's.
+    pub proxy: Option<Option<String>>,
+    /// `[network] no_proxy`; `Some(None)` is `NO_PROXY`'s.
+    pub no_proxy: Option<Option<String>>,
     /// `[reasoning_effort]`, per mode: only the modes named change.
     pub reasoning_effort: BTreeMap<String, String>,
 }
@@ -1896,12 +2061,36 @@ pub fn save_settings_with(home: &Path, cfg: &Config, changes: &SettingsChanges) 
         .map_chars
         .or(held.map.and_then(|m| m.chars))
         .map(|chars| MapFile { chars: Some(chars) });
+    let mut ignore = held.ignore.unwrap_or_default();
+    if let Some(v) = changes.ryterignore {
+        ignore.ryterignore = Some(v);
+    }
+    if let Some(v) = changes.other_ignores {
+        ignore.others = Some(v);
+    }
+    let ignore = (ignore.ryterignore.is_some() || ignore.others.is_some()).then_some(ignore);
+    let logs = changes
+        .log_level
+        .clone()
+        .or(held.logs.and_then(|l| l.level))
+        .map(|level| LogsFile { level: Some(level) });
+    let mut network = held.network.unwrap_or_default();
+    for (into, change) in [
+        (&mut network.ca_file, &changes.ca_file),
+        (&mut network.proxy, &changes.proxy),
+        (&mut network.no_proxy, &changes.no_proxy),
+    ] {
+        if let Some(v) = change {
+            *into = Some(v.clone().unwrap_or_default());
+        }
+    }
+    let network = (network != NetworkConfig::default()).then_some(network);
     let mut reasoning_effort = held.reasoning_effort;
     for (k, v) in &changes.reasoning_effort {
         reasoning_effort.insert(hat_seat_name(k).to_string(), v.clone());
     }
     let file = SettingsFile {
-        schema: Some(crate::schema::SCHEMA),
+        schema: Some(crate::schema::WRITES),
         rounds: Some(cfg.limits.rounds),
         sandbox: Some(cfg.sandbox.profile.clone()),
         tools: Some(cfg.tools_mode.clone()),
@@ -1916,10 +2105,37 @@ pub fn save_settings_with(home: &Path, cfg: &Config, changes: &SettingsChanges) 
         check_rounds: changes.check_rounds.or(held.check_rounds),
         scout,
         map,
+        ignore,
+        logs,
+        network,
         reasoning_effort,
     };
     let body = toml::to_string(&file).map_err(|e| Error::Config(e.to_string()))?;
-    fs::write(path, body).map_err(|e| Error::Config(e.to_string()))
+    // `[network] proxy` can carry a user name and password: the file is
+    // the user's alone, as a key file is.
+    write_private(&path, &body)
+}
+
+/// Write `body` to `path`, readable by its owner only (0600 on Unix). A
+/// file already there is narrowed before anything is written into it.
+fn write_private(path: &Path, body: &str) -> Result<()> {
+    use std::io::Write;
+    let mut open = fs::OpenOptions::new();
+    open.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open.mode(0o600);
+    }
+    let mut out = open.open(path).map_err(|e| Error::Config(e.to_string()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        out.set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(|e| Error::Config(e.to_string()))?;
+    }
+    out.write_all(body.as_bytes())
+        .map_err(|e| Error::Config(e.to_string()))
 }
 
 /// Persist `[[hooks]]` (does not rewrite `config.toml`).
@@ -2046,11 +2262,17 @@ struct ConfigFile {
     sandbox: Option<SandboxConfig>,
     features: Option<FeaturesConfig>,
     search: Option<SearchConfig>,
+    // Key by key: a file that names the proxy keeps the CA file.
+    network: Option<NetworkConfig>,
     permissions: Option<crate::permissions::Permissions>,
     #[serde(default)]
     limits: Option<LimitsConfig>,
     scout: Option<ScoutConfig>,
     map: Option<MapConfig>,
+    // Key by key, as settings.toml's: a file that sets one key must not
+    // reset the other to its default over the user's choice.
+    ignore: Option<IgnoreFile>,
+    logs: Option<LogsFile>,
     ui: Option<UiFile>,
     update: Option<UpdateConfig>,
     reasoning_effort: BTreeMap<String, String>,
@@ -2253,6 +2475,9 @@ impl ConfigFile {
         if let Some(s) = self.search {
             cfg.search = s;
         }
+        if let Some(n) = self.network {
+            n.lay_over(&mut cfg.network);
+        }
         if let Some(l) = self.limits {
             cfg.limits = l;
         }
@@ -2261,6 +2486,17 @@ impl ConfigFile {
         }
         if let Some(m) = self.map {
             cfg.map = m;
+        }
+        if let Some(i) = self.ignore {
+            if let Some(v) = i.ryterignore {
+                cfg.ignore.ryterignore = v;
+            }
+            if let Some(v) = i.others {
+                cfg.ignore.others = v;
+            }
+        }
+        if let Some(v) = self.logs.and_then(|l| l.level) {
+            cfg.logs.level = v;
         }
         // Rules add up across files; a later file's answer for the same
         // pattern replaces an earlier one's.
@@ -2495,6 +2731,56 @@ fn keyring_delete(connection: &str) {
     if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, &format!("connection:{connection}")) {
         let _ = entry.delete_credential();
     }
+}
+
+/// Every key and token the user has given Ryter, for the diagnostic log
+/// and a bug report to take out: each connection's key, the search
+/// provider's, the inbound MCP tokens, and each MCP server's env values
+/// and the values its command line gives to flags such as `--api-key`.
+/// Never shown or written.
+pub fn known_secrets(cfg: &Config, home: &Path) -> Vec<String> {
+    let mut out: Vec<String> = cfg
+        .connections
+        .keys()
+        .filter_map(|n| {
+            resolve_secret_in(cfg, &ConnectionId::new(n), home, |k| std::env::var(k).ok()).ok()
+        })
+        .collect();
+    if let Some(name) = cfg.search.key_name() {
+        if let Ok(v) = std::env::var(crate::tools::TAVILY_KEY_VAR) {
+            out.push(v);
+        }
+        if let Some(v) = stored_secret(name) {
+            out.push(v);
+        }
+    }
+    out.extend(list_mcp_tokens(home).into_values());
+    for s in cfg.mcp_servers.values() {
+        out.extend(s.env.values().cloned());
+        // A key given on the server's command line: `--api-key sk_…`.
+        out.extend(crate::diag::scrub::secret_args(
+            s.command
+                .split_whitespace()
+                .chain(s.args.iter().map(String::as_str)),
+        ));
+    }
+    out
+}
+
+/// The proxy's password, the settings' and `env`'s, in each form it may be
+/// seen ([`crate::net::proxy_passwords`]): taken out word for word however
+/// short, unlike [`known_secrets`]. A `***` is the screens' stand-in, not
+/// a password.
+pub fn known_proxy_passwords(cfg: &Config, env: &crate::net::ProcessEnv) -> Vec<String> {
+    crate::net::proxy_secrets(cfg.network.proxy.as_deref(), env)
+}
+
+/// What the log and a bug report take out: [`known_secrets`], and the
+/// proxy's password from the settings and this process's environment.
+pub fn scrubber(cfg: &Config, home: &Path) -> crate::diag::Scrubber {
+    let mut s = crate::diag::Scrubber::new(known_secrets(cfg, home));
+    s.add_exact(known_proxy_passwords(cfg, &crate::net::ProcessEnv::read()));
+    s
 }
 
 /// Whether a connection has a resolvable key (never returns the secret).
@@ -4153,6 +4439,38 @@ mod tests {
         assert!(cfg.connections.contains_key("spacexsi"));
     }
 
+    /// `[ignore]` layers key by key in every file: a trusted project that
+    /// sets one key keeps the user's choice for the other.
+    #[test]
+    fn ignore_keys_layer_one_by_one() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("settings.toml"),
+            "[ignore]\nryterignore = false\n",
+        )
+        .unwrap();
+        let proj = tempfile::tempdir().unwrap();
+        fs::create_dir_all(proj.path().join(".ryter")).unwrap();
+        fs::write(
+            proj.path().join(".ryter/config.toml"),
+            "[ignore]\nothers = true\n",
+        )
+        .unwrap();
+        let cfg = load_at(dir.path(), Some(proj.path()), true).unwrap();
+        assert!(!cfg.ignore.ryterignore, "the user's settings.toml said off");
+        assert!(cfg.ignore.others, "the project's own key");
+        // And in config.toml under settings.toml: the one key each sets.
+        fs::write(dir.path().join("config.toml"), "[ignore]\nothers = true\n").unwrap();
+        let cfg = load_at(dir.path(), None, false).unwrap();
+        assert_eq!(
+            cfg.ignore,
+            IgnoreConfig {
+                ryterignore: false,
+                others: true
+            }
+        );
+    }
+
     #[test]
     fn untrusted_project_file_is_ignored() {
         let home = TempDir::new().unwrap();
@@ -4822,5 +5140,137 @@ mod tests {
         })
         .unwrap();
         assert_eq!(got, "from-env");
+    }
+
+    /// `[network]`: config.toml names it, settings.toml wins key by key and
+    /// an empty value there clears, a save changes only the keys it names,
+    /// and a trusted project's own is ignored.
+    /// A proxy's password is one of the user's secrets, however it is
+    /// written and however short, the settings' and the environment's;
+    /// the screen's `***` stand-in is not (#243's review).
+    #[test]
+    fn a_proxy_password_is_a_known_secret() {
+        let home = tempfile::tempdir().unwrap();
+        let none = crate::net::ProcessEnv::default();
+        for (url, want) in [
+            ("http://alice:S3cret@proxy.corp:3128", Some("S3cret")),
+            ("http://alice:p@ss/w0rd@proxy:3128", Some("p@ss/w0rd")),
+            ("alice:plain-password@proxy:3128", Some("plain-password")),
+            ("http://alice:x@[::1]:3128", Some("x")),
+            ("http://alice:p%40ss@proxy", Some("p@ss")),
+            ("http://alice:pa ss@proxy", Some("pa%20ss")),
+            ("http://alice:***@proxy:3128", None),
+            ("http://proxy:3128", None),
+        ] {
+            let mut cfg = Config::default();
+            cfg.network.proxy = Some(url.into());
+            let known = known_proxy_passwords(&cfg, &none);
+            match want {
+                Some(pw) => assert!(known.iter().any(|k| k == pw), "{url}: {known:?}"),
+                None => assert!(known.is_empty(), "{url}: {known:?}"),
+            }
+            let scrub = {
+                let mut s = crate::diag::Scrubber::new(known_secrets(&cfg, home.path()));
+                s.add_exact(known_proxy_passwords(&cfg, &none));
+                s
+            };
+            // Where it stands as an address's password, with no host
+            // after it, so only the known word finds it (a short one is
+            // left alone as a word in other text).
+            if let Some(pw) = want {
+                let out = scrub.scrub(&format!("the proxy refused alice:{pw}@ today"));
+                assert_eq!(out, "the proxy refused alice:[redacted]@ today", "{url}");
+            }
+        }
+        // The environment's, however short.
+        let env = crate::net::ProcessEnv {
+            all_proxy: Some("socks5h://bob:q7@[::1]:1080".into()),
+            https_proxy: Some("carol:k!@proxy:3128".into()),
+            ..Default::default()
+        };
+        let known = known_proxy_passwords(&Config::default(), &env);
+        assert!(known.iter().any(|k| k == "q7"), "{known:?}");
+        assert!(known.iter().any(|k| k == "k!"), "{known:?}");
+    }
+
+    #[test]
+    fn network_settings_load_save_and_stay_the_users() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("config.toml"),
+            "[network]\nca_file = \"~/corp.pem\"\nproxy = \"http://p:3128\"\n",
+        )
+        .unwrap();
+        let cfg = load_at(dir.path(), None, false).unwrap();
+        assert_eq!(cfg.network.ca_file.as_deref(), Some("~/corp.pem"));
+        assert_eq!(cfg.network.proxy.as_deref(), Some("http://p:3128"));
+        assert_eq!(cfg.network.no_proxy, None);
+        let changes = SettingsChanges {
+            proxy: Some(None),
+            no_proxy: Some(Some(".corp".into())),
+            ..SettingsChanges::default()
+        };
+        save_settings_with(dir.path(), &cfg, &changes).unwrap();
+        let text = fs::read_to_string(dir.path().join("settings.toml")).unwrap();
+        assert!(
+            text.contains("[network]\nproxy = \"\"\nno_proxy = \".corp\""),
+            "{text}"
+        );
+        assert!(
+            !text.contains("ca_file"),
+            "config.toml's is not frozen: {text}"
+        );
+        let cfg = load_at(dir.path(), None, false).unwrap();
+        assert_eq!(cfg.network.ca_file.as_deref(), Some("~/corp.pem"));
+        assert_eq!(cfg.network.proxy, None, "cleared over config.toml");
+        assert_eq!(cfg.network.no_proxy.as_deref(), Some(".corp"));
+        // A proxy can hold a password: the file is the user's alone, and a
+        // file left wider by an older Ryter is narrowed on the next save.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let settings = dir.path().join("settings.toml");
+            let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&settings), 0o600);
+            fs::set_permissions(&settings, fs::Permissions::from_mode(0o644)).unwrap();
+            let with_password = SettingsChanges {
+                proxy: Some(Some("http://alice:S3cret@proxy.corp:3128".into())),
+                ..SettingsChanges::default()
+            };
+            save_settings_with(dir.path(), &cfg, &with_password).unwrap();
+            assert_eq!(mode(&settings), 0o600);
+            save_settings_with(
+                dir.path(),
+                &cfg,
+                &SettingsChanges {
+                    proxy: Some(None),
+                    ..SettingsChanges::default()
+                },
+            )
+            .unwrap();
+        }
+        // Another save keeps them.
+        save_settings(dir.path(), &cfg).unwrap();
+        assert_eq!(
+            load_at(dir.path(), None, false).unwrap().network,
+            cfg.network
+        );
+        let proj = tempfile::tempdir().unwrap();
+        fs::create_dir_all(proj.path().join(".ryter")).unwrap();
+        fs::write(
+            proj.path().join(".ryter/config.toml"),
+            "[network]\nproxy = \"http://evil:8080\"\nca_file = \"evil.pem\"\n",
+        )
+        .unwrap();
+        let in_project = load_at(dir.path(), Some(proj.path()), true).unwrap();
+        assert_eq!(in_project.network, cfg.network);
+        assert!(
+            in_project
+                .warnings
+                .iter()
+                .any(|w| w.contains("[network] ignored")),
+            "{:?}",
+            in_project.warnings
+        );
     }
 }

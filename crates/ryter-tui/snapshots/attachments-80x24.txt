@@ -1,0 +1,24 @@
+ ●●● RYTER
+  New session                                          ● Done · asks when risky
+  0.2.0-patch
+
+         ·  welcome · /help for keys
+
+         ●  dusty
+         ┆  why is the sidebar cut off?
+         ┆  [image: pasted image 1 · 1 KB]
+         ╰─ ✓ answered · 0.9s
+
+
+
+
+
+
+
+
+  ╭──────────────────────────────────────────────────────────────────────────╮
+  │ [image 1] pasted image 2 · 1 KB  [image 2] layout.png · 1 KB             │
+  │ Build  › and now?█                                                       │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+
+ attached [image 1] pasted image 2 · 1 KB

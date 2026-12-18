@@ -32,6 +32,9 @@ pub struct Hit {
     pub chip: Option<Rect>,
     /// The worn hat's row on the rail, for the same sweep.
     pub hat_row: Option<Rect>,
+    /// The links on the screen, made OSC 8 links just before the frame
+    /// is sent (`crate::links`).
+    pub links: Vec<crate::links::Link>,
 }
 
 /// Places the drawing notes for the motion after it: set by whichever
@@ -100,6 +103,7 @@ pub fn draw(frame: &mut Frame, view: &View, theme: Theme) -> Hit {
             );
         }
     }
+    hit.links = crate::links::strip(frame.buffer_mut());
     hit
 }
 

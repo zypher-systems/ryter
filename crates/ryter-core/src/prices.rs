@@ -43,6 +43,9 @@ pub struct Row {
     pub output: Option<f64>,
     pub cache_read: Option<f64>,
     pub cache_write: Option<f64>,
+    /// Whether the model takes images: models.dev's `modalities.input`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub images: Option<bool>,
     /// Higher rates for a prompt over `size` tokens.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tiers: Vec<Tier>,
@@ -87,6 +90,18 @@ impl Row {
             rates.long_cache_write_per_million = priced(t.cache_write);
         }
         Some(rates)
+    }
+}
+
+impl Catalog {
+    /// Whether `model` takes images, by the first row that says: the id as
+    /// listed, or its last part (`anthropic/claude-x` is `claude-x`).
+    pub fn takes_images(&self, model: &str) -> Option<bool> {
+        let short = model.rsplit('/').next().unwrap_or(model);
+        self.providers
+            .values()
+            .filter_map(|rows| rows.get(model).or_else(|| rows.get(short)))
+            .find_map(|row| row.images)
     }
 }
 
@@ -164,6 +179,11 @@ pub fn trim(raw: &str, fetched: u64) -> Result<Catalog> {
                     output: Some(output),
                     cache_read: num(cost, "cache_read"),
                     cache_write: num(cost, "cache_write"),
+                    images: m
+                        .get("modalities")
+                        .and_then(|x| x.get("input"))
+                        .and_then(serde_json::Value::as_array)
+                        .map(|i| i.iter().any(|x| x.as_str() == Some("image"))),
                     tiers,
                 },
             );
@@ -187,7 +207,7 @@ pub fn save(home: &Path, catalog: &Catalog) -> Result<()> {
 
 /// Pull `url` and save it. Returns how many models were priced.
 pub fn refresh_from(home: &Path, url: &str) -> Result<usize> {
-    let client = reqwest::blocking::Client::builder()
+    let client = crate::net::blocking()
         .user_agent(format!("ryter/{}", crate::update::Version::current()))
         .connect_timeout(Duration::from_secs(10))
         .timeout(TIMEOUT)

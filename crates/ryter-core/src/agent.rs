@@ -118,6 +118,9 @@ pub struct Agent {
     /// What skills do to this turn and session: the tools a skill the user
     /// ran narrows the turn to, and the skills offered by path.
     pub skills: SkillState,
+    /// The folders' own instruction files a tool result has brought this
+    /// session ([`crate::instructions::for_folder`]), each once.
+    pub nested_instructions: Vec<crate::instructions::Loaded>,
 }
 
 /// What skills do to the agent's turns.
@@ -244,6 +247,7 @@ async fn scout_rounds(
             },
             messages_blocks: echo.finish(),
             reasoning_details: reasoned.finish(&call.model),
+            parts: Vec::new(),
         });
         run.answer = text;
         if call_list.is_empty() {
@@ -281,14 +285,18 @@ async fn scout_rounds(
                     gated_execute(&tc.name, &a, ctx)?
                 }
             };
-            run.messages.push(Message {
+            let mut result = Message {
                 role: "tool".into(),
                 content: out.text,
                 tool_call_id: Some(tc.id.clone()),
                 tool_calls: None,
                 messages_blocks: None,
                 reasoning_details: None,
-            });
+                parts: out.parts,
+            };
+            // A scout answers in words: an image it read is named, not sent.
+            crate::media::drop_parts(&mut result, "a scout reads text only");
+            run.messages.push(result);
         }
     }
 }
@@ -848,6 +856,19 @@ impl Agent {
     /// Emits [`AgentEvent::TurnStarted`] first and [`AgentEvent::TurnFinished`]
     /// last, whichever way the turn ends.
     pub async fn turn(&mut self, user: &str) -> Result<TurnResult> {
+        self.turn_with(user, Vec::new()).await
+    }
+
+    /// [`Self::turn`] with images and PDFs sent beside the text
+    /// ([`crate::media`]). A model that can't take them gets none of the
+    /// message: the turn fails with a plain line saying so
+    /// ([`crate::media::refusal`]), before anything is sent or kept, and
+    /// the model is left as the user chose it.
+    pub async fn turn_with(
+        &mut self,
+        user: &str,
+        parts: Vec<crate::media::Part>,
+    ) -> Result<TurnResult> {
         // A turn is always in a hat. A role from crew mode (a session saved
         // before it was removed) has no tools and no hat note: resumed as
         // it was, the model was sent the message bare, with nothing to
@@ -889,7 +910,7 @@ impl Agent {
         // A card shown between turns is this turn's.
         self.emit_asked(None)?;
         self.read_skills(user)?;
-        let out = self.turn_inner(user, &mut tools).await;
+        let out = self.turn_inner(user, parts, &mut tools).await;
         self.skills.narrowed = None;
         // However the turn ended (done, cancelled, failed), record what it
         // left for `/undo`.
@@ -985,7 +1006,19 @@ impl Agent {
         Ok(())
     }
 
-    async fn turn_inner(&mut self, user: &str, tools: &mut u32) -> Result<TurnResult> {
+    async fn turn_inner(
+        &mut self,
+        user: &str,
+        parts: Vec<crate::media::Part>,
+        tools: &mut u32,
+    ) -> Result<TurnResult> {
+        if !parts.is_empty() {
+            let (provider, model, connection) = self.hat_stack();
+            let vision = crate::media::takes_images(&self.home, &connection, &model);
+            if let Some(why) = crate::media::refusal(&model, &parts, provider.takes(), vision) {
+                return Err(Error::Config(why));
+            }
+        }
         // Set up git and snapshot the files only when this turn is about to
         // change something. "Are you there?" used to open with git work.
         let mut checkpointed = false;
@@ -1020,7 +1053,9 @@ impl Agent {
             tool_calls: None,
             messages_blocks: None,
             reasoning_details: None,
+            parts,
         })?;
+        self.emit_media(None)?;
         if self.session.meta.title.is_empty() {
             let t: String = user.chars().take(80).collect();
             if self.session.set_title(&t).is_ok() {
@@ -1085,7 +1120,19 @@ impl Agent {
             let req = CompletionRequest {
                 model: model.clone(),
                 system: Some(system.clone()),
-                messages: self.session.transcript.clone(),
+                // Each image and PDF as this model on this wire can take
+                // it, and a line in its place where it can't.
+                messages: crate::media::for_wire(
+                    &self.session.transcript,
+                    provider.takes(),
+                    // Read from the catalogs only when there is an image:
+                    // they are megabytes, and this is every round.
+                    if self.session.transcript.iter().any(|m| !m.parts.is_empty()) {
+                        crate::media::takes_images(&self.home, &connection, &model)
+                    } else {
+                        None
+                    },
+                ),
                 tools: self.offered_specs(),
                 // Output is billed as generated, so a high ceiling costs
                 // nothing unused. At 8192 a reasoning model in the build hat
@@ -1248,6 +1295,7 @@ impl Agent {
                 // Cut off at the limit, a detail may have no signature yet,
                 // and one sent back unsigned is refused.
                 reasoning_details: (!truncated).then(|| reasoned.finish(&model)).flatten(),
+                parts: Vec::new(),
             })?;
 
             if call_list.is_empty() {
@@ -1259,6 +1307,7 @@ impl Agent {
                         tool_calls: None,
                         messages_blocks: None,
                         reasoning_details: None,
+                        parts: Vec::new(),
                     })?;
                     continue;
                 }
@@ -1301,6 +1350,7 @@ impl Agent {
                                 tool_calls: None,
                                 messages_blocks: None,
                                 reasoning_details: None,
+                                parts: Vec::new(),
                             })?;
                             continue;
                         } else if cap > 0 {
@@ -1518,6 +1568,14 @@ impl Agent {
                     if let Some(offer) = self.offer_path_skills(&call.name, &args) {
                         out.text.push_str(&offer);
                     }
+                    // A folder's own instructions come with the first look
+                    // in it, once a session; the system prompt stays as it
+                    // was, and its cache with it.
+                    if let Some(found) =
+                        self.offer_nested_instructions(&call.name, &args, &out.text)
+                    {
+                        out.text.push_str(&found);
+                    }
                 }
                 // What the formatter changed is this round's edit too,
                 // whether or not it then failed: the check runs after it,
@@ -1614,7 +1672,9 @@ impl Agent {
                     tool_calls: None,
                     messages_blocks: None,
                     reasoning_details: None,
+                    parts: out.parts,
                 })?;
+                self.emit_media(Some(&call.id))?;
                 if stuck {
                     self.answer_unrun(
                         &call_list[i + 1..],
@@ -1641,6 +1701,7 @@ impl Agent {
                     tool_calls: None,
                     messages_blocks: None,
                     reasoning_details: None,
+                    parts: Vec::new(),
                 })?;
             }
             if self.auto() {
@@ -1806,6 +1867,122 @@ impl Agent {
         (!lines.is_empty()).then(|| format!("\n\n{}", lines.join("\n")))
     }
 
+    /// The folders' own instruction files that apply where `name` read,
+    /// listed, searched or changed, and that this session hasn't been
+    /// given yet: their text, for the call's result. `result` is what the
+    /// call returned, so a read of the instruction file itself is known to
+    /// have brought the whole of it, or not.
+    fn offer_nested_instructions(
+        &mut self,
+        name: &str,
+        args: &Value,
+        result: &str,
+    ) -> Option<String> {
+        let root = self.project_root.clone()?;
+        let mut named: Vec<(String, bool)> = edited_paths(name, args)
+            .into_iter()
+            .map(|p| (p, false))
+            .collect();
+        let path = || args.get("path").and_then(Value::as_str).map(str::to_string);
+        match name {
+            "read_file" => {
+                named.extend(path().map(|p| (p, false)));
+                if let Some(list) = args.get("paths").and_then(Value::as_array) {
+                    named.extend(
+                        list.iter()
+                            .filter_map(|p| p.get("path").and_then(Value::as_str))
+                            .map(|p| (p.to_string(), false)),
+                    );
+                }
+            }
+            // A folder: the instructions in it apply.
+            "list_dir" | "grep" => named.push((path().unwrap_or_else(|| ".".into()), true)),
+            // The folder the pattern starts in, before its first wildcard.
+            "glob" => {
+                let pattern = args.get("pattern").and_then(Value::as_str).unwrap_or("");
+                let fixed: Vec<&str> = pattern
+                    .split('/')
+                    .take_while(|p| !p.contains(['*', '?', '[', '{']))
+                    .collect();
+                let whole = fixed.len() == pattern.split('/').count();
+                let dir = if whole {
+                    // No wildcard at all: a file, in its folder.
+                    fixed[..fixed.len().saturating_sub(1)].join("/")
+                } else {
+                    fixed.join("/")
+                };
+                named.push((if dir.is_empty() { ".".into() } else { dir }, true));
+            }
+            _ => {}
+        }
+        if named.is_empty() {
+            return None;
+        }
+        let real_root = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+        // The file this call read whole, if it was one lone read from the
+        // top with nothing cut off: that one the model has already, as it
+        // is on disk. A ranged, cut or several-file read, or an edit (a
+        // diff), brought only some of it, and it is given as for any look.
+        let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(1);
+        let whole_read = name == "read_file"
+            && args.get("paths").is_none()
+            && offset <= 1
+            && !result.contains("… more lines; read again with offset")
+            && !result.contains("its remaining bytes were skipped");
+        let read_whole: Option<String> = whole_read
+            .then(path)
+            .flatten()
+            .and_then(|p| crate::tools::resolve(&self.ctx, &p))
+            .and_then(|abs| {
+                abs.strip_prefix(&real_root)
+                    .ok()
+                    .map(|r| r.to_string_lossy().replace('\\', "/"))
+            });
+        let mut found: Vec<String> = Vec::new();
+        for (p, folder) in named {
+            let Some(abs) = crate::tools::resolve(&self.ctx, &p) else {
+                continue;
+            };
+            let Ok(rel) = abs.strip_prefix(&real_root) else {
+                continue;
+            };
+            let dir = if folder && abs.is_dir() {
+                rel.to_path_buf()
+            } else {
+                rel.parent()
+                    .map(std::path::Path::to_path_buf)
+                    .unwrap_or_default()
+            };
+            let dir = dir.to_string_lossy().replace('\\', "/");
+            for file in crate::instructions::for_folder(&real_root, &dir) {
+                if !found.contains(&file) && !self.nested_instructions.iter().any(|l| l.rel == file)
+                {
+                    found.push(file);
+                }
+            }
+        }
+        let mut out = String::new();
+        for rel in found {
+            // Kept as given even when it can't be read, so it isn't tried
+            // again on every look.
+            let loaded = crate::instructions::load(&real_root, &rel).unwrap_or_else(|| {
+                crate::instructions::Loaded {
+                    rel: rel.clone(),
+                    pieces: Vec::new(),
+                }
+            });
+            // Its imports were not in the read: a file with any is given
+            // whole, imports and all.
+            let had_it = read_whole.as_deref() == Some(rel.as_str())
+                && loaded.pieces.iter().all(|p| p.rel == rel);
+            if !loaded.pieces.is_empty() && !had_it {
+                out.push_str(&crate::instructions::for_tool_result(&loaded));
+            }
+            self.nested_instructions.push(loaded);
+        }
+        (!out.is_empty()).then_some(out)
+    }
+
     /// Say a call is starting: its row on the screen and in the log.
     fn emit_tool_call(&mut self, call: &AssistantToolCall, args: &Value) -> Result<()> {
         self.emit(AgentEvent::ToolCall {
@@ -1916,6 +2093,7 @@ impl Agent {
                 tool_calls: None,
                 messages_blocks: None,
                 reasoning_details: None,
+                parts: Vec::new(),
             })?;
         }
         Ok(())
@@ -2189,6 +2367,7 @@ impl Agent {
                 diff: None,
                 wrote: None,
                 full: None,
+                parts: Vec::new(),
                 whole: None,
             });
         }
@@ -2237,6 +2416,7 @@ impl Agent {
                     diff: None,
                     wrote: None,
                     full: None,
+                    parts: Vec::new(),
                     whole: None,
                 })
             }
@@ -3009,6 +3189,7 @@ impl Agent {
             tool_calls: None,
             messages_blocks: None,
             reasoning_details: None,
+            parts: Vec::new(),
         })?;
         Ok(found.map(|(ok, _, could_run)| CheckOutcome {
             cmd,
@@ -3534,6 +3715,7 @@ impl Agent {
             tool_calls: None,
             messages_blocks: None,
             reasoning_details: None,
+            parts: Vec::new(),
         })
     }
 
@@ -4316,6 +4498,7 @@ impl Agent {
                 tool_calls: None,
                 messages_blocks: None,
                 reasoning_details: None,
+                parts: Vec::new(),
             }],
             tools: Vec::new(),
             max_tokens: Some(max_tokens),
@@ -4469,6 +4652,18 @@ impl Agent {
         if r.from_provider {
             breakdown.insert(0, ("provider input".into(), r.tokens));
         }
+        let waiting = self
+            .project_root
+            .as_deref()
+            .map(crate::instructions::nested)
+            .unwrap_or_default();
+        let parts = crate::prompt::context_parts(
+            &self.prompt_parts(),
+            schemas,
+            self.project_root.as_deref(),
+            &self.nested_instructions,
+            &waiting,
+        );
         let (_, model, connection) = self.hat_stack();
         let (_, stated) = self.stated_window(&model, &connection);
         self.emit(AgentEvent::Context {
@@ -4478,6 +4673,7 @@ impl Agent {
             pct: r.pct,
             messages: r.messages,
             breakdown,
+            parts,
         })
     }
 
@@ -4513,6 +4709,9 @@ impl Agent {
             self.session.replace_transcript(next)?;
             // The last provider count was for the pre-compact prompt.
             self.last_input_tokens = None;
+            // The folders' instructions went with the tool results they
+            // came in: the next look in a folder brings them again.
+            self.nested_instructions.clear();
         }
         let mut rep = self.report_for(&sys, &model, &connection);
         rep.compacted = changed;
@@ -4545,6 +4744,7 @@ impl Agent {
         self.last_check = None;
         self.session_turns = 0;
         self.skills.offered.clear();
+        self.nested_instructions.clear();
         // What the old session was told about its hosts is not this one's.
         self.told_dearer.clear();
         // What the old session read is not what this one has seen: a
@@ -4847,6 +5047,7 @@ impl Agent {
             tool_calls: None,
             messages_blocks: None,
             reasoning_details: None,
+            parts: Vec::new(),
         });
         Ok((call, run))
     }
@@ -4901,24 +5102,36 @@ impl Agent {
     }
 
     pub(crate) fn system_prompt(&self) -> Result<String> {
+        Ok(self.prompt_parts().into_iter().map(|p| p.text).collect())
+    }
+
+    /// The system prompt as its named parts, in order (`/context`).
+    pub fn prompt_parts(&self) -> Vec<crate::prompt::PromptPart> {
         // Every hat shares one prompt: the hat is a note on each message, so
         // switching doesn't change the prompt's prefix (or its cache).
-        let mut system = crate::prompt::system_with(
+        let mut parts = crate::prompt::parts_with(
             &self.home,
             self.project_root.as_deref(),
             self.trusted,
             self.claude(),
         );
-        system.push_str(&self.machine);
-        if let Some(map) = self.project_map.as_deref().filter(|m| !m.is_empty()) {
-            system.push('\n');
-            system.push_str(&crate::map::section(map));
+        parts.extend(crate::prompt::tail_parts(
+            &self.machine,
+            self.project_map.as_deref(),
+            self.observed.as_deref(),
+        ));
+        parts
+    }
+
+    /// Change which ignore files are read (`[ignore]`). The tools follow
+    /// from their next call, and the map is remade at the next turn so it
+    /// leaves out what they leave out. Unchanged, the held map stays.
+    pub fn set_ignores(&mut self, ignores: crate::ryterignore::Ignores) {
+        if self.ctx.ignores == ignores {
+            return;
         }
-        if let Some(seen) = self.observed.as_deref().filter(|o| !o.is_empty()) {
-            system.push('\n');
-            system.push_str(seen);
-        }
-        Ok(system)
+        self.ctx.ignores = ignores;
+        self.project_map = None;
     }
 
     /// Make the project map and the notes of what Ryter has seen here if
@@ -4932,10 +5145,11 @@ impl Agent {
             .cfg
             .as_ref()
             .map_or(crate::map::DEFAULT_CHARS, |c| c.map.chars);
+        let ignores = self.ctx.ignores;
         let map = self
             .project_root
             .as_deref()
-            .and_then(|root| crate::map::build(root, chars));
+            .and_then(|root| crate::map::build_with(root, chars, ignores));
         self.project_map = Some(map.unwrap_or_default());
         let id = self.session.meta.id.to_string();
         let observed = self
@@ -5070,6 +5284,22 @@ impl Agent {
             })?;
         }
         Ok(total_usd)
+    }
+
+    /// Tell the screens of the parts the newest message carries, if any:
+    /// the user's (`id` none) or tool call `id`'s result.
+    fn emit_media(&mut self, id: Option<&str>) -> Result<()> {
+        let Some(last) = self.session.transcript.last() else {
+            return Ok(());
+        };
+        if last.parts.is_empty() {
+            return Ok(());
+        }
+        let items = last.parts.iter().map(crate::media::Part::info).collect();
+        self.emit(AgentEvent::Media {
+            id: id.map(str::to_string),
+            items,
+        })
     }
 
     pub(crate) fn emit(&mut self, ev: AgentEvent) -> Result<()> {
@@ -5275,6 +5505,7 @@ mod tests {
             sessions: Vec::new(),
             search: Default::default(),
             seen: Default::default(),
+            ignores: Default::default(),
         };
         Agent {
             provider: Arc::new(provider),
@@ -5306,6 +5537,7 @@ mod tests {
             last_check: None,
             session_turns: 0,
             skills: Default::default(),
+            nested_instructions: Vec::new(),
         }
     }
 
@@ -6602,6 +6834,142 @@ mod tests {
         assert!(!got[1].1.contains("notes skill"), "once: {got:?}");
     }
 
+    /// A monorepo's folder instructions (0.67.0): `pkg/a/AGENTS.md` is not
+    /// in the system prompt; the first read in `pkg/a` brings it, a second
+    /// doesn't, and the prompt's bytes are the same before and after, so
+    /// the provider's cache holds. `/context` names every instruction file.
+    #[tokio::test]
+    async fn a_folders_instructions_come_with_the_first_read_there() {
+        let (_home, cwd, mut agent) = setup(ReplayProvider::scripted(vec![
+            call("read_file", serde_json::json!({"path": "pkg/a/src/lib.rs"})),
+            say("read"),
+            call("list_dir", serde_json::json!({"path": "pkg/a"})),
+            say("listed"),
+            call(
+                "grep",
+                serde_json::json!({"pattern": "fn", "path": "pkg/b"}),
+            ),
+            say("searched"),
+            call("read_file", serde_json::json!({"path": "pkg/c/AGENTS.md"})),
+            say("read it"),
+        ]));
+        let root = cwd.path();
+        std::fs::create_dir_all(root.join("pkg/a/src")).unwrap();
+        std::fs::create_dir_all(root.join("pkg/b")).unwrap();
+        std::fs::write(root.join("RYTER.md"), "TOP_RULE\n").unwrap();
+        std::fs::write(root.join("AGENTS.md"), "TOP_AGENTS\n").unwrap();
+        std::fs::write(root.join("pkg/a/AGENTS.md"), "PKG_A_RULE\n").unwrap();
+        std::fs::write(root.join("pkg/a/src/lib.rs"), "pub fn a() {}\n").unwrap();
+        std::fs::write(root.join("pkg/b/AGENTS.md"), "PKG_B_RULE\n").unwrap();
+        std::fs::write(root.join("pkg/b/lib.rs"), "pub fn b() {}\n").unwrap();
+        std::fs::create_dir_all(root.join("pkg/c")).unwrap();
+        std::fs::write(root.join("pkg/c/AGENTS.md"), "PKG_C_RULE\n").unwrap();
+        // As the first turn makes it: with the map.
+        agent.ensure_project_map();
+        let before = agent.system_prompt().unwrap();
+        assert!(before.contains("TOP_RULE") && before.contains("TOP_AGENTS"));
+        assert!(!before.contains("PKG_A_RULE") && !before.contains("PKG_B_RULE"));
+        agent.turn("read a").await.unwrap();
+        agent.turn("list a").await.unwrap();
+        agent.turn("search b").await.unwrap();
+        let got = answers(&agent);
+        assert!(
+            got[0].1.contains("pub fn a()")
+                && got[0].1.contains("PKG_A_RULE")
+                && got[0].1.contains("from `pkg/a/AGENTS.md`"),
+            "{got:?}"
+        );
+        assert!(!got[1].1.contains("PKG_A_RULE"), "once: {got:?}");
+        assert!(got[2].1.contains("PKG_B_RULE"), "{got:?}");
+        // Read itself, it is not given a second time in the same result.
+        agent.turn("read c").await.unwrap();
+        let got = answers(&agent);
+        assert_eq!(got[3].1.matches("PKG_C_RULE").count(), 1, "{got:?}");
+        assert!(!got[3].1.contains("from `pkg/c/AGENTS.md`"), "{got:?}");
+        assert_eq!(agent.system_prompt().unwrap(), before, "no cache break");
+        // Every instruction file is named, the given ones as given.
+        let parts = crate::prompt::context_parts(
+            &agent.prompt_parts(),
+            0,
+            Some(root),
+            &agent.nested_instructions,
+            &crate::instructions::nested(root),
+        );
+        let named: Vec<(&str, Option<&str>)> = parts
+            .iter()
+            .filter(|p| p.name == "instructions")
+            .map(|p| (p.path.as_deref().unwrap(), p.note.as_deref()))
+            .collect();
+        assert_eq!(
+            named,
+            [
+                ("RYTER.md", None),
+                ("AGENTS.md", None),
+                ("pkg/a/AGENTS.md", Some(crate::prompt::GIVEN)),
+                ("pkg/b/AGENTS.md", Some(crate::prompt::GIVEN)),
+                ("pkg/c/AGENTS.md", Some(crate::prompt::GIVEN)),
+            ]
+        );
+        // A new session is given them again.
+        let fresh =
+            crate::session::Session::create(&agent.home.clone(), root, "c".into(), "m".into())
+                .unwrap();
+        agent.swap_session(fresh);
+        assert!(agent.nested_instructions.is_empty());
+    }
+
+    /// A folder's file the call itself names counts as given only when the
+    /// call brought the whole of it: a ranged read, a read of a file with
+    /// imports (read_file shows them unexpanded) or an edit (a diff) gets
+    /// it appended, imports and all, like any other look there.
+    #[tokio::test]
+    async fn a_folders_file_read_in_part_or_edited_is_still_given_whole() {
+        let (_home, cwd, mut agent) = setup(ReplayProvider::scripted(vec![
+            call(
+                "read_file",
+                serde_json::json!({"path": "pkg/d/AGENTS.md", "limit": 1}),
+            ),
+            say("read part"),
+            call("read_file", serde_json::json!({"path": "pkg/e/AGENTS.md"})),
+            say("read it"),
+            call(
+                "search_replace",
+                serde_json::json!({"path": "pkg/f/AGENTS.md", "old_string": "F_ONE", "new_string": "F_EDITED"}),
+            ),
+            say("edited"),
+        ]));
+        agent.role = Role::Build;
+        agent.ctx.role = Role::Build;
+        let root = cwd.path();
+        for d in ["pkg/d", "pkg/e", "pkg/f", "docs"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        std::fs::write(root.join("pkg/d/AGENTS.md"), "D_ONE\nD_TWO\nD_THREE\n").unwrap();
+        std::fs::write(root.join("pkg/e/AGENTS.md"), "E_ONE\n@../../docs/api.md\n").unwrap();
+        std::fs::write(root.join("docs/api.md"), "API_RULE\n").unwrap();
+        std::fs::write(root.join("pkg/f/AGENTS.md"), "F_ONE\nF_TWO\n").unwrap();
+        agent.ensure_project_map();
+        agent.turn("read d").await.unwrap();
+        agent.turn("read e").await.unwrap();
+        agent.turn("edit f").await.unwrap();
+        let got = answers(&agent);
+        // The rest of the file came with the part read.
+        assert!(
+            got[0].1.contains("D_THREE") && got[0].1.contains("from `pkg/d/AGENTS.md`"),
+            "{got:?}"
+        );
+        // Its import, which the read showed only as a line, came too.
+        assert!(
+            got[1].1.contains("API_RULE") && got[1].1.contains("from `pkg/e/AGENTS.md`"),
+            "{got:?}"
+        );
+        // The edit returned a diff; the file came as it now is.
+        assert!(
+            got[2].1.contains("from `pkg/f/AGENTS.md`") && got[2].1.contains("F_TWO"),
+            "{got:?}"
+        );
+    }
+
     fn answers(agent: &Agent) -> Vec<(String, String)> {
         agent
             .session
@@ -6907,6 +7275,7 @@ mod tests {
                     tool_calls: None,
                     messages_blocks: None,
                     reasoning_details: None,
+                    parts: Vec::new(),
                 })
                 .unwrap();
         }
@@ -9878,6 +10247,29 @@ mod tests {
         assert!(!agent.system_prompt().unwrap().contains("## Project map"));
     }
 
+    /// Turning `.ryterignore` on or off mid-session remakes the map at the
+    /// next turn, so it agrees with grep and glob; the same setting again
+    /// keeps the held map.
+    #[tokio::test]
+    async fn changing_the_ignore_files_remakes_the_map() {
+        let (_home, cwd, mut agent) = build_agent(vec![say("ok"), say("ok again")]);
+        std::fs::create_dir_all(cwd.path().join("fixtures")).unwrap();
+        std::fs::write(cwd.path().join("fixtures/f.rs"), "pub fn fixture_fn() {}\n").unwrap();
+        std::fs::write(cwd.path().join(".ryterignore"), "fixtures/\n").unwrap();
+        agent.turn("hello").await.unwrap();
+        assert!(!agent.system_prompt().unwrap().contains("fixture_fn"));
+        agent.set_ignores(crate::ryterignore::Ignores::default());
+        assert!(agent.project_map.is_some(), "unchanged: the map is held");
+        agent.set_ignores(crate::ryterignore::Ignores::NONE);
+        assert_eq!(agent.ctx.ignores, crate::ryterignore::Ignores::NONE);
+        agent.turn("again").await.unwrap();
+        assert!(
+            agent.system_prompt().unwrap().contains("fixture_fn"),
+            "{}",
+            agent.system_prompt().unwrap()
+        );
+    }
+
     /// What a session ran and did is noted for the project, and the next
     /// session is shown it at its first turn: the commands with how they
     /// came out and how long they took, and the last sessions with what
@@ -11335,6 +11727,75 @@ mod tests {
         assert_eq!(rec.total_usd, None);
     }
 
+    /// An Ollama model run at `num_ctx 8192`: its list, through the real
+    /// provider and a local fake Ollama, puts 8192 in the catalog's slot of
+    /// the window, and compaction fires on that window where the 200k
+    /// guess would have let the transcript grow. A window you set still
+    /// wins (#222).
+    #[tokio::test]
+    async fn an_ollama_num_ctx_is_the_window_compaction_fires_on() {
+        let (home, _cwd, mut agent) = setup(ReplayProvider::scripted(vec![]));
+        let (base, _) = crate::llm::runtime::fake::ollama();
+        let mut conn = crate::config::connection_template("ollama").unwrap();
+        conn.base_url = format!("{base}/v1");
+        let p = crate::llm::HttpProvider::new(&conn, String::new());
+        let models = crate::llm::Provider::list_models(&p).await.unwrap();
+        crate::llm::model_cache::save(home.path(), &agent.connection, &models);
+        agent.model = "qwen3:8b".into();
+        let (model, connection) = (agent.model.clone(), agent.connection.clone());
+        assert_eq!(agent.stated_window(&model, &connection), (8192, true));
+        // A model Ollama runs at its server default (no num_ctx, not
+        // loaded) is not given its trained 128k as a stated window: the
+        // window stays the assumed one, and is said to be.
+        assert_eq!(
+            agent.stated_window("llama3:70b", &connection),
+            (crate::compact::ASSUMED_WINDOW, false)
+        );
+        // Loaded, /api/ps says the length it runs at.
+        assert_eq!(agent.stated_window("gemma3:4b", &connection), (4096, true));
+        for i in 0..10 {
+            agent
+                .session
+                .push_message(Message::plain("user", format!("turn {i}")))
+                .unwrap();
+            agent
+                .session
+                .push_message(Message::plain("assistant", "note ".repeat(500)))
+                .unwrap();
+        }
+        let system = agent.system_prompt().unwrap();
+        let rep = agent.report_for(&system, &model, &connection);
+        assert_eq!(rep.window, 8192);
+        assert!(crate::compact::should_compact(&rep), "{rep:?}");
+        // The same transcript against the guess: no compaction.
+        let guessed = crate::compact::request_report(
+            &system,
+            &agent.session.transcript,
+            &agent.offered_specs(),
+            crate::compact::ASSUMED_WINDOW,
+            Agent::output_allowance(crate::compact::ASSUMED_WINDOW),
+        );
+        assert!(!crate::compact::should_compact(&guessed), "{guessed:?}");
+        let before = agent.session.transcript.len();
+        let mut system = system;
+        agent
+            .maybe_compact(&mut system, &model, &connection)
+            .unwrap();
+        assert!(agent.session.transcript.len() < before);
+        assert!(
+            agent
+                .session
+                .transcript
+                .iter()
+                .any(|m| m.content.contains("[compacted"))
+        );
+        // Your own window still wins over the runtime's.
+        let mut cfg = crate::config::Config::default();
+        cfg.context_windows.insert("qwen3:8b".into(), 32_000);
+        agent.cfg = Some(cfg);
+        assert_eq!(agent.stated_window(&model, &connection), (32_000, true));
+    }
+
     #[test]
     fn context_uses_the_active_hat_catalog_and_includes_schemas_and_output() {
         let (home, _cwd, mut agent) = setup(ReplayProvider::scripted(vec![]));
@@ -11407,6 +11868,7 @@ mod tests {
                     tool_calls: None,
                     messages_blocks: None,
                     reasoning_details: None,
+                    parts: Vec::new(),
                 })
                 .unwrap();
             agent
@@ -11422,6 +11884,7 @@ mod tests {
                     }]),
                     messages_blocks: None,
                     reasoning_details: None,
+                    parts: Vec::new(),
                 })
                 .unwrap();
             agent
@@ -11433,6 +11896,7 @@ mod tests {
                     tool_calls: None,
                     messages_blocks: None,
                     reasoning_details: None,
+                    parts: Vec::new(),
                 })
                 .unwrap();
         }
@@ -11454,5 +11918,185 @@ mod tests {
         );
         let reopened = Session::open(&agent.session.dir).unwrap();
         assert_eq!(reopened.transcript.len(), agent.session.transcript.len());
+    }
+
+    /// A provider that keeps every request's messages, on a wire that
+    /// takes what `takes` says.
+    struct PartsSeen {
+        inner: ReplayProvider,
+        takes: crate::media::Takes,
+        seen: Mutex<Vec<Vec<Message>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Provider for PartsSeen {
+        async fn stream(&self, req: CompletionRequest) -> Result<crate::llm::DeltaStream> {
+            self.seen.lock().unwrap().push(req.messages.clone());
+            self.inner.stream(req).await
+        }
+        async fn list_models(&self) -> Result<Vec<crate::llm::ModelInfo>> {
+            Ok(Vec::new())
+        }
+        fn takes(&self) -> crate::media::Takes {
+            self.takes
+        }
+    }
+
+    /// An agent whose model, by its connection's list, does or doesn't take
+    /// images, on a wire that takes `takes`; it reads `file` with
+    /// `read_file`, then answers.
+    fn seeing(
+        images: bool,
+        takes: crate::media::Takes,
+        file: &str,
+    ) -> (TempDir, TempDir, Agent, Arc<PartsSeen>) {
+        let read = vec![
+            StreamDelta::ToolCall {
+                stream_key: None,
+                id: "call_1".into(),
+                name: "read_file".into(),
+                arguments: format!(r#"{{"path":"{file}"}}"#),
+            },
+            StreamDelta::Done,
+        ];
+        let answer = vec![StreamDelta::Text("a grey pixel".into()), StreamDelta::Done];
+        let provider = Arc::new(PartsSeen {
+            inner: ReplayProvider::scripted(vec![read, answer]),
+            takes,
+            seen: Mutex::new(Vec::new()),
+        });
+        let (home, cwd, mut agent) = setup(ReplayProvider::new(vec![]));
+        agent.provider = provider.clone();
+        crate::llm::model_cache::save(
+            home.path(),
+            "spacexsi",
+            &[crate::llm::ModelInfo {
+                images: Some(images),
+                ..crate::llm::ModelInfo::named("grok-4.6", None)
+            }],
+        );
+        std::fs::write(cwd.path().join("shot.png"), crate::media::SAMPLE_PNG).unwrap();
+        std::fs::write(cwd.path().join("spec.pdf"), b"%PDF-1.4\n/Type /Page\n").unwrap();
+        (home, cwd, agent, provider)
+    }
+
+    fn shot() -> crate::media::Part {
+        crate::media::from_bytes("shot.png", crate::media::SAMPLE_PNG).unwrap()
+    }
+
+    /// A model without vision gets a plain refusal: nothing is sent, nothing
+    /// kept, and the model stays the one the user chose.
+    #[tokio::test]
+    async fn a_model_without_vision_refuses_the_image_and_nothing_is_sent() {
+        let (_home, _cwd, mut agent, provider) =
+            seeing(false, crate::media::Takes::CHAT, "shot.png");
+        let why = agent
+            .turn_with("what is wrong?", vec![shot()])
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            why.contains("grok-4.6 doesn't take images; choose a model that does in /models"),
+            "{why}"
+        );
+        assert!(provider.seen.lock().unwrap().is_empty());
+        assert!(agent.session.transcript.is_empty());
+        assert_eq!(agent.model, "grok-4.6");
+        assert_eq!(agent.session.meta.schema, crate::schema::WRITES);
+    }
+
+    /// The user's image goes with their message, `read_file` of a PNG comes
+    /// back as one, and the session is marked for them.
+    #[tokio::test]
+    async fn images_go_to_a_model_that_sees_and_read_file_returns_one() {
+        let (_home, _cwd, mut agent, provider) =
+            seeing(true, crate::media::Takes::CHAT, "shot.png");
+        agent
+            .turn_with("what is wrong?", vec![shot()])
+            .await
+            .unwrap();
+        let seen = provider.seen.lock().unwrap();
+        let asked = seen[0].last().unwrap();
+        assert_eq!(asked.role, "user");
+        assert_eq!(asked.parts, [shot()]);
+        let result = seen[1].last().unwrap();
+        assert_eq!(result.role, "tool");
+        assert_eq!(
+            result.content,
+            "shot.png: PNG image, 1×1, 1 KB. It follows as an image."
+        );
+        assert_eq!(result.parts, [shot()]);
+        assert_eq!(agent.session.meta.schema, crate::schema::PARTS);
+        let reopened = Session::open(&agent.session.dir).unwrap();
+        assert_eq!(reopened.meta.schema, crate::schema::PARTS);
+        assert_eq!(reopened.transcript[0].parts, [shot()]);
+        assert_eq!(
+            crate::media::parts_of(&reopened.transcript, Some("call_1")),
+            [shot()]
+        );
+        let events = std::fs::read_to_string(agent.session.dir.join("events.jsonl")).unwrap();
+        let media: Vec<AgentEvent> = events
+            .lines()
+            .filter_map(|l| serde_json::from_str::<AgentEvent>(l).ok())
+            .filter(|e| matches!(e, AgentEvent::Media { .. }))
+            .collect();
+        assert_eq!(media.len(), 2, "{events}");
+        assert!(
+            matches!(&media[1], AgentEvent::Media { id: Some(id), items }
+            if id == "call_1" && items[0].width == Some(1))
+        );
+        assert!(
+            !events.contains(&shot().media().data.clone().unwrap()),
+            "no bytes in the log"
+        );
+    }
+
+    /// A tool's image, for a model that can't see it, is a line in its place.
+    #[tokio::test]
+    async fn a_tool_image_is_a_line_for_a_model_without_vision() {
+        let (_home, _cwd, mut agent, provider) =
+            seeing(false, crate::media::Takes::CHAT, "shot.png");
+        agent.turn("look at shot.png").await.unwrap();
+        let seen = provider.seen.lock().unwrap();
+        let result = seen[1].last().unwrap();
+        assert!(result.parts.is_empty());
+        assert!(
+            result
+                .content
+                .ends_with("\n[image omitted: shot.png, 1 KB]"),
+            "{}",
+            result.content
+        );
+        // Kept whole, for a model that sees.
+        assert_eq!(agent.session.transcript[2].parts.len(), 1);
+    }
+
+    /// A PDF goes as a document where the wire takes one, and is a line
+    /// elsewhere.
+    #[tokio::test]
+    async fn a_pdf_is_a_document_on_messages_and_a_line_elsewhere() {
+        let (_home, _cwd, mut agent, provider) =
+            seeing(true, crate::media::Takes::MESSAGES, "spec.pdf");
+        agent.turn("read spec.pdf").await.unwrap();
+        let result = provider.seen.lock().unwrap()[1].last().unwrap().clone();
+        assert_eq!(
+            result.content,
+            "spec.pdf: PDF, 1 page, 1 KB. It follows as a document."
+        );
+        assert!(matches!(
+            &result.parts[..],
+            [crate::media::Part::Document(_)]
+        ));
+
+        let (_home, _cwd, mut agent, provider) =
+            seeing(true, crate::media::Takes::CHAT, "spec.pdf");
+        agent.turn("read spec.pdf").await.unwrap();
+        let result = provider.seen.lock().unwrap()[1].last().unwrap().clone();
+        assert!(result.parts.is_empty());
+        assert!(
+            result.content.contains("[document omitted: spec.pdf, 1 KB"),
+            "{}",
+            result.content
+        );
     }
 }

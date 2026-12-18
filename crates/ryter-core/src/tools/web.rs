@@ -176,7 +176,7 @@ pub fn web_search(args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
 }
 
 fn client(redirects: reqwest::redirect::Policy) -> Result<reqwest::blocking::Client> {
-    reqwest::blocking::Client::builder()
+    crate::net::blocking()
         .timeout(TIMEOUT)
         .redirect(redirects)
         .user_agent(format!("ryter/{}", crate::VERSION))
@@ -468,9 +468,9 @@ struct Fetched {
 }
 
 /// GET `url` unless `blocked` refuses its host, before the request or
-/// after its redirects. `proxies`: the machine's proxy settings apply, as
-/// they do to every request Ryter makes; the tests' own server is reached
-/// directly.
+/// after its redirects. `proxies`: the proxy in the network settings (or
+/// the machine's) applies, as it does to every request Ryter makes; the
+/// tests' own server is reached directly.
 fn fetch(url: &str, blocked: &dyn Fn(&str) -> bool, proxies: bool) -> Result<Fetched> {
     use std::io::Read;
     let parsed = reqwest::Url::parse(url).map_err(|e| Error::Config(format!("url: {e}")))?;
@@ -481,7 +481,7 @@ fn fetch(url: &str, blocked: &dyn Fn(&str) -> bool, proxies: bool) -> Result<Fet
     if blocked(host) {
         return Err(Error::Config(format!("blocked host {host}")));
     }
-    let mut builder = reqwest::blocking::Client::builder()
+    let mut builder = crate::net::blocking()
         .timeout(TIMEOUT)
         .redirect(reqwest::redirect::Policy::limited(5))
         .user_agent(format!("ryter/{}", crate::VERSION));

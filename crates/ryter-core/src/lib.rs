@@ -9,6 +9,7 @@ pub mod clock;
 pub mod compact;
 pub mod config;
 pub mod decisions;
+pub mod diag;
 pub mod diff;
 pub mod doctor;
 pub mod error;
@@ -17,11 +18,14 @@ pub mod failures;
 pub mod git;
 pub mod hooks;
 pub mod ids;
+pub mod instructions;
 pub mod llm;
 pub mod map;
 pub mod mcp;
+pub mod media;
 pub mod memory;
 pub mod mention;
+pub mod net;
 pub mod observed;
 mod outside;
 pub mod page;
@@ -36,6 +40,7 @@ pub mod review;
 pub mod role;
 pub mod rules;
 pub mod run;
+pub mod ryterignore;
 pub mod sandbox;
 pub mod schema;
 pub mod session;
@@ -96,8 +101,8 @@ pub use spend::{
     PriceBook, Rates, Usage, format_rates, format_rates_short, format_usd, format_usd_fine,
 };
 pub use tools::{
-    Decision, ToolContext, ToolOutput, ToolsMode, decide, gated_execute, specs_for, specs_for_opts,
-    tools_for,
+    Decision, ToolContext, ToolOutput, ToolsMode, decide, gated_execute, is_secret_path, specs_for,
+    specs_for_opts, tools_for,
 };
 pub use user_io::{Permission, UserIo, UserRequest};
 

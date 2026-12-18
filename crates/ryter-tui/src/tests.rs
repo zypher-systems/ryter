@@ -236,6 +236,32 @@ fn the_provider_panel_opens_routing_on_openrouter_rows() {
     assert!(text.contains("cheapest host"), "{text}");
 }
 
+/// A local connection's row in `/provider` says how its runtime stands,
+/// as the runtime answered when the panel opened (#222).
+#[test]
+fn the_provider_panel_shows_a_local_runtimes_state() {
+    use crate::panel::Panel;
+    use crate::panel::providers::Providers;
+    let mut v = idle();
+    v.connections.push(crate::view::ConnRow {
+        name: "box".into(),
+        kind: "local".into(),
+        model: "qwen3:8b".into(),
+        has_key: true,
+        openrouter: false,
+        routing: None,
+    });
+    let p = Providers::new(&v);
+    v.runtime_states
+        .insert("box".into(), "Ollama · running · qwen3:8b loaded".into());
+    let body = p.render(&v, 100, 20, Theme::truecolor_dark());
+    let text: String = body.lines.iter().map(|l| l.to_string() + "\n").collect();
+    assert!(
+        text.contains("Ollama · running · qwen3:8b loaded"),
+        "{text}"
+    );
+}
+
 #[test]
 fn snapshot_routing_panel() {
     let mut v = idle();
@@ -396,6 +422,61 @@ fn snapshot_every_panel() {
         assert!(!v.panels.is_empty(), "{name} did not open");
         all_sizes(&format!("panel-{name}"), &v);
     }
+}
+
+/// `/context` with what the prompt holds, part by part (0.67.0): each
+/// part with where it comes from and its tokens, a folder's own file with
+/// where it is, the first row chosen.
+#[test]
+fn snapshot_context_parts() {
+    let part = |name: &str, path: &str, file: bool, tokens: u64, note: Option<&str>| {
+        ryter_core::event::ContextPart {
+            name: name.into(),
+            path: Some(path.into()),
+            file: file.then(|| format!("/work/shop/{path}")),
+            tokens,
+            note: note.map(str::to_string),
+        }
+    };
+    let mut v = idle();
+    v.ctx_messages = Some(6);
+    v.ctx_breakdown = vec![
+        ("system prompt".into(), 9_800),
+        ("tool output".into(), 2_100),
+        ("tool schemas".into(), 4_300),
+    ];
+    v.ctx_parts = vec![
+        part("prompt", "shipped", false, 4_100, None),
+        part("rules", "~/.ryter/RYTER.md", true, 300, None),
+        part("instructions", "RYTER.md", true, 1_200, None),
+        part(
+            "instructions",
+            "docs/style.md",
+            true,
+            400,
+            Some("imported by RYTER.md"),
+        ),
+        part("instructions", "AGENTS.md", true, 800, None),
+        part("skills", "2 listed", false, 150, None),
+        part("map", "the project's files", false, 2_900, None),
+        part(
+            "instructions",
+            "pkg/a/AGENTS.md",
+            true,
+            90,
+            Some("in a tool result"),
+        ),
+        part(
+            "instructions",
+            "pkg/b/AGENTS.md",
+            true,
+            70,
+            Some("comes with the first read in pkg/b/"),
+        ),
+        part("tools", "their schemas", false, 4_300, None),
+    ];
+    let _ = panel::open(&mut v, PanelId::Context, &env());
+    all_sizes("panel-context-parts", &v);
 }
 
 /// Every panel opens at every width, beside the rail and without it.
@@ -1396,6 +1477,8 @@ fn the_opening_screen_is_priced_from_the_agents_book() {
             connection: None,
             created: None,
             tools: None,
+            images: None,
+            runtime: None,
         }],
     );
     let mut v = View::new("c".into(), "vendor/m".into(), "~/p".into());
@@ -1440,6 +1523,7 @@ fn a_resumed_session_has_the_rack_it_had() {
             tool_calls: None,
             messages_blocks: None,
             reasoning_details: None,
+            parts: Vec::new(),
         })
         .unwrap();
         s.push_message(ryter_core::Message {
@@ -1449,6 +1533,7 @@ fn a_resumed_session_has_the_rack_it_had() {
             tool_calls: None,
             messages_blocks: None,
             reasoning_details: None,
+            parts: Vec::new(),
         })
         .unwrap();
         let mut all = vec![AgentEvent::TurnStarted { turn, role, at: 0 }];
@@ -1567,6 +1652,7 @@ fn the_sessions_count_follows_new_and_delete() {
         tool_calls: None,
         messages_blocks: None,
         reasoning_details: None,
+        parts: Vec::new(),
     })
     .unwrap();
     v.session_id = a.meta.id.to_string();
@@ -1655,6 +1741,7 @@ fn the_startup_reads_the_sessions_count_from_the_disk() {
             tool_calls: None,
             messages_blocks: None,
             reasoning_details: None,
+            parts: Vec::new(),
         })
         .unwrap();
     drop(first);
@@ -2033,6 +2120,8 @@ fn render_theme_preview() {
                     connection: Some("openrouter".into()),
                     created: None,
                     tools: Some(true),
+                    images: None,
+                    runtime: None,
                 };
                 let mut p = crate::panel::models::Models::new(&mut v, None);
                 p.set_models(
@@ -5585,6 +5674,8 @@ fn snapshot_model_override_panel() {
                 connection: Some("spacexsi".into()),
                 created: None,
                 tools: Some(true),
+                images: None,
+                runtime: None,
             },
         )));
     all_sizes("panel-model-override", &v);
@@ -5907,4 +5998,659 @@ fn the_skills_panel_shows_front_matter_and_runs_with_arguments() {
     );
     let s = render_to_string(&v, 120, 40);
     assert!(s.contains("/port names a model (opus)"), "{s}");
+}
+
+/// 0.68.0: `/doctor` → `b` saves a bug report: the transcript's box
+/// unticked, the default folder, and what a report holds.
+#[test]
+fn snapshot_bug_report_panel() {
+    let mut v = with_panel(PanelId::Doctor);
+    let _ = crate::panel::handle_key(
+        &mut v,
+        KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE),
+    );
+    assert_eq!(v.panels.top().map(|p| p.kind()), Some("bug report"));
+    // The test's home is a folder of its own: the snapshot shows the
+    // default as a user's home has it.
+    v.panels.pop();
+    v.panels
+        .push(Box::new(crate::panel::bug_report::BugReport::new(
+            "~/.ryter/bug-reports".into(),
+        )));
+    all_sizes("panel-bug-report", &v);
+}
+
+/// 0.68.0: `/settings` has the log level, off by default, with the rest
+/// of the settings saved to settings.toml.
+#[test]
+fn settings_has_the_log_level() {
+    let v = with_panel(PanelId::Settings);
+    let p = v.panels.top().unwrap();
+    let text: String = p
+        .render(&v, 100, 200, crate::theme::Theme::truecolor_dark())
+        .lines
+        .iter()
+        .flat_map(|l| l.spans.iter().map(|s| s.content.to_string()))
+        .collect();
+    assert!(text.to_lowercase().contains("diagnostics"), "{text}");
+    assert!(text.contains("log level"));
+}
+
+/// `e` on a file of `/changes` asks for the editor at the selected
+/// change's first line; the open check runs when the loop takes it.
+#[test]
+fn changes_e_opens_the_editor_at_the_change() {
+    let repo = changes_repo();
+    let home = tempfile::tempdir().unwrap();
+    let my_env = PanelEnv {
+        home: home.path().to_path_buf(),
+        cwd: repo.path().to_path_buf(),
+        trusted: true,
+        sandbox: ryter_core::sandbox::SandboxProfile::Off,
+    };
+    let mut v = idle();
+    let _ = panel::open(&mut v, PanelId::Changes, &my_env);
+    let press = |v: &mut View, code: KeyCode| {
+        crate::run_keys_handle(v, KeyEvent::new(code, KeyModifiers::NONE))
+    };
+    let file = repo.path().canonicalize().unwrap().join("config.rs");
+    assert_eq!(
+        press(&mut v, KeyCode::Char('e')),
+        Action::EditAt {
+            path: file.clone(),
+            line: Some(3),
+        }
+    );
+    press(&mut v, KeyCode::Right);
+    assert_eq!(
+        press(&mut v, KeyCode::Char('e')),
+        Action::EditAt {
+            path: file,
+            line: Some(25),
+        }
+    );
+    // The panel stays open under the editor.
+    assert!(v.panels.top().is_some_and(|p| p.kind() == "changes"));
+}
+
+/// Started in a subfolder, `/changes` still lists paths from the
+/// repository's top folder. `e` opens the file whose diff is on screen,
+/// never a namesake under the subfolder, and the project's bounds then
+/// refuse it, since it is outside the folder Ryter was started in.
+#[test]
+fn changes_e_in_a_subfolder_opens_the_listed_file_not_a_namesake() {
+    let repo = changes_repo();
+    let sub = repo.path().join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    // A file of the same name in the subfolder: the wrong one to open.
+    std::fs::write(sub.join("config.rs"), "namesake\n").unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let my_env = PanelEnv {
+        home: home.path().to_path_buf(),
+        cwd: sub.clone(),
+        trusted: true,
+        sandbox: ryter_core::sandbox::SandboxProfile::Off,
+    };
+    let mut v = idle();
+    let _ = panel::open(&mut v, PanelId::Changes, &my_env);
+    let top = repo.path().canonicalize().unwrap();
+    let Action::EditAt { path, line } = crate::run_keys_handle(
+        &mut v,
+        KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE),
+    ) else {
+        panic!("e asks for the editor");
+    };
+    assert_eq!(path, top.join("config.rs"));
+    assert_eq!(line, Some(3));
+    let why = ryter_app::open::check_open(&sub, &path).unwrap_err();
+    assert!(why.contains("outside the project"), "{why}");
+}
+
+/// `/copy` puts the model's last reply on the clipboard, `/copy 2` the
+/// one before it, and says which; past the first reply it says so.
+#[test]
+fn copy_takes_the_nth_last_reply() {
+    let mut v = idle();
+    let model = || MessageKind::Assistant { model: "m".into() };
+    v.push(model(), "first **reply**\nline two");
+    v.push(
+        MessageKind::Tool {
+            name: "bash".into(),
+            status: crate::chat::ToolStatus::Ok,
+        },
+        "ls",
+    );
+    // A step that only called tools says nothing: it is not a reply.
+    v.push(model(), "");
+    v.push(model(), "second reply");
+    assert_eq!(
+        crate::palette::registry::run_command(&mut v, "/copy"),
+        Action::Clipboard("second reply".into())
+    );
+    assert_eq!(
+        v.messages.last().unwrap().body,
+        "copied the last reply · 1 line"
+    );
+    assert_eq!(
+        crate::palette::registry::run_command(&mut v, "/copy 2"),
+        Action::Clipboard("first **reply**\nline two".into())
+    );
+    assert_eq!(
+        v.messages.last().unwrap().body,
+        "copied the reply 2 back · 2 lines"
+    );
+    assert_eq!(
+        crate::palette::registry::run_command(&mut v, "/copy 3"),
+        Action::None
+    );
+    assert_eq!(
+        v.messages.last().unwrap().body,
+        "only 2 replies to copy, not 3"
+    );
+    assert_eq!(
+        crate::palette::registry::run_command(&mut v, "/copy x"),
+        Action::None
+    );
+    assert!(v.messages.last().unwrap().body.starts_with("/copy takes"));
+}
+
+/// `Alt+↑` picks the newest edit row (marked `▶─`), again the one before
+/// it; `Alt+E` asks for the editor at the picked change; Esc lets go.
+#[test]
+fn alt_up_picks_an_edit_row_and_alt_e_opens_it() {
+    let mut v = edited();
+    render_to_string(&v, 120, 40);
+    let press = |v: &mut View, code: KeyCode, mods: KeyModifiers| {
+        crate::run_keys_handle(v, KeyEvent::new(code, mods))
+    };
+    // Nothing picked: Alt+E opens the newest edit.
+    assert_eq!(
+        press(&mut v, KeyCode::Char('e'), KeyModifiers::ALT),
+        Action::EditAt {
+            path: PathBuf::from("test/search.test.js"),
+            line: Some(1),
+        }
+    );
+    press(&mut v, KeyCode::Up, KeyModifiers::ALT);
+    let shown = render_to_string(&v, 120, 40);
+    let marked: Vec<&str> = shown.lines().filter(|l| l.contains("▶─")).collect();
+    assert_eq!(marked.len(), 1, "{shown}");
+    assert!(marked[0].contains("search.test.js"), "{shown}");
+    press(&mut v, KeyCode::Up, KeyModifiers::ALT);
+    let shown = render_to_string(&v, 120, 40);
+    assert!(
+        shown
+            .lines()
+            .any(|l| l.contains("▶─") && l.contains("server.js")),
+        "{shown}"
+    );
+    assert_eq!(
+        press(&mut v, KeyCode::Char('e'), KeyModifiers::ALT),
+        Action::EditAt {
+            path: PathBuf::from("app/server.js"),
+            line: Some(5),
+        }
+    );
+    // The composer never got the letter.
+    assert!(v.composer.is_empty());
+    press(&mut v, KeyCode::Esc, KeyModifiers::NONE);
+    assert_eq!(v.picked_edit, None);
+    assert!(!render_to_string(&v, 120, 40).contains("▶─"));
+}
+
+/// A pick never outlives what was on screen: sending a message or `/new`
+/// lets go of it, and a pick that scrolled away does not swallow the Esc
+/// that cancels a running turn.
+#[test]
+fn a_stale_edit_pick_never_holds_back_esc() {
+    let press = |v: &mut View, code: KeyCode, mods: KeyModifiers| {
+        crate::run_keys_handle(v, KeyEvent::new(code, mods))
+    };
+    // Sending a message drops the pick.
+    let mut v = edited();
+    render_to_string(&v, 120, 40);
+    press(&mut v, KeyCode::Up, KeyModifiers::ALT);
+    assert!(v.picked_edit.is_some());
+    let _ = v.submit_user("next".into(), "next".into());
+    assert_eq!(v.picked_edit, None);
+
+    // So does a new transcript.
+    let mut v = edited();
+    render_to_string(&v, 120, 40);
+    press(&mut v, KeyCode::Up, KeyModifiers::ALT);
+    v.reset_transcript();
+    assert_eq!(v.picked_edit, None);
+
+    // A pick out of sight: the first Esc cancels the turn.
+    let mut v = edited();
+    render_to_string(&v, 120, 40);
+    press(&mut v, KeyCode::Up, KeyModifiers::ALT);
+    assert!(v.picked_edit.is_some());
+    v.busy = true;
+    v.cancelling = false;
+    v.scroll.effective.set(100_000);
+    assert_eq!(
+        press(&mut v, KeyCode::Esc, KeyModifiers::NONE),
+        Action::Cancel
+    );
+    assert_eq!(v.picked_edit, None);
+
+    // A pick in sight: the first Esc only lets go of it.
+    let mut v = edited();
+    render_to_string(&v, 120, 40);
+    press(&mut v, KeyCode::Up, KeyModifiers::ALT);
+    v.busy = true;
+    v.cancelling = false;
+    assert_eq!(
+        press(&mut v, KeyCode::Esc, KeyModifiers::NONE),
+        Action::None
+    );
+    assert_eq!(v.picked_edit, None);
+    assert_eq!(
+        press(&mut v, KeyCode::Esc, KeyModifiers::NONE),
+        Action::Cancel
+    );
+}
+
+/// A link in a reply and a web address in a tool's output come off the
+/// screen as OSC 8 links, a wrapped address whole on each of its rows;
+/// the screen itself is the same text it was.
+#[test]
+fn links_in_replies_and_tool_output_are_found_on_the_screen() {
+    let mut v = idle();
+    let _ = v.submit_user("where?".into(), "where?".into());
+    v.push(
+        MessageKind::Tool {
+            name: "bash".into(),
+            status: crate::chat::ToolStatus::Ok,
+        },
+        "fetched https://tool.example/a/very/long/path/that/wraps/over/the/edge/of/a/narrow/pane/index.html ok",
+    );
+    v.push(
+        MessageKind::Assistant { model: "m".into() },
+        "Read [the guide](https://docs.example/guide) first.",
+    );
+    let hit = crate::draw::render_hit(&v, 80, 30);
+    let urls: Vec<&str> = hit.links.iter().map(|l| l.url.as_str()).collect();
+    assert!(urls.contains(&"https://docs.example/guide"), "{urls:?}");
+    let tool: Vec<&crate::links::Link> = hit
+        .links
+        .iter()
+        .filter(|l| l.url.starts_with("https://tool.example/"))
+        .collect();
+    assert!(tool.len() >= 2, "the address wraps: {tool:?}");
+    assert!(tool.iter().all(|l| l.url.ends_with("/index.html")));
+    let guide = hit
+        .links
+        .iter()
+        .find(|l| l.url == "https://docs.example/guide" && l.text == "the guide");
+    assert!(guide.is_some(), "{:?}", hit.links);
+    let shown = render_to_string(&v, 80, 30);
+    assert!(shown.contains("the guide"), "{shown}");
+    assert!(!shown.contains('\x1b'), "{shown}");
+}
+
+// -- images and PDFs with a message (0.70.0) -----------------------------------
+
+fn ctrl(c: char) -> KeyEvent {
+    KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+}
+
+fn type_text(v: &mut View, text: &str) {
+    for c in text.chars() {
+        crate::run_keys_handle(v, key(KeyCode::Char(c)));
+    }
+}
+
+/// A view whose `^v` reads `bytes` (or nothing): never the machine's.
+fn with_clipboard(bytes: Option<&[u8]>) -> View {
+    let mut v = idle();
+    v.clipboard = crate::view::Clipboard(std::sync::Arc::new(ryter_app::attach::FixedClipboard(
+        bytes.map(<[u8]>::to_vec),
+    )));
+    v
+}
+
+fn warnings(v: &View) -> Vec<String> {
+    v.messages
+        .iter()
+        .filter(|m| {
+            matches!(
+                m.kind,
+                MessageKind::System {
+                    level: crate::chat::SystemLevel::Warn
+                }
+            )
+        })
+        .map(|m| m.body.clone())
+        .collect()
+}
+
+/// `^v` puts the clipboard's image on the tray as `[image 1]`; Enter sends
+/// it with the text, and the message says it under the words.
+#[test]
+fn the_paste_key_attaches_the_clipboard_image_and_enter_sends_it() {
+    let mut v = with_clipboard(Some(ryter_core::media::SAMPLE_PNG));
+    assert_eq!(crate::run_keys_handle(&mut v, ctrl('v')), Action::None);
+    let chips: Vec<String> = v.attachments.items().iter().map(|a| a.chip()).collect();
+    assert_eq!(chips, ["[image 1]"]);
+    assert!(v.composer.is_empty(), "the chip is not typed text");
+    // Alt+V does the same, for a terminal that keeps Ctrl+V.
+    crate::run_keys_handle(&mut v, KeyEvent::new(KeyCode::Char('v'), KeyModifiers::ALT));
+    assert_eq!(v.attachments.items().len(), 2);
+    type_text(&mut v, "what is wrong?");
+    let a = crate::run_keys_handle(&mut v, key(KeyCode::Enter));
+    assert_eq!(a, Action::Submit("what is wrong?".into()));
+    assert!(v.attachments.is_empty());
+    assert_eq!(v.outgoing.len(), 2);
+    let sent = v.messages.last().unwrap();
+    assert!(matches!(sent.kind, MessageKind::User));
+    assert_eq!(
+        sent.meta.media,
+        [
+            "[image: pasted image 1 · 1 KB]",
+            "[image: pasted image 2 · 1 KB]"
+        ]
+    );
+    // The worker's `Media` for the user's own parts says nothing twice.
+    let info = ryter_core::media::from_bytes("pasted image 1", ryter_core::media::SAMPLE_PNG)
+        .unwrap()
+        .info();
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::Media {
+            id: None,
+            items: vec![info],
+        },
+    );
+    assert_eq!(v.messages.last().unwrap().meta.media.len(), 2);
+    // The next tray starts at 1 again.
+    crate::run_keys_handle(&mut v, ctrl('v'));
+    assert_eq!(v.attachments.items()[0].chip(), "[image 1]");
+}
+
+/// With no program to read the clipboard, the line says what to install;
+/// a clipboard with no image says that.
+#[test]
+fn the_paste_key_says_what_to_install_or_that_there_is_no_image() {
+    let empty = tempfile::TempDir::new().unwrap();
+    let mut v = idle();
+    v.clipboard = crate::view::Clipboard(std::sync::Arc::new(ryter_app::SystemClipboard {
+        wayland: true,
+        path: Some(empty.path().as_os_str().to_owned()),
+    }));
+    crate::run_keys_handle(&mut v, ctrl('v'));
+    assert!(v.attachments.is_empty());
+    assert_eq!(warnings(&v), [ryter_app::attach::missing_clipboard_tool()]);
+    let mut v = with_clipboard(None);
+    crate::run_keys_handle(&mut v, ctrl('v'));
+    assert_eq!(warnings(&v), [ryter_app::attach::NO_IMAGE]);
+    // Text on the clipboard is no image either.
+    let mut v = with_clipboard(Some(b"hello"));
+    crate::run_keys_handle(&mut v, ctrl('v'));
+    assert!(v.attachments.is_empty());
+    assert_eq!(warnings(&v), [ryter_app::attach::NO_IMAGE]);
+}
+
+/// A dropped file arrives as a pasted path: an image's becomes a chip, and
+/// any other paste is text as before.
+#[test]
+fn a_pasted_or_dropped_image_path_becomes_a_chip() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let shot = dir.path().join("my shot.png");
+    std::fs::write(&shot, ryter_core::media::SAMPLE_PNG).unwrap();
+    std::fs::write(dir.path().join("notes.txt"), "hi").unwrap();
+    let mut v = idle();
+    v.workspace = Some(dir.path().to_path_buf());
+    crate::run::paste_handle(&mut v, &format!("'{}'", shot.display()));
+    assert!(v.composer.is_empty());
+    assert_eq!(v.attachments.items()[0].name, "my shot.png");
+    // Unquoted, as a terminal escapes a space.
+    let escaped = shot.display().to_string().replace(' ', "\\ ");
+    crate::run::paste_handle(&mut v, &escaped);
+    assert_eq!(v.attachments.items().len(), 2);
+    assert_eq!(v.attachments.items()[1].chip(), "[image 2]");
+    // A relative path is a file named in a sentence, never a drop: text.
+    crate::run::paste_handle(&mut v, "my\\ shot.png");
+    assert_eq!(v.composer.text(), "my\\ shot.png");
+    assert_eq!(v.attachments.items().len(), 2);
+    // Not an image: the path is text.
+    v.composer.clear();
+    let notes = dir.path().join("notes.txt").display().to_string();
+    crate::run::paste_handle(&mut v, &notes);
+    assert_eq!(v.composer.text(), notes);
+    assert_eq!(v.attachments.items().len(), 2);
+}
+
+/// A path pasted after `/attach ` is the command's argument, not a chip:
+/// Enter then attaches it once, with no usage line.
+#[test]
+fn a_path_pasted_after_slash_attach_is_its_argument() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let shot = dir.path().join("shot.png");
+    std::fs::write(&shot, ryter_core::media::SAMPLE_PNG).unwrap();
+    let mut v = idle();
+    type_text(&mut v, "/attach ");
+    crate::run::paste_handle(&mut v, &format!("'{}'", shot.display()));
+    assert!(v.attachments.is_empty(), "not a chip yet");
+    assert_eq!(v.composer.text(), format!("/attach '{}'", shot.display()));
+    crate::run_keys_handle(&mut v, key(KeyCode::Enter));
+    assert_eq!(v.attachments.items().len(), 1);
+    assert!(warnings(&v).is_empty(), "{:?}", warnings(&v));
+}
+
+/// A model without vision refuses the message before anything is stored:
+/// its chips and words come back to the prompt, as in the window. Once the
+/// worker has stored them, a failed turn gives nothing back.
+#[test]
+fn a_refused_message_gets_its_chips_and_words_back() {
+    let mut v = with_clipboard(Some(ryter_core::media::SAMPLE_PNG));
+    crate::run_keys_handle(&mut v, ctrl('v'));
+    type_text(&mut v, "what is wrong?");
+    crate::run_keys_handle(&mut v, key(KeyCode::Enter));
+    assert!(v.attachments.is_empty() && v.composer.is_empty());
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::Error {
+            message: "m doesn't take images; choose a model that does in /models".into(),
+        },
+    );
+    let chips: Vec<String> = v.attachments.items().iter().map(|a| a.chip()).collect();
+    assert_eq!(chips, ["[image 1]"]);
+    assert_eq!(v.composer.text(), "what is wrong?");
+    // Sent again and stored this time: a later failure keeps them.
+    let a = crate::run_keys_handle(&mut v, key(KeyCode::Enter));
+    assert_eq!(a, Action::Submit("what is wrong?".into()));
+    let info = v.outgoing[0].info();
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::Media {
+            id: None,
+            items: vec![info],
+        },
+    );
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::Error {
+            message: "connection reset".into(),
+        },
+    );
+    assert!(v.attachments.is_empty() && v.composer.is_empty());
+}
+
+/// `/attach <path>` from the palette; a file it can't send says why.
+#[test]
+fn slash_attach_puts_a_file_on_the_tray() {
+    let dir = tempfile::TempDir::new().unwrap();
+    std::fs::write(dir.path().join("shot.png"), ryter_core::media::SAMPLE_PNG).unwrap();
+    std::fs::write(dir.path().join("notes.txt"), "plain words").unwrap();
+    let mut v = idle();
+    v.workspace = Some(dir.path().to_path_buf());
+    assert!(crate::palette::registry::find("attach").is_some());
+    type_text(&mut v, "/attach shot.png");
+    assert_eq!(
+        crate::run_keys_handle(&mut v, key(KeyCode::Enter)),
+        Action::None
+    );
+    assert_eq!(v.attachments.items()[0].chip(), "[image 1]");
+    assert!(v.composer.is_empty());
+    for line in ["/attach notes.txt", "/attach gone.png", "/attach"] {
+        v.composer.set_text(line);
+        crate::palette::refresh(&mut v);
+        crate::run_keys_handle(&mut v, key(KeyCode::Enter));
+    }
+    assert_eq!(v.attachments.items().len(), 1);
+    let said = warnings(&v);
+    assert_eq!(said.len(), 3, "{said:?}");
+    assert!(said[2].starts_with("/attach <path>"), "{said:?}");
+}
+
+/// Backspace at the start of the prompt takes the last chip off; anywhere
+/// else it deletes text. `^c` clears the tray with the text.
+#[test]
+fn backspace_at_the_start_removes_the_last_chip() {
+    let mut v = with_clipboard(Some(ryter_core::media::SAMPLE_PNG));
+    crate::run_keys_handle(&mut v, ctrl('v'));
+    crate::run_keys_handle(&mut v, ctrl('v'));
+    type_text(&mut v, "ab");
+    crate::run_keys_handle(&mut v, key(KeyCode::Backspace));
+    assert_eq!(v.composer.text(), "a");
+    assert_eq!(v.attachments.items().len(), 2);
+    crate::run_keys_handle(&mut v, key(KeyCode::Home));
+    crate::run_keys_handle(&mut v, key(KeyCode::Backspace));
+    assert_eq!(v.composer.text(), "a");
+    let left: Vec<String> = v.attachments.items().iter().map(|a| a.chip()).collect();
+    assert_eq!(left, ["[image 1]"]);
+    crate::run_keys_handle(&mut v, ctrl('c'));
+    assert!(v.composer.is_empty() && v.attachments.is_empty());
+}
+
+/// An image goes with a new turn: while one runs, Enter keeps the message
+/// and its chips. With nothing typed, the image goes alone.
+#[test]
+fn chips_wait_for_a_new_turn_and_can_go_alone() {
+    let mut v = with_clipboard(Some(ryter_core::media::SAMPLE_PNG));
+    let _ = v.submit_user("first".into(), "first".into());
+    crate::run_keys_handle(&mut v, ctrl('v'));
+    type_text(&mut v, "and this");
+    assert_eq!(
+        crate::run_keys_handle(&mut v, key(KeyCode::Enter)),
+        Action::None
+    );
+    assert_eq!(v.composer.text(), "and this");
+    assert_eq!(v.attachments.items().len(), 1);
+    // The same line as the window's.
+    assert_eq!(warnings(&v), [ryter_app::attach::NOT_WHILE_BUSY]);
+    assert_eq!(crate::run_keys_handle(&mut v, ctrl('n')), Action::None);
+    assert!(v.queued.is_empty());
+    // The turn ends: the image goes, with nothing typed.
+    v.busy = false;
+    v.turn_open = false;
+    v.composer.clear();
+    let a = crate::run_keys_handle(&mut v, key(KeyCode::Enter));
+    assert_eq!(a, Action::Submit(String::new()));
+    assert_eq!(v.outgoing.len(), 1);
+}
+
+/// A tool's images are said under its row; a `read_file` image under the
+/// folded lookups row.
+#[test]
+fn a_tool_row_says_the_images_it_returned() {
+    let mut v = idle();
+    let _ = v.submit_user("look".into(), "look".into());
+    let info = ryter_core::media::from_bytes("x.png", ryter_core::media::SAMPLE_PNG)
+        .unwrap()
+        .info();
+    for (id, name, args) in [
+        ("r1", "read_file", serde_json::json!({"path": "x.png"})),
+        (
+            "m1",
+            "use_tool",
+            serde_json::json!({"server": "shots", "tool": "take"}),
+        ),
+    ] {
+        crate::run_events_apply(
+            &mut v,
+            AgentEvent::ToolCall {
+                turn: 1,
+                at: 0,
+                id: id.into(),
+                name: name.into(),
+                args,
+                role: Role::Build,
+                summary: None,
+            },
+        );
+        crate::run_events_apply(
+            &mut v,
+            AgentEvent::ToolResult {
+                id: id.into(),
+                output: "x.png: PNG image, 1×1, 1 KB. It follows as an image.".into(),
+                is_error: false,
+                duration_ms: Some(1),
+                diff: None,
+            },
+        );
+        crate::run_events_apply(
+            &mut v,
+            AgentEvent::Media {
+                id: Some(id.into()),
+                items: vec![info.clone()],
+            },
+        );
+    }
+    let rows: Vec<&crate::chat::Message> = v
+        .messages
+        .iter()
+        .filter(|m| matches!(m.kind, MessageKind::Tool { .. }))
+        .collect();
+    assert_eq!(rows.len(), 2);
+    for r in rows {
+        assert_eq!(r.meta.media, ["[image: x.png · 1 KB]"]);
+    }
+    let screen = render_to_string(&v, 100, 30);
+    assert!(screen.contains("[image: x.png · 1 KB]"), "{screen}");
+}
+
+/// The prompt with two chips, and a sent message with its image.
+#[test]
+fn snapshot_attachments() {
+    let mut v = with_clipboard(Some(ryter_core::media::SAMPLE_PNG));
+    crate::run_keys_handle(&mut v, ctrl('v'));
+    let _ = v.submit_user("why is the sidebar cut off?".into(), "x".into());
+    // The worker stores the image, as it does before the model is called.
+    let info = v.outgoing[0].info();
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::Media {
+            id: None,
+            items: vec![info],
+        },
+    );
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::TurnFinished {
+            turn: 1,
+            tools: 0,
+            duration_ms: 900,
+        },
+    );
+    v.turn_open = false;
+    crate::run_keys_handle(&mut v, ctrl('v'));
+    v.attachments
+        .attach_bytes(ryter_core::media::SAMPLE_PNG, "layout.png")
+        .unwrap();
+    type_text(&mut v, "and now?");
+    let screen = render_to_string(&v, 100, 30);
+    assert!(
+        screen.contains("[image: pasted image 1 · 1 KB]"),
+        "{screen}"
+    );
+    assert!(
+        screen.contains("[image 1] pasted image 2 · 1 KB"),
+        "{screen}"
+    );
+    assert!(screen.contains("[image 2] layout.png · 1 KB"), "{screen}");
+    check_snapshot("attachments-100x30", &screen);
+    check_snapshot("attachments-80x24", &render_to_string(&v, 80, 24));
 }

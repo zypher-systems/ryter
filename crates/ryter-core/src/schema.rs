@@ -12,8 +12,19 @@ use std::fmt::Display;
 
 use crate::error::{Error, Result};
 
-/// The schema this Ryter reads and writes.
-pub const SCHEMA: u32 = 1;
+/// The newest schema this Ryter reads.
+pub const SCHEMA: u32 = 2;
+
+/// What a file is written as when nothing in it needs more: every settings
+/// file, run file, plan and spend row, and a session with no image or PDF in
+/// it. Their shape is schema 1's, so the Ryter before 0.70.0 reads them.
+pub const WRITES: u32 = 1;
+
+/// A session holding an image or a PDF (0.70.0): its messages carry
+/// [`crate::media::Part`]s, which an older Ryter would drop if it saved the
+/// session again. The session's mark moves to this before the first part is
+/// written.
+pub const PARTS: u32 = 2;
 
 /// The schema of a file with no mark: everything written before there was
 /// one, and every file a person wrote and left unmarked.

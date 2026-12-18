@@ -344,6 +344,61 @@ fn a_marked_release_is_marked_everywhere() {
     assert!(plan.contains("schema 1"), "{plan}");
 }
 
+/// The first session with an image (0.70.0) is marked schema 2, and reads
+/// back with its image whole. Everything else it wrote is still schema 1:
+/// only a session holding a part needed the new mark.
+#[test]
+fn the_first_session_with_an_image_is_marked_and_keeps_it() {
+    let root = kept()
+        .into_iter()
+        .find(|p| p.ends_with("schema-2"))
+        .expect("the schema-2 folder");
+    let r = Release::new(&root);
+    let dir = r.session_dir();
+    let meta: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("meta.json")).unwrap()).unwrap();
+    assert_eq!(meta["schema"], json!(2));
+    assert_eq!(SCHEMA, 2, "this Ryter reads it");
+    let session = r.session();
+    let [ryter_core::media::Part::Image(image)] = session.transcript[0].parts.as_slice() else {
+        panic!("{:?}", session.transcript[0].parts);
+    };
+    assert_eq!(image.name, "shot.png");
+    assert_eq!(image.media_type, "image/png");
+    assert_eq!((image.width, image.height), (Some(1), Some(1)));
+    let sent = ryter_core::media::from_bytes("shot.png", ryter_core::media::SAMPLE_PNG).unwrap();
+    assert_eq!(image.data, sent.media().data, "the bytes are the ones sent");
+    for file in ["config.toml", "settings.toml", "routing.toml"] {
+        let text = std::fs::read_to_string(r.home.join(file)).unwrap();
+        assert_eq!(ryter_core::schema::of_toml(&text), 1, "{file}");
+    }
+}
+
+/// A session from before 0.70.0 that is sent an image is marked then, before
+/// the image is written, so the Ryter it came from refuses it after.
+#[test]
+fn an_older_session_given_an_image_takes_the_new_mark() {
+    each_release(|r| {
+        let mut session = r.session();
+        // From 0.70.0 the kept fixture's session holds an image, so it is
+        // marked 2 already: only an older one can take the mark here.
+        if r.name == "schema-2" || session.meta.schema >= 2 {
+            return;
+        }
+        let part =
+            ryter_core::media::from_bytes("shot.png", ryter_core::media::SAMPLE_PNG).unwrap();
+        session
+            .push_message(Message {
+                parts: vec![part],
+                ..Message::plain("user", "and this?")
+            })
+            .unwrap();
+        let reopened = Session::open(&r.session_dir()).unwrap();
+        assert_eq!(reopened.meta.schema, 2, "{}", r.name);
+        assert_eq!(reopened.transcript.last().unwrap().parts.len(), 1);
+    });
+}
+
 fn with_newer_mark(text: &str) -> String {
     let mark = format!("schema = {}", SCHEMA + 1);
     if text.contains("schema = 1") {

@@ -76,8 +76,9 @@ pub struct Ctx {
     /// The worker's word on a stop asked for at quit: the loop exits once
     /// it says the product was stopped, and stays if it could not be.
     pub stop_reply: Option<mpsc::Receiver<std::result::Result<String, String>>>,
-    /// A `$EDITOR` request to run with the terminal released.
-    pub want_edit: Option<PathBuf>,
+    /// A `$EDITOR` request to run with the terminal released: the file,
+    /// and the line to start at.
+    pub want_edit: Option<(PathBuf, Option<usize>)>,
     /// Bells the loop still has to ring: one per question opened while
     /// `[ui] bell` is on.
     pub bells: u32,
@@ -182,6 +183,8 @@ pub fn perform(view: &mut View, cx: &mut Ctx, action: Action) {
         }
         Action::Submit(text) => cx.send(Work::Turn {
             text,
+            // What the composer's tray held when the message went.
+            attachments: std::mem::take(&mut view.outgoing),
             reply: None,
             inbound: None,
         }),
@@ -372,7 +375,14 @@ pub fn perform(view: &mut View, cx: &mut Ctx, action: Action) {
                 view.theme_generation += 1;
             }
         }
-        Action::Context => cx.send(Work::Context),
+        Action::Context => {
+            // The ignore files' count, from the same code the window uses.
+            view.ctx_ignored = Some(ryter_core::ryterignore::context_line(
+                &cx.workspace,
+                ryter_core::ryterignore::Ignores::from_config(&cx.cfg.ignore),
+            ));
+            cx.send(Work::Context);
+        }
         Action::Compact => cx.send(Work::Compact),
         Action::UseConnection(name) => use_connection(view, cx, &name),
         Action::SetKey { name, key } => set_key(view, cx, &name, &key),
@@ -478,7 +488,13 @@ pub fn perform(view: &mut View, cx: &mut Ctx, action: Action) {
             }
             Err(e) => view.error(e.to_string()),
         },
-        Action::EditCatalog(path) => cx.want_edit = Some(path),
+        Action::EditCatalog(path) => cx.want_edit = Some((path, None)),
+        Action::EditAt { path, line } => {
+            if let Some(edit) = edit_request(view, &cx.workspace, &path, line) {
+                cx.want_edit = Some(edit);
+            }
+        }
+        Action::Clipboard(text) => cx.clip = Some(text),
         Action::SaveHooks => {
             match config::save_hooks(&cx.home, &view.hooks) {
                 Ok(()) => view.system(format!(
@@ -551,6 +567,31 @@ pub fn perform(view: &mut View, cx: &mut Ctx, action: Action) {
             }
         }
         Action::ExportSpend => export_spend(view, cx),
+        Action::SaveBugReport { transcript, folder } => {
+            let saved = ryter_app::diag::save_report(&ryter_app::diag::Report {
+                home: &cx.home,
+                cwd: &cx.workspace,
+                trusted: cx.trusted,
+                sandbox: cx.sandbox,
+                cfg: &cx.cfg,
+                program: "tui",
+                session_id: &view.session_id,
+                transcript,
+                folder: &folder,
+            });
+            match saved {
+                Ok(saved) => {
+                    let line = ryter_app::diag::saved_line(&saved);
+                    view.last_export = Some(saved.path.display().to_string());
+                    view.system(line.clone());
+                    cx.notice(Notice::BugReport(Ok(line)));
+                }
+                Err(why) => {
+                    view.error(why.clone());
+                    cx.notice(Notice::BugReport(Err(why)));
+                }
+            }
+        }
         Action::SaveDoctorReport => {
             let Some(report) = cx.last_doctor.clone() else {
                 view.warn("run /doctor first");
@@ -589,32 +630,44 @@ fn open_panel(view: &mut View, cx: &mut Ctx, id: PanelId) {
         PanelId::Theme => {
             cx.theme_before_preview = Some((view.theme_name.clone(), cx.theme));
         }
-        PanelId::Doctor => run_doctor(cx),
+        PanelId::Doctor => run_doctor(view, cx),
+        // A local runtime's state: is it up, and what has it loaded.
+        PanelId::Providers => probe_runtimes(view, cx),
         _ => {}
     }
 }
 
-fn run_doctor(cx: &mut Ctx) {
-    let report = ryter_core::doctor::run(ryter_core::doctor::DoctorOpts {
+fn run_doctor(view: &View, cx: &mut Ctx) {
+    let mut report = ryter_core::doctor::run(ryter_core::doctor::DoctorOpts {
         home: &cx.home,
         cwd: &cx.workspace,
         trusted: cx.trusted,
         sandbox: cx.sandbox,
     });
+    // The active connection is reached on a thread of its own: its row
+    // waits, and the rest are there at once.
+    let connection = view.connection.clone();
+    report
+        .checks
+        .push(ryter_core::doctor::reach_pending(&connection));
     let rows = report
         .checks
         .iter()
         .map(|c| {
-            let status = match c.status {
-                ryter_core::doctor::CheckStatus::Ok => "ok",
-                ryter_core::doctor::CheckStatus::Warn => "warn",
-                ryter_core::doctor::CheckStatus::Fail => "fail",
-            };
+            let status = crate::panel::doctor::status_word(c.status);
             (c.name.clone(), status.to_string(), c.detail.clone())
         })
         .collect();
     cx.last_doctor = Some(report);
     cx.notice(Notice::Doctor(rows));
+    let cfg = cx.cfg.clone();
+    let tx = cx.notice_tx.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(Notice::DoctorRow(ryter_core::doctor::reach(
+            &cfg,
+            &connection,
+        )));
+    });
 }
 
 // -- sessions -------------------------------------------------------------------
@@ -635,6 +688,7 @@ fn new_session(view: &mut View, cx: &mut Ctx) {
     view.ctx_pct = Some(0);
     view.ctx_messages = None;
     view.ctx_breakdown.clear();
+    view.ctx_parts.clear();
     view.session_title.clear();
     cx.send(Work::New);
     view.system("new session");
@@ -863,14 +917,16 @@ fn fill_chat(
                 let typed = ryter_core::mention::strip(typed);
                 view.push(MessageKind::User, typed.to_string());
             }
-            "user" if !m.content.trim().is_empty() => {
+            "user" if !m.content.trim().is_empty() || !m.parts.is_empty() => {
                 view.turn += 1;
                 // What follows was said in this hat: it is named in its
                 // color, as it was when it happened.
                 if let Some(hat) = hat_of_note(&m.content) {
                     view.agent_hat = hat;
                 }
-                view.push(MessageKind::User, strip_hat_note(&m.content));
+                let shown = view.push(MessageKind::User, strip_hat_note(&m.content));
+                // The images and PDFs sent with it, as they were said live.
+                shown.meta.media = m.parts.iter().map(|p| p.info().tag()).collect();
             }
             "assistant" => {
                 if !m.content.trim().is_empty() {
@@ -951,6 +1007,16 @@ fn fill_chat(
                             diff: None,
                         },
                     );
+                    // A tool's images, as they followed its result live.
+                    if !m.parts.is_empty() {
+                        crate::run::events::apply(
+                            view,
+                            AgentEvent::Media {
+                                id: Some(id.clone()),
+                                items: m.parts.iter().map(|p| p.info()).collect(),
+                            },
+                        );
+                    }
                 }
             }
             _ => {}
@@ -1005,6 +1071,8 @@ fn apply_pricing(view: &mut View, cfg: &Config, home: &Path, model: &str) {
                 connection: None,
                 created: None,
                 tools: None,
+                images: None,
+                runtime: None,
             }]);
         }
     }
@@ -1277,6 +1345,30 @@ fn set_auto(view: &mut View, cx: &mut Ctx) {
     cx.send(Work::SetRole(ryter_core::Role::Plan, true));
 }
 
+/// Ask each local connection's runtime how it stands, each on a thread of
+/// its own; the answers come as [`Notice::RuntimeState`]. Cloud
+/// connections are never asked.
+fn probe_runtimes(view: &mut View, cx: &mut Ctx) {
+    for (name, conn) in &cx.cfg.connections {
+        if !ryter_core::llm::runtime::may_be_local(conn) {
+            continue;
+        }
+        let key = resolve_secret(&cx.cfg, &ConnectionId::new(name)).unwrap_or_default();
+        view.runtime_states
+            .entry(name.clone())
+            .or_insert_with(|| "asking the runtime…".into());
+        let (tx, conn, name) = (cx.notice_tx.clone(), conn.clone(), name.clone());
+        std::thread::spawn(move || {
+            if let Some(st) = ryter_core::llm::runtime::state_blocking(&conn, &key) {
+                let _ = tx.send(Notice::RuntimeState {
+                    name,
+                    line: st.line,
+                });
+            }
+        });
+    }
+}
+
 fn test_connection(view: &mut View, cx: &mut Ctx, name: &str) {
     let Some(conn) = cx.cfg.connections.get(name).cloned() else {
         view.error(format!("unknown connection {name}"));
@@ -1290,6 +1382,22 @@ fn test_connection(view: &mut View, cx: &mut Ctx, name: &str) {
         return;
     };
     view.conn_tests.insert(name.to_string(), "testing…".into());
+    if ryter_core::llm::runtime::may_be_local(&conn) {
+        let (tx, conn, key, name) = (
+            cx.notice_tx.clone(),
+            conn.clone(),
+            key.clone(),
+            name.to_string(),
+        );
+        std::thread::spawn(move || {
+            if let Some(st) = ryter_core::llm::runtime::state_blocking(&conn, &key) {
+                let _ = tx.send(Notice::RuntimeState {
+                    name,
+                    line: st.line,
+                });
+            }
+        });
+    }
     let tx = cx.notice_tx.clone();
     let name = name.to_string();
     std::thread::spawn(move || {
@@ -1684,9 +1792,57 @@ pub fn display_home_path(cwd: &Path) -> String {
     cwd.display().to_string()
 }
 
+/// A file to open in the editor, checked by the shared open check: its
+/// real path and line, or `None` with the refusal said in the chat.
+pub fn edit_request(
+    view: &mut View,
+    workspace: &std::path::Path,
+    path: &std::path::Path,
+    line: Option<usize>,
+) -> Option<(PathBuf, Option<usize>)> {
+    match ryter_app::open::check_open(workspace, path) {
+        Ok(real) => Some((real, line)),
+        Err(why) => {
+            view.warn(why);
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A secret, or a file outside the project, never reaches the editor:
+    /// the chat says why. A project file does, at its line.
+    #[test]
+    fn the_editor_is_only_asked_for_a_project_file_that_is_not_secret() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(dir.path().join(".env"), "K=1\n").unwrap();
+        std::fs::write(dir.path().join("a.rs"), "fn a() {}\n").unwrap();
+        let mut v = View::new("c".into(), "m".into(), "/tmp".into());
+        assert!(edit_request(&mut v, dir.path(), std::path::Path::new(".env"), Some(1)).is_none());
+        assert!(v.messages.last().unwrap().body.contains("secret"));
+        assert!(
+            edit_request(
+                &mut v,
+                dir.path(),
+                std::path::Path::new("/etc/hostname"),
+                None
+            )
+            .is_none()
+        );
+        assert!(
+            v.messages
+                .last()
+                .unwrap()
+                .body
+                .contains("outside the project")
+        );
+        let got = edit_request(&mut v, dir.path(), std::path::Path::new("a.rs"), Some(3)).unwrap();
+        assert_eq!(got.0, dir.path().canonicalize().unwrap().join("a.rs"));
+        assert_eq!(got.1, Some(3));
+    }
 
     /// #205: a resumed call reads as the log says it ended, as the window
     /// shows it: a tool's own failure (`read_file failed: …`, which reads
@@ -1707,6 +1863,7 @@ mod tests {
             tool_calls: None,
             messages_blocks: None,
             reasoning_details: None,
+            parts: Vec::new(),
         };
         let call = |id: &str, name: &str, args: &str| ryter_core::AssistantToolCall {
             id: id.into(),
@@ -1721,6 +1878,7 @@ mod tests {
                 tool_calls: None,
                 messages_blocks: None,
                 reasoning_details: None,
+                parts: Vec::new(),
             },
             ryter_core::Message {
                 role: "assistant".into(),
@@ -1736,6 +1894,7 @@ mod tests {
                 ]),
                 messages_blocks: None,
                 reasoning_details: None,
+                parts: Vec::new(),
             },
             tool("a", missing),
             tool("b", ryter_core::session::CANCELLED),
@@ -1791,6 +1950,52 @@ mod tests {
         assert_eq!(status(&[]), want);
     }
 
+    /// A resumed session says the images it carried where they were said
+    /// live: under the user's message, and under the tool's row.
+    #[test]
+    fn a_resumed_session_says_its_images() {
+        let png = ryter_core::media::from_bytes("shot.png", ryter_core::media::SAMPLE_PNG).unwrap();
+        let msg =
+            |role: &str, content: &str, parts: Vec<ryter_core::media::Part>| ryter_core::Message {
+                role: role.into(),
+                content: content.into(),
+                tool_call_id: (role == "tool").then(|| "c1".to_string()),
+                tool_calls: None,
+                messages_blocks: None,
+                reasoning_details: None,
+                parts,
+            };
+        let mut call = msg("assistant", "", Vec::new());
+        call.tool_calls = Some(vec![ryter_core::AssistantToolCall {
+            id: "c1".into(),
+            name: "use_tool".into(),
+            arguments: r#"{"server":"shots","tool":"take"}"#.into(),
+        }]);
+        let mut v = View::new("c".into(), "m".into(), "/tmp".into());
+        fill_chat(
+            &mut v,
+            &[
+                msg("user", "what is wrong?", vec![png.clone()]),
+                call,
+                msg("tool", "taken", vec![png]),
+            ],
+            "m",
+            &[],
+        );
+        let user = v
+            .messages
+            .iter()
+            .find(|m| matches!(m.kind, MessageKind::User))
+            .unwrap();
+        assert_eq!(user.meta.media, ["[image: shot.png · 1 KB]"]);
+        let row = v
+            .messages
+            .iter()
+            .find(|m| m.meta.tool_id.as_deref() == Some("c1"))
+            .unwrap();
+        assert_eq!(row.meta.media, ["[image: shot.png · 1 KB]"]);
+    }
+
     /// A resumed session shows a message sent mid-turn as it was typed,
     /// inside the turn it steered (#131).
     #[test]
@@ -1802,6 +2007,7 @@ mod tests {
             tool_calls: None,
             messages_blocks: None,
             reasoning_details: None,
+            parts: Vec::new(),
         };
         let mut v = View::new("c".into(), "m".into(), "/tmp".into());
         fill_chat(
@@ -1837,6 +2043,7 @@ mod tests {
             tool_calls: None,
             messages_blocks: None,
             reasoning_details: None,
+            parts: Vec::new(),
         };
         let call = |cmd: &str| {
             let mut m = msg("assistant", "");
@@ -1978,6 +2185,8 @@ mod tests {
                 connection: None,
                 created: None,
                 tools: None,
+                images: None,
+                runtime: None,
             }],
         );
         apply_pricing(&mut v, &cfg, home.path(), "grok-4.6");

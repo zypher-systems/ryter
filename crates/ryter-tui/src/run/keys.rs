@@ -50,7 +50,11 @@ fn route(view: &mut View, key: KeyEvent) -> Action {
                 }
                 return Action::OpenPanel(PanelId::Help);
             }
-            KeyAction::QuitIfEmpty if view.panels.is_empty() && view.composer.is_empty() => {
+            KeyAction::QuitIfEmpty
+                if view.panels.is_empty()
+                    && view.composer.is_empty()
+                    && view.attachments.is_empty() =>
+            {
                 return Action::Quit;
             }
             KeyAction::Back if view.panels.is_empty() => return esc(view),
@@ -138,6 +142,9 @@ fn route(view: &mut View, key: KeyEvent) -> Action {
             KeyAction::NextTurn => view.scroll.next_turn(busy),
             KeyAction::ReasoningUp => reasoning_scroll(view, -1),
             KeyAction::ReasoningDown => reasoning_scroll(view, 1),
+            KeyAction::PickEditUp => pick_edit(view, -1),
+            KeyAction::PickEditDown => pick_edit(view, 1),
+            KeyAction::EditPicked => return edit_picked(view),
             _ => {}
         }
         return Action::None;
@@ -156,9 +163,71 @@ fn route(view: &mut View, key: KeyEvent) -> Action {
     composer_key(view, key)
 }
 
+/// `Alt+↑`/`Alt+↓`: move the pick over the conversation's edit rows (a
+/// tool row with a diff, in a turn shown whole), and scroll it into sight.
+/// The first `Alt+↑` picks the newest; `Alt+↓` past it picks none.
+pub fn pick_edit(view: &mut View, step: isize) {
+    let rows: Vec<(u64, usize)> = view.scroll.edit_tops.borrow().clone();
+    if rows.is_empty() {
+        view.picked_edit = None;
+        view.flash("no edit in sight to pick · ^o shows folded turns whole");
+        return;
+    }
+    let at = view
+        .picked_edit
+        .and_then(|id| rows.iter().position(|(m, _)| *m == id));
+    let next = match (at, step < 0) {
+        (None, true) => Some(rows.len() - 1),
+        (None, false) => None,
+        (Some(0), true) => Some(0),
+        (Some(i), true) => Some(i - 1),
+        (Some(i), false) => (i + 1 < rows.len()).then_some(i + 1),
+    };
+    view.picked_edit = next.map(|i| rows[i].0);
+    if let Some(i) = next {
+        view.scroll.reveal(rows[i].1, view.busy);
+    }
+}
+
+/// Whether edit row `id` was drawn in the viewport at the last draw.
+fn picked_in_sight(view: &View, id: u64) -> bool {
+    let top = view.scroll.effective.get();
+    let rows = view.scroll.viewport.get();
+    view.scroll
+        .edit_tops
+        .borrow()
+        .iter()
+        .any(|(m, row)| *m == id && *row >= top && *row < top + rows)
+}
+
+/// `Alt+E`: the picked edit row's file (the newest edit's when none is
+/// picked) in the editor, at its first changed line.
+pub fn edit_picked(view: &mut View) -> Action {
+    let id = view
+        .picked_edit
+        .or_else(|| view.scroll.edit_tops.borrow().last().map(|(id, _)| *id));
+    let diff = id.and_then(|id| {
+        view.messages
+            .iter()
+            .find(|m| m.id == id)
+            .and_then(|m| m.meta.diff.as_deref())
+    });
+    match diff {
+        Some(d) => Action::EditAt {
+            path: std::path::PathBuf::from(&d.path),
+            line: ryter_app::open::change_line(d, 0),
+        },
+        None => {
+            view.flash("no edit in sight to open");
+            Action::None
+        }
+    }
+}
+
 /// `Ctrl+C`: clear composer → close panels → cancel turn → quit (double-press).
 fn ctrl_c(view: &mut View) -> Action {
-    if !view.composer.is_empty() {
+    if !view.composer.is_empty() || !view.attachments.is_empty() {
+        view.attachments.take();
         view.composer.end_special();
         view.palette = None;
         view.mention = None;
@@ -214,10 +283,19 @@ fn esc(view: &mut View) -> Action {
         view.say_queue_dropped(dropped);
         return Action::None;
     }
+    // The first Esc lets go of a pick the user can see. A pick that has
+    // scrolled away or folded is dropped quietly, and Esc goes on to do
+    // what it would have done: a running turn is cancelled at once.
+    if let Some(id) = view.picked_edit.take()
+        && picked_in_sight(view, id)
+    {
+        return Action::None;
+    }
     if view.busy && !view.cancelling {
         return Action::Cancel;
     }
     view.composer.clear();
+    view.attachments.take();
     view.history.reset();
     Action::None
 }
@@ -358,6 +436,22 @@ fn composer_key(view: &mut View, key: KeyEvent) -> Action {
             view.composer.kill_to_line_end();
             Action::None
         }
+        // At the very start of the prompt, Backspace takes the last chip
+        // off the tray.
+        Some(KeyAction::Backspace)
+            if view.composer.cursor() == 0
+                && matches!(view.composer.mode, ComposerMode::Normal)
+                && !view.attachments.is_empty() =>
+        {
+            if let Some(a) = view.attachments.pop() {
+                view.flash(format!("removed {}", a.chip()));
+            }
+            Action::None
+        }
+        Some(KeyAction::PasteImage) => {
+            paste_image(view);
+            Action::None
+        }
         Some(KeyAction::Backspace) => {
             view.composer.backspace();
             view.last_typed_ms = Some(view.now_ms);
@@ -395,13 +489,41 @@ fn composer_key(view: &mut View, key: KeyEvent) -> Action {
     result
 }
 
+/// `^v`: the clipboard's image onto the tray, or a line saying why not
+/// (what to install, when no program can read it).
+pub(crate) fn paste_image(view: &mut View) {
+    if !matches!(view.composer.mode, ComposerMode::Normal) {
+        return;
+    }
+    let clipboard = view.clipboard.0.clone();
+    match view.attachments.paste(clipboard.as_ref()) {
+        Ok(a) => {
+            let line = View::attachment_line(a);
+            view.flash(format!("attached {line}"));
+        }
+        Err(e) => view.warn(e),
+    }
+}
+
 /// `Enter` in the composer.
 fn submit(view: &mut View) -> Action {
     if view.palette.is_some() {
         return palette::run(view);
     }
+    // Images go with a new turn: while one runs, the message and its chips
+    // both stay where they are, and the line says so as the window does.
+    if !view.composer.text().trim_start().starts_with('/')
+        && let Some(why) = view.attachments_wait()
+    {
+        view.warn(why);
+        return Action::None;
+    }
     let text = view.composer.take();
     let trimmed = text.trim();
+    if trimmed.is_empty() && !view.attachments.is_empty() {
+        view.history.reset();
+        return view.submit_user(String::new(), String::new());
+    }
     if trimmed.is_empty() {
         // A tool step's whole output was saved: Enter here opens the
         // newest in the pager (#220). Nothing is sent either way.
@@ -431,6 +553,10 @@ fn queue(view: &mut View) -> Action {
     let trimmed = expanded.trim();
     if view.palette.is_some() || trimmed.is_empty() || trimmed.starts_with('/') {
         return submit(view);
+    }
+    if let Some(why) = view.attachments_wait() {
+        view.warn(why);
+        return Action::None;
     }
     let text = view.composer.take().trim().to_string();
     view.history.reset();

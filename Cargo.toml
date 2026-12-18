@@ -4,7 +4,7 @@ members = ["crates/ryter-core", "crates/ryter-app", "crates/ryter-bench", "crate
 default-members = ["crates/ryter-cli"]
 
 [workspace.package]
-version = "0.66.0"
+version = "0.70.0"
 edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0"
@@ -27,6 +27,14 @@ keyring = { version = "3", default-features = false, features = ["linux-native",
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-util", "time", "sync", "signal"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "blocking"] }
+# Extra TLS roots for corporate networks (ryter_core::net): the system store
+# and SSL_CERT_FILE, read in pure Rust (openssl-probe paths on Linux), so the
+# musl build stays static. rustls and webpki-roots are reqwest's own: one
+# checks each root before reqwest sees it, the other counts the bundled roots.
+rustls-native-certs = "0.8"
+rustls = { version = "0.23", default-features = false, features = ["std"] }
+webpki-roots = "1"
+rcgen = { version = "0.13", default-features = false, features = ["crypto", "ring", "pem"] }
 futures-util = "0.3"
 async-trait = "0.1"
 bytes = "1"

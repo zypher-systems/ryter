@@ -8,9 +8,13 @@
 
 #![forbid(unsafe_code)]
 
+pub mod attach;
+pub mod diag;
+pub mod highlight;
 pub mod host;
 pub mod launch;
 pub mod models;
+pub mod open;
 pub mod overrides;
 pub mod queue;
 pub mod rules;
@@ -21,6 +25,7 @@ pub mod tests_seen;
 pub mod wording;
 pub mod worker;
 
+pub use attach::{Attachment, Attachments, ClipboardProvider, SystemClipboard};
 pub use host::{InboundTurn, Listening, SessionHost, start_inbound};
 pub use launch::{
     Engine, Prepared, Spawn, StartOpts, prepare, spawn, start_tools_mode, worker_config,

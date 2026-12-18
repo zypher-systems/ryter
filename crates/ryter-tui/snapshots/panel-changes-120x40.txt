@@ -16,7 +16,7 @@
    not a git repository                                                                 ┊ Context
                                                                                         ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
                                                                                         ┊ 12k of 256k               5%
-   ↑↓ file   ←→ change   x drop change   X undo file   tab scope   c commit   esc       ┊
+   ↑↓ file   ←→ change   e edit   x drop change   X undo file   tab scope   c commit    ┊
  ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊
                                                                                         ┊
                                                                                         ┊

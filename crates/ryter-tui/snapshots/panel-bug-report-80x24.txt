@@ -1,0 +1,24 @@
+ ●●● RYTER
+    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
+      save a bug report                                    nothing is sent
+     ›[ ] Include this session's transcript
+      · folder  ~/.ryter/bug-reports                               default
+      ↓ Save a bug report
+
+      Version, OS, your config with keys and tokens taken out, the
+      doctor's report, the recent log and crash files. Nothing is sent:
+      you choose whom to send the file to.
+      Your messages and the model's replies, with keys taken out. Off
+      unless you tick it.
+
+
+
+      ↑↓ move   space tick   enter change   s save   esc back
+    ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
+
+
+  ╭──────────────────────────────────────────────────────────────────────────╮
+  │ Build  › what should change?                                             │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+
+                                                                          Build

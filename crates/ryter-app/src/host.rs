@@ -113,6 +113,7 @@ impl InboundHost for SessionHost {
         self.work
             .send(Work::Turn {
                 text: text.to_string(),
+                attachments: Vec::new(),
                 reply: Some(tx),
                 inbound: Some(inbound.clone()),
             })

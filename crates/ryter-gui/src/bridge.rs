@@ -42,6 +42,12 @@ pub const NOTICE_EVENT: &str = "notice";
 pub const CHANGES_VIEW_EVENT: &str = "changes_view";
 /// A saved tool output's text, for the read-only viewer, or why not.
 pub const SAVED_OUTPUT_EVENT: &str = "saved_output";
+
+/// A project file for the read-only viewer, highlighted, or why not.
+pub const FILE_VIEW_EVENT: &str = "file_view";
+
+/// A file the system prompt holds, for the read-only viewer, or why not.
+pub const PROMPT_FILE_EVENT: &str = "prompt_file";
 /// The commit panel: the files to commit and the receipt's line.
 pub const COMMIT_VIEW_EVENT: &str = "commit_view";
 /// The model each mode runs on, after any change to one of them.
@@ -57,6 +63,12 @@ pub const SAY_EVENT: &str = "say";
 pub const SLASH_EVENT: &str = "slash";
 /// The project files that match an `@` mention being typed (#219).
 pub const MENTIONS_EVENT: &str = "mentions";
+/// The images and PDFs waiting to go with the next message (0.70.0):
+/// `items`, each with its chip, label and thumbnail; `restore`, the words
+/// of a message a model refused for its images, to put back in the box.
+pub const ATTACHMENTS_EVENT: &str = "attachments";
+/// A file is being dragged over the window (`true`), or no longer is.
+pub const DROP_HOVER_EVENT: &str = "drop_hover";
 
 /// What the window asks of the session.
 #[derive(Debug, Clone, PartialEq)]
@@ -105,6 +117,15 @@ pub enum Cmd {
     /// Show a tool output saved whole (#220): only a file in this
     /// session's own `out/` folder is read.
     SavedOutput(String),
+    /// Show a file the system prompt holds, opened from the Context
+    /// sheet: only a file the last context event named is read.
+    PromptFile(String),
+    /// Show a file a reply or a tool row names (`src/a.rs:42`) in the
+    /// read-only viewer: only one ryter-app's open check passes.
+    ViewFile(String),
+    /// Open a file in the user's editor, or with the system's opener, at
+    /// a line: only one ryter-app's open check passes.
+    OpenInEditor { path: String, line: Option<u32> },
     /// Put one file back as `base` had it.
     Revert { base: String, path: String },
     /// Put one change of a file back.
@@ -127,6 +148,17 @@ pub enum Cmd {
     Settings(Value),
     /// The project files for an `@` mention being typed: what follows `@`.
     Mentions(String),
+    /// Files to send with the next message: dropped on the window, or
+    /// chosen in the file dialog.
+    AttachPaths(Vec<PathBuf>),
+    /// `/attach <path>` typed in the window: a path from the project.
+    AttachTyped(String),
+    /// A pasted file's bytes, from the page: sniffed and sized here.
+    AttachBytes(Vec<u8>),
+    /// Ctrl+V with no image the page could read: the system clipboard's.
+    PasteImage,
+    /// Take attachment `id` out of the tray.
+    RemoveAttachment(u32),
     /// The window is closing.
     Quit,
 }
@@ -174,6 +206,9 @@ struct Session {
     mcp_status: Vec<ryter_core::McpServerStatus>,
     /// The newest undo checkpoint: what "since the last turn" compares with.
     checkpoint: Option<String>,
+    /// What the system prompt held at the last context event: the only
+    /// files the Context sheet's viewer reads.
+    ctx_parts: Vec<ryter_core::event::ContextPart>,
     /// The latest test result, for a commit's receipt.
     tests: ryter_app::TestsSeen,
     /// Each tool call's name, by id, for reading its result.
@@ -190,6 +225,12 @@ struct Session {
     /// The last `@` query answered while a walk ran, and the index's count
     /// of ended walks then: it is answered again when a walk ends.
     mention_waiting: Option<(String, u64)>,
+    /// The images and PDFs waiting to go with the next message.
+    tray: ryter_app::Attachments,
+    /// What went with the last message, and its words, until the worker
+    /// says it stored them: a model that refuses them gets the tray back,
+    /// so the message can go again on another model.
+    sent: crate::attach::Sent,
 }
 
 /// Whether a product Ryter started is running: the window asks before it
@@ -231,6 +272,8 @@ pub fn spawn(
                 ..StartOpts::default()
             };
             let prepared = ryter_app::prepare(&opts).map_err(|e| e.to_string())?;
+            // The log (0.68.0), in ~/.ryter/logs: off unless a level is set.
+            ryter_app::diag::start(&prepared.home, &prepared.cfg, "window");
             Ok::<_, String>(start(prepared, opts))
         })();
         match started {
@@ -290,6 +333,12 @@ fn start(p: Prepared, opts: StartOpts) -> Session {
     };
     let spend = ryter_app::saved::spend(&session.meta);
     let session_id = session.meta.id.to_string();
+    settings::seen(settings::Seen {
+        home: home.clone(),
+        cwd: cwd.clone(),
+        trusted,
+        session_id: session_id.clone(),
+    });
     let session_title = session.meta.title.clone();
     let trust_needed = config::asks_for_trust(&cwd, cfg.features.claude) && !trusted;
     let engine = ryter_app::spawn(ryter_app::Spawn {
@@ -340,6 +389,7 @@ fn start(p: Prepared, opts: StartOpts) -> Session {
         tcp: listening.tcp,
         mcp_status: Vec::new(),
         checkpoint: None,
+        ctx_parts: Vec::new(),
         tests: ryter_app::TestsSeen::default(),
         tool_names: HashMap::new(),
         tools_mode,
@@ -347,15 +397,21 @@ fn start(p: Prepared, opts: StartOpts) -> Session {
         bench: Default::default(),
         mention_index: ryter_core::mention::FileIndex::new(),
         mention_waiting: None,
+        tray: ryter_app::Attachments::default(),
+        sent: None,
     }
 }
 
 fn run(s: &mut Session, app: &AppHandle, cmds: &Receiver<Cmd>) {
     send_init(s, app);
+    // A debug build's crash on purpose (`RYTER_TEST_PANIC=1`): the crash
+    // file is written; the session's thread ends.
+    ryter_app::diag::forced_panic();
     loop {
         // The worker's events first, so a card never comes before the tool
         // row it belongs to.
         while let Ok(ev) = s.engine.events.try_recv() {
+            ryter_app::diag::note_event(&ev);
             on_event(s, app, ev);
         }
         while let Ok(req) = s.engine.prompts.try_recv() {
@@ -421,9 +477,14 @@ fn send_init(s: &Session, app: &AppHandle) {
         "receipts": s.cfg.ui.receipts,
         "checkpoint": s.checkpoint.is_some(),
         "connections": s.cfg.connections.keys().collect::<Vec<_>>(),
+        // Your own windows, which win over a listed or a runtime's one in
+        // the model menu as in the TUI's /models (Settings keeps it fresh).
+        "context_windows": s.cfg.context_windows,
         "version": env!("CARGO_PKG_VERSION"),
         // Your commands and skills, for the palette.
         "slash": ryter_app::slash::entries(&commands(s).load()),
+        // What waits beside the box, drawn again on a reload.
+        "attachments": crate::attach::tray_json(&s.tray),
     });
     let _ = app.emit(INIT_EVENT, &init);
     for ev in &s.log {
@@ -449,9 +510,15 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
     // the page), as the TUI puts them on its row.
     let mut note = None;
     match &ev {
-        AgentEvent::TurnStarted { .. } => s.busy = true,
+        AgentEvent::TurnStarted { .. } => {
+            s.busy = true;
+            // The worker runs work in order: a turn starting after the
+            // files were handed over is theirs.
+            crate::attach::turn_started(&mut s.sent);
+        }
         AgentEvent::TurnFinished { .. } | AgentEvent::Cancelled => {
             s.busy = false;
+            give_back(s, app);
             // A turn that ended leaves no question behind: whatever was
             // open is moot.
             close_all(s, app);
@@ -462,6 +529,7 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
         }
         AgentEvent::Error { .. } => {
             s.busy = false;
+            give_back(s, app);
             close_all(s, app);
         }
         AgentEvent::HatSet { role } | AgentEvent::ModeChanged { role } => {
@@ -478,6 +546,12 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
         AgentEvent::McpStatus { servers } => s.mcp_status = servers.clone(),
         AgentEvent::Session { id, title } => {
             s.session_id = id.clone();
+            settings::seen(settings::Seen {
+                home: s.home.clone(),
+                cwd: s.cwd.clone(),
+                trusted: s.trusted,
+                session_id: id.clone(),
+            });
             s.session_title = title.clone();
             let _ = app.emit(SESSIONS_EVENT, &sessions(&s.home, &s.cwd));
         }
@@ -491,6 +565,7 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
             let _ = app.emit(CHANGES_EVENT, &changes(&s.cwd));
         }
         AgentEvent::Checkpoint { sha } => s.checkpoint = sha.clone(),
+        AgentEvent::Context { parts, .. } => s.ctx_parts = parts.clone(),
         AgentEvent::Product { running, .. } => {
             PRODUCT_RUNNING.store(*running, std::sync::atomic::Ordering::SeqCst);
         }
@@ -522,6 +597,34 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
     } = &ev
     {
         v["line"] = json!(ryter_app::wording::model_unusable(seat, model, why));
+    }
+    // Each part of the prompt says where it comes from in the TUI's words.
+    if let AgentEvent::Context { parts, .. } = &ev {
+        if let Some(rows) = v["parts"].as_array_mut() {
+            for (row, part) in rows.iter_mut().zip(parts) {
+                row["where"] = json!(ryter_app::wording::context_part_where(part));
+            }
+        }
+    }
+    // The Context sheet's ignore files line, from the code the TUI's
+    // /context uses.
+    if let AgentEvent::Context { .. } = &ev {
+        v["ignored"] = json!(ryter_core::ryterignore::context_line(
+            &s.cwd,
+            ryter_core::ryterignore::Ignores::from_config(&s.cfg.ignore),
+        ));
+    }
+    // The file a call works on, for its row's link to the viewer.
+    if let AgentEvent::ToolCall { name, args, .. } = &ev {
+        if let Some((path, line)) = ryter_app::open::tool_target(name, args) {
+            v["open"] = json!({ "path": path, "line": line });
+        }
+    }
+    // The images a message or a tool's result holds, as thumbnails: the
+    // event names them; the bytes are the tray's that went, or the saved
+    // transcript's.
+    if let AgentEvent::Media { id, .. } = &ev {
+        v["thumbs"] = json!(media_thumbs(s, id.as_deref()));
     }
     // A saved output is named in the TUI's words.
     if let AgentEvent::ToolOutputSaved { bytes, .. } = &ev {
@@ -656,6 +759,56 @@ fn spend_json(sp: ryter_app::saved::Spend) -> Value {
     json!({ "usd": sp.usd.unwrap_or(0.0), "unknown": sp.unknown })
 }
 
+/// The tray, to the page; `restore`: the words of a message that comes back.
+fn emit_tray(s: &Session, app: &AppHandle, restore: Option<&str>) {
+    let mut v = crate::attach::tray_json(&s.tray);
+    if let Some(text) = restore {
+        v["restore"] = json!(text);
+    }
+    let _ = app.emit(ATTACHMENTS_EVENT, &v);
+}
+
+/// The turn that carried the files ended before the worker stored them (a
+/// model without vision refused it, before anything was sent): the files
+/// go back beside the box, with the message's words, to send again on
+/// another model. An error before that turn started (a failed reconnect
+/// queued ahead of it) gives nothing back. The refusal comes at once, so
+/// the tray is still empty then; one filled since is left as it is.
+fn give_back(s: &mut Session, app: &AppHandle) {
+    if let Some(text) = crate::attach::take_back(&mut s.tray, &mut s.sent) {
+        emit_tray(s, app, Some(&text));
+    }
+}
+
+/// The thumbnails for a media event: the user's own files are the tray
+/// that went; a tool's are read from the saved transcript.
+fn media_thumbs(s: &mut Session, id: Option<&str>) -> Vec<Value> {
+    match id {
+        None => match s.sent.take() {
+            Some(h) => {
+                let parts = h.tray.parts();
+                crate::attach::thumbs(&parts)
+            }
+            None => Vec::new(),
+        },
+        Some(id) => {
+            let Some(info) = ryter_core::session::Session::list(&s.home, &s.cwd)
+                .ok()
+                .and_then(|l| {
+                    l.into_iter()
+                        .find(|i| i.meta.id.to_string() == s.session_id)
+                })
+            else {
+                return Vec::new();
+            };
+            crate::attach::thumbs(&crate::attach::tool_parts(
+                &info.dir.join("transcript.jsonl"),
+                id,
+            ))
+        }
+    }
+}
+
 /// Drop every open card. Their senders go with them: the agent reads a
 /// dropped permission as no, a dropped plan as rejected.
 fn close_all(s: &mut Session, app: &AppHandle) {
@@ -673,12 +826,22 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
         }
         Cmd::Send(text) => {
             let text = text.trim().to_string();
-            if text.is_empty() {
+            if text.is_empty() && s.tray.is_empty() {
                 return;
+            }
+            // A steer is words only: its words go now, and the images wait
+            // in the tray for a new message.
+            if s.busy && text.is_empty() {
+                return say(app, crate::attach::NOT_WHILE_BUSY, Some("warn"));
             }
             // A slash line is read as the TUI reads it (ryter-app's `slash`);
             // the page ran its own commands before sending.
-            let text = match ryter_app::slash::resolve(&commands(s).load(), &text) {
+            let resolved = if text.is_empty() {
+                Slash::Text
+            } else {
+                ryter_app::slash::resolve(&commands(s).load(), &text)
+            };
+            let text = match resolved {
                 Slash::Text => text,
                 Slash::Run(e) => {
                     for n in &e.notices {
@@ -703,8 +866,15 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
                 // Read at the turn's next round (#131), as in the TUI.
                 s.engine.steer.push(text);
             } else {
+                // The tray goes with the message; a copy is kept until the
+                // worker stores it (see `give_back`).
+                let attachments = crate::attach::hand_over(&mut s.tray, &mut s.sent, &text);
+                if !attachments.is_empty() {
+                    emit_tray(s, app, None);
+                }
                 let _ = s.engine.work.send(Work::Turn {
                     text,
+                    attachments,
                     reply: None,
                     inbound: None,
                 });
@@ -853,6 +1023,40 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
             let view = saved_output_view(&s.home, &s.session_id, &path);
             let _ = app.emit(SAVED_OUTPUT_EVENT, &view);
         }
+        Cmd::PromptFile(file) => {
+            let _ = app.emit(PROMPT_FILE_EVENT, &prompt_file_view(&s.ctx_parts, &file));
+        }
+        Cmd::ViewFile(target) => {
+            // On a thread of its own: reading and colouring half a megabyte
+            // takes a moment, and the session's events don't wait for it.
+            // The answer names the target it is for, so the window shows
+            // only the file it asked for last.
+            let (cwd, shown, app) = (s.cwd.clone(), shown_files(&s.ctx_parts), app.clone());
+            thread::spawn(move || {
+                let mut view = file_view(&cwd, &shown, &target);
+                view["target"] = json!(target);
+                let _ = app.emit(FILE_VIEW_EVENT, &view);
+            });
+        }
+        Cmd::OpenInEditor { path, line } => {
+            // On a thread of its own: the system's opener may take a moment
+            // to answer, and the session's events don't wait for it.
+            let (cwd, shown, app) = (s.cwd.clone(), shown_files(&s.ctx_parts), app.clone());
+            thread::spawn(move || {
+                let said = open_in_editor(
+                    &cwd,
+                    &shown,
+                    &path,
+                    line,
+                    |k| std::env::var(k).ok(),
+                    &spawn_editor,
+                    &|p| ryter_core::page::open(p),
+                );
+                if let Err(e) = said {
+                    notice(&app, &e);
+                }
+            });
+        }
         Cmd::Revert { base, path } => {
             if s.busy {
                 return notice(app, "A turn is running: stop it first.");
@@ -919,6 +1123,42 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
             let _ = s.engine.work.send(Work::Commit { paths, message });
         }
         Cmd::Settings(v) => settings::act(s, app, &v),
+        Cmd::AttachPaths(paths) => {
+            let errs = crate::attach::attach_paths(&mut s.tray, &paths);
+            emit_tray(s, app, None);
+            if !errs.is_empty() {
+                notice(app, &errs.join("\n"));
+            }
+        }
+        Cmd::AttachTyped(text) => {
+            let path = crate::attach::typed_path(&text, &s.cwd);
+            let added = s.tray.attach_path(&path).map(|_| ());
+            emit_tray(s, app, None);
+            if let Err(e) = added {
+                notice(app, &e);
+            }
+        }
+        Cmd::AttachBytes(bytes) => {
+            // Named and numbered as the TUI's paste names them; what the
+            // bytes are is read from them, not from the page.
+            let clip = ryter_app::attach::FixedClipboard(Some(bytes));
+            let added = s.tray.paste(&clip).map(|_| ());
+            emit_tray(s, app, None);
+            if let Err(e) = added {
+                notice(app, &e);
+            }
+        }
+        Cmd::PasteImage => {
+            let added = s.tray.paste(&ryter_app::SystemClipboard::new()).map(|_| ());
+            emit_tray(s, app, None);
+            if let Err(e) = added {
+                notice(app, &e);
+            }
+        }
+        Cmd::RemoveAttachment(id) => {
+            s.tray.remove(id);
+            emit_tray(s, app, None);
+        }
         Cmd::Quit => {}
     }
 }
@@ -1032,6 +1272,21 @@ fn answer_card(s: &mut Session, app: &AppHandle, id: u64, answer: &Value) {
         }
     }
     let _ = app.emit(ASK_DONE_EVENT, &json!({ "id": id }));
+}
+
+/// A settings change the session's thread can't take, because it has
+/// ended (a panic; the window stays open). A bug report, the one thing
+/// worth doing then, is saved without it; anything else is refused out
+/// loud rather than left waiting.
+pub fn settings_without_session(app: AppHandle, action: Value) {
+    if action.get("do").and_then(Value::as_str) == Some("bug_report") {
+        settings::report_alone(app, action);
+    } else {
+        notice(
+            &app,
+            "The session stopped (its crash file is in ~/.ryter/logs): reopen the window. Settings > Doctor can still save a bug report.",
+        );
+    }
 }
 
 fn notice(app: &AppHandle, text: &str) {
@@ -1150,6 +1405,163 @@ fn saved_output_view(home: &Path, session_id: &str, path: &str) -> Value {
     }
 }
 
+/// A code block's runs for the window: `{lang, skipped, rows}`, each row a
+/// list of `[text, slot]` pairs, where the slot names the CSS class
+/// (`syn-<slot>`) the stylesheet colours in the window's theme. The same
+/// highlighter and slots the TUI's code blocks use.
+pub fn highlight_view(lang: Option<&str>, hint: Option<&str>, code: &str) -> Value {
+    let lines: Vec<String> = code.split('\n').map(str::to_string).collect();
+    let h = ryter_app::highlight::highlight(lang, hint, &lines);
+    let rows: Vec<Value> = h
+        .rows
+        .iter()
+        .map(|row| {
+            Value::Array(
+                row.iter()
+                    .map(|span| json!([span.text, span.slot.name()]))
+                    .collect(),
+            )
+        })
+        .collect();
+    json!({ "lang": h.lang, "skipped": h.skipped, "rows": rows })
+}
+
+/// Open a link from a reply in the system's browser, after ryter-app's
+/// check: never in the window. `open` is the system's opener; false when
+/// it could not start.
+pub fn open_link(url: &str, open: &dyn Fn(&Path) -> bool) -> Result<(), String> {
+    let url = ryter_app::open::check_link(url)?;
+    if open(Path::new(&url)) {
+        Ok(())
+    } else {
+        Err(format!(
+            "Not opened: no browser answered. The link is {url}"
+        ))
+    }
+}
+
+/// The files outside the project the window already showed as the user's
+/// own: those the Context sheet lists. They open too, unless secret.
+fn shown_files(parts: &[ryter_core::event::ContextPart]) -> Vec<PathBuf> {
+    parts
+        .iter()
+        .filter_map(|p| p.file.as_deref())
+        .map(PathBuf::from)
+        .collect()
+}
+
+/// How much of a file the viewer shows.
+const VIEW_BYTES: u64 = 512 * 1024;
+
+/// How many lines of a file the viewer shows: each is a row the window
+/// draws.
+const VIEW_LINES: usize = 20_000;
+
+/// What the window's viewer shows of a file a reply or a tool row names
+/// (`src/a.rs:42`): its text in highlighted rows, the line to show first,
+/// or why it can't be shown.
+fn file_view(cwd: &Path, shown: &[PathBuf], target: &str) -> Value {
+    use std::io::Read;
+    let (path, line) = ryter_app::open::split_line(target);
+    let real = match ryter_app::open::check_open_shown(cwd, path, shown) {
+        Ok(p) => p,
+        Err(e) => return json!({ "path": path, "error": e }),
+    };
+    let mut bytes = Vec::new();
+    let read =
+        std::fs::File::open(&real).and_then(|f| f.take(VIEW_BYTES + 1).read_to_end(&mut bytes));
+    if let Err(e) = read {
+        return json!({ "path": path, "error": format!("Not opened: {path} could not be read ({e}).") });
+    }
+    let mut cut = bytes.len() as u64 > VIEW_BYTES;
+    bytes.truncate(VIEW_BYTES as usize);
+    if bytes.contains(&0) {
+        return json!({ "path": path, "error": format!("Not shown: {path} is not text.") });
+    }
+    let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    if text.ends_with('\n') {
+        text.pop();
+    }
+    if let Some((at, _)) = text.match_indices('\n').nth(VIEW_LINES - 1) {
+        text.truncate(at);
+        cut = true;
+    }
+    let hint = ryter_app::highlight::lang_from_path(path);
+    let mut view = highlight_view(None, hint.as_deref(), &text);
+    view["path"] = json!(path);
+    view["real"] = json!(real.to_string_lossy());
+    view["line"] = json!(line);
+    view["bytes"] = json!(bytes.len());
+    view["cut"] = json!(cut);
+    view
+}
+
+/// Start a graphical editor on its own, without a terminal: its output
+/// goes nowhere, and it is reaped when it exits.
+fn spawn_editor(argv: &[String]) -> Result<(), String> {
+    let (prog, args) = argv.split_first().ok_or("no editor")?;
+    let mut child = std::process::Command::new(prog)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Not opened: {prog} could not start ({e})."))?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+/// Open a file a reply names in the user's editor at `line`: `$VISUAL` or
+/// `$EDITOR` when one draws its own window, else the system's opener, but
+/// never the opener for a file it would run or load as a page. Only a file
+/// ryter-app's open check passes. What was run, or why not.
+fn open_in_editor(
+    cwd: &Path,
+    shown: &[PathBuf],
+    path: &str,
+    line: Option<u32>,
+    env: impl Fn(&str) -> Option<String>,
+    spawn: &dyn Fn(&[String]) -> Result<(), String>,
+    system: &dyn Fn(&Path) -> bool,
+) -> Result<String, String> {
+    let (path, own_line) = ryter_app::open::split_line(path);
+    let real = ryter_app::open::check_open_shown(cwd, path, shown)?;
+    let line = line.or(own_line);
+    match ryter_app::open::editor_command(env, true) {
+        Some(editor) => {
+            let argv = ryter_app::open::editor_argv(&editor, &real, line);
+            spawn(&argv)?;
+            Ok(argv.join(" "))
+        }
+        // The opener starts a file's default handler, not an editor: a
+        // launcher, a script or a page would run or load, not open as text.
+        None if ryter_app::open::runs_when_opened(&real) => Err(format!(
+            "Not opened: the system's opener would run {path} or show it as a page, not open it for editing. Set $VISUAL to an editor with a window of its own."
+        )),
+        None if system(&real) => Ok(format!("opened {}", real.to_string_lossy())),
+        None => Err(format!(
+            "Not opened: set $VISUAL to an editor with a window of its own, or install a desktop opener (xdg-open). The file is {}",
+            real.to_string_lossy()
+        )),
+    }
+}
+
+/// What the window's viewer shows of a file the system prompt holds: its
+/// text, read as the TUI's /context reads it, or why it can't be shown.
+/// Only a file the last context event named is read.
+fn prompt_file_view(parts: &[ryter_core::event::ContextPart], file: &str) -> Value {
+    let Some(part) = parts.iter().find(|p| p.file.as_deref() == Some(file)) else {
+        return json!({ "file": file, "error": "it is not part of the prompt" });
+    };
+    let path = part.path.clone().unwrap_or_else(|| file.to_string());
+    match ryter_core::instructions::read_for_view(part) {
+        Ok(text) => json!({ "file": file, "path": path, "bytes": text.len(), "text": text }),
+        Err(e) => json!({ "file": file, "path": path, "error": e.to_string() }),
+    }
+}
+
 /// What a saved conversation shows: what was typed, what was answered, and
 /// each tool call in a line with how it ended (`ok`, `failed`, or
 /// `interrupted` when it never ran) and what it returned. Read straight
@@ -1171,11 +1583,27 @@ pub fn history_of(path: &Path) -> Vec<Value> {
     let mut calls = ryter_app::saved::calls(&messages, &log)
         .into_iter()
         .peekable();
+    // The images each tool's result holds, by call id.
+    let tool_media: HashMap<&str, &[ryter_core::media::Part]> = messages
+        .iter()
+        .filter(|m| m.role == "tool" && !m.parts.is_empty())
+        .filter_map(|m| Some((m.tool_call_id.as_deref()?, m.parts.as_slice())))
+        .collect();
     let mut items = Vec::new();
     for (i, m) in messages.iter().enumerate() {
         match m.role.as_str() {
             "user" => {
                 let typed = strip_note(&m.content);
+                if !m.parts.is_empty() {
+                    // Its images and PDFs, under the words (none at all
+                    // when only files went).
+                    items.push(json!({
+                        "kind": "user",
+                        "text": typed.trim(),
+                        "media": crate::attach::thumbs(&m.parts),
+                    }));
+                    continue;
+                }
                 if typed.trim().is_empty() {
                     continue;
                 }
@@ -1199,9 +1627,15 @@ pub fn history_of(path: &Path) -> Vec<Value> {
                         "id": c.id,
                         "name": c.name,
                         "summary": ryter_core::tool_summary(&c.name, &args),
+                        "open": ryter_app::open::tool_target(&c.name, &args)
+                            .map(|(path, line)| json!({ "path": path, "line": line })),
                         "outcome": c.outcome.as_str(),
                         "note": ryter_core::tools::result_note(&c.name, &c.output),
                         "output": clip(&c.output, HISTORY_OUTPUT),
+                        "media": tool_media
+                            .get(c.id.as_str())
+                            .map(|p| crate::attach::thumbs(p))
+                            .unwrap_or_default(),
                         "saved": c.saved.as_ref().map(|(path, bytes)| json!({
                             "path": path,
                             "bytes": bytes,
@@ -1281,6 +1715,46 @@ mod tests {
         assert!(typed.contains("runSlash(text)") && typed.contains("call(\"send\""));
     }
 
+    /// Settings > Rules' "Draft one" (shown while the project has no
+    /// RYTER.md or AGENTS.md) runs `/init` as the message box would: it is
+    /// no window command, so it goes to the session, which reads it with
+    /// ryter-app's `slash` as the TUI does, to the built-in skill.
+    #[test]
+    fn draft_one_sends_init_to_the_session() {
+        let js = include_str!("../ui/settings.js");
+        let rules = &js[js.find("  rules(s) {").unwrap()..];
+        let rules = &rules[..rules.find("\n  },\n").unwrap()];
+        assert!(
+            rules.contains("s.rules_missing ? el(\"button\"")
+                && rules.contains("runSlash(\"/init\")")
+                && rules.contains("\"Draft one\""),
+            "{rules}"
+        );
+        let panels = include_str!("../ui/panels.js");
+        let own = &panels[panels.find("function commands()").unwrap()..];
+        let own = &own[..own.find("].map(").unwrap()];
+        assert!(
+            !own.contains("\"init\""),
+            "init is the session's, not the window's"
+        );
+        let home = tempfile::TempDir::new().unwrap();
+        let cat = ryter_app::CatalogAt {
+            home: home.path().to_path_buf(),
+            ..Default::default()
+        }
+        .load();
+        let ryter_app::slash::Slash::Run(e) = ryter_app::slash::resolve(&cat, "/init") else {
+            panic!("the built-in skill");
+        };
+        assert!(e.prompt.starts_with("# Skill: init"));
+        assert!(
+            ryter_app::slash::entries(&cat)
+                .iter()
+                .any(|e| e.name == "init"),
+            "the palette's row"
+        );
+    }
+
     /// The window's own commands, and the TUI aliases it takes, are in the
     /// shared built-in list: a user command of one of those names never
     /// runs from a slash line in either screen (R-PAL-18).
@@ -1304,6 +1778,12 @@ mod tests {
         }
         assert!(names.len() > 20, "{names:?}");
         for n in &names {
+            // `/attach` (0.70.0) joins the shared list with the TUI's own
+            // `/attach`, in the TUI's half of #215: the TUI's test holds the
+            // list to its palette, so it can't be added from this side alone.
+            if n == "attach" && !ryter_app::slash::BUILT_IN.contains(&"attach") {
+                continue;
+            }
             assert!(ryter_app::slash::BUILT_IN.contains(&n.as_str()), "/{n}");
         }
         let aliases = &js[js.find("const ALIASES = {").unwrap()..];
@@ -1454,6 +1934,66 @@ mod tests {
         assert_eq!(items[2]["outcome"], "ok");
         assert_eq!(items[2]["output"], "fn main() {}");
         assert_eq!(items[3]["text"], "Fixed.");
+    }
+
+    /// A resumed session shows its images (0.70.0): the user's under their
+    /// words, a message that was only an image too, and a tool's under its
+    /// row.
+    #[test]
+    fn history_shows_a_sessions_images() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("transcript.jsonl");
+        let png = ryter_core::media::from_bytes("shot.png", ryter_core::media::SAMPLE_PNG).unwrap();
+        let part = serde_json::to_value(&png).unwrap();
+        let lines = [
+            json!({"role": "user", "content": "[mode: build — you may edit]\n\nwhat is wrong?", "parts": [part.clone()]}),
+            json!({"role": "assistant", "content": "", "tool_calls": [
+                {"id": "c1", "name": "read_file", "arguments": "{\"path\":\"x.png\"}"}
+            ]}),
+            json!({"role": "tool", "content": "x.png: PNG image, 1×1, 1 KB. It follows as an image.", "tool_call_id": "c1", "parts": [part.clone()]}),
+            json!({"role": "assistant", "content": "The button overflows."}),
+            json!({"role": "user", "content": "", "parts": [part]}),
+        ];
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        std::fs::write(&path, text).unwrap();
+        let items = history_of(&path);
+        assert_eq!(items[0]["text"], "what is wrong?");
+        assert_eq!(items[0]["media"][0]["label"], "shot.png, 1 KB");
+        assert!(
+            items[0]["media"][0]["url"]
+                .as_str()
+                .unwrap()
+                .starts_with("data:image/png;base64,")
+        );
+        assert_eq!(items[1]["kind"], "tool");
+        assert_eq!(items[1]["media"][0]["kind"], "image");
+        assert_eq!(items[3]["kind"], "user", "{items:?}");
+        assert_eq!(items[3]["text"], "");
+        assert_eq!(items[3]["media"].as_array().unwrap().len(), 1);
+    }
+
+    /// The page draws what the session sends: a pasted file's bytes go as
+    /// the request's raw body, the tray and the thumbnails come back, and a
+    /// drop is Tauri's (the page never names a dropped path). Thumbnails are
+    /// `data:` images, which the CSP already allowed: it is unchanged.
+    #[test]
+    fn the_page_pastes_drops_and_draws_images() {
+        let app = include_str!("../ui/app.js");
+        assert!(app.contains("invoke(\"attach_bytes\", new Uint8Array(b))"));
+        assert!(app.contains("call(\"paste_image\")"));
+        assert!(app.contains("listen(\"attachments\""));
+        assert!(app.contains("case \"media\": onMedia(ev)"));
+        assert!(app.contains("call(\"remove_attachment\""));
+        assert!(
+            !app.contains("attach_path\", { path: e"),
+            "no path from a page drop"
+        );
+        let conf = include_str!("../tauri.conf.json");
+        assert!(conf.contains(
+            "\"csp\": \"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src ipc: http://ipc.localhost\""
+        ));
+        let html = include_str!("../ui/index.html");
+        assert!(html.contains("id=\"attach-tray\"") && html.contains("id=\"attach-btn\""));
     }
 
     /// A search's options and a fetch's part of the page read on the row
@@ -1682,5 +2222,350 @@ mod tests {
     #[test]
     fn a_missing_transcript_is_an_empty_history() {
         assert!(history_of(Path::new("/nonexistent/transcript.jsonl")).is_empty());
+    }
+
+    /// The Context sheet's viewer reads only a file the prompt holds, and
+    /// a project file only through the project's checks.
+    #[test]
+    fn the_prompt_file_viewer_reads_only_the_prompts_files() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("RYTER.md"), "never invent APIs").unwrap();
+        std::fs::write(dir.path().join("other.md"), "FAKE_PRIVATE_SENTINEL").unwrap();
+        let file = dir.path().join("RYTER.md").to_string_lossy().into_owned();
+        let parts = vec![ryter_core::event::ContextPart {
+            name: "instructions".into(),
+            path: Some("RYTER.md".into()),
+            file: Some(file.clone()),
+            tokens: 5,
+            note: None,
+        }];
+        let shown = prompt_file_view(&parts, &file);
+        assert_eq!(shown["text"], "never invent APIs");
+        assert_eq!(shown["path"], "RYTER.md");
+        let other = dir.path().join("other.md").to_string_lossy().into_owned();
+        let refused = prompt_file_view(&parts, &other);
+        assert!(refused["text"].is_null(), "{refused}");
+        assert_eq!(refused["error"], "it is not part of the prompt");
+    }
+
+    /// The 0.69.0 acceptance reply: its Rust block comes back from the
+    /// bridge as runs in palette slots, the same slots the TUI colours,
+    /// and the runs put together are the block's text.
+    #[test]
+    fn a_replys_rust_block_comes_back_in_palette_slots() {
+        let reply = "## Plan\n\n> a quote\n\n| a | `b|c` |\n|---|:-:|\n| `x | y |\n\nSee [docs](https://example.com).\n\n```rust\n// say hi\nfn main() {\n    let n: u32 = 42;\n    println!(\"hi {n}\");\n}\n```\n";
+        let open = reply.find("```rust\n").unwrap() + "```rust\n".len();
+        let close = open + reply[open..].find("\n```").unwrap();
+        let code = &reply[open..close];
+        let v = highlight_view(Some("rust"), None, code);
+        assert_eq!(v["lang"], "rust");
+        assert_eq!(v["skipped"], false);
+        let rows = v["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), code.lines().count());
+        let mut slots = std::collections::HashSet::new();
+        for (row, line) in rows.iter().zip(code.lines()) {
+            let mut joined = String::new();
+            for span in row.as_array().unwrap() {
+                joined.push_str(span[0].as_str().unwrap());
+                slots.insert(span[1].as_str().unwrap().to_string());
+            }
+            assert_eq!(joined, line);
+        }
+        for want in ["comment", "keyword", "number", "string"] {
+            assert!(slots.contains(want), "{want}: {slots:?}");
+        }
+        // Every slot named has its class in the stylesheet, in both themes.
+        let css = include_str!("../ui/style.css");
+        for slot in &slots {
+            assert!(css.contains(&format!(".syn-{slot}")), "{slot}");
+        }
+        // A language it doesn't know is plain code, not an error.
+        let v = highlight_view(Some("nope-lang"), None, "a\nb");
+        assert_eq!(v["rows"], json!([[["a", "code"]], [["b", "code"]]]));
+        assert!(v["lang"].is_null());
+    }
+
+    /// Every slot ryter-app can name is coloured in the window's dark and
+    /// light themes.
+    #[test]
+    fn every_slot_has_a_colour_in_both_themes() {
+        use ryter_app::highlight::Slot;
+        let css = include_str!("../ui/style.css");
+        let dark = &css[css.find(":root {").unwrap()..];
+        let dark = &dark[..dark.find('}').unwrap()];
+        let light = &css[css.find(":root[data-theme=\"light\"] {").unwrap()..];
+        let light = &light[..light.find('}').unwrap()];
+        for slot in [
+            Slot::Comment,
+            Slot::String,
+            Slot::Number,
+            Slot::Keyword,
+            Slot::Function,
+            Slot::Type,
+            Slot::Variable,
+            Slot::Punct,
+            Slot::Attr,
+        ] {
+            let var = format!("--syn-{}:", slot.name());
+            assert!(dark.contains(&var), "dark {var}");
+            assert!(light.contains(&var), "light {var}");
+        }
+        for slot in [
+            Slot::Code,
+            Slot::Invalid,
+            Slot::DiffMeta,
+            Slot::DiffHunk,
+            Slot::DiffAdd,
+            Slot::DiffDel,
+            Slot::DiffContext,
+        ] {
+            assert!(
+                css.contains(&format!(".syn-{} ", slot.name())),
+                "{}",
+                slot.name()
+            );
+        }
+    }
+
+    /// A link goes to the system's opener only after the check, and a
+    /// refused one never reaches it.
+    #[test]
+    fn a_link_opens_through_the_check_and_the_opener() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let opener = |p: &Path| {
+            asked.borrow_mut().push(p.to_string_lossy().into_owned());
+            true
+        };
+        assert_eq!(open_link("https://example.com/x", &opener), Ok(()));
+        let e = open_link("javascript:alert(1)", &opener).unwrap_err();
+        assert!(
+            e.starts_with("Not opened: only http, https and mailto"),
+            "{e}"
+        );
+        assert!(open_link("file:///etc/passwd", &opener).is_err());
+        assert_eq!(*asked.borrow(), ["https://example.com/x"]);
+        let e = open_link("https://example.com", &|_: &Path| false).unwrap_err();
+        assert!(e.contains("no browser answered"), "{e}");
+    }
+
+    /// The viewer reads a project file, highlighted, at the line named;
+    /// a secret or a file outside is refused in ryter-app's words.
+    #[test]
+    fn the_viewer_reads_a_project_file_and_refuses_secrets() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cwd = tmp.path().join("p");
+        std::fs::create_dir_all(cwd.join("src")).unwrap();
+        std::fs::write(cwd.join("src/main.rs"), "fn main() {\n    let x = 1;\n}\n").unwrap();
+        std::fs::write(cwd.join(".env"), "KEY=v\n").unwrap();
+        std::fs::write(cwd.join("blob.bin"), b"a\0b").unwrap();
+        std::fs::write(tmp.path().join("rules.md"), "# mine\n").unwrap();
+        let v = file_view(&cwd, &[], "src/main.rs:2");
+        assert_eq!(v["path"], "src/main.rs");
+        assert_eq!(v["line"], 2);
+        assert_eq!(v["lang"], "rust");
+        assert_eq!(v["rows"].as_array().unwrap().len(), 3);
+        assert!(v["error"].is_null(), "{v}");
+        let v = file_view(&cwd, &[], ".env");
+        assert_eq!(v["error"], "Not opened: .env is a secret file.");
+        assert!(v["rows"].is_null());
+        let v = file_view(&cwd, &[], "../rules.md");
+        assert_eq!(
+            v["error"],
+            "Not opened: ../rules.md is outside the project."
+        );
+        // The user's own file the Context sheet showed opens.
+        let shown = [tmp.path().join("rules.md")];
+        let v = file_view(&cwd, &shown, &shown[0].to_string_lossy());
+        assert!(v["error"].is_null(), "{v}");
+        let v = file_view(&cwd, &[], "blob.bin");
+        assert_eq!(v["error"], "Not shown: blob.bin is not text.");
+    }
+
+    /// A minified bundle on one line is shown plain at once, and a file of
+    /// many short lines is cut to the rows the window can draw.
+    #[test]
+    fn the_viewer_shows_a_huge_file_plain_and_cut() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cwd = tmp.path().to_path_buf();
+        std::fs::write(cwd.join("app.min.js"), "var a=1;".repeat(60_000)).unwrap();
+        let start = std::time::Instant::now();
+        let v = file_view(&cwd, &[], "app.min.js");
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+        assert_eq!(v["skipped"], true, "{}", v["error"]);
+        assert_eq!(v["rows"].as_array().unwrap().len(), 1);
+        assert_eq!(v["rows"][0].as_array().unwrap().len(), 1);
+        let many: String = (0..VIEW_LINES + 500).map(|i| format!("{i}\n")).collect();
+        std::fs::write(cwd.join("many.txt"), many).unwrap();
+        let v = file_view(&cwd, &[], "many.txt");
+        assert_eq!(v["rows"].as_array().unwrap().len(), VIEW_LINES);
+        assert_eq!(v["cut"], true);
+    }
+
+    /// "Open in editor": a graphical `$VISUAL`/`$EDITOR` at the line, the
+    /// system's opener when there is only a terminal editor, and nothing
+    /// at all for a file the check refuses. Nothing real is started.
+    #[test]
+    fn open_in_editor_picks_a_windowed_editor_or_the_opener() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cwd = tmp.path().to_path_buf();
+        std::fs::write(cwd.join("a.rs"), "x\n").unwrap();
+        std::fs::write(cwd.join("id.pem"), "k\n").unwrap();
+        let real = cwd.join("a.rs").canonicalize().unwrap();
+        let ran = std::cell::RefCell::new(Vec::<Vec<String>>::new());
+        let spawn = |argv: &[String]| {
+            ran.borrow_mut().push(argv.to_vec());
+            Ok(())
+        };
+        let opened = std::cell::RefCell::new(Vec::<PathBuf>::new());
+        let system = |p: &Path| {
+            opened.borrow_mut().push(p.to_path_buf());
+            true
+        };
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        let r = open_in_editor(
+            &cwd,
+            &[],
+            "a.rs:3",
+            None,
+            env(&[("VISUAL", "code --wait")]),
+            &spawn,
+            &system,
+        );
+        assert!(r.is_ok(), "{r:?}");
+        let file = real.to_string_lossy().into_owned();
+        assert_eq!(
+            ran.borrow()[0],
+            ["code", "--wait", "-g", &format!("{file}:3")]
+        );
+        // A terminal editor is passed over: the system's opener opens it.
+        let r = open_in_editor(
+            &cwd,
+            &[],
+            "a.rs",
+            Some(1),
+            env(&[("EDITOR", "vim")]),
+            &spawn,
+            &system,
+        );
+        assert!(r.is_ok(), "{r:?}");
+        assert_eq!(*opened.borrow(), [real.clone()]);
+        assert_eq!(ran.borrow().len(), 1);
+        // Refused: nothing starts.
+        let e = open_in_editor(
+            &cwd,
+            &[],
+            "id.pem",
+            None,
+            env(&[("VISUAL", "code")]),
+            &spawn,
+            &system,
+        )
+        .unwrap_err();
+        assert_eq!(e, "Not opened: id.pem is a secret file.");
+        // A launcher with only a terminal editor: the opener would run it,
+        // so it is refused and nothing starts.
+        std::fs::write(cwd.join("run.desktop"), "[Desktop Entry]\nExec=x\n").unwrap();
+        let e = open_in_editor(
+            &cwd,
+            &[],
+            "run.desktop",
+            None,
+            env(&[("EDITOR", "vim")]),
+            &spawn,
+            &system,
+        )
+        .unwrap_err();
+        assert!(e.contains("would run run.desktop"), "{e}");
+        assert_eq!(opened.borrow().len(), 1);
+        assert_eq!(ran.borrow().len(), 1);
+        // With a windowed editor the same file opens in it, as text.
+        let r = open_in_editor(
+            &cwd,
+            &[],
+            "run.desktop",
+            None,
+            env(&[("VISUAL", "kate")]),
+            &spawn,
+            &system,
+        );
+        assert!(r.is_ok(), "{r:?}");
+        assert_eq!(ran.borrow().len(), 2);
+        assert_eq!(opened.borrow().len(), 1);
+        // No opener answered.
+        let e = open_in_editor(&cwd, &[], "a.rs", None, env(&[]), &spawn, &|_: &Path| false)
+            .unwrap_err();
+        assert!(e.contains("set $VISUAL"), "{e}");
+    }
+
+    /// A tool row names its file for the viewer, live and read back.
+    #[test]
+    fn a_tool_row_carries_the_file_it_opens() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join("transcript.jsonl");
+        let lines = [
+            json!({"role": "assistant", "content": "", "tool_calls": [
+                {"id": "c1", "name": "read_file", "arguments": "{\"path\":\"src/lib.rs\",\"offset\":12}"}
+            ]}),
+            json!({"role": "tool", "content": "x", "tool_call_id": "c1"}),
+        ];
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        std::fs::write(&path, text).unwrap();
+        let items = history_of(&path);
+        let tool = items
+            .iter()
+            .find(|i| i["kind"] == "tool")
+            .expect("a tool row");
+        assert_eq!(tool["open"], json!({ "path": "src/lib.rs", "line": 12 }));
+    }
+
+    /// A reply is drawn as text nodes: the parser is pure data, the drawing
+    /// sets no HTML and no style, a link has no href (the window can't go
+    /// to it) and goes through `open_link`, a path through `view_file`.
+    #[test]
+    fn replies_are_drawn_as_text_nodes_and_never_navigate() {
+        let parser = include_str!("../ui/markdown.js");
+        for banned in ["document", "innerHTML", "invoke(", "window."] {
+            assert!(!parser.contains(banned), "markdown.js: {banned}");
+        }
+        let app = include_str!("../ui/app.js");
+        let draw = &app[app.find("// ── markdown ──").unwrap()..app.find("const usd = ").unwrap()];
+        for banned in [
+            "innerHTML",
+            "outerHTML",
+            "insertAdjacentHTML",
+            ".style",
+            "href",
+            "location",
+        ] {
+            assert!(!draw.contains(banned), "drawing: {banned}");
+        }
+        assert!(draw.contains("invoke(\"open_link\", { url })"));
+        assert!(draw.contains("call(\"view_file\", { path })"));
+        assert!(draw.contains("invoke(\"highlight\""));
+        for js in [
+            app,
+            include_str!("../ui/panels.js"),
+            include_str!("../ui/settings.js"),
+            include_str!("../ui/mentions.js"),
+            include_str!("../ui/projects.js"),
+            parser,
+        ] {
+            assert!(!js.contains("innerHTML") && !js.contains("insertAdjacentHTML"));
+        }
+        let html = include_str!("../ui/index.html");
+        let md = html
+            .find("<script src=\"markdown.js\"></script>")
+            .expect("loaded");
+        assert!(md < html.find("<script src=\"app.js\"></script>").unwrap());
+        // The policy still allows no inline style or script.
+        let conf = include_str!("../tauri.conf.json");
+        assert!(conf.contains("style-src 'self';") && conf.contains("script-src 'self';"));
     }
 }

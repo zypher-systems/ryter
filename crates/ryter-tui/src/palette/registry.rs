@@ -303,6 +303,28 @@ pub const COMMANDS: &[CommandSpec] = &[
         |_, _| Action::OpenPanel(PanelId::Commit),
     ),
     spec(
+        "copy",
+        &[],
+        Category::Session,
+        "Copy the model's last reply, or the nth from the end, to the clipboard",
+        Some("/copy [n]"),
+        false,
+        None,
+        false,
+        run_copy,
+    ),
+    spec(
+        "attach",
+        &[],
+        Category::Session,
+        "Send an image or PDF with your next message (^v pastes one from the clipboard)",
+        Some("/attach <path>"),
+        false,
+        Some("Ctrl+V"),
+        false,
+        run_attach,
+    ),
+    spec(
         "cancel",
         &[],
         Category::Session,
@@ -524,6 +546,36 @@ pub fn find(name: &str) -> Option<&'static CommandSpec> {
 
 /// Run a finished slash line (leading slash optional). Built-ins win over
 /// user commands (`R-PAL-18`).
+/// `/attach <path>`: the file onto the tray beside the prompt.
+fn run_attach(view: &mut View, rest: &str) -> Action {
+    let rest = rest.trim();
+    if rest.is_empty() {
+        view.warn("/attach <path> · an image (PNG, JPEG, GIF, WebP) or a PDF; ^v pastes an image from the clipboard");
+        return Action::None;
+    }
+    let dir = view.attach_dir();
+    // Quotes, `file://`, `\ ` and `~/` as a pasted path has them; a file
+    // of another kind is still tried, so its refusal says why.
+    let path = ryter_app::attach::pasted_path(rest, &dir).unwrap_or_else(|| {
+        let p = std::path::PathBuf::from(rest);
+        if p.is_absolute() { p } else { dir.join(p) }
+    });
+    attach(view, &path);
+    Action::None
+}
+
+/// Put the file at `path` on the tray and say so, or say why not: `/attach`
+/// and a pasted or dropped path.
+pub fn attach(view: &mut View, path: &std::path::Path) {
+    match view.attachments.attach_path(path) {
+        Ok(a) => {
+            let line = View::attachment_line(a);
+            view.flash(format!("attached {line}"));
+        }
+        Err(e) => view.warn(e),
+    }
+}
+
 pub fn run_command(view: &mut View, raw: &str) -> Action {
     let raw = raw.trim().trim_start_matches('/');
     let (cmd, rest) = raw
@@ -587,6 +639,50 @@ fn run_new(view: &mut View, _rest: &str) -> Action {
     } else {
         Action::New
     }
+}
+
+/// `/copy [n]`: the model's nth-last reply (1, the last, by default) as
+/// it wrote it, markdown and all, onto the clipboard, and a line saying
+/// which and how long.
+fn run_copy(view: &mut View, rest: &str) -> Action {
+    let back = match rest.trim() {
+        "" => 1,
+        n => match n.parse::<usize>() {
+            Ok(n) if n > 0 => n,
+            _ => {
+                view.warn("/copy takes how many replies back: /copy, /copy 2");
+                return Action::None;
+            }
+        },
+    };
+    match reply_back(view, back) {
+        Ok(text) => {
+            let lines = text.lines().count().max(1);
+            view.system(ryter_app::wording::copied_reply(back, lines));
+            Action::Clipboard(text)
+        }
+        Err(e) => {
+            view.warn(e);
+            Action::None
+        }
+    }
+}
+
+/// The text of the model's reply `back` from the end (1 is the last):
+/// what it said, not a step that only called tools.
+pub fn reply_back(view: &View, back: usize) -> Result<String, String> {
+    let replies: Vec<&str> = view
+        .messages
+        .iter()
+        .filter(|m| matches!(m.kind, crate::chat::MessageKind::Assistant { .. }))
+        .map(|m| m.body.trim())
+        .filter(|b| !b.is_empty())
+        .collect();
+    replies
+        .len()
+        .checked_sub(back.max(1))
+        .map(|i| replies[i].to_string())
+        .ok_or_else(|| ryter_app::wording::no_reply_to_copy(back, replies.len()))
 }
 
 fn run_sessions(_view: &mut View, rest: &str) -> Action {
@@ -774,6 +870,21 @@ mod tests {
             said.contains("went with the audit and scribe modes"),
             "{said}"
         );
+    }
+
+    /// `/init` starts a turn with the built-in skill, read by ryter-app's
+    /// `slash` as the window reads it, and the palette lists it.
+    #[test]
+    fn init_runs_the_built_in_skill() {
+        let home = tempfile::TempDir::new().unwrap();
+        let mut v = View::new("c".into(), "m".into(), "/tmp".into());
+        v.catalog = ryter_core::load_catalog(home.path(), None, false);
+        let Action::Submit(prompt) = run_command(&mut v, "/init") else {
+            panic!("a turn is started");
+        };
+        assert!(prompt.starts_with("# Skill: init"), "{prompt}");
+        assert!(v.busy);
+        assert!(crate::palette::entries(&v).iter().any(|e| e.name == "init"));
     }
 
     /// A slash line whose first word is no command's name is a message, as

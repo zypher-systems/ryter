@@ -52,83 +52,125 @@ function toast(text) {
   toastTimer = setTimeout(() => { t.hidden = true; }, 6000);
 }
 
-// A small, safe Markdown subset: paragraphs, headings, lists, fenced code,
-// pipe tables, `code`, **bold** and *italic*. (Reeve's window has the same.)
-function inline(text) {
+// ── markdown ──────────────────────────────────────────────────────────────
+// markdown.js parses to the TUI's contract; this draws the blocks. Every
+// piece of the model's text is a text node: nothing is set as HTML.
+
+// A link: an anchor with no address on it, so the window can never go to it. A
+// click asks the session to check it and hand it to the system's browser.
+function linkNode(url, kids) {
+  const go = (e) => { e.preventDefault(); e.stopPropagation(); openLink(url); };
+  return el("a", { class: "md-link", role: "link", tabindex: "0", title: url, onclick: go,
+    onkeydown: (e) => { if (e.key === "Enter") go(e); } }, kids);
+}
+function openLink(url) {
+  invoke("open_link", { url }).catch((e) => toast(String(e)));
+}
+
+// A path a reply names: a click opens the read-only viewer.
+function pathNode(tag, path, kids, cls) {
+  const go = (e) => { e.preventDefault(); e.stopPropagation(); viewFile(path); };
+  return el(tag, { class: "md-path" + (cls ? " " + cls : ""), role: "link", tabindex: "0", title: "View " + path, onclick: go,
+    onkeydown: (e) => { if (e.key === "Enter") go(e); } }, kids);
+}
+// The file the viewer last asked for: an answer for an earlier click that
+// arrives after it is dropped.
+let fileViewWanted = null;
+function viewFile(path) { fileViewWanted = path; call("view_file", { path }); }
+
+function runNodes(runs) {
   const out = [];
-  const re = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*\s][^*]*\*)/g;
-  let last = 0;
-  for (const m of text.matchAll(re)) {
-    if (m.index > last) out.push(text.slice(last, m.index));
-    const t = m[0];
-    if (t.startsWith("`")) out.push(el("code", {}, t.slice(1, -1)));
-    else if (t.startsWith("**")) out.push(el("strong", {}, t.slice(2, -2)));
-    else out.push(el("em", {}, t.slice(1, -1)));
-    last = m.index + t.length;
+  for (const r of runs) {
+    let kids;
+    if (r.code) kids = [!r.url && looksLikePath(r.text, false) ? pathNode("code", r.text, r.text) : el("code", {}, r.text)];
+    else if (r.url) kids = [r.text];
+    else kids = splitPaths(r.text).map((p) => (p.path ? pathNode("span", p.path, p.text) : p.text));
+    let n = kids;
+    if (r.strike) n = [el("s", {}, n)];
+    if (r.italic) n = [el("em", {}, n)];
+    if (r.bold) n = [el("strong", {}, n)];
+    if (r.url) n = [linkNode(r.url, n)];
+    out.push(...n);
   }
-  if (last < text.length) out.push(text.slice(last));
   return out;
 }
-// One table row's cells: `\|` is a pipe in the cell, and so is any pipe
-// inside a `code` span.
-function splitRow(line) {
-  const s = line.trim().replace(/^\|/, "");
-  const out = [];
-  let cur = "", code = false;
-  for (let i = 0; i < s.length; i++) {
-    const ch = s[i];
-    if (ch === "\\" && s[i + 1] === "|") { cur += "|"; i++; continue; }
-    if (ch === "`") code = !code;
-    if (ch === "|" && !code) { out.push(cur.trim()); cur = ""; continue; }
-    cur += ch;
+
+// Highlighted runs for a code block, from the session's highlighter (the
+// TUI's), kept by block so a streaming reply asks once per block.
+const HL = { done: new Map(), asked: new Map() };
+function paintCode(node, lang, code) {
+  const key = (lang || "") + "\u0000" + code;
+  const fill = (v) => {
+    if (!v || !Array.isArray(v.rows)) return;
+    const kids = [];
+    v.rows.forEach((row, i) => {
+      if (i) kids.push("\n");
+      for (const [text, slot] of row) kids.push(slot === "code" ? text : el("span", { class: "syn-" + slot }, text));
+    });
+    node.replaceChildren(...kids);
+  };
+  if (HL.done.has(key)) return fill(HL.done.get(key));
+  let asked = HL.asked.get(key);
+  if (!asked) {
+    asked = invoke("highlight", { lang: lang || null, hint: null, code }).then((v) => {
+      HL.asked.delete(key);
+      HL.done.set(key, v);
+      // Kept to the newest blocks: a long session's code is not all held.
+      if (HL.done.size > 300) HL.done.delete(HL.done.keys().next().value);
+      return v;
+    }, () => { HL.asked.delete(key); return null; });
+    HL.asked.set(key, asked);
   }
-  if (cur.trim() || !s.endsWith("|")) out.push(cur.trim());
-  return out;
+  asked.then((v) => { if (node.isConnected) fill(v); });
 }
-function markdown(src) {
-  const root = el("div", { class: "md" });
-  const lines = src.replace(/\r/g, "").split("\n");
-  let para = [], list = null;
-  const flushPara = () => { if (para.length) root.append(el("p", {}, inline(para.join(" ")))); para = []; };
-  const flushList = () => { if (list) root.append(list); list = null; };
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (line.startsWith("```")) {
-      flushPara(); flushList();
-      const code = [];
-      for (i++; i < lines.length && !lines[i].startsWith("```"); i++) code.push(lines[i]);
-      root.append(el("pre", {}, el("code", {}, code.join("\n"))));
-      continue;
-    }
-    // A pipe table: a header row, then a |---|---| rule, then the rows.
-    const cells = splitRow;
-    if (/^\s*\|.*\|\s*$/.test(line) && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(lines[i + 1])) {
-      flushPara(); flushList();
-      const head = cells(line);
-      const align = cells(lines[i + 1]).map((c) => (c.endsWith(":") ? (c.startsWith(":") ? "center" : "right") : null));
-      const cell = (tag, text, k) => el(tag, { class: align[k] ? "al-" + align[k] : null }, inline(text));
-      const body = el("tbody");
-      for (i += 2; i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i]); i++) {
-        body.append(el("tr", {}, cells(lines[i]).slice(0, head.length).map((c, k) => cell("td", c, k))));
+
+function copyButton(what, text) {
+  return el("button", { type: "button", class: "copy-btn", title: "Copy " + what, "aria-label": "Copy " + what,
+    onclick: (e) => { e.stopPropagation(); copyText(typeof text === "function" ? text() : text); } }, "Copy");
+}
+
+function codeNode(b) {
+  const text = b.lines.join("\n");
+  const code = el("code", {}, text);
+  // A block still streaming is drawn plain; it is highlighted once closed.
+  if (b.closed) paintCode(code, b.lang, text);
+  return el("div", { class: "codeblock" },
+    el("div", { class: "code-head" }, el("span", { class: "code-lang" }, b.lang || ""), copyButton("the block", text)),
+    el("pre", {}, code));
+}
+
+function blockNodes(blocks) {
+  return blocks.map((b) => {
+    switch (b.type) {
+      case "heading": return el("h" + b.level, { class: "md-h" }, runNodes(b.runs));
+      case "para": return el("p", {}, runNodes(b.runs));
+      case "code": return codeNode(b);
+      case "quote": return el("blockquote", {}, blockNodes(b.blocks));
+      case "rule": return el("hr");
+      case "list": {
+        const first = b.ordered && b.items[0] && b.items[0].number;
+        return el(b.ordered ? "ol" : "ul", { start: first && first !== 1 ? String(first) : null },
+          b.items.map((it) => el("li", {}, blockNodes(it.blocks))));
       }
-      i--;
-      root.append(el("div", { class: "md-table" }, el("table", {}, el("thead", {}, el("tr", {}, head.map((c, k) => cell("th", c, k)))), body)));
-      continue;
+      case "table": {
+        const cell = (tag, runs, k) => el(tag, { class: b.align[k] && b.align[k] !== "left" ? "al-" + b.align[k] : null }, runNodes(runs));
+        const width = b.header.length;
+        return el("div", { class: "md-table" }, el("table", {},
+          el("thead", {}, el("tr", {}, b.header.map((c, k) => cell("th", c, k)))),
+          el("tbody", {}, b.rows.map((row) => {
+            // A short row is filled out, a long one cut, to the header's width.
+            const cells = row.slice(0, width);
+            while (cells.length < width) cells.push([]);
+            return el("tr", {}, cells.map((c, k) => cell("td", c, k)));
+          }))));
+      }
+      default: return null;
     }
-    const h = line.match(/^(#{1,4})\s+(.*)$/);
-    const ul = line.match(/^\s*[-*•]\s+(.*)$/);
-    const ol = line.match(/^\s*\d+[.)]\s+(.*)$/);
-    if (h) { flushPara(); flushList(); root.append(el("h4", {}, inline(h[2]))); }
-    else if (ul || ol) {
-      flushPara();
-      const tag = ul ? "ul" : "ol";
-      if (!list || list.tagName.toLowerCase() !== tag) { flushList(); list = el(tag); }
-      list.append(el("li", {}, inline((ul || ol)[1])));
-    } else if (!line.trim()) { flushPara(); flushList(); }
-    else { flushList(); para.push(line.trim()); }
-  }
-  flushPara(); flushList();
-  return root;
+  });
+}
+
+function markdown(src) {
+  return el("div", { class: "md" }, blockNodes(parseBlocks(src || "")));
 }
 
 const usd = (v) => "$" + (v < 0.01 && v > 0 ? v.toFixed(3) : v.toFixed(2));
@@ -166,6 +208,7 @@ const S = {
   reasoning: null,     // { node, pre, text }
   checkpoint: false,
   slash: [],           // your commands and skills, for the palette (ryter-app's slash::entries)
+  attached: [],        // the tray beside the box: { id, chip, label, kind, thumb }
 };
 
 const convo = () => $("convo-inner");
@@ -388,23 +431,104 @@ function drawBanner(init) {
 
 // ── the conversation ──────────────────────────────────────────────────────
 
-function userMsg(text, steer) {
+function userMsg(text, steer, media) {
   const node = el("div", { class: "msg msg-user" },
-    el("div", { class: "msg-head" }, el("span", { class: "msg-who" }, "you")),
-    // The files it named with `@` as chips (mentions.js).
-    el("div", { class: "msg-body" }, typeof withMentions === "function" ? withMentions(text) : text),
+    el("div", { class: "msg-head" }, el("span", { class: "msg-who" }, "you"), copyButton("the message", text)),
+    // The files it named with `@` as chips (mentions.js). Only images
+    // went: no empty bubble above them.
+    text ? el("div", { class: "msg-body" }, typeof withMentions === "function" ? withMentions(text) : text) : null,
+    media && media.length ? mediaRow(media) : null,
     steer ? el("div", { class: "steer-note" }, "sent while it works: read at the next round") : null);
   push(node);
+}
+
+// ── images and PDFs (0.70.0) ──────────────────────────────────────────────
+// The session reads, sniffs and sizes every file (ryter-app's attach); the
+// page only draws what it is sent. A thumbnail is a `data:` image, which
+// the CSP's img-src allows.
+
+// The thumbnails of a message's or a tool result's files: an image opens
+// whole in a sheet; a PDF is its label.
+function mediaRow(items, cls) {
+  return el("div", { class: "media" + (cls ? " " + cls : "") }, items.map((m) => m.url
+    ? el("button", { type: "button", title: m.label, "aria-label": "Show " + m.label, onclick: () => showImage(m) },
+      el("img", { src: m.url, alt: m.label }))
+    : el("span", { class: "media-pdf", title: m.label }, (m.kind === "pdf" ? "PDF · " : "") + m.label + (m.pages ? ` · ${m.pages} p` : ""))));
+}
+
+function showImage(m) {
+  showSheet("dialog", el("div", { class: "sheet", role: "dialog", "aria-label": m.label },
+    sheetHead(m.label),
+    el("div", { class: "image-view" }, el("img", { src: m.url, alt: m.label }))));
+}
+
+// The tray beside the box: a chip for each file, with its ×. `restore`:
+// the words of a message a model refused for its images, put back in an
+// empty box with them.
+function drawTray(v) {
+  S.attached = (v && v.items) || [];
+  const tray = $("attach-tray");
+  tray.replaceChildren(...S.attached.map((a) => el("span", { class: "att", title: a.label },
+    a.thumb ? el("img", { src: a.thumb, alt: "" }) : el("span", { class: "att-pdf" }, "PDF"),
+    el("span", { class: "att-name" }, a.chip),
+    el("button", { type: "button", class: "att-x", title: "Remove " + a.chip, "aria-label": "Remove " + a.chip,
+      onclick: () => call("remove_attachment", { id: a.id }) }, "×"))));
+  tray.hidden = !S.attached.length;
+  if (v && v.restore && !$("input").value) { $("input").value = v.restore; grow(); }
+}
+
+// The media event: a message's or a tool result's files, as thumbnails.
+// `id` none: the user's own, under their newest message.
+function onMedia(ev) {
+  const items = ev.thumbs || [];
+  if (!items.length) return;
+  if (ev.id == null) {
+    const mine = ensureInner().querySelectorAll(".msg-user");
+    const last = mine[mine.length - 1];
+    if (!last || last.querySelector(".media")) return;
+    const note = last.querySelector(".steer-note");
+    last.insertBefore(mediaRow(items), note);
+    return;
+  }
+  toolMedia(ev.id, items);
+}
+
+function toolMedia(id, items) {
+  const t = S.tools.get(id);
+  if (!t || !items || !items.length) return;
+  t.media.replaceChildren(mediaRow(items));
+  t.media.hidden = false;
+}
+
+// Ctrl+V of an image: its bytes go to the session as they are (the
+// request's raw body), which checks what they are. With nothing the page
+// can read (no file, no text), the session reads the system clipboard.
+function onPaste(e) {
+  const dt = e.clipboardData;
+  if (!dt) return;
+  const files = Array.from(dt.items || []).filter((i) => i.kind === "file" && (/^image\//.test(i.type) || i.type === "application/pdf"));
+  if (files.length) {
+    e.preventDefault();
+    for (const f of files) {
+      const file = f.getAsFile();
+      if (file) file.arrayBuffer().then((b) => invoke("attach_bytes", new Uint8Array(b))).catch((err) => toast(String(err)));
+    }
+    return;
+  }
+  const words = Array.from(dt.types || []).some((t) => t.startsWith("text/"));
+  if (!words) { e.preventDefault(); call("paste_image"); }
 }
 
 function assistantStart() {
   const body = el("div", { class: "msg-body" });
   const cur = el("span", { class: "cursor" });
+  const live = { node: null, body, text: "", cur };
   const node = el("div", { class: "msg msg-assistant" },
-    el("div", { class: "msg-head" }, el("span", { class: "msg-who" }, answering())), body);
+    el("div", { class: "msg-head" }, el("span", { class: "msg-who" }, answering()), copyButton("the reply", () => live.text)), body);
+  live.node = node;
   body.append(cur);
   push(node);
-  S.assistant = { node, body, text: "", cur };
+  S.assistant = live;
 }
 
 function assistantAppend(text) {
@@ -425,7 +549,7 @@ function assistantEnd() {
 
 function assistantMsg(text) {
   push(el("div", { class: "msg msg-assistant" },
-    el("div", { class: "msg-head" }, el("span", { class: "msg-who" }, S.model || "model")),
+    el("div", { class: "msg-head" }, el("span", { class: "msg-who" }, S.model || "model"), copyButton("the reply", text)),
     el("div", { class: "msg-body" }, markdown(text))));
 }
 
@@ -456,12 +580,16 @@ function splitSummary(name, summary) {
   return sp < 0 ? [s, ""] : [s.slice(0, sp), s.slice(sp + 1)];
 }
 
-function toolRow(id, name, summary, done) {
+// `open`: the file the call works on ({ path, line }, ryter-app's
+// tool_target): its name on the row opens the read-only viewer.
+function toolRow(id, name, summary, done, open) {
   let [verb, what] = name === "bash" && summary && !summary.startsWith("bash ")
     ? ["run", summary] : splitSummary(name, summary);
   verb = VERBS[verb] || verb;
   const stat = el("span", { class: "tool-stat" }, done ? "" : [el("span", { class: "spinner" }), el("span", { class: "wait" }, "waiting on you")]);
-  const whatNode = el("span", { class: "tool-what", title: summary || name }, what);
+  const whatNode = open && open.path
+    ? pathNode("span", open.path + (open.line ? ":" + open.line : ""), what, "tool-what")
+    : el("span", { class: "tool-what", title: summary || name }, what);
   const body = el("div", { class: "tool-body" });
   const live = el("div", { class: "tool-live" });
   live.hidden = true;
@@ -469,18 +597,21 @@ function toolRow(id, name, summary, done) {
   // link under the row opens it (see savedOutput).
   const saved = el("div", { class: "tool-saved" });
   saved.hidden = true;
+  // The images the call returned (read_file on a PNG, an MCP tool's).
+  const media = el("div", { class: "tool-media" });
+  media.hidden = true;
   const node = el("details", { class: "tool", "data-tool": name },
     el("summary", {}, el("span", { class: "tool-verb" }, verb), whatNode, stat),
     body);
-  const wrap = el("div", {}, node, live, saved);
+  const wrap = el("div", {}, node, live, saved, media);
   push(wrap);
-  S.tools.set(id, { node, stat, body, live, saved, name, what: whatNode });
+  S.tools.set(id, { node, stat, body, live, saved, media, name, what: whatNode });
   return S.tools.get(id);
 }
 
 function diffView(d) {
   const box = el("div", { class: "diff" },
-    el("div", { class: "diff-head" }, el("span", {}, d.path + (d.created ? " (new)" : "")),
+    el("div", { class: "diff-head" }, el("span", {}, pathNode("span", d.path, d.path), d.created ? " (new)" : ""),
       el("span", {}, el("span", { class: "diff-add" }, "+" + d.added), " ", el("span", { class: "diff-del" }, "−" + d.removed))));
   (d.hunks || []).forEach((h, i) => {
     if (i > 0) box.append(el("div", { class: "diff-gap" }, "⋯"));
@@ -888,7 +1019,7 @@ function onAgent(ev) {
     case "tool_call": {
       reasoningEnd(); assistantEnd();
       S.turnTools++;
-      toolRow(ev.id, ev.name, ev.summary || ev.name, false);
+      toolRow(ev.id, ev.name, ev.summary || ev.name, false, ev.open);
       break;
     }
     case "tool_live": {
@@ -898,6 +1029,7 @@ function onAgent(ev) {
     }
     case "tool_result": toolResult(ev); break;
     case "tool_output_saved": savedOutput(ev); break;
+    case "media": onMedia(ev); break;
     case "turn_started": staleForce();
       S.busy = true; S.turnTools = 0; S.turnStart = Date.now();
       S.agentMode = ev.role === "plan" ? "plan" : "build";
@@ -996,7 +1128,9 @@ function onInit(init) {
   S.toolsMode = init.tools_mode || "ask";
   S.checkpoint = !!init.checkpoint;
   S.wording = init.wording || S.wording;
+  S.contextWindows = init.context_windows || {};
   S.slash = init.slash || [];
+  drawTray(init.attachments);
   $("tools-mode").textContent = toolsWords(S.toolsMode).short;
   drawBanner(init);
   drawModel(); drawSpend(); drawBusy();
@@ -1008,17 +1142,18 @@ function onInit(init) {
 
 function showHistory(items) {
   for (const it of items) {
-    if (it.kind === "user") userMsg(it.text, it.steer);
+    if (it.kind === "user") userMsg(it.text, it.steer, it.media);
     else if (it.kind === "assistant") assistantMsg(it.text);
     else if (it.kind === "system") sys(it.text);
     else if (it.kind === "tool") {
-      const t = toolRow(it.id, it.name, it.summary, true);
+      const t = toolRow(it.id, it.name, it.summary, true, it.open);
       if (it.outcome === "ok" || it.outcome === "failed") {
         // Drawn as a live result is: ✓ or ✗, with what it returned. A
         // failure stays folded to its row, or a long session read back
         // would open every one; a click opens it.
         toolResult({ id: it.id, is_error: it.outcome === "failed", output: it.output, note: it.note });
         if (it.saved) savedOutput({ id: it.id, path: it.saved.path, line: it.saved.line });
+        toolMedia(it.id, it.media);
         t.node.open = false;
       } else {
         // It never ran, or never came back: the turn stopped first. Not
@@ -1038,12 +1173,18 @@ function showHistory(items) {
 function send() {
   const input = $("input");
   const text = input.value.trim();
-  if (!text) return;
+  const files = S.attached.length > 0;
+  if (!text && !files) return;
+  // A steer is words only: with no words there is nothing to send now, and
+  // the files wait beside the box (the session says so too).
+  if (!text && S.busy) { toast("Images and PDFs go with a new message, not into a running turn: they wait beside the box until it ends, or stop it (Esc)."); return; }
   input.value = "";
   grow();
   // A command: the window's own run here; your commands and skills go to
   // the session, which shows the line once it is sent ("sent").
   if (text.startsWith("/") && runSlash(text)) return;
+  // A steer's words go now; the files stay in the tray for the next message.
+  if (files && S.busy) toast("Your words went to the running turn; the images and PDFs wait for your next message.");
   userMsg(text, S.busy);
   call("send", { text });
 }
@@ -1074,6 +1215,23 @@ function ctxLabel(n) {
   if (n >= 1e6) return (n % 1e6 === 0 ? n / 1e6 : (n / 1e6).toFixed(1)) + "M";
   if (n >= 1e3) return (n % 1e3 === 0 ? n / 1e3 : (n / 1e3).toFixed(1)) + "k";
   return String(n);
+}
+
+// A model's window in the model menu, as the TUI's /models shows it: your
+// own (models.toml or [context_windows]) wins and carries no mark, as it
+// wins for the session; a local runtime's is marked "live", its line saying
+// where it came from; else what the list says. `cell` is the column,
+// `line` the tooltip's words (none for a plain listed window).
+function menuWindow(m) {
+  const own = S.contextWindows && S.contextWindows[m.id];
+  if (own > 0) return { cell: ctxLabel(own), line: ctxLabel(own) + " ctx (yours)" };
+  if (m.runtime && m.context_length != null) {
+    return {
+      cell: ctxLabel(m.context_length) + " " + ((S.wording && S.wording.runtime_mark) || "live"),
+      line: ctxLabel(m.context_length) + " ctx (" + m.runtime.note + ")",
+    };
+  }
+  return { cell: ctxLabel(m.context_length), line: "" };
 }
 
 // A price per million as the TUI's picker shows it: a router's -1 is
@@ -1167,13 +1325,14 @@ function openModels() {
       if (r.group) { nodes.push(place(el("div", { class: "menu-group menu-abs" }, r.group))); continue; }
       const m = r.m, g = r.g;
       const price = m.input_per_million != null || m.output_per_million != null ? perM(m.input_per_million) + " / " + perM(m.output_per_million) : "?";
+      const ctx = menuWindow(m);
       nodes.push(place(el("button", {
         type: "button", tabindex: "-1",
         class: "menu-item menu-abs" + (m.id === seat.model && g === seat.connection ? " on" : "") + (i === at ? " cur" : "") + (m.tools === false ? " dim" : ""),
-        title: g + " · " + m.id + (m.tools === false ? " · can't call tools" : ""),
+        title: g + " · " + m.id + (m.tools === false ? " · can't call tools" : "") + (ctx.line ? " · " + ctx.line : ""),
         onmousedown: keepFocus,
         onclick: () => choose(g, m.id),
-      }, el("span", { class: "mid" }, m.id), el("span", { class: "ctx" }, ctxLabel(m.context_length)), el("span", { class: "price" }, price))));
+      }, el("span", { class: "mid" }, m.id), el("span", { class: "ctx" }, ctx.cell), el("span", { class: "price" }, price))));
     }
     spacer.replaceChildren(...nodes);
     typed.classList.toggle("cur", onTyped());
@@ -1249,6 +1408,9 @@ function openModels() {
 
 function wire() {
   const win = tauri.window.getCurrentWindow();
+  // The window never goes anywhere: an anchor the page didn't make (none
+  // should exist) is held.
+  document.addEventListener("click", (e) => { if (e.target.closest && e.target.closest("a[href]")) e.preventDefault(); }, true);
   $("win-min").addEventListener("click", () => win.minimize());
   $("win-max").addEventListener("click", () => win.toggleMaximize());
   // A narrow window has no room for the rail and the sessions at once: this
@@ -1272,7 +1434,14 @@ function wire() {
   input.addEventListener("input", grow);
   input.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && !composing(e)) { e.preventDefault(); send(); }
+    // Backspace in an empty box takes the last file out, as in the TUI.
+    if (e.key === "Backspace" && !input.value && S.attached.length && !composing(e)) {
+      e.preventDefault();
+      call("remove_attachment", { id: S.attached[S.attached.length - 1].id });
+    }
   });
+  input.addEventListener("paste", onPaste);
+  $("attach-btn").addEventListener("click", () => call("choose_files"));
   $("stop-btn").addEventListener("click", () => call("stop"));
   $("new-session").addEventListener("click", () => {
     if (S.busy) { toast("A turn is running: stop it first."); return; }
@@ -1303,9 +1472,21 @@ function wire() {
 }
 
 // A script error says so on screen, rather than leaving a part of the
-// window quietly undrawn.
-window.addEventListener("error", (e) => toast("Window error: " + e.message));
-window.addEventListener("unhandledrejection", (e) => toast("Window error: " + (e.reason && e.reason.message || e.reason)));
+// window quietly undrawn, and goes to the diagnostic log (written only when
+// a log level is set; it stays in ~/.ryter/logs). Sent with invoke itself,
+// not call(): a failed send must not raise another error.
+function logPageError(text) {
+  try { invoke("page_error", { text: String(text).slice(0, 2000) }).catch(() => {}); } catch (_) { /* the bridge isn't there */ }
+}
+window.addEventListener("error", (e) => {
+  toast("Window error: " + e.message);
+  logPageError(`${e.message} at ${e.filename || "?"}:${e.lineno || 0}:${e.colno || 0}`);
+});
+window.addEventListener("unhandledrejection", (e) => {
+  const why = e.reason && e.reason.message || e.reason;
+  toast("Window error: " + why);
+  logPageError("unhandled rejection: " + why + (e.reason && e.reason.stack ? " · " + e.reason.stack : ""));
+});
 
 async function main() {
   wire();
@@ -1325,6 +1506,9 @@ async function main() {
     showHistory(e.payload.items || []);
   });
   await listen("notice", (e) => toast(e.payload.text));
+  await listen("attachments", (e) => drawTray(e.payload));
+  // A file dragged over the window: the box says it takes it.
+  await listen("drop_hover", (e) => $("composer-box").classList.toggle("dropping", !!e.payload));
   // Your command or skill went: its line as the message, as the TUI shows it.
   await listen("sent", (e) => { userMsg(e.payload.text, e.payload.steer); scrollDown(); });
   // A line in the chat: what the TUI says as a system or warning line.

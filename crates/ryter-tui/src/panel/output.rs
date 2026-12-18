@@ -135,58 +135,12 @@ impl Panel for SavedOutput {
     }
 
     fn render(&self, _view: &View, width: u16, height: u16, theme: Theme) -> Body {
-        let w = usize::from(width).saturating_sub(2).max(8);
-        let h = usize::from(height).max(1);
-        let lines = match &self.text {
-            Ok(lines) => lines,
-            Err(why) => {
-                return Body {
-                    lines: wrap::wrap_plain(&format!("can't show it: {why}"), w)
-                        .iter()
-                        .map(|l| widgets::note(l, theme))
-                        .collect(),
-                    scroll: None,
-                };
-            }
-        };
-        if lines.is_empty() {
-            return Body {
-                lines: vec![widgets::note("(empty)", theme)],
-                scroll: None,
-            };
-        }
-        let total = lines.len();
-        let first = self.scroll.min(total.saturating_sub(1));
-        let mut out: Vec<Line<'static>> = Vec::new();
-        'fill: for line in &lines[first..] {
-            let rows = wrap::wrap_plain(line, w);
-            for row in if rows.is_empty() {
-                vec![String::new()]
-            } else {
-                rows
-            } {
-                if out.len() >= h {
-                    break 'fill;
-                }
-                out.push(Line::from(Span::styled(format!(" {row}"), theme.panel())));
-            }
-        }
-        Body {
-            lines: out,
-            scroll: (total > 1).then_some((first, total)),
-        }
+        pager_body(&self.text, self.scroll, width, height, theme)
     }
 
     fn key(&mut self, key: KeyEvent, view: &mut View) -> Outcome {
-        let last = self.lines().saturating_sub(1);
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => return Outcome::Close,
-            KeyCode::Up => self.scroll = self.scroll.saturating_sub(1),
-            KeyCode::Down => self.scroll = (self.scroll + 1).min(last),
-            KeyCode::PageUp => self.scroll = self.scroll.saturating_sub(PAGE),
-            KeyCode::PageDown => self.scroll = (self.scroll + PAGE).min(last),
-            KeyCode::Home => self.scroll = 0,
-            KeyCode::End => self.scroll = last.saturating_sub(PAGE),
             KeyCode::Left if self.at > 0 => {
                 self.at -= 1;
                 self.load(view);
@@ -195,7 +149,148 @@ impl Panel for SavedOutput {
                 self.at += 1;
                 self.load(view);
             }
-            _ => {}
+            code => {
+                let lines = self.lines();
+                scroll_key(&mut self.scroll, lines, code);
+            }
+        }
+        Outcome::Stay
+    }
+
+    fn box_clone(&self) -> Box<dyn Panel> {
+        Box::new(self.clone())
+    }
+}
+
+/// A read-only pager's rows: `text` from line `scroll`, wrapped to
+/// `width`, as many as fit in `height`; or why it can't be shown.
+fn pager_body(
+    text: &Result<Vec<String>, String>,
+    scroll: usize,
+    width: u16,
+    height: u16,
+    theme: Theme,
+) -> Body {
+    let w = usize::from(width).saturating_sub(2).max(8);
+    let h = usize::from(height).max(1);
+    let lines = match text {
+        Ok(lines) => lines,
+        Err(why) => {
+            return Body {
+                lines: wrap::wrap_plain(&format!("can't show it: {why}"), w)
+                    .iter()
+                    .map(|l| widgets::note(l, theme))
+                    .collect(),
+                scroll: None,
+            };
+        }
+    };
+    if lines.is_empty() {
+        return Body {
+            lines: vec![widgets::note("(empty)", theme)],
+            scroll: None,
+        };
+    }
+    let total = lines.len();
+    let first = scroll.min(total.saturating_sub(1));
+    let mut out: Vec<Line<'static>> = Vec::new();
+    'fill: for line in &lines[first..] {
+        let rows = wrap::wrap_plain(line, w);
+        for row in if rows.is_empty() {
+            vec![String::new()]
+        } else {
+            rows
+        } {
+            if out.len() >= h {
+                break 'fill;
+            }
+            out.push(Line::from(Span::styled(format!(" {row}"), theme.panel())));
+        }
+    }
+    Body {
+        lines: out,
+        scroll: (total > 1).then_some((first, total)),
+    }
+}
+
+/// A pager's scrolling keys, over `lines` lines.
+fn scroll_key(scroll: &mut usize, lines: usize, code: KeyCode) {
+    let last = lines.saturating_sub(1);
+    match code {
+        KeyCode::Up => *scroll = scroll.saturating_sub(1),
+        KeyCode::Down => *scroll = (*scroll + 1).min(last),
+        KeyCode::PageUp => *scroll = scroll.saturating_sub(PAGE),
+        KeyCode::PageDown => *scroll = (*scroll + PAGE).min(last),
+        KeyCode::Home => *scroll = 0,
+        KeyCode::End => *scroll = last.saturating_sub(PAGE),
+        _ => {}
+    }
+}
+
+/// A file the system prompt holds, opened from `/context`: read only, as
+/// the window's viewer shows it.
+#[derive(Debug, Clone)]
+pub struct PromptFile {
+    /// The file as the user knows it.
+    path: String,
+    /// Its lines, cleaned for the screen, or why it couldn't be read.
+    text: Result<Vec<String>, String>,
+    /// The first line shown.
+    scroll: usize,
+}
+
+impl PromptFile {
+    /// Open the file of a `/context` row; `None` for a row with no file.
+    pub fn open(part: &ryter_core::event::ContextPart) -> Option<Self> {
+        part.file.as_ref()?;
+        let text = ryter_core::instructions::read_for_view(part)
+            .map(|t| t.lines().map(for_screen).collect())
+            .map_err(|e| e.to_string());
+        Some(Self {
+            path: part
+                .path
+                .clone()
+                .or_else(|| part.file.clone())
+                .unwrap_or_default(),
+            text,
+            scroll: 0,
+        })
+    }
+}
+
+impl Panel for PromptFile {
+    fn kind(&self) -> &'static str {
+        "prompt_file"
+    }
+
+    fn title(&self, _view: &View) -> String {
+        ryter_app::wording::PROMPT_FILE_TITLE.into()
+    }
+
+    fn status(&self, _view: &View) -> String {
+        self.path.clone()
+    }
+
+    fn legend(&self, _view: &View) -> String {
+        "↑↓ scroll · pgup pgdn page · esc back".into()
+    }
+
+    fn size(&self, _view: &View) -> (u16, u16) {
+        (super::WIDE, 30)
+    }
+
+    fn render(&self, _view: &View, width: u16, height: u16, theme: Theme) -> Body {
+        pager_body(&self.text, self.scroll, width, height, theme)
+    }
+
+    fn key(&mut self, key: KeyEvent, _view: &mut View) -> Outcome {
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => return Outcome::Close,
+            code => scroll_key(
+                &mut self.scroll,
+                self.text.as_ref().map_or(0, Vec::len),
+                code,
+            ),
         }
         Outcome::Stay
     }

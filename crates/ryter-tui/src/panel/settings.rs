@@ -67,6 +67,15 @@ fn select(id: &'static str, label: &str, options: &[&str], cur: &str, default: &
     .origin(origin(&cur, &default))
 }
 
+/// The network group's header: what an empty row means.
+const NETWORK_HEADER: &str = "network · empty proxy: HTTPS_PROXY's · none: no proxy";
+
+/// A `[network]` row: empty is none set.
+fn net_text(id: &'static str, label: &str, value: Option<&str>) -> Field {
+    Field::new(id, label, Kind::Text(value.unwrap_or_default().to_string()))
+        .origin(if value.is_some() { "set" } else { "default" })
+}
+
 /// What a value of `start in` means, in a line.
 fn start_hat_note(value: &str) -> &'static str {
     match value {
@@ -185,6 +194,25 @@ impl Settings {
                 .origin(origin(&view.web, &false)),
             Field::new("claude", "read ~/.claude files", Kind::Toggle(view.claude))
                 .origin(origin(&view.claude, &true)),
+            // `.ryterignore` narrows what the model is shown; it keeps
+            // nothing from it, and the header says so.
+            Field::new(
+                "g_ignore",
+                format!("ignore files · {}", ryter_core::ryterignore::NOT_A_BOUNDARY),
+                Kind::Header,
+            ),
+            Field::new(
+                "ryterignore",
+                ryter_core::ryterignore::RYTERIGNORE,
+                Kind::Toggle(sc.ryterignore),
+            )
+            .origin(origin(&sc.ryterignore, &sd.ryterignore)),
+            Field::new(
+                "other_ignores",
+                ".aider/.cursorignore",
+                Kind::Toggle(sc.other_ignores),
+            )
+            .origin(origin(&sc.other_ignores, &sd.other_ignores)),
             Field::new("g_sandbox", "sandbox", Kind::Header),
             select(
                 "sandbox",
@@ -221,6 +249,12 @@ impl Settings {
                 view.update_window.as_str(),
                 ryter_core::config::WindowChoice::default().as_str(),
             ),
+            // A company network's CA and proxy, for every request Ryter
+            // makes; the header says what empty means.
+            Field::new("g_network", NETWORK_HEADER, Kind::Header),
+            net_text("ca_file", "CA file", sc.ca_file.as_deref()),
+            net_text("proxy", "proxy", sc.proxy.as_deref()),
+            net_text("no_proxy", "no proxy", sc.no_proxy.as_deref()),
             Field::new("g_ui", "ui", Kind::Header),
             select("theme", "theme", &theme_opts, &view.theme_name, &d.theme),
             select(
@@ -272,6 +306,15 @@ impl Settings {
                 Kind::Toggle(view.ui.open_pages),
             )
             .origin(origin(&view.ui.open_pages, &d.open_pages)),
+            // The diagnostic log (0.68.0): ~/.ryter/logs, never sent.
+            Field::new("g_diag", "diagnostics · never sent", Kind::Header),
+            select(
+                "log_level",
+                "log level",
+                &ryter_core::diag::LEVELS,
+                &sc.log_level,
+                &sd.log_level,
+            ),
         ];
         Self {
             form: Form::new(fields),
@@ -391,6 +434,27 @@ impl Settings {
         }
         if let Some(v) = sel("colors") {
             sc.colors = v;
+        }
+        if let Some(v) = toggle("ryterignore") {
+            sc.ryterignore = v;
+        }
+        if let Some(v) = toggle("other_ignores") {
+            sc.other_ignores = v;
+        }
+        if let Some(v) = sel("log_level") {
+            sc.log_level = v;
+        }
+        // Checked and tidied when saved (ryter_app::sidecar_settings): an
+        // empty row is none set.
+        let set = |v: String| (!v.trim().is_empty()).then_some(v);
+        if let Some(v) = text("ca_file") {
+            sc.ca_file = set(v);
+        }
+        if let Some(v) = text("proxy") {
+            sc.proxy = set(v);
+        }
+        if let Some(v) = text("no_proxy") {
+            sc.no_proxy = set(v);
         }
     }
 }
@@ -811,6 +875,52 @@ mod tests {
         KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL)
     }
 
+    /// The network rows are typed in like any text row, and a save carries
+    /// them to the view, for the check and save both screens share.
+    #[test]
+    fn the_network_rows_are_typed_and_saved() {
+        let mut v = view();
+        let mut s = Settings::new(&v);
+        let shown = rows(&s, &v, 72, 90).join("\n");
+        for want in ["NETWORK", "CA file", "proxy", "no proxy"] {
+            assert!(shown.contains(want), "{want}: {shown}");
+        }
+        let enter = || KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        for (id, typed) in [
+            ("ca_file", "~/corp-ca.pem"),
+            ("proxy", "proxy.corp:3128"),
+            ("no_proxy", "localhost, .corp"),
+        ] {
+            s.form.selected = at(&s, id);
+            s.key(enter(), &mut v);
+            v.composer.set_text(typed);
+            s.key(enter(), &mut v);
+            assert_eq!(s.form.fields[at(&s, id)].value_text(), typed, "{id}");
+        }
+        assert!(matches!(
+            s.key(ctrl_s(), &mut v),
+            Outcome::Act(Action::SaveSettings)
+        ));
+        let sc = &v.sidecar;
+        assert_eq!(sc.ca_file.as_deref(), Some("~/corp-ca.pem"));
+        assert_eq!(sc.proxy.as_deref(), Some("proxy.corp:3128"));
+        // What the save makes of them (the CA file is checked only when
+        // saved, so it is left out here).
+        let cfg = ryter_core::config::Config::default();
+        let mut only_proxy = sc.clone();
+        only_proxy.ca_file = None;
+        let checked = only_proxy.checked(&cfg).unwrap();
+        assert_eq!(checked.proxy.as_deref(), Some("http://proxy.corp:3128"));
+        assert_eq!(checked.no_proxy.as_deref(), Some("localhost,.corp"));
+        // Emptied, a row is none set.
+        s.form.selected = at(&s, "proxy");
+        s.key(enter(), &mut v);
+        v.composer.set_text("");
+        s.key(enter(), &mut v);
+        s.key(ctrl_s(), &mut v);
+        assert_eq!(v.sidecar.proxy, None);
+    }
+
     fn at(s: &Settings, id: &str) -> usize {
         s.form.fields.iter().position(|f| f.id == id).unwrap()
     }
@@ -823,7 +933,7 @@ mod tests {
     fn the_config_only_rows_are_changed_and_saved() {
         let mut v = view();
         let mut s = Settings::new(&v);
-        let shown = rows(&s, &v, 72, 60).join("\n");
+        let shown = rows(&s, &v, 72, 70).join("\n");
         for want in [
             "check rounds (0 = off)",
             "map chars (0 = off)",
@@ -832,6 +942,9 @@ mod tests {
             "rounds a question",
             "the calling mode's model",
             "colors",
+            "IGNORE FILES · NOT A SECURITY BOUNDARY",
+            ".ryterignore",
+            ".aider/.cursorignore",
         ] {
             assert!(shown.contains(want), "{want}: {shown}");
         }
@@ -847,6 +960,10 @@ mod tests {
         s.form.adjust(1);
         s.form.selected = at(&s, "colors");
         s.form.adjust(2);
+        s.form.selected = at(&s, "ryterignore");
+        s.form.adjust(1);
+        s.form.selected = at(&s, "other_ignores");
+        s.form.adjust(1);
         let out = s.key(ctrl_s(), &mut v);
         assert!(matches!(out, Outcome::Act(Action::SaveSettings)));
         let sc = &v.sidecar;
@@ -856,6 +973,7 @@ mod tests {
         );
         assert_eq!((sc.effort("plan"), sc.effort("build")), ("low", "off"));
         assert_eq!(sc.colors, "256");
+        assert_eq!((sc.ryterignore, sc.other_ignores), (false, true));
         // Through the save both screens use, and back from disk.
         let home = tempfile::tempdir().unwrap();
         std::fs::write(home.path().join("config.toml"), "").unwrap();
@@ -872,6 +990,8 @@ mod tests {
             ("effort_build", "off"),
             ("scout_rounds", "13"),
             ("colors", "256"),
+            ("ryterignore", "[ off ]"),
+            ("other_ignores", "[ on ]"),
         ] {
             assert_eq!(s.form.fields[at(&s, id)].value_text(), want, "{id}");
         }
@@ -910,6 +1030,8 @@ mod tests {
             connection: Some("c".into()),
             created: None,
             tools: None,
+            images: None,
+            runtime: None,
         };
         picker.on_notice(
             &super::super::Notice::Models {
@@ -945,7 +1067,7 @@ mod tests {
             &mut v,
         );
         assert!(s.form.dirty);
-        let shown = rows(&s, &v, 72, 60).join("\n");
+        let shown = rows(&s, &v, 72, 70).join("\n");
         assert!(shown.contains("c · cheap/reader"), "{shown}");
         s.key(ctrl_s(), &mut v);
         assert_eq!(v.sidecar.scout_connection.as_deref(), Some("c"));

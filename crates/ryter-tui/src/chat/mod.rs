@@ -143,6 +143,9 @@ pub struct MessageMeta {
     /// A tool step's whole output, saved because it was too long for the
     /// model: the file and its size (`AgentEvent::ToolOutputSaved`).
     pub saved: Option<(String, u64)>,
+    /// Images and PDFs the message carried, as both screens say them:
+    /// `[image: shot.png · 212 KB]` (`MediaInfo::tag`).
+    pub media: Vec<String>,
 }
 
 /// One transcript entry.
@@ -391,6 +394,7 @@ pub fn render_message(msg: &Message, opts: &RenderOpts, theme: Theme) -> Vec<Lin
         }
     }
     if is_tool && msg.body.trim().is_empty() {
+        out.extend(media_rows(msg, "", theme.body(), theme, width));
         out.extend(saved_row(msg, opts, theme, width));
         return out;
     }
@@ -426,10 +430,7 @@ pub fn render_message(msg: &Message, opts: &RenderOpts, theme: Theme) -> Vec<Lin
                 } else {
                     (line.to_string(), theme.muted())
                 };
-                wrap::wrap_plain(&text, inner)
-                    .into_iter()
-                    .map(move |l| Line::from(Span::styled(l, style)))
-                    .collect::<Vec<_>>()
+                linked_rows(&text, inner, style)
             })
             .collect(),
         MessageKind::System { .. } => {
@@ -442,10 +443,7 @@ pub fn render_message(msg: &Message, opts: &RenderOpts, theme: Theme) -> Vec<Lin
                 } => theme.on_bg(theme.warn),
                 _ => theme.muted(),
             };
-            wrap::wrap_plain(&msg.body, inner)
-                .into_iter()
-                .map(|l| Line::from(Span::styled(l, style)))
-                .collect()
+            linked_rows(&msg.body, inner, style)
         }
     };
     for row in body_rows {
@@ -460,8 +458,86 @@ pub fn render_message(msg: &Message, opts: &RenderOpts, theme: Theme) -> Vec<Lin
         spans.extend(row.spans);
         out.push(Line::from(spans));
     }
+    out.extend(media_rows(msg, gutter, gutter_style, theme, width));
     if is_tool {
         out.extend(saved_row(msg, opts, theme, width));
+    }
+    out
+}
+
+/// The images and PDFs a message carried, one row each under its body:
+/// `[image: shot.png · 212 KB]`, in the tool color.
+fn media_rows(
+    msg: &Message,
+    gutter: &'static str,
+    gutter_style: Style,
+    theme: Theme,
+    width: usize,
+) -> Vec<Line<'static>> {
+    let inner = width.saturating_sub(2).max(8);
+    msg.meta
+        .media
+        .iter()
+        .map(|tag| {
+            let mut spans = if gutter.is_empty() {
+                Vec::new()
+            } else {
+                vec![
+                    Span::styled(gutter, gutter_style),
+                    Span::styled(" ", theme.body()),
+                ]
+            };
+            spans.push(Span::styled(
+                wrap::truncate(tag, inner),
+                theme.on_bg(theme.tool),
+            ));
+            Line::from(spans)
+        })
+        .collect()
+}
+
+/// Plain text wrapped to `width` in one style, as `wrap::wrap_plain` wraps
+/// it, with each web address in it marked a link (`crate::links`): a
+/// terminal that knows OSC 8 opens it on a click, the whole address even
+/// where it wraps.
+fn linked_rows(text: &str, width: usize, style: Style) -> Vec<Line<'static>> {
+    let mut out = Vec::new();
+    for line in text.split('\n') {
+        let line = line.trim_end_matches('\r');
+        let urls = crate::links::find_urls(line);
+        if urls.is_empty() {
+            out.extend(
+                wrap::wrap_plain(line, width)
+                    .into_iter()
+                    .map(|l| Line::from(Span::styled(l, style))),
+            );
+            continue;
+        }
+        let mut chunks = Vec::new();
+        let mut at = 0;
+        for (a, b) in urls {
+            if a > at {
+                chunks.push(wrap::Chunk::new(&line[at..a], style));
+            }
+            chunks.push(wrap::Chunk::new(
+                &line[a..b],
+                crate::links::tag(style, &line[a..b]),
+            ));
+            at = b;
+        }
+        if at < line.len() {
+            chunks.push(wrap::Chunk::new(&line[at..], style));
+        }
+        out.extend(wrap::wrap_styled(&chunks, width).into_iter().map(|row| {
+            Line::from(
+                row.into_iter()
+                    .map(|c| Span::styled(c.text, c.style))
+                    .collect::<Vec<_>>(),
+            )
+        }));
+    }
+    if out.is_empty() {
+        out.push(Line::from(Span::styled(String::new(), style)));
     }
     out
 }

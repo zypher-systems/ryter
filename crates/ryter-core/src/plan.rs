@@ -41,7 +41,7 @@ fn document(title: &str, plan: &str) -> String {
     // Below the plan, as Markdown leaves no mark: a person and a hat read the
     // plan as it was approved. Nothing reads a plan by its shape, so nothing
     // refuses one by this number either.
-    let mark = format!("<!-- ryter plan, schema {} -->", crate::schema::SCHEMA);
+    let mark = format!("<!-- ryter plan, schema {} -->", crate::schema::WRITES);
     // A plan that brings its own title keeps it.
     if plan.starts_with("# ") {
         format!("{plan}\n\n{mark}\n")

@@ -81,6 +81,12 @@ pub enum KeyAction {
     ReasoningUp,
     /// Reasoning pane page down.
     ReasoningDown,
+    /// Pick the edit row above the picked one (the newest at first).
+    PickEditUp,
+    /// Pick the edit row below the picked one.
+    PickEditDown,
+    /// Open the picked edit row's file in the editor at its change.
+    EditPicked,
     /// Send.
     Send,
     /// Send once the turn under way is done, instead of steering it.
@@ -113,6 +119,8 @@ pub enum KeyAction {
     Backspace,
     /// Delete under cursor.
     Delete,
+    /// Attach the clipboard's image to the message being written.
+    PasteImage,
     /// Palette: complete name.
     Complete,
     /// Palette / panel: run or activate.
@@ -252,6 +260,24 @@ pub const KEYMAP: &[Binding] = &[
         KeyAction::ReasoningDown,
         "reasoning pane down",
     ),
+    b(
+        Ctx::Scroll,
+        "Alt+Up",
+        KeyAction::PickEditUp,
+        "pick an edit row in the conversation, newer to older",
+    ),
+    b(
+        Ctx::Scroll,
+        "Alt+Down",
+        KeyAction::PickEditDown,
+        "pick the next edit row; past the newest, none",
+    ),
+    b(
+        Ctx::Scroll,
+        "Alt+E",
+        KeyAction::EditPicked,
+        "open the picked edit (or the newest) in $VISUAL/$EDITOR at its line",
+    ),
     // Composer
     b(
         Ctx::Composer,
@@ -317,6 +343,20 @@ pub const KEYMAP: &[Binding] = &[
         "delete back",
     ),
     b(Ctx::Composer, "Delete", KeyAction::Delete, "delete forward"),
+    // Ctrl+V reaches the app in terminals that paste text with
+    // Ctrl+Shift+V; Alt+V is for those that keep Ctrl+V (Windows Terminal).
+    b(
+        Ctx::Composer,
+        "Ctrl+V",
+        KeyAction::PasteImage,
+        "attach the clipboard's image (needs wl-paste or xclip)",
+    ),
+    b(
+        Ctx::Composer,
+        "Alt+V",
+        KeyAction::PasteImage,
+        "attach the clipboard's image",
+    ),
     // Palette
     b(Ctx::Palette, "Up", KeyAction::Up, "move up"),
     b(Ctx::Palette, "Down", KeyAction::Down, "move down"),
@@ -498,6 +538,30 @@ mod tests {
             }
             assert!(!seen.is_empty());
         }
+    }
+
+    /// Global and chat-scroll keys are looked up before the composer's, so
+    /// a composer key they also bind would never reach it.
+    #[test]
+    fn no_composer_key_is_taken_first() {
+        for c in bindings(Ctx::Composer) {
+            let parsed = parse_key(c.key).unwrap();
+            for ctx in [Ctx::Global, Ctx::Scroll] {
+                for o in bindings(ctx) {
+                    assert_ne!(
+                        parse_key(o.key),
+                        Some(parsed),
+                        "composer {} is taken by {:?}",
+                        c.key,
+                        ctx
+                    );
+                }
+            }
+        }
+        let ev = KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL);
+        assert_eq!(lookup(Ctx::Composer, ev), Some(KeyAction::PasteImage));
+        assert_eq!(lookup(Ctx::Global, ev), None);
+        assert_eq!(lookup(Ctx::Scroll, ev), None);
     }
 
     #[test]

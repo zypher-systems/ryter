@@ -5,7 +5,7 @@
 // the TUI makes.
 "use strict";
 
-const ST = { ruleDraft: null, updating: false, snap: null, section: "connections", tests: {}, doctor: null, storage: null, token: null, file: null, routing: null, bench: { running: false, log: [], seats: new Set(), level: "standard", sandbox: "workspace" } };
+const ST = { bug: { transcript: false, folder: "", result: null, saving: false }, ruleDraft: null, updating: false, snap: null, section: "connections", tests: {}, runtimes: {}, doctor: null, storage: null, token: null, file: null, routing: null, bench: { running: false, log: [], seats: new Set(), level: "standard", sandbox: "workspace" } };
 
 function act(change) { return call("settings", { action: change }); }
 
@@ -43,6 +43,8 @@ function openSettings(section) {
   if (section) ST.section = section;
   act({ do: "get" });
   act({ do: "list_models" });
+  // A local runtime: up or not, and what it has loaded (TUI: /provider).
+  act({ do: "runtime_states" });
   drawSettings();
 }
 
@@ -125,6 +127,48 @@ function copyText(t) {
   else fallback();
 }
 
+// Settings > Doctor's log level and bug report, in the words the TUI's
+// /settings and /doctor use (ryter-app's diag). Nothing is sent.
+function diagParts(s) {
+  const g = s.diag, b = ST.bug;
+  const folder = text(b.folder, g.default_folder, { "aria-label": "Folder", oninput: (e) => { b.folder = e.target.value; } });
+  const r = b.result;
+  return [
+    h("Log", g.log_note),
+    field("Log level", select(g.levels.map((l) => [l, l]), s.sidecar.log_level || "off", (v) => act({ do: "save_settings", sidecar: { log_level: v } })), "Written to " + g.logs),
+    h(g.save, g.about),
+    el("div", { class: "toggles" },
+      field(g.transcript, toggle(b.transcript, (on) => { b.transcript = on; }), g.transcript_note)),
+    field("Folder", folder, "Empty: " + g.default_folder),
+    el("div", { class: "row" },
+      el("button", { type: "button", class: "btn btn-sm", disabled: b.saving || null, onclick: () => {
+        b.saving = true; b.result = null; redraw();
+        act({ do: "bug_report", transcript: b.transcript, folder: b.folder.trim() });
+      } }, b.saving ? "Saving…" : g.save)),
+    r ? el("div", { class: r.ok ? "muted" : "sys err" }, (r.ok ? "✓ " : "✗ ") + r.text) : null,
+  ];
+}
+
+// A company network's CA file and proxy, for every request Ryter makes:
+// the TUI's /settings → network rows, saved by the same code. Empty is none
+// set; the save checks the file and the address, and Doctor says what's in
+// use.
+function networkRows(sc) {
+  const n = { ca_file: sc.ca_file || "", proxy: sc.proxy || "", no_proxy: sc.no_proxy || "" };
+  const save = () => act({ do: "save_settings", sidecar: { ...n } });
+  const input = (k, ph) => text(n[k], ph, { oninput: (e) => { n[k] = e.target.value; }, onkeydown: (e) => { if (e.key === "Enter" && !composing(e)) { e.preventDefault(); save(); } } });
+  return [
+    h("Network", "Empty proxy: HTTPS_PROXY's · none: no proxy. For every request Ryter makes; Doctor shows what's in use."),
+    el("div", { class: "grid2" },
+      field("CA file", input("ca_file", "~/corp-ca.pem"), "Extra roots to trust (PEM), beside the bundled ones and the system's"),
+      field("Proxy", input("proxy", "http://proxy.corp:3128, or none")),
+      field("No proxy", input("no_proxy", "localhost, .corp.example"), "Hosts that go direct; replaces NO_PROXY")),
+    el("div", { class: "row" },
+      el("button", { type: "button", class: "btn btn-sm", onclick: save }, "Save"),
+      el("button", { type: "button", class: "btn btn-sm", onclick: () => { ST.doctor = null; openSettings("doctor"); act({ do: "doctor" }); } }, "Check in Doctor")),
+  ];
+}
+
 const DRAW = {
   connections(s) {
     const rows = s.connections.map((c) => {
@@ -143,6 +187,7 @@ const DRAW = {
           c.openrouter ? el("button", { type: "button", class: "btn btn-sm", title: "Which hosts serve this connection's models", onclick: () => { ST.routing = c.name; ST.section = "routing"; drawSettings(); } }, "Routing…") : null,
           c.removable && !c.active ? el("button", { type: "button", class: "btn btn-sm btn-no", onclick: () => confirmDialog("Remove " + c.name + "?", "It goes from ~/.ryter/connections.toml, with its routing rules. Its key stays where it is.", "Remove", true, () => { act({ do: "remove_connection", name: c.name }); setTimeout(() => openSettings("connections"), 300); }) }, "Remove") : null),
         el("div", { class: "conn-sub muted" }, (c.model || "no default model") + " · " + (c.base_url || "")),
+        c.local ? el("div", { class: "conn-sub " + (!ST.runtimes[c.name] ? "muted" : ST.runtimes[c.name].reachable ? "good" : "bad") }, ST.runtimes[c.name] ? ST.runtimes[c.name].line : "asking the runtime…") : null,
         t ? el("div", { class: "conn-sub " + (t.pending ? "muted" : t.ok ? "good" : "bad") }, t.pending ? "testing…" : t.ok ? `answered in ${t.ms} ms · ${t.models} models` : `failed: ${t.error}`) : null,
         el("div", { class: "row" }, keyIn, el("button", { type: "button", class: "btn btn-sm", onclick: saveKey }, "Save key")));
     });
@@ -166,6 +211,7 @@ const DRAW = {
         field("Provider", select([["", "Off"], ["tavily", "Tavily"], ["searxng", "SearXNG"]], sp.provider, (v) => act({ do: "set_search", provider: v, url: sp.url }))),
         sp.provider === "searxng" ? field("SearXNG address", text(sp.url, "http://localhost:8080", { onchange: (e) => act({ do: "set_search", provider: "searxng", url: e.target.value }) })) : null,
         sp.provider === "tavily" ? field("Tavily key", el("div", { class: "row" }, spKey, el("button", { type: "button", class: "btn btn-sm", onclick: () => { const k = spKey.value; spKey.value = ""; if (k.trim()) act({ do: "set_key", name: "tavily", key: k }); } }, sp.has_key ? "Replace" : "Save")), sp.has_key ? "Key set" : "No key yet") : null),
+      ...networkRows(s.sidecar),
     ];
   },
 
@@ -214,7 +260,7 @@ const DRAW = {
     const overrideRow = (id) => {
       const l = listed(id), p = ov.pricing[id] || {};
       const f = {
-        window: text(ov.context_windows[id] ? String(ov.context_windows[id]) : "", l.context_length ? String(l.context_length) + " (listed)" : "e.g. 128k", { "aria-label": id + " context window" }),
+        window: text(ov.context_windows[id] ? String(ov.context_windows[id]) : "", l.context_length ? String(l.context_length) + (l.runtime ? " (" + l.runtime.note + ")" : " (listed)") : "e.g. 128k", { "aria-label": id + " context window" }),
         input: text(rate(p.input_per_million), l.input_per_million != null && l.input_per_million >= 0 ? "$" + l.input_per_million + " listed" : "input", { "aria-label": id + " input price" }),
         output: text(rate(p.output_per_million), l.output_per_million != null && l.output_per_million >= 0 ? "$" + l.output_per_million + " listed" : "output", { "aria-label": id + " output price" }),
         cached: text(rate(p.cached_per_million), "cached (optional)", { "aria-label": id + " cached input price" }),
@@ -223,6 +269,8 @@ const DRAW = {
       const own = ov.context_windows[id] || ov.pricing[id];
       return el("div", { class: "conn" },
         el("div", { class: "conn-top" }, el("span", { class: "conn-name mono" }, id), own ? el("span", { class: "tag tag-on" }, "yours") : null),
+        // What the local runtime runs it at, as the TUI's /models says it.
+        l.runtime && l.context_length ? el("div", { class: "conn-sub muted" }, ctxLabel(l.context_length) + " ctx (" + l.runtime.note + ")" + (ov.context_windows[id] ? " · yours wins" : "")) : null,
         el("div", { class: "grid2" },
           field("Context window (tokens)", f.window, "Empty: what the model's list says"),
           field("Input $ per M", f.input), field("Output $ per M", f.output),
@@ -294,6 +342,11 @@ const DRAW = {
         field("Open pages the model shows", toggle(v.open_pages, (b) => { v.open_pages = b; })),
         field("Receipts on commits", toggle(v.receipts, (b) => { v.receipts = b; })),
         field("Inbound MCP (other agents can prompt this session)", toggle(v.mcp_inbound, (b) => { v.mcp_inbound = b; }))),
+      // Not a security boundary, in the words /settings and /context use.
+      h("Ignore files", s.ignore_about ? s.ignore_about[0].toUpperCase() + s.ignore_about.slice(1) + "." : null),
+      el("div", { class: "toggles" },
+        field(".ryterignore", toggle(sc.ryterignore, (b) => { sc.ryterignore = b; }), "Gitignore syntax, at the project's top or in any folder"),
+        field(".aiderignore and .cursorignore too", toggle(sc.other_ignores, (b) => { sc.other_ignores = b; }))),
       h("Updates", "Ryter updates the TUI and the window together, from signed releases."),
       el("div", { class: "grid2" },
         field("At launch", select([["install", "Install at launch"], ["notify", "Say when one is out"], ["off", "Don't check"]], v.update, (x) => { v.update = x; })),
@@ -496,20 +549,24 @@ const DRAW = {
       s.rules.global_writable ? el("div", { class: "row" }, el("button", { type: "button", class: "btn btn-sm", onclick: () => act({ do: "rules_save", scope: "global", text: g.value }) }, "Save")) : el("div", { class: "muted" }, "This is Claude Code's file: Ryter reads it and doesn't write it."),
       h("This project's rules", s.rules.project_where),
       p,
-      el("div", { class: "row" }, el("button", { type: "button", class: "btn btn-sm", onclick: () => act({ do: "rules_save", scope: "project", text: p.value }) }, "Save")),
+      el("div", { class: "row" },
+        el("button", { type: "button", class: "btn btn-sm", onclick: () => act({ do: "rules_save", scope: "project", text: p.value }) }, "Save"),
+        // No RYTER.md or AGENTS.md yet: the model drafts one with /init, as
+        // in the TUI, and writes it only once you say yes.
+        s.rules_missing ? el("button", { type: "button", class: "btn btn-sm", title: "Runs /init: the model reads the project and drafts the file; it asks before writing it", onclick: () => { closeSheet(); runSlash("/init"); } }, "Draft one") : null),
     ];
   },
 
-  doctor() {
+  doctor(s) {
     const d = ST.doctor;
-    if (!d) return [h("Doctor"), el("div", { class: "muted" }, "Checking…")];
-    const mark = { pass: "✓", ok: "✓", warn: "!", fail: "✗", info: "·" };
-    return [
+    const mark = { pass: "✓", ok: "✓", warn: "!", fail: "✗", info: "·", pending: "…" };
+    const checks = !d ? [h("Doctor"), el("div", { class: "muted" }, "Checking…")] : [
       h("Doctor", d.failed ? "Something failed: see the ✗ rows." : "Environment, keys, sandbox and provider checks."),
       el("div", { class: "table" }, d.checks.map((c) => el("div", { class: "tr" },
         el("span", { class: "check-mark " + c.status }, mark[c.status] || "·"), el("span", { class: "conn-name" }, c.name), el("span", { class: "muted grow" }, c.detail)))),
       el("div", { class: "row" }, el("button", { type: "button", class: "btn btn-sm", onclick: () => { ST.doctor = null; redraw(); act({ do: "doctor" }); } }, "Run again")),
     ];
+    return checks.concat(s && s.diag ? diagParts(s) : []);
   },
 
   storage() {
@@ -670,13 +727,20 @@ function drawFile(f) {
 listen("settings", (e) => {
   if (e.payload.token_shown) { ST.token = e.payload.token_shown; redraw(); return; }
   ST.snap = e.payload;
+  // Your windows, for the model menu (app.js), which they win in.
+  if (e.payload.overrides) {
+    S.contextWindows = e.payload.overrides.context_windows || {};
+    if (!$("model-menu").hidden && S.redrawModels) S.redrawModels();
+  }
   if (e.payload.settings && typeof e.payload.settings.updating === "boolean") ST.updating = e.payload.settings.updating;
   redraw();
 });
 listen("update_now", (e) => { ST.updating = !!e.payload.running; paintUpdate(); });
 listen("settings_test", (e) => { ST.tests[e.payload.name] = e.payload; redraw(); });
+listen("settings_runtime", (e) => { ST.runtimes[e.payload.name] = e.payload; redraw(); });
 listen("doctor", (e) => { ST.doctor = e.payload; redraw(); });
 listen("storage", (e) => { ST.storage = e.payload; redraw(); });
+listen("bug_report", (e) => { ST.bug.saving = false; ST.bug.result = e.payload; redraw(); });
 listen("settings_file", (e) => drawFile(e.payload));
 listen("bench", (e) => {
   const p = e.payload, b = ST.bench;

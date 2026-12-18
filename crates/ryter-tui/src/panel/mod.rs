@@ -4,6 +4,7 @@
 //! framework draws the shared chrome, dims what is behind, and drops a shadow.
 
 pub mod benchmark;
+pub mod bug_report;
 pub mod changes;
 pub mod chrome;
 pub mod commit;
@@ -152,10 +153,22 @@ pub enum Notice {
         /// Latency or error.
         result: Result<u64, String>,
     },
+    /// A local runtime answered (or didn't) as `/provider` opened.
+    RuntimeState {
+        /// Connection.
+        name: String,
+        /// The line to show: [`ryter_core::llm::runtime::RuntimeState::line`].
+        line: String,
+    },
     /// `/doctor` finished.
     Doctor(Vec<(String, String, String)>),
+    /// One `/doctor` row answered later (the active connection's reach):
+    /// it takes the place of the row with its name.
+    DoctorRow(ryter_core::doctor::Check),
     /// A file export finished (`/spend e`, `/doctor c`).
     Exported(String),
+    /// A bug report was saved (its line), or why not.
+    BugReport(Result<String, String>),
     /// Models arrived for the picker (`/models`).
     Models {
         /// Catalog rows.

@@ -287,6 +287,16 @@ pub enum Action {
     RemoveCatalog(std::path::PathBuf),
     /// Open a catalog file in `$EDITOR`.
     EditCatalog(std::path::PathBuf),
+    /// Open a project file in `$VISUAL`/`$EDITOR` at a line, once the
+    /// shared open check (`ryter_app::open::check_open`) lets it.
+    EditAt {
+        /// As the screen knows it: relative to the project, or absolute.
+        path: std::path::PathBuf,
+        /// 1-based line to start at.
+        line: Option<usize>,
+    },
+    /// Put this text on the clipboard; what was copied is already said.
+    Clipboard(String),
     /// Persist hooks and reload the agent set.
     SaveHooks,
     /// Persist `permissions.toml` and update the live gate.
@@ -317,6 +327,14 @@ pub enum Action {
     ExportSpend,
     /// Write `~/.ryter/doctor-report.txt`.
     SaveDoctorReport,
+    /// Write a bug report (`/doctor` → `b`): the transcript only when
+    /// `transcript`, into `folder` (empty: `~/.ryter/bug-reports`).
+    SaveBugReport {
+        /// The box was ticked.
+        transcript: bool,
+        /// The folder typed.
+        folder: String,
+    },
     /// Several in order.
     Many(Vec<Action>),
 }

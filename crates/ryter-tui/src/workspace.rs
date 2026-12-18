@@ -121,6 +121,7 @@ pub fn draw(frame: &mut Frame, view: &View, theme: Theme) -> draw::Hit {
         welcome: None,
         chip: None,
         hat_row: None,
+        links: Vec::new(),
     }
 }
 

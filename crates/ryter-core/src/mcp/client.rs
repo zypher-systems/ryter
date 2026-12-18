@@ -609,12 +609,33 @@ impl McpHub {
 }
 
 /// Run `tool` on `server`, until it answers, its timeout, or `cancel`.
+/// Its text only: an image it returned is a line, `[image omitted: 12 KB]`.
 pub fn call_tool(
     server: &Mutex<LiveServer>,
     tool: &RemoteTool,
     arguments: Value,
     cancel: Option<&Cancel>,
 ) -> Result<String> {
+    let (mut text, parts) = call_tool_parts(server, tool, arguments, cancel)?;
+    for part in &parts {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&crate::media::not_taken(part));
+    }
+    Ok(text)
+}
+
+/// [`call_tool`], with the images the tool returned as parts
+/// ([`crate::media::Part`]) beside its text. MCP's `image` content blocks
+/// (`data` base64 and `mimeType`) are taken; an image that can't be one (a
+/// kind Ryter doesn't send, or over the size limit) is a line in the text.
+pub fn call_tool_parts(
+    server: &Mutex<LiveServer>,
+    tool: &RemoteTool,
+    arguments: Value,
+    cancel: Option<&Cancel>,
+) -> Result<(String, Vec<crate::media::Part>)> {
     let mut live = server
         .lock()
         .map_err(|_| Error::Mcp(format!("MCP server {} failed mid-call", tool.server)))?;
@@ -625,10 +646,24 @@ pub fn call_tool(
         timeout,
         cancel,
     )?;
+    let mut parts = Vec::new();
     let text = match result.get("content").and_then(Value::as_array) {
         Some(arr) => arr
             .iter()
-            .filter_map(|c| c.get("text").and_then(Value::as_str))
+            .filter_map(|c| {
+                if c.get("type").and_then(Value::as_str) == Some("image") {
+                    let data = c.get("data").and_then(Value::as_str).unwrap_or("");
+                    let kind = c.get("mimeType").and_then(Value::as_str).unwrap_or("?");
+                    return match crate::media::from_base64("", kind, data) {
+                        Ok(part) => {
+                            parts.push(part);
+                            None
+                        }
+                        Err(why) => Some(format!("[image not sent: {why}]")),
+                    };
+                }
+                c.get("text").and_then(Value::as_str).map(str::to_string)
+            })
             .collect::<Vec<_>>()
             .join("\n"),
         None => result.to_string(),
@@ -637,7 +672,7 @@ pub fn call_tool(
     if result.get("isError").and_then(Value::as_bool) == Some(true) {
         return Err(Error::Mcp(format!("{} failed: {text}", tool.key)));
     }
-    Ok(text)
+    Ok((text, parts))
 }
 
 impl LiveServer {
@@ -1031,6 +1066,33 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("no such repo"), "{err}");
+    }
+
+    /// An MCP `image` block comes through as an image part, beside the
+    /// text; where only text is wanted, it is a line saying its size.
+    #[test]
+    fn an_image_block_is_passed_through_as_an_image() {
+        use base64::Engine;
+        let data = base64::engine::general_purpose::STANDARD.encode(crate::media::SAMPLE_PNG);
+        let reply = format!(
+            r#"{{"jsonrpc":"2.0","id":3,"result":{{"content":[{{"type":"text","text":"the page"}},{{"type":"image","data":"{data}","mimeType":"image/png"}},{{"type":"image","data":"bm90IGFuIGltYWdl","mimeType":"image/bmp"}}]}}}}"#
+        );
+        let (_dir, hub) = hub(&[INIT, LIST, &reply], None);
+        let (tool, server) = hub.route("fake__echo").unwrap();
+        let (text, parts) = call_tool_parts(&server, &tool, json!({}), None).unwrap();
+        assert_eq!(
+            text,
+            "the page\n[image not sent: an image of type image/bmp, which isn't sent (1 KB)]"
+        );
+        let [crate::media::Part::Image(m)] = parts.as_slice() else {
+            panic!("{parts:?}");
+        };
+        assert_eq!((m.media_type.as_str(), m.width), ("image/png", Some(1)));
+        assert_eq!(
+            crate::media::not_taken(&parts[0]),
+            "[image omitted: 1 KB]",
+            "what a model without vision is sent"
+        );
     }
 
     /// Wait for a status where `fake` is in `want`'s state, skipping the

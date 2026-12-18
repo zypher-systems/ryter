@@ -757,6 +757,7 @@ mod tests {
             sessions: Vec::new(),
             search: Default::default(),
             seen: Default::default(),
+            ignores: Default::default(),
         };
         let waiter = cancel.clone();
         std::thread::spawn(move || {

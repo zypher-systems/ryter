@@ -24,6 +24,9 @@ pub struct ChatScroll {
     pub effective: Cell<usize>,
     /// `(turn, top row)` of each turn's first message, from the last draw.
     pub turn_tops: RefCell<Vec<(u64, usize)>>,
+    /// `(message id, top row)` of each edit row shown, oldest first, from
+    /// the last draw: what `Alt+↑`/`Alt+↓` pick from.
+    pub edit_tops: RefCell<Vec<(u64, usize)>>,
 }
 
 /// Sticky header to paint over the top of the viewport (`R-SCROLL-04`).
@@ -204,6 +207,18 @@ impl ChatScroll {
             }
             None => self.to_bottom(),
         }
+    }
+
+    /// Bring document row `row` into sight, a few rows below the top,
+    /// unless it is in sight already.
+    pub fn reveal(&mut self, row: usize, busy: bool) {
+        let cur = self.effective.get();
+        let seen = self.viewport.get();
+        if row >= cur && row < cur + seen.saturating_sub(1) {
+            return;
+        }
+        let target = row.saturating_sub(3);
+        self.scroll_by(target as isize - cur as isize, busy);
     }
 
     /// Mouse wheel: three rows.

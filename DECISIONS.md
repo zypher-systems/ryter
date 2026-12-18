@@ -2,6 +2,22 @@
 
 Why, not what. Non-obvious choices are recorded here, newest first.
 
+### 2026-12-18 — Images and PDFs in a message (0.70.0, #215): the core
+
+**What changed.** A message carries images and PDFs beside its text, on the Anthropic and Chat Completions wires, from `read_file`, MCP tools and `ryter -p --image` (`crates/ryter-core/src/media.rs`). The screens attach them through `ryter_app::attach`.
+
+**Decision.**
+
+- **`content` stays the text, and the rest are `parts`.** `Message.content` is still the message's words, and its images and PDFs follow in a new `parts` list, written only when there are any. Turning `content` itself into a list would have changed some two hundred readers of a message's words, and every kept transcript row would have been rewritten as a list on its next save, which `tests/persisted.rs` rightly fails. Read together, the text then the parts are the message's content, in the order every wire sends them.
+- **Schema 2 marks a session that holds a part, and nothing else.** `SCHEMA` is 2, the newest this Ryter reads. A session is marked 2 just before its first part is written, and an older session is too when one is added to it, so 0.69 refuses it rather than saving it back without its images. Everything else (settings, routing, models, run file, plan, spend rows, and a session with no part) is still written as 1 (`schema::WRITES`): their shape did not change, and marking them 2 would have locked a person out of going back to 0.69 for nothing. `fixtures/persisted/schema-2` is the first session with an image, written by `write_fixture`.
+- **Ryter never picks the model.** A model whose list (OpenRouter's `input_modalities`), the models.dev catalog (`modalities.input`), or its id (a Claude from 3 on) says it reads text only refuses a message with an image in one plain line, and nothing is sent or kept. Unknown is not no: the image is sent, and a provider that refuses it says so. An image already in the conversation, or one a tool returns, reaches such a model as `[image omitted: name, N KB]`, and stays in the transcript for a model that can see it.
+- **The Responses wire waits for its proof.** Its image parts are built by nobody until #134's provider proof can check them with a key, so the wire says each part in a line, and a user's image there gets the refusal with the reason said.
+- **No PDF text reader, for now.** The pure-Rust reader (pdf-extract on lopdf) brings a dozen crates of PDF, font and encoding parsing into the static binary, and was not tried here against real PDFs. A PDF goes as a document on Anthropic, and elsewhere is a line naming `pdftotext`. Adding a reader later changes only `media::for_wire`.
+- **A tool's image on Chat Completions goes in a user message after the results.** A `tool` message takes text alone there, so the images follow the run of results, each named by its call.
+- **Estimates for the gauge, the provider's word for the bill.** An image counts the larger of Anthropic's and OpenAI's formulas, a PDF 3,000 tokens a page; what is spent is what the provider reports.
+- **Compaction drops images before the user's newest message** to a line each. They are the costliest thing in a long conversation, and what the newest message sent is what the model is working on.
+- **The clipboard is a trait.** `ClipboardProvider` reads `wl-paste`, `xclip` or `pngpaste` in the app and fixed bytes in tests, so no test depends on what is installed.
+
 ### 2026-12-05 — Codevault keeps the GitHub mirror's README
 
 **What changed.** Codevault's GitHub mirror now makes `.github/README.md` from `README.md` itself and offers an updated copy as a pull request when `README.md` moves on (PR #192).

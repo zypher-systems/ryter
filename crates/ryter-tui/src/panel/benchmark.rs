@@ -1145,6 +1145,8 @@ mod tests {
             connection: Some(conn.into()),
             created: None,
             tools: Some(tools),
+            images: None,
+            runtime: None,
         }
     }
 

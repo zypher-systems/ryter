@@ -6,7 +6,7 @@
 // ── an overlay: one sheet at a time ───────────────────────────────────────
 
 const P = {
-  open: null,        // "palette" | "changes" | "commit" | "context" | "saved" | "dialog"
+  open: null,        // "palette" | "changes" | "commit" | "context" | "saved" | "prompt_file" | "file_view" | "dialog"
   changes: null,     // the last changes_view payload
   pick: 0,           // the file shown in Changes
   scope: "turn",
@@ -281,18 +281,91 @@ function openContext() {
 
 function drawContextSheet(ev) {
   const rows = (ev.breakdown || []).slice().sort((a, b) => b[1] - a[1]);
+  // What the system prompt holds, part by part, as the TUI's /context
+  // lists it: a part with a file opens it in a read-only viewer.
+  const parts = ev.parts || [];
+  const head = (S.wording && S.wording.context_parts_head) || "what the prompt holds";
+  const partRows = parts.length ? el("div", { class: "ctx-parts" },
+    el("div", { class: "ctx-parts-head" }, head[0].toUpperCase() + head.slice(1)),
+    el("div", { class: "ctx-rows ctx-rows3" },
+      parts.flatMap((p) => [
+        el("span", {}, p.name),
+        p.file
+          ? el("button", { type: "button", class: "linkish ctx-file", title: p.file, onclick: () => call("prompt_file", { file: p.file }) }, p.where || p.path || p.file)
+          : el("span", { class: "v left" }, p.where || ""),
+        el("span", { class: "v" }, "~" + kTokens(p.tokens)),
+      ]))) : null;
   showSheet("context", el("div", { class: "sheet narrow", role: "dialog", "aria-label": "Context" },
     sheetHead("Context", `${kTokens(ev.tokens)} of ${kTokens(ev.window)}${ev.window_assumed ? " (assumed: the model's list didn't say)" : ""} · ${ev.pct}%`),
     el("div", { class: "sheet-body" },
       el("div", { class: "ctx-rows" },
         el("span", {}, "Messages"), el("span", { class: "v" }, ev.messages),
-        rows.flatMap(([k, v]) => [el("span", {}, k), el("span", { class: "v" }, "~" + kTokens(v))]))),
+        rows.flatMap(([k, v]) => [el("span", {}, k), el("span", { class: "v" }, "~" + kTokens(v))])),
+      partRows,
+      // How many paths .ryterignore leaves out, as the TUI's /context says it.
+      ev.ignored ? el("div", { class: "muted small" }, ev.ignored) : null),
     el("div", { class: "sheet-foot" },
       el("span", { class: "sheet-sub" }, "Compacting keeps what was said and drops the bulk of old tool output."),
       el("span", { class: "sheet-fill" }),
       // The TUI's /context points to /models for the same thing.
       ev.window_assumed ? el("button", { type: "button", class: "btn", title: "Set this model's window in Settings > Models", onclick: () => { closeSheet(); openSettings("models"); } }, "Set the window") : null,
       el("button", { type: "button", class: "btn", disabled: S.busy || null, onclick: () => { closeSheet(); call("compact"); } }, "Compact now"))));
+}
+
+// A file the prompt holds, opened from the Context sheet: read only, as the
+// TUI's /context opens it. The session reads only a file the last context
+// event named.
+function drawPromptFile(v) {
+  const title = (S.wording && S.wording.prompt_file_title) || "prompt file";
+  const body = el("div", { class: "sheet-body" });
+  if (v.error) body.append(el("div", { class: "dialog-body muted" }, "Can't show it: " + v.error));
+  else body.append(el("pre", { class: "saved-out" }, v.text || "(empty)"));
+  showSheet("prompt_file", el("div", { class: "sheet", role: "dialog", "aria-label": title },
+    sheetHead(title[0].toUpperCase() + title.slice(1), v.path || v.file || ""),
+    body,
+    el("div", { class: "sheet-foot" },
+      el("span", { class: "sheet-sub", title: v.file || "" }, (S.wording && S.wording.prompt_file_note) || "Read only."),
+      el("span", { class: "sheet-fill" }),
+      v.error || !v.file ? null : el("button", { type: "button", class: "btn", title: "Open it in your editor ($VISUAL), or with the system's opener",
+        onclick: () => call("open_in_editor", { path: v.file, line: null }) }, "Open in editor"),
+      el("button", { type: "button", class: "btn", onclick: openContext }, "Back to Context"))));
+}
+
+// ── a file a reply or a tool row names ────────────────────────────────────
+
+// The read-only viewer: the file's text, highlighted by the TUI's
+// highlighter, the named line marked and scrolled to; "Open in editor"
+// hands it to $VISUAL (an editor with a window of its own) or the system's
+// opener. What it may open is ryter-app's open check, as the TUI's.
+function drawFileView(v) {
+  const body = el("div", { class: "sheet-body" });
+  let mark = null;
+  if (v.error) body.append(el("div", { class: "dialog-body muted" }, v.error));
+  else {
+    const rows = v.rows || [];
+    const width = String(rows.length).length;
+    const lines = rows.map((row, i) => {
+      const n = i + 1;
+      const line = el("div", { class: "fv-line" + (n === v.line ? " on" : "") },
+        el("span", { class: "ln" }, String(n).padStart(width, " ")),
+        el("span", { class: "fv-text" }, row.map(([text, slot]) => (slot === "code" ? text : el("span", { class: "syn-" + slot }, text)))));
+      if (n === v.line) mark = line;
+      return line;
+    });
+    body.append(el("div", { class: "file-view" }, lines));
+    if (v.cut) body.append(el("div", { class: "muted small fv-cut" }, "Only the start of the file is shown (512 KB or 20,000 lines)."));
+    if (v.skipped) body.prepend(el("div", { class: "muted small fv-cut" }, "Too long to colour: shown plain."));
+  }
+  const sub = v.error ? "" : (v.lang ? v.lang + " · " : "") + `${(v.rows || []).length} lines`;
+  showSheet("file_view", el("div", { class: "sheet", role: "dialog", "aria-label": "View " + (v.path || "") },
+    sheetHead(v.path || "file", sub),
+    body,
+    el("div", { class: "sheet-foot" },
+      el("span", { class: "sheet-sub", title: v.real || "" }, "Read only."),
+      el("span", { class: "sheet-fill" }),
+      v.error ? null : el("button", { type: "button", class: "btn", title: "Open it in your editor ($VISUAL), or with the system's opener",
+        onclick: () => call("open_in_editor", { path: v.path, line: v.line || null }) }, "Open in editor"))));
+  if (mark) mark.scrollIntoView({ block: "center" });
 }
 
 // ── the command palette ───────────────────────────────────────────────────
@@ -318,6 +391,9 @@ function commands() {
     ["Session", "changes", "What changed, file by file, with diffs; put back a file or one change", null, () => openChanges()],
     ["Session", "commit", "Commit your changes with a drafted message and a receipt", null, openCommit],
     ["Session", "cancel", "Stop the in-flight turn", "Esc", () => call("stop")],
+    // `/attach <path>` reads a file from the project; `/attach` alone opens
+    // the file dialog. Pasting or dropping one does the same.
+    ["Session", "attach", "Attach an image or PDF to the next message", null, (rest) => (rest ? call("attach_path", { path: rest }) : call("choose_files"))],
     ["Session", "stop", "Stop the product Ryter started", null, () => call("stop_product")],
     ["Session", "storage", "What sessions and checkpoints take up, and a cleanup", null, () => openSettings("storage")],
     ["Modes", "plan", "Plan mode: read and propose, change nothing", "Tab", () => setMode("plan", false)],
@@ -382,6 +458,7 @@ function showHelp() {
   const keys = [
     ["Enter", "send (Shift+Enter: a new line)"], ["Tab", "plan → build → auto, with the box empty"],
     ["Esc", "stop the turn, or close a panel"], ["Ctrl+K", "every command"], ["Ctrl+N", "a new session"],
+    ["Ctrl+V", "paste an image into the message (or drop a file on the window; /attach)"], ["Backspace", "with the box empty, take the last attached file out"],
     ["Enter / Shift+Enter / N", "answer a permission, plan or run card: yes / yes for the session / no"],
   ];
   showSheet("dialog", el("div", { class: "sheet narrow", role: "dialog", "aria-label": "Help" },
@@ -478,6 +555,11 @@ listen("confirm_close", () => {
 });
 listen("changes_view", (e) => drawChangesView(e.payload));
 listen("saved_output", (e) => drawSavedOutput(e.payload));
+listen("prompt_file", (e) => drawPromptFile(e.payload));
+listen("file_view", (e) => {
+  if (e.payload.target !== fileViewWanted) return;
+  drawFileView(e.payload);
+});
 listen("commit_view", (e) => {
   const v = e.payload;
   if (!v.files.length) { toast("Nothing to commit: the files match the last commit."); return; }

@@ -73,6 +73,51 @@ pub fn saved_output(bytes: u64) -> String {
 /// The title both screens give the viewer of a saved output.
 pub const SAVED_OUTPUT_TITLE: &str = "full output";
 
+/// The title both screens give the viewer of a file the prompt holds,
+/// opened from `/context`.
+pub const PROMPT_FILE_TITLE: &str = "prompt file";
+
+/// The heading over `/context`'s rows of what the prompt holds.
+pub const CONTEXT_PARTS_HEAD: &str = "what the prompt holds";
+
+/// What both screens say under a prompt file's viewer.
+pub const PROMPT_FILE_NOTE: &str =
+    "Read only: the file as it is now. The model has the text it held when the prompt was made.";
+
+/// Where a `/context` row comes from, as both screens say it:
+/// `pkg/a/AGENTS.md · in a tool result`.
+pub fn context_part_where(part: &ryter_core::event::ContextPart) -> String {
+    match (&part.path, &part.note) {
+        (Some(p), Some(n)) => format!("{p} · {n}"),
+        (Some(p), None) => p.clone(),
+        (None, Some(n)) => n.clone(),
+        (None, None) => String::new(),
+    }
+}
+
+/// What both screens say when a reply of the model's was put on the
+/// clipboard: `back` replies from the end (1 is the last), `lines` long.
+pub fn copied_reply(back: usize, lines: usize) -> String {
+    let lines = match lines {
+        1 => "1 line".to_string(),
+        n => format!("{n} lines"),
+    };
+    match back {
+        0 | 1 => format!("copied the last reply · {lines}"),
+        n => format!("copied the reply {n} back · {lines}"),
+    }
+}
+
+/// What both screens say when there is no reply `back` from the end to
+/// copy: the session has `have` replies.
+pub fn no_reply_to_copy(back: usize, have: usize) -> String {
+    match have {
+        0 => "no reply to copy yet".into(),
+        1 => format!("only 1 reply to copy, not {back}"),
+        n => format!("only {n} replies to copy, not {back}"),
+    }
+}
+
 /// All of it, for a screen that takes its words as data (the window).
 pub fn all() -> serde_json::Value {
     serde_json::json!({
@@ -80,6 +125,10 @@ pub fn all() -> serde_json::Value {
         "sudo_remember": SUDO_REMEMBER_DEFAULT,
         "compact": COMPACT_SUMMARY,
         "saved_output_title": SAVED_OUTPUT_TITLE,
+        "prompt_file_title": PROMPT_FILE_TITLE,
+        "prompt_file_note": PROMPT_FILE_NOTE,
+        "context_parts_head": CONTEXT_PARTS_HEAD,
+        "runtime_mark": ryter_core::llm::runtime::RUNTIME_MARK,
     })
 }
 
@@ -88,10 +137,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_copy_says_which_reply_and_how_long() {
+        assert_eq!(copied_reply(1, 1), "copied the last reply · 1 line");
+        assert_eq!(copied_reply(3, 12), "copied the reply 3 back · 12 lines");
+        assert_eq!(no_reply_to_copy(1, 0), "no reply to copy yet");
+        assert_eq!(no_reply_to_copy(4, 2), "only 2 replies to copy, not 4");
+    }
+
+    #[test]
     fn a_saved_output_is_named_by_its_size_in_kb() {
         assert_eq!(saved_output(48 * 1024), "full output saved (48 KB)");
         assert_eq!(saved_output(32_001), "full output saved (32 KB)");
         assert_eq!(saved_output(1), "full output saved (1 KB)");
+    }
+
+    #[test]
+    fn a_context_row_says_where_it_comes_from() {
+        let row = |path: Option<&str>, note: Option<&str>| ryter_core::event::ContextPart {
+            name: "instructions".into(),
+            path: path.map(str::to_string),
+            file: None,
+            tokens: 1,
+            note: note.map(str::to_string),
+        };
+        assert_eq!(
+            context_part_where(&row(Some("pkg/a/AGENTS.md"), Some("in a tool result"))),
+            "pkg/a/AGENTS.md · in a tool result"
+        );
+        assert_eq!(context_part_where(&row(Some("RYTER.md"), None)), "RYTER.md");
+        assert_eq!(context_part_where(&row(None, None)), "");
     }
 
     #[test]

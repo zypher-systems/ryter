@@ -463,7 +463,7 @@ fn run_once(command: &str, input: &str, cwd: &Path) -> Result<(i32, String, bool
 }
 
 fn run_http(url: &str, payload: &Value) -> Result<(u16, String), String> {
-    let client = reqwest::blocking::Client::builder()
+    let client = crate::net::blocking()
         .timeout(TIMEOUT)
         .build()
         .map_err(|e| e.to_string())?;

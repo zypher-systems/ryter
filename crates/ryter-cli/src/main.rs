@@ -27,6 +27,12 @@ struct Cli {
     #[arg(short = 'p', long = "prompt")]
     prompt: Option<String>,
 
+    /// An image (PNG, JPEG, GIF, WebP) or PDF sent with the prompt (with
+    /// `-p`; repeat for several). A model that can't take it refuses the
+    /// turn, and nothing is sent.
+    #[arg(long = "image", value_name = "PATH")]
+    images: Vec<std::path::PathBuf>,
+
     /// NDJSON AgentEvent stream on stdout (with `-p`).
     #[arg(long)]
     json: bool,
@@ -269,6 +275,9 @@ fn main() -> ExitCode {
     {
         return ExitCode::from(ryter_core::sudo::helper_main() as u8);
     }
+    // A panic writes a crash file to ~/.ryter/logs (the TUI's own run
+    // also puts the terminal back first).
+    ryter_core::diag::crash::install(&config::home_dir(), "cli");
     let cli = Cli::parse();
     match cli.command {
         Some(Command::Version) => {
@@ -283,6 +292,10 @@ fn main() -> ExitCode {
             }
         },
         None if cli.prompt.is_none() => {
+            if !cli.images.is_empty() {
+                eprintln!("ryter: --image goes with -p; in the TUI, /attach <path>");
+                return ExitCode::from(1);
+            }
             if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
                 eprintln!("ryter: not a tty (use -p for headless, --version for version)");
                 return ExitCode::from(1);
@@ -480,6 +493,7 @@ fn run_headless(cli: Cli) -> ryter_core::Result<ExitCode> {
         cfg.limits.rounds = r;
     }
     let profile = resolve_sandbox(cli.sandbox.as_deref(), &cfg)?;
+    ryter_app::diag::start(&config::home_dir(), &cfg, "cli");
     let rt = sandbox::runtime(profile).map_err(|e| Error::Io(e.to_string()))?;
     rt.block_on(run_prompt(cli, cfg, cwd, profile))
 }
@@ -514,6 +528,15 @@ async fn run_prompt(
     for n in notices {
         eprintln!("ryter: {n}");
     }
+    // Read before a session is made: a file that can't go must not leave an
+    // empty session behind.
+    let parts = cli
+        .images
+        .iter()
+        .map(|p| {
+            ryter_core::media::from_path(p).map_err(|why| Error::Config(format!("--image: {why}")))
+        })
+        .collect::<ryter_core::Result<Vec<_>>>()?;
     let last = config::load_last_route(&home);
     let (conn_name, model) = config::resolve_route(
         &cfg,
@@ -533,6 +556,16 @@ async fn run_prompt(
         .ok_or_else(|| Error::Config(format!("unknown connection {conn_name}")))?;
     let key = resolve_secret(&cfg, &ConnectionId::new(&conn_name))?;
     let provider = http_provider(conn, key);
+    // A model that can't take the images refuses before a session is made.
+    // The agent says it again for a mode on another model.
+    if let Some(why) = ryter_core::media::refusal(
+        &model,
+        &parts,
+        ryter_core::llm::Provider::takes(&provider),
+        ryter_core::media::takes_images(&home, &conn_name, &model),
+    ) {
+        return Err(Error::Config(why));
+    }
     if !cli.no_remember {
         let _ = config::save_last_route(&home, &config::LastRoute::new(&conn_name, &model));
     }
@@ -565,6 +598,7 @@ async fn run_prompt(
         // Whether the reply so far ends mid-line, so a notice starts its own.
         let mut open_line = false;
         while let Ok(ev) = rx.recv() {
+            ryter_app::diag::note_event(&ev);
             if json {
                 // Ephemeral: several a second while a command runs.
                 if matches!(ev, AgentEvent::ToolLive { .. }) {
@@ -625,6 +659,7 @@ async fn run_prompt(
             sessions: Vec::new(),
             search: ryter_core::tools::Search::from_config(&cfg.search),
             seen: Default::default(),
+            ignores: ryter_core::ryterignore::Ignores::from_config(&cfg.ignore),
         },
         connection: conn_name,
         model,
@@ -651,9 +686,10 @@ async fn run_prompt(
         last_check: None,
         session_turns: 0,
         skills: Default::default(),
+        nested_instructions: Vec::new(),
     };
     agent.fire_session_start()?;
-    let result = agent.turn(&prompt).await;
+    let result = agent.turn_with(&prompt, parts).await;
     drop(agent.sink.take());
     let _ = printer.join();
     match result {
@@ -1052,16 +1088,28 @@ fn doctor_cmd() -> ryter_core::Result<bool> {
     let cwd = std::env::current_dir().map_err(|e| Error::Io(e.to_string()))?;
     let home = config::home_dir();
     let trusted = config::is_trusted(&cwd);
-    let sandbox = config::load(Some(&cwd), trusted)
-        .ok()
+    let cfg = config::load(Some(&cwd), trusted).ok();
+    let sandbox = cfg
+        .as_ref()
         .and_then(|c| c.sandbox.profile().ok())
         .unwrap_or(SandboxProfile::Off);
-    let report = ryter_core::doctor::run(ryter_core::doctor::DoctorOpts {
+    let mut report = ryter_core::doctor::run(ryter_core::doctor::DoctorOpts {
         home: &home,
         cwd: &cwd,
         trusted,
         sandbox,
     });
+    // The connection a session starts on, reached with the network
+    // settings: one request, no key.
+    if let Some(cfg) = &cfg {
+        let connection = config::load_last_route(&home)
+            .map(|r| r.connection)
+            .filter(|c| cfg.connections.contains_key(c))
+            .unwrap_or_else(|| cfg.default_connection.clone());
+        report
+            .checks
+            .push(ryter_core::doctor::reach(cfg, &connection));
+    }
     print!("{}", report.render());
     Ok(!report.failed())
 }
@@ -1232,6 +1280,7 @@ fn mcp_serve() -> ryter_core::Result<()> {
             sessions: Vec::new(),
             search: ryter_core::tools::Search::from_config(&cfg.search),
             seen: Default::default(),
+            ignores: ryter_core::ryterignore::Ignores::from_config(&cfg.ignore),
         },
         connection: conn_name,
         model,
@@ -1258,6 +1307,7 @@ fn mcp_serve() -> ryter_core::Result<()> {
         last_check: None,
         session_turns: 0,
         skills: Default::default(),
+        nested_instructions: Vec::new(),
     };
     if let Err(e) = agent.fire_session_start() {
         eprintln!("{e}");
@@ -1373,6 +1423,7 @@ fn serve_host_from_config(
             sessions: Vec::new(),
             search: ryter_core::tools::Search::from_config(&cfg.search),
             seen: Default::default(),
+            ignores: ryter_core::ryterignore::Ignores::from_config(&cfg.ignore),
         },
         connection: conn_name,
         model,
@@ -1399,6 +1450,7 @@ fn serve_host_from_config(
         last_check: None,
         session_turns: 0,
         skills: Default::default(),
+        nested_instructions: Vec::new(),
     };
     agent.fire_session_start()?;
     Ok(ServeHost::new(agent, rt))

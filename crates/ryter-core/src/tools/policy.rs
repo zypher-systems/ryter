@@ -9727,6 +9727,7 @@ mod tests {
             sessions: Vec::new(),
             search: Default::default(),
             seen: Default::default(),
+            ignores: Default::default(),
         }
     }
 
@@ -12540,6 +12541,7 @@ mod tests {
                 sessions: Vec::new(),
                 search: Default::default(),
                 seen: Default::default(),
+                ignores: Default::default(),
                 ..ctx_for(role, d)
             };
             decide("bash", &json!({"command": cmd}), &ctx)

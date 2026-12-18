@@ -38,6 +38,8 @@ pub const BUILT_IN: &[&str] = &[
     "changes",
     "diff",
     "commit",
+    "copy",
+    "attach",
     "cancel",
     "context",
     "compact",
@@ -422,6 +424,31 @@ mod tests {
         assert!(e.prompt.starts_with("# Skill: canvas"));
         assert!(!entries(&cat).iter().any(|e| e.name == "rules"));
         assert!(entries(&cat).iter().any(|e| e.name == "canvas"));
+    }
+
+    /// `/init` runs the built-in skill that drafts the project's
+    /// instructions file, from every way in, and both palettes list it.
+    #[test]
+    fn init_is_the_built_in_skill() {
+        let home = tempfile::TempDir::new().unwrap();
+        let cat = at(&home).load();
+        let Slash::Run(e) = resolve(&cat, "/init") else {
+            panic!("{:?}", resolve(&cat, "/init"))
+        };
+        assert!(e.prompt.starts_with("# Skill: init"), "{}", e.prompt);
+        assert!(e.prompt.contains("ask_user"));
+        assert_eq!(e.shown, "/init");
+        assert!(
+            headless(&cat, "/init")
+                .unwrap()
+                .0
+                .starts_with("# Skill: init")
+        );
+        let row = entries(&cat)
+            .into_iter()
+            .find(|e| e.name == "init")
+            .unwrap();
+        assert_eq!((row.kind, row.shadowed), ("skill", false));
     }
 
     /// A skill's model key is read and ignored, with one line; declared
