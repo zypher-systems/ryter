@@ -500,6 +500,17 @@ pub const COMMANDS: &[CommandSpec] = &[
         false,
         |_, _| Action::OpenPanel(PanelId::Doctor),
     ),
+    spec(
+        "update",
+        &[],
+        Category::Help,
+        "Install a newer release of Ryter now, as `ryter update` does",
+        None,
+        false,
+        None,
+        false,
+        |_, _| Action::UpdateNow,
+    ),
 ];
 
 /// Find a spec by name or alias.

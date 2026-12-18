@@ -255,6 +255,7 @@ pub fn perform(view: &mut View, cx: &mut Ctx, action: Action) {
             }
             None => view.error("no benchmark run is going"),
         },
+        Action::UpdateNow => update_now(view, cx),
 
         Action::DraftCommit(paths) => cx.send(Work::DraftCommit(paths)),
         Action::Commit { paths, message } => cx.send(Work::Commit { paths, message }),
@@ -1100,6 +1101,24 @@ fn start_bench(
     }));
 }
 
+/// `/update`: what `ryter update` does, on a thread of its own. A turn can
+/// run meanwhile: only the files on disk change, and this Ryter keeps
+/// running the program it started with until it restarts.
+fn update_now(view: &mut View, cx: &mut Ctx) {
+    if view.updating {
+        view.system("update: already checking");
+        return;
+    }
+    view.updating = true;
+    view.system("update: checking for a newer release");
+    let tx = cx.notice_tx.clone();
+    let window = cx.cfg.update.window;
+    std::thread::spawn(move || {
+        let said = ryter_core::update::run_now(window).map_err(|e| e.to_string());
+        let _ = tx.send(Notice::Updated(said));
+    });
+}
+
 /// One tiny request with a tool: catch a data policy, missing tools, or no
 /// credits when the model is chosen, not on its first message.
 fn check_model(cx: &mut Ctx, connection: String, model: String, seat: String) {
@@ -1376,6 +1395,7 @@ fn save_settings(view: &mut View, cx: &mut Ctx) {
     cx.cfg.features.claude = view.claude;
     cx.cfg.ui = view.ui.clone();
     cx.cfg.update.mode = view.update_mode;
+    cx.cfg.update.window = view.update_window;
     cx.cfg.tools_mode = view.perm_mode.clone();
     match config::save_settings(&cx.home, &cx.cfg) {
         Ok(()) => view.system("settings saved"),

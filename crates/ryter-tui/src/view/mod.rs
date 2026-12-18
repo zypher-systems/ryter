@@ -311,6 +311,10 @@ pub struct View {
     pub sandbox_profile: String,
     /// `[update] mode`: what Ryter does about a newer release at launch.
     pub update_mode: ryter_core::config::UpdateMode,
+    /// `[update] window`: whether an update adds the window beside Ryter.
+    pub update_window: ryter_core::config::WindowChoice,
+    /// `/update` is running.
+    pub updating: bool,
     /// `[features] web`.
     pub web: bool,
     /// Claude Code's rules and skills are read (`[features] claude`).
@@ -572,6 +576,8 @@ impl View {
             rounds_from_flag: false,
             sandbox_profile: "off".into(),
             update_mode: ryter_core::config::UpdateMode::default(),
+            update_window: ryter_core::config::WindowChoice::default(),
+            updating: false,
             web: false,
             claude: true,
             search: SearchRow::default(),

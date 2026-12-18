@@ -5,9 +5,32 @@
 // the TUI makes.
 "use strict";
 
-const ST = { snap: null, section: "connections", tests: {}, doctor: null, storage: null, token: null, file: null, routing: null, bench: { running: false, log: [], seats: new Set(), level: "standard", sandbox: "workspace" } };
+const ST = { updating: false, snap: null, section: "connections", tests: {}, doctor: null, storage: null, token: null, file: null, routing: null, bench: { running: false, log: [], seats: new Set(), level: "standard", sandbox: "workspace" } };
 
 function act(change) { return call("settings", { action: change }); }
+
+// Update now: one at a time; the button says it's running until the bridge
+// says it ended, and what it did comes as a notice.
+// Returns whether it started one.
+function updateNow() {
+  if (ST.updating) { toast("An update is already running."); return false; }
+  ST.updating = true;
+  paintUpdate();
+  act({ do: "update_now" });
+  return true;
+}
+function updateWords() {
+  return ST.updating
+    ? ["Updating…", "Checking for a newer release and installing it."]
+    : ["Update now", "What ryter update does. Restart Ryter to use a new release."];
+}
+// The button alone is repainted, so choices not yet saved stay as they are.
+function paintUpdate() {
+  const b = $("update-now"), n = $("update-now-note");
+  const [label, note] = updateWords();
+  if (b) { b.disabled = ST.updating; b.textContent = label; }
+  if (n) n.textContent = note;
+}
 
 function openSettings(section) {
   if (section) ST.section = section;
@@ -140,14 +163,20 @@ const DRAW = {
         field("Rounds a message may use", text(String(v.rounds), "", { type: "number", min: "0", onchange: (e) => { v.rounds = Math.max(0, parseInt(e.target.value || "0", 10)); } }), "0 lifts the cap"),
         field("Tools mode", select(((S.wording && S.wording.tools) || [{ value: "ask", short: "asks when risky" }, { value: "always", short: "yes in the project" }, { value: "yolo", short: "yes to every ask" }]).map((w) => [w.value, `${w.value}: ${w.short}`]), v.tools_mode, (x) => { v.tools_mode = x; })),
         field("Start in", select([["auto", "Auto"], ["plan", "Plan"], ["build", "Build"], ["last", "The mode last used"]], v.start_mode, (x) => { v.start_mode = x; })),
-        field("Sandbox", select([["off", "Off"], ["workspace", "Workspace"], ["read-only", "Read-only"]], v.sandbox, (x) => { v.sandbox = x; }), "Linux's Landlock; takes effect at the next start"),
-        field("Updates", select([["install", "Install at launch"], ["notify", "Say when one is out"], ["off", "Don't check"]], v.update, (x) => { v.update = x; }))),
+        field("Sandbox", select([["off", "Off"], ["workspace", "Workspace"], ["read-only", "Read-only"]], v.sandbox, (x) => { v.sandbox = x; }), "Linux's Landlock; takes effect at the next start")),
       el("div", { class: "toggles" },
         field("Web tools (search and fetch)", toggle(v.web, (b) => { v.web = b; })),
         field("Claude Code's rules and skills", toggle(v.claude, (b) => { v.claude = b; })),
         field("Open pages the model shows", toggle(v.open_pages, (b) => { v.open_pages = b; })),
         field("Receipts on commits", toggle(v.receipts, (b) => { v.receipts = b; })),
         field("Inbound MCP (other agents can prompt this session)", toggle(v.mcp_inbound, (b) => { v.mcp_inbound = b; }))),
+      h("Updates", "Ryter updates the TUI and the window together, from signed releases."),
+      el("div", { class: "grid2" },
+        field("At launch", select([["install", "Install at launch"], ["notify", "Say when one is out"], ["off", "Don't check"]], v.update, (x) => { v.update = x; })),
+        field("Add the window", select([["auto", "When the TUI updates, on a desktop"], ["never", "Never"]], v.update_window, (x) => { v.update_window = x; }), "A window already installed is updated either way")),
+      el("div", { class: "row" },
+        el("button", { type: "button", class: "btn", id: "update-now", disabled: ST.updating || null, onclick: updateNow }, updateWords()[0]),
+        el("span", { class: "muted", id: "update-now-note" }, updateWords()[1])),
       el("div", { class: "row" }, el("button", { type: "button", class: "btn btn-yes", onclick: save }, "Save settings")),
     ];
   },
@@ -394,8 +423,10 @@ function drawFile(f) {
 listen("settings", (e) => {
   if (e.payload.token_shown) { ST.token = e.payload.token_shown; redraw(); return; }
   ST.snap = e.payload;
+  if (e.payload.settings && typeof e.payload.settings.updating === "boolean") ST.updating = e.payload.settings.updating;
   redraw();
 });
+listen("update_now", (e) => { ST.updating = !!e.payload.running; paintUpdate(); });
 listen("settings_test", (e) => { ST.tests[e.payload.name] = e.payload; redraw(); });
 listen("doctor", (e) => { ST.doctor = e.payload; redraw(); });
 listen("storage", (e) => { ST.storage = e.payload; redraw(); });

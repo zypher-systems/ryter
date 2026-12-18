@@ -143,6 +143,13 @@ impl Settings {
                 view.update_mode.as_str(),
                 ryter_core::config::UpdateMode::default().as_str(),
             ),
+            select(
+                "update_window",
+                "add the window",
+                &["auto", "never"],
+                view.update_window.as_str(),
+                ryter_core::config::WindowChoice::default().as_str(),
+            ),
             Field::new("g_ui", "ui", Kind::Header),
             select("theme", "theme", &theme_opts, &view.theme_name, &d.theme),
             Field::new("username", "username", Kind::Text(view.ui.username.clone()))
@@ -245,6 +252,11 @@ impl Settings {
         }
         if let Some(v) = sel("update").and_then(|v| ryter_core::config::UpdateMode::parse(&v)) {
             view.update_mode = v;
+        }
+        if let Some(v) =
+            sel("update_window").and_then(|v| ryter_core::config::WindowChoice::parse(&v))
+        {
+            view.update_window = v;
         }
         if let Some(v) = sel("theme") {
             view.ui.theme = v;
@@ -639,6 +651,37 @@ mod tests {
             .iter()
             .map(|l| l.spans.iter().map(|sp| sp.content.as_ref()).collect())
             .collect()
+    }
+
+    /// Whether an update adds the window is a row under updates, and saving
+    /// the panel carries it to the view (the loop saves it).
+    #[test]
+    fn the_window_row_is_changed_and_saved() {
+        use ryter_core::config::WindowChoice;
+        let mut v = view();
+        assert_eq!(v.update_window, WindowChoice::Auto);
+        let mut s = Settings::new(&v);
+        let at = s
+            .form
+            .fields
+            .iter()
+            .position(|f| f.id == "update_window")
+            .unwrap();
+        assert_eq!(s.form.fields[at - 1].id, "update", "beside the update row");
+        s.form.selected = at;
+        let shown = rows(&s, &v, 72, 26).join("\n");
+        assert!(shown.contains("add the window"), "{shown}");
+        assert!(shown.contains("‹ auto ›"), "{shown}");
+        s.form.adjust(1);
+        let out = s.key(
+            KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL),
+            &mut v,
+        );
+        assert!(matches!(out, Outcome::Act(Action::SaveSettings)));
+        assert_eq!(v.update_window, WindowChoice::Never);
+        // And it opens on what was saved.
+        let s = Settings::new(&v);
+        assert_eq!(s.form.fields[at].value_text(), "never");
     }
 
     /// The sandbox profiles are compared under the field that picks one,

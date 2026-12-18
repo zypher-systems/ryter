@@ -19,7 +19,7 @@
                        web tools                [ off ]                                  default ┃                  ┊
                        read ~/.claude files     [ on ]                                   default ┃                  ┊
                                                                                                  ┃                  ┊
-                      SANDBOX                                                                    ┃                  ┊
+                      SANDBOX                                                                    ┆                  ┊
                        profile                  ‹ off ›                                  default ┆                  ┊
                                                                                                  ┆                  ┊
                                       OFF           workspace     read-only                      ┆                  ┊

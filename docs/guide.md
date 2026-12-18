@@ -24,8 +24,8 @@ A release installed with `install.sh` keeps itself up to date:
 
 - **At launch,** at most once a day, Ryter asks codevault, where its releases are, for the latest published release. Drafts are never offered. Releases after 0.44.3 are built for Linux on x86_64; on arm64 Linux and macOS, an update says the release has no build for that machine and how to build it from source. The check runs off the screen's thread, so startup doesn't wait for it.
 - **If a newer release is out,** Ryter installs it in the background and says so in the chat: "Ryter 0.9.1 is installed. Restart Ryter to use it." The Ryter you're running keeps working until you quit it.
-- **`ryter update`** checks and installs now, and `ryter update --check` only says whether a newer release is out.
-- **`[update] mode`** (or `/settings` → *updates* → *on launch*) sets what happens at launch:
+- **`ryter update`** checks and installs now, and `ryter update --check` only says whether a newer release is out. `/update` in the TUI, and *Update now* in the window's Settings → Session → *Updates*, do what `ryter update` does without leaving Ryter: the check runs off the screen's thread, a turn can keep running, and the chat (or a notice in the window) says what happened. Restart Ryter to use the new release.
+- **`[update] mode`** (or `/settings` → *updates* → *on launch*, or the window's Settings → Session → *Updates* → *At launch*) sets what happens at launch:
   - `install`, the default;
   - `notify`, which says a newer release is out and leaves installing to `ryter update`;
   - `off`, which doesn't check.
@@ -38,7 +38,7 @@ Before it installs anything, Ryter checks:
 2. **The checksum.** The download must match its line in `SHA256SUMS`.
 3. **The binary itself.** It must run and report the version the release says, within 10 seconds. A binary that hangs is stopped, along with anything it started, and nothing is installed.
 
-Only then does it replace the installed binary, the way `install.sh` does. The window, where it is installed beside `ryter`, goes through the same checks from its own archive and is replaced with it (a link there is left alone). Ryter writes the new one next to the old one and renames it into place.
+Only then does it replace the installed binary, the way `install.sh` does. The window, where it is installed beside `ryter`, goes through the same checks from its own archive and is replaced with it (a link there is left alone), and its menu entry and icon are written again. Ryter writes the new one next to the old one and renames it into place.
 
 Ryter won't replace itself in these cases, and says what to do instead:
 
@@ -50,6 +50,10 @@ Ryter won't replace itself in these cases, and says what to do instead:
 ### The window
 
 Ryter also runs in a desktop window, `ryter-gui`: the same sessions, modes, gate and config as the TUI, drawn by a web view. `install.sh` installs it beside `ryter` on Linux on x86_64, with Ryter in your applications menu (the entry and icon go under `~/.local/share`), and the updater keeps the two at the same version: updating either updates the other one beside it. `RYTER_GUI=0` installs the TUI alone, as the script does by itself with no desktop session (no `DISPLAY`, `WAYLAND_DISPLAY` or `XDG_CURRENT_DESKTOP`) unless a window is already installed there; `RYTER_GUI=1` installs the window anyway, and refuses a release without it. A window that can't start where it is (WebKitGTK missing) is left out of updates.
+
+An update of the TUI also adds the window when it isn't there yet, so one command brings both programs: at launch, from `ryter update`, or from `/update`. The Ryter doing the update must be 0.62.0 or newer; an older one updates the TUI alone, and the update after that adds the window. It does so only on Linux on x86_64, in a desktop session, from a release that has the window, and only once the downloaded window has run and reported its version. If it can't start (WebKitGTK 4.1 missing, most often), nothing is left behind and the update says why and how to add it later. The added window gets its applications-menu entry and icon under `$XDG_DATA_HOME` (`~/.local/share` by default), as `install.sh` writes them; a folder whose name a menu entry can't carry gets the window without an entry, and the update says so. An update started from the window never adds a missing TUI.
+
+**`[update] window`** decides this: `auto` (the default) adds the window as above, `never` doesn't. A window already installed beside `ryter` is updated either way. Change it in `/settings` → *updates* → *add the window*, or in the window's Settings → Session → *Updates* → *Add the window*; both save it to `~/.ryter/settings.toml` as `update_window`. `install.sh` writes the same key: `RYTER_GUI=0` records `never`, so an update doesn't add a window you turned down (and a later run of the script without `RYTER_GUI` leaves it out too), and `RYTER_GUI=1` records `auto`.
 
 It needs glibc 2.35 or newer and WebKitGTK 4.1, which most desktops already have. When it's missing, the installer says which package to add: `webkit2gtk4.1` on Fedora, `libwebkit2gtk-4.1-0` on Debian and Ubuntu, `webkit2gtk-4.1` on Arch, `libwebkit2gtk-4_1-0` on openSUSE.
 
@@ -578,7 +582,7 @@ Cancelled or failed streams keep any reported usage and estimated cost as a lowe
 
 ## Slash commands
 
-Type `/` to open the palette; every built-in has a one-line description there. Configuration commands open panels: `/settings` `/provider` `/models` `/mcp` `/skills` `/rules` `/hooks` `/sessions` `/storage` `/spend` `/theme` `/tools` `/permissions` `/context` `/doctor` `/benchmark` `/help`. `/changes` and `/commit` open panels too (see [Review and commit](#review-and-commit)). Direct commands act immediately: `/undo [force]` `/redo [force]` `/new` `/rename <title>` `/compact` `/cancel` `/quit`. Near-duplicates are hidden aliases (`/resume` → `/sessions`, `/model` → `/models`, `/connections` → `/provider`); `/delete [id]` stays as a hidden direct command.
+Type `/` to open the palette; every built-in has a one-line description there. Configuration commands open panels: `/settings` `/provider` `/models` `/mcp` `/skills` `/rules` `/hooks` `/sessions` `/storage` `/spend` `/theme` `/tools` `/permissions` `/context` `/doctor` `/benchmark` `/help`. `/changes` and `/commit` open panels too (see [Review and commit](#review-and-commit)). Direct commands act immediately: `/undo [force]` `/redo [force]` `/new` `/rename <title>` `/compact` `/cancel` `/update` `/quit`. Near-duplicates are hidden aliases (`/resume` → `/sessions`, `/model` → `/models`, `/connections` → `/provider`); `/delete [id]` stays as a hidden direct command.
 
 User-invocable skills and `~/.ryter/commands/*.md` join the palette under **skills**. Built-ins win on a name clash.
 

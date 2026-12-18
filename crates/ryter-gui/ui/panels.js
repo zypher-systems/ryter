@@ -311,6 +311,7 @@ function commands() {
     ["Extensions", "rules", "Your rules for every project and this one", null, () => openSettings("rules")],
     ["Extensions", "hooks", "Lifecycle hooks", null, () => openSettings("hooks")],
     ["Help", "doctor", "Environment, keys, sandbox and provider checks", null, () => { openSettings("doctor"); act({ do: "doctor" }); }],
+    ["Help", "update", "Install a newer release of Ryter now, as ryter update does", null, () => { if (updateNow()) toast("Checking for a newer release…"); }],
     ["Help", "help", "Keys and commands", null, showHelp],
   ].map(([group, name, desc, key, run]) => ({ group, name, desc, key, run, tui: !!run.tui }));
 }

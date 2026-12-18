@@ -211,6 +211,9 @@ pub enum Action {
     },
     /// Stop the benchmark run after the task in progress.
     CancelBench,
+    /// `/update`: check for a newer release and install it, off the UI
+    /// thread, as `ryter update` does.
+    UpdateNow,
     RevertHunk {
         /// Commit to restore from.
         base: String,

@@ -157,8 +157,10 @@ pub struct UiConfig {
     /// earlier names, still load, a `plan` under them as `auto`.
     #[serde(rename = "start_in", alias = "start_mode", alias = "start_hat")]
     pub start_hat: String,
-    /// This load read a `plan` that `settings.toml` holds under an old key
-    /// as auto (see `UiFile::reread_plan`), so the person is told once.
+    /// This load read an unchosen `plan` as auto, so the person is told
+    /// once: one that `settings.toml` holds under an old key (see
+    /// `UiFile::reread_plan`), or the line Ryter wrote into `config.toml`
+    /// from its example before 0.61.2 (see `generated_start_decides`).
     /// Never written.
     #[serde(skip)]
     pub start_reset: bool,
@@ -869,12 +871,48 @@ impl UpdateMode {
     }
 }
 
+/// Whether an update of the TUI adds the window (`ryter-gui`) beside it
+/// when it isn't there (`[update] window`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WindowChoice {
+    /// Add it where it can run: Linux on x86_64, a desktop session, and a
+    /// release that has it.
+    #[default]
+    Auto,
+    /// Never add it. A window already installed beside the TUI is still
+    /// updated with it: someone put it there.
+    Never,
+}
+
+impl WindowChoice {
+    /// The word in `config.toml`, `settings.toml` and `/settings`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Never => "never",
+        }
+    }
+
+    /// From its word: `auto` or `never`.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim() {
+            "auto" => Some(Self::Auto),
+            "never" => Some(Self::Never),
+            _ => None,
+        }
+    }
+}
+
 /// `[update]` table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UpdateConfig {
     /// `install` (default), `notify`, or `off`.
     pub mode: UpdateMode,
+    /// `auto` (default) or `never`: whether an update of the TUI adds the
+    /// window beside it.
+    pub window: WindowChoice,
 }
 
 /// One `[[hooks]]` row.
@@ -1649,6 +1687,10 @@ struct SettingsFile {
     ui: Option<UiFile>,
     #[serde(default)]
     update: Option<UpdateMode>,
+    /// `[update] window`: whether an update of the TUI adds the window.
+    /// `install.sh` writes it too (`RYTER_GUI=0` is `never`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    update_window: Option<WindowChoice>,
 }
 
 fn apply_settings_file(cfg: &mut Config, path: &Path) {
@@ -1698,6 +1740,9 @@ fn apply_settings_file(cfg: &mut Config, path: &Path) {
     if let Some(v) = file.update {
         cfg.update.mode = v;
     }
+    if let Some(v) = file.update_window {
+        cfg.update.window = v;
+    }
 }
 
 /// Persist rounds / sandbox / inbound / web (does not rewrite `config.toml`).
@@ -1715,6 +1760,7 @@ pub fn save_settings(home: &Path, cfg: &Config) -> Result<()> {
         search_url: cfg.search.url.clone(),
         ui: Some(UiFile::from(&cfg.ui)),
         update: Some(cfg.update.mode),
+        update_window: Some(cfg.update.window),
     };
     let body = toml::to_string(&file).map_err(|e| Error::Config(e.to_string()))?;
     fs::write(home.join("settings.toml"), body).map_err(|e| Error::Config(e.to_string()))
@@ -1886,10 +1932,11 @@ struct UiFile {
     /// not aliases, so a file with several loads and the newest counts; as
     /// aliases the pair was a duplicate field, which refused the whole
     /// file. Every save of `settings.toml` until 0.61.2 wrote `plan` there
-    /// whether or not anybody chose it, so in that file (and only there)
-    /// `plan` under these keys reads as `auto`, the default since, and the
-    /// person is told once ([`UiFile::reread_plan`]; DECISIONS.md,
-    /// 2026-12-03).
+    /// whether or not anybody chose it, so in that file `plan` under these
+    /// keys reads as `auto`, the default since, and the person is told once
+    /// ([`UiFile::reread_plan`]; DECISIONS.md, 2026-12-03). In `config.toml`
+    /// the same holds only for the example's own line, which Ryter wrote
+    /// there (`generated_start_decides`); a `plan` typed there is kept.
     #[serde(default, skip_serializing)]
     start_mode: Option<String>,
     #[serde(default, skip_serializing)]
@@ -1926,10 +1973,12 @@ impl From<&UiConfig> for UiFile {
 }
 
 impl UiFile {
-    /// `settings.toml` only: a `plan` under an old key, with no `start_in`
+    /// For `settings.toml`: a `plan` under an old key, with no `start_in`
     /// beside it, was written by every save before 0.61.2 whether or not
     /// anybody chose it, so it is read as auto. Returns whether it was.
-    /// `config.toml` is written by hand, and a `plan` there was chosen.
+    /// `config.toml` doesn't come through here: there only the start line
+    /// Ryter wrote from its example reads as auto
+    /// (`generated_start_decides`), and a `plan` typed by hand is kept.
     fn reread_plan(&mut self) -> bool {
         let old = self.start_mode.as_ref().or(self.start_hat.as_ref());
         let plan = old.is_some_and(|v| v.trim().eq_ignore_ascii_case("plan"));
@@ -4007,6 +4056,51 @@ mod tests {
             UpdateMode::Install.next().next().next(),
             UpdateMode::Install
         );
+    }
+
+    /// `[update] window` comes from `config.toml`, the settings save their
+    /// own choice to `settings.toml` (as `update_window`, a top-level key
+    /// install.sh writes too), which wins. Auto is the default.
+    #[test]
+    fn update_window_is_read_and_saved() {
+        let dir = TempDir::new().unwrap();
+        assert_eq!(
+            load_at(dir.path(), None, false).unwrap().update.window,
+            WindowChoice::Auto
+        );
+        fs::write(
+            dir.path().join("config.toml"),
+            "[update]\nwindow = \"never\"\n",
+        )
+        .unwrap();
+        let mut cfg = load_at(dir.path(), None, false).unwrap();
+        assert_eq!(cfg.update.window, WindowChoice::Never);
+        assert_eq!(
+            cfg.update.mode,
+            UpdateMode::Install,
+            "the mode keeps its default"
+        );
+        cfg.update.window = WindowChoice::Auto;
+        save_settings(dir.path(), &cfg).unwrap();
+        let saved = fs::read_to_string(dir.path().join("settings.toml")).unwrap();
+        let top = saved.split("\n[").next().unwrap();
+        assert!(top.contains("update_window = \"auto\""), "{saved}");
+        assert_eq!(
+            load_at(dir.path(), None, false).unwrap().update.window,
+            WindowChoice::Auto
+        );
+        // What install.sh writes: the key before the first table.
+        fs::write(
+            dir.path().join("settings.toml"),
+            "update_window = \"never\"\n\n[ui]\ntheme = \"dark\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            load_at(dir.path(), None, false).unwrap().update.window,
+            WindowChoice::Never
+        );
+        assert_eq!(WindowChoice::parse("never"), Some(WindowChoice::Never));
+        assert_eq!(WindowChoice::parse("yes"), None);
     }
 
     /// Review 118, round 1. `start_mode` beside `start_hat` in one `[ui]`

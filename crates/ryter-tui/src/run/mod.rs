@@ -281,6 +281,7 @@ pub(crate) fn populate_view(
     view.model_reasoning = cfg.model_reasoning.clone();
     view.sandbox_profile = cfg.sandbox.profile.clone();
     view.update_mode = cfg.update.mode;
+    view.update_window = cfg.update.window;
     view.web = cfg.features.web;
     view.claude = cfg.features.claude;
     view.search = crate::view::SearchRow {
@@ -415,6 +416,13 @@ fn loop_ui(
                 // Fail at choose time: the chat says so before a turn spends
                 // on a model the account can't use.
                 view.error(format!("{seat} · {model} · can't use: {why}"));
+            }
+            if let Notice::Updated(said) = &n {
+                view.updating = false;
+                match said {
+                    Ok(text) => view.system(format!("update: {text}")),
+                    Err(why) => view.error(format!("update: {why}")),
+                }
             }
             if let Notice::BenchDone(report) = &n {
                 // The run's headline reaches the chat whether or not the

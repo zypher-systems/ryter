@@ -30,6 +30,12 @@ pub const STORAGE_EVENT: &str = "storage";
 pub const FILE_EVENT: &str = "settings_file";
 /// A benchmark run's progress, step by step, and its end.
 pub const BENCH_EVENT: &str = "bench";
+/// Update now: `{"running": bool}` when it starts and when it ends; what it
+/// did comes as a notice.
+pub const UPDATE_EVENT: &str = "update_now";
+
+/// Update now is running. One at a time, whichever window pressed it.
+static UPDATING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The modes that can have a model of their own.
 const MODES: [&str; 2] = ["plan", "build"];
@@ -93,6 +99,8 @@ pub fn snapshot(s: &Session) -> Value {
             "receipts": s.cfg.ui.receipts,
             "sandbox": s.cfg.sandbox.profile,
             "update": s.cfg.update.mode,
+            "update_window": s.cfg.update.window,
+            "updating": UPDATING.load(std::sync::atomic::Ordering::Acquire),
             "mcp_inbound": s.cfg.mcp.inbound,
             "start_mode": s.cfg.ui.start_hat,
         },
@@ -270,6 +278,9 @@ pub fn act(s: &mut Session, app: &AppHandle, v: &Value) {
                 .send(Work::SetModelReasoning(s.cfg.model_reasoning.clone()));
         }
         "save_settings" => save_settings(s, app, v),
+        // Not refused while a turn runs: it only replaces the programs on
+        // disk, and this one keeps running until it restarts.
+        "update_now" => update_now(s, app),
         "permissions" => {
             let Ok(p) = serde_json::from_value::<ryter_core::permissions::Permissions>(
                 v.get("permissions").cloned().unwrap_or_default(),
@@ -675,11 +686,8 @@ fn save_settings(s: &mut Session, app: &AppHandle, v: &Value) {
         }
         cfg.sandbox.profile = p;
     }
-    if let Some(u) = g("update") {
-        match serde_json::from_value(u.clone()) {
-            Ok(m) => cfg.update.mode = m,
-            Err(_) => return notice(app, "Updates is install, notify or off."),
-        }
+    if let Err(why) = read_update(&mut cfg.update, v) {
+        return notice(app, why);
     }
     if let Some(m) = opt_str(v, "start_mode") {
         cfg.ui.start_hat = m;
@@ -712,6 +720,40 @@ fn save_settings(s: &mut Session, app: &AppHandle, v: &Value) {
         app,
         "Settings saved. The sandbox and inbound MCP take effect the next time Ryter starts.",
     );
+}
+
+/// The sheet's two update choices, into `update`; what's wrong, if one
+/// doesn't read.
+fn read_update(update: &mut config::UpdateConfig, v: &Value) -> Result<(), &'static str> {
+    if let Some(u) = v.get("update") {
+        update.mode =
+            serde_json::from_value(u.clone()).map_err(|_| "Updates is install, notify or off.")?;
+    }
+    if let Some(w) = v.get("update_window") {
+        update.window =
+            serde_json::from_value(w.clone()).map_err(|_| "Adding the window is auto or never.")?;
+    }
+    Ok(())
+}
+
+/// What `ryter update` does, on a thread of its own: the sheet's button
+/// shows it running, a second press meanwhile does nothing, and what it did
+/// comes as a notice. Run from the window, it updates the TUI beside it
+/// too, and never adds one that isn't there.
+fn update_now(s: &Session, app: &AppHandle) {
+    use std::sync::atomic::Ordering;
+    if UPDATING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let _ = app.emit(UPDATE_EVENT, &json!({ "running": true }));
+    let window = s.cfg.update.window;
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let said = ryter_core::update::run_now(window).unwrap_or_else(|e| e.to_string());
+        UPDATING.store(false, Ordering::Release);
+        let _ = app.emit(UPDATE_EVENT, &json!({ "running": false }));
+        notice(&app, &said);
+    });
 }
 
 fn cleanup_of(v: &Value) -> Option<ryter_core::storage::Cleanup> {
@@ -944,6 +986,26 @@ fn bench_step(p: &ryter_bench::Progress) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Settings → Updates reads both choices, and refuses a word it
+    /// doesn't know without changing either.
+    #[test]
+    fn the_update_choices_are_read() {
+        use ryter_core::config::{UpdateConfig, UpdateMode, WindowChoice};
+        let mut u = UpdateConfig::default();
+        read_update(
+            &mut u,
+            &json!({ "update": "notify", "update_window": "never" }),
+        )
+        .unwrap();
+        assert_eq!(u.mode, UpdateMode::Notify);
+        assert_eq!(u.window, WindowChoice::Never);
+        let before = u;
+        assert!(read_update(&mut u, &json!({ "update_window": "yes" })).is_err());
+        assert_eq!(u, before);
+        read_update(&mut u, &json!({})).unwrap();
+        assert_eq!(u, before);
+    }
 
     /// The window's editor opens and writes your own skills and commands,
     /// and nothing else under `~/.ryter`: not through `..`, not a key, not

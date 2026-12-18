@@ -987,40 +987,28 @@ fn trust_cmd() -> ryter_core::Result<()> {
 /// `ryter update [--check]`.
 fn update_cmd(check_only: bool) -> ryter_core::Result<()> {
     use ryter_core::update::{self, Source, Version};
+    if !check_only {
+        // What `/update` and the window's Update now do; the window is added
+        // beside this one as `[update] window` says.
+        let window = config::load(None, false)
+            .map(|c| c.update.window)
+            .unwrap_or_default();
+        println!("{}", update::run_now(window)?);
+        return Ok(());
+    }
     let src = Source::new();
     let current = Version::current();
     let Some(avail) = update::check(&src, current)? else {
-        println!("ryter {current} is the latest release");
+        println!("Ryter {current} is the latest release");
         return Ok(());
     };
-    // A cargo build is told how to update; asked to install, that's a failure.
+    // A cargo build is told how to update.
     if !update::is_release_build() {
-        let how = update::built_with_cargo(&avail, current);
-        if check_only {
-            println!("{how}");
-            return Ok(());
-        }
-        return Err(ryter_core::Error::Config(how));
-    }
-    if check_only {
-        println!(
-            "ryter {} is out (you have {current}). `ryter update` installs it.\nWhat's new: {}",
-            avail.version, avail.notes
-        );
+        println!("{}", update::built_with_cargo(&avail, current));
         return Ok(());
     }
-    let exe = update::installed_binary()?;
     println!(
-        "installing ryter {} over {current} at {}",
-        avail.version,
-        exe.display()
-    );
-    let also = update::install(&src, &avail, &exe)?;
-    if let Some(also) = also {
-        println!("{also}");
-    }
-    println!(
-        "installed ryter {}. Restart Ryter to use it.\nWhat's new: {}",
+        "Ryter {} is out (you have {current}). `ryter update` installs it.\nWhat's new: {}",
         avail.version, avail.notes
     );
     Ok(())
