@@ -2,7 +2,7 @@
 //! tests.
 //!
 //! The build hat runs as its own `ryter` process, the way the comparison
-//! runner starts it: `--json --hat build --always-approve`, the user's
+//! runner starts it: `--json --hat build --always-approve --no-mcp`, the user's
 //! environment for its login, updates off in the copy's `.ryter/config.toml`.
 //! The fixture's git and the scoring run in a bare environment (a private
 //! `HOME`, no git config, an offline Cargo), so nothing in the user's shell
@@ -307,6 +307,9 @@ fn execute(task: &Task, opts: &Options, base: &Path, on: &mut impl FnMut(Progres
             "build",
             "--always-approve",
             "--no-remember",
+            // The user's MCP servers stay out of a task: they would change
+            // the prompt, and the scores with it.
+            "--no-mcp",
             "--sandbox",
             &opts.sandbox,
         ])

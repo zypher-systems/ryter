@@ -102,8 +102,44 @@ pub fn allow_scope(name: &str, args: &Value, ctx: &ToolContext) -> Option<(Strin
             let scope = policy::command_scope(&focused)?;
             Some((format!("bash:{scope}"), format!("`{scope}` commands")))
         }
+        // One MCP tool at a time, and never one its server marks
+        // destructive: that is asked every time.
+        "use_tool" => {
+            let tool = policy::mcp_tool(args, ctx)?;
+            if tool.destructive {
+                return None;
+            }
+            Some((
+                mcp_allow_key(&tool.key),
+                format!("{} calls on {}", tool.name, tool.server),
+            ))
+        }
         other => Some((other.to_string(), format!("{other} calls"))),
     }
+}
+
+/// The session's allow key for the MCP tool `server__tool`: what a yes for
+/// the session keeps, and what `ryter -p --allow-mcp server:tool` sets.
+pub fn mcp_allow_key(key: &str) -> String {
+    format!("mcp:{key}")
+}
+
+/// The session's allow key for every tool of the MCP server `server` that
+/// its server does not mark destructive: what `--allow-mcp server` sets.
+pub fn mcp_server_allow_key(server: &str) -> String {
+    format!("mcp-server:{server}")
+}
+
+/// Whether the session's allows already answer this MCP call: its tool by
+/// name, or its server as a whole for a tool not marked destructive.
+fn mcp_allowed(args: &Value, ctx: &ToolContext) -> bool {
+    let Some(tool) = policy::mcp_tool(args, ctx) else {
+        return false;
+    };
+    ctx.allowed.lock().is_ok_and(|a| {
+        a.contains(&mcp_allow_key(&tool.key))
+            || (!tool.destructive && a.contains(&mcp_server_allow_key(&tool.server)))
+    })
 }
 
 /// A prompt a reflex key must not answer: destruction the undo may not
@@ -1519,8 +1555,11 @@ fn gate_and_run(
         // As root: a person answers every time, whatever the session allows,
         // and sudo then asks them for their password.
         Decision::AskRoot => run_as_root(name, args, ctx, pre),
+        // An MCP tool's server acts outside the project, where "allow all"
+        // and --always-approve don't reach: its own allows answer it.
+        Decision::Ask if name == "use_tool" && mcp_allowed(args, ctx) => go(name, args, ctx),
         Decision::Ask
-            if ctx.always_approve
+            if (ctx.always_approve && name != "use_tool")
                 || allow_scope(name, args, ctx)
                     .is_some_and(|(key, _)| ctx.allowed.lock().is_ok_and(|a| a.contains(&key))) =>
         {
@@ -1537,7 +1576,9 @@ fn gate_and_run(
                         // the short form for what the model is told.
                         summary: crate::user_io::card_args(name, args),
                         preview: fs::preview(name, args, ctx),
-                        strict: strict_prompt(name, args),
+                        strict: strict_prompt(name, args)
+                            || (name == "use_tool"
+                                && policy::mcp_tool(args, ctx).is_some_and(|t| t.destructive)),
                         scope: scope.as_ref().map(|(_, label)| label.clone()),
                         whole: false,
                         asks: (name == "bash")
@@ -1583,12 +1624,38 @@ fn gate_and_run(
                     }
                 }
             }
+            None if name == "use_tool" => {
+                Ok(ToolOutput::unanswered(mcp_headless_refusal(args, ctx)))
+            }
             None => Ok(ToolOutput::unanswered(format!(
                 "ask: {name} needs approval and nobody can be asked (headless). Tell the user: \
                  run with --always-approve to let it run, or use the TUI"
             ))),
         },
     }
+}
+
+/// What a headless run says of an MCP call nobody allowed: which flag
+/// allows it. --always-approve doesn't: the server acts outside the project.
+fn mcp_headless_refusal(args: &Value, ctx: &ToolContext) -> String {
+    let key = args.get("name").and_then(Value::as_str).unwrap_or("?");
+    let flag = match crate::mcp::split_key(key) {
+        Some((server, tool)) => format!("--allow-mcp {server}:{tool}"),
+        None => "--allow-mcp <server>:<tool>".into(),
+    };
+    let whole = match policy::mcp_tool(args, ctx) {
+        Some(t) if t.destructive => format!(
+            " ({} is marked destructive, so only its own name allows it)",
+            t.name
+        ),
+        Some(t) => format!(" (or --allow-mcp {} for its server's tools)", t.server),
+        None => String::new(),
+    };
+    format!(
+        "ask: use_tool {key} calls an MCP server's tool, which needs a person's yes, and \
+         nobody can be asked here (headless). --always-approve doesn't cover MCP tools. Tell \
+         the user: run with {flag} to let it run{whole}, or use the TUI"
+    )
 }
 
 /// What the model is told of a call the gate refused.
@@ -1619,6 +1686,17 @@ fn refuse(name: &str, args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
             }))
         }
         _ if name == "view_page" => Ok(ToolOutput::err(view_page_refused(ctx.role))),
+        // The plan mode looks: it calls only the MCP tools their server
+        // marks read-only.
+        _ if name == "use_tool" => {
+            let key = args.get("name").and_then(Value::as_str).unwrap_or("?");
+            Ok(ToolOutput::err(format!(
+                "denied: use_tool {key} — the {} mode calls only MCP tools their server marks \
+                 read-only (readOnlyHint), and this one isn't marked so. Don't retry it: tell \
+                 the user, who can press Tab for build, where it is asked about.",
+                ctx.role
+            )))
+        }
         // The looking hats ask after dependencies; the hats that build and
         // document do not, and are told who does.
         _ if name == "check_package" => Ok(ToolOutput::err(format!(
@@ -1866,6 +1944,9 @@ fn after_hooks(
     }
     Ok(out)
 }
+
+#[cfg(test)]
+mod mcp_gate_tests;
 
 #[cfg(test)]
 mod tests {

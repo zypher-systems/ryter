@@ -55,6 +55,28 @@ struct Cli {
     #[arg(long = "deny", value_name = "PATTERN")]
     deny: Vec<String>,
 
+    /// Connect no MCP server for this run (with `-p`). Without it, `-p`
+    /// connects the servers in ~/.ryter/mcp.toml, as the TUI does.
+    #[arg(long = "no-mcp", conflicts_with = "mcp_config")]
+    no_mcp: bool,
+
+    /// Connect the MCP servers in this file instead of ~/.ryter/mcp.toml's
+    /// (with `-p`): TOML, `[servers.<name>]` with a `command` and `args`,
+    /// as mcp.toml holds them.
+    #[arg(long = "mcp-config", value_name = "FILE")]
+    mcp_config: Option<std::path::PathBuf>,
+
+    /// Let an MCP tool run without a person's yes, for this run (with `-p`;
+    /// repeatable): `server:tool` for one tool, `server` for its tools but
+    /// the ones it marks destructive. Nothing else answers an MCP tool's
+    /// question headless; --always-approve doesn't, --yolo does.
+    #[arg(
+        long = "allow-mcp",
+        value_name = "SERVER[:TOOL]",
+        conflicts_with = "no_mcp"
+    )]
+    allow_mcp: Vec<String>,
+
     /// The final answer must be JSON matching this JSON Schema (with `-p`).
     /// A mismatch is told to the model once; still wrong, the run exits 9.
     #[arg(long = "output-schema", value_name = "FILE")]
@@ -657,6 +679,12 @@ fn headless_only(cli: &Cli) -> Option<&'static str> {
         Some("--json")
     } else if cli.no_stdin {
         Some("--no-stdin")
+    } else if cli.no_mcp {
+        Some("--no-mcp")
+    } else if cli.mcp_config.is_some() {
+        Some("--mcp-config")
+    } else if !cli.allow_mcp.is_empty() {
+        Some("--allow-mcp")
     } else {
         None
     }
@@ -763,6 +791,16 @@ async fn run_prompt(
             .deny_for_run(pattern)
             .map_err(Error::Config)?;
     }
+    // The MCP servers this run connects, and what may run on them unasked,
+    // read before anything is spent: a bad file or flag is refused here.
+    let mcp_servers = if cli.no_mcp {
+        Default::default()
+    } else if let Some(path) = &cli.mcp_config {
+        config::mcp_servers_from_file(path)?
+    } else {
+        cfg.mcp_servers.clone()
+    };
+    let mcp_allowed = headless::mcp_allows(&cli.allow_mcp, &mcp_servers).map_err(Error::Config)?;
     // Read before a session is made: a file that can't go must not leave an
     // empty session behind.
     let parts = cli
@@ -875,6 +913,7 @@ async fn run_prompt(
         let _ = session.set_auto(auto);
     }
     let last_input_tokens = session.last_input_tokens();
+    let mcp = connect_mcp(&mcp_servers);
     let cancel = ryter_core::Cancel::new();
     stop_on_ctrl_c(cancel.clone());
     let mut agent = Agent {
@@ -890,7 +929,7 @@ async fn run_prompt(
             always_approve: cli.always_approve || cli.yolo,
             yolo: cli.yolo,
             permissions: Arc::new(cfg.permissions.clone()),
-            mcp: None,
+            mcp,
             hooks: if cfg.hooks.is_empty() {
                 None
             } else {
@@ -898,7 +937,7 @@ async fn run_prompt(
             },
             cancel,
             user_io: None,
-            allowed: Default::default(),
+            allowed: Arc::new(std::sync::Mutex::new(mcp_allowed.into_iter().collect())),
             web: cfg.features.web,
             cwd: Default::default(),
             vars: Default::default(),
@@ -994,6 +1033,24 @@ async fn run_prompt(
         }
     }
     Ok(ExitCode::from(outcome.code()))
+}
+
+/// Connect a headless run's MCP servers, each said on stderr when it
+/// can't start: the run goes on without it, as the TUI's does. `None`
+/// when there is none to connect.
+fn connect_mcp(
+    servers: &std::collections::BTreeMap<String, ryter_core::config::McpServerConfig>,
+) -> Option<Arc<std::sync::Mutex<ryter_core::McpHub>>> {
+    if !servers.values().any(|s| s.enabled) {
+        return None;
+    }
+    let hub = ryter_core::McpHub::connect(servers).ok()?;
+    for status in hub.status() {
+        if let ryter_core::mcp::McpServerState::Down { reason } = &status.state {
+            eprintln!("ryter: MCP server {} didn't start: {reason}", status.name);
+        }
+    }
+    Some(Arc::new(std::sync::Mutex::new(hub)))
 }
 
 /// How a headless run came out: its outcome, its final text, the answer

@@ -434,6 +434,45 @@ pub fn event_line(ev: &ryter_core::AgentEvent) -> Option<String> {
     Some(line)
 }
 
+/// The session allows `--allow-mcp` sets, each `server` or
+/// `server:tool`: a server's tools, or one tool by name. A server the run's
+/// MCP servers don't name is refused, with the ones it has. A server as a
+/// whole leaves out the tools it marks destructive; naming one allows it.
+pub fn mcp_allows(
+    given: &[String],
+    servers: &std::collections::BTreeMap<String, ryter_core::config::McpServerConfig>,
+) -> Result<Vec<String>, String> {
+    let mut keys = Vec::new();
+    for g in given {
+        let (server, tool) = match g.split_once(':') {
+            Some((s, t)) => (s.trim(), Some(t.trim())),
+            None => (g.trim(), None),
+        };
+        if server.is_empty() || tool.is_some_and(str::is_empty) {
+            return Err(format!(
+                "--allow-mcp {g:?}: name a server, or a server and one of its tools \
+                 (github, github:create_issue)"
+            ));
+        }
+        if !servers.contains_key(server) {
+            let have = servers.keys().cloned().collect::<Vec<_>>().join(", ");
+            return Err(format!(
+                "--allow-mcp {g}: this run has no MCP server called {server} ({})",
+                if have.is_empty() {
+                    "it has none".to_string()
+                } else {
+                    format!("it has {have}")
+                }
+            ));
+        }
+        keys.push(match tool {
+            Some(t) => ryter_core::tools::mcp_allow_key(&format!("{server}__{t}")),
+            None => ryter_core::tools::mcp_server_allow_key(server),
+        });
+    }
+    Ok(keys)
+}
+
 /// A check's outcome as the record says it.
 pub fn check_word(check: Option<bool>) -> Option<&'static str> {
     check.map(|ok| if ok { "passed" } else { "failed" })
@@ -561,6 +600,36 @@ mod tests {
         assert!(p.starts_with("review\n\n[Piped input:"), "{p}");
         assert!(p.contains("\n````\n```rust"), "a longer fence: {p}");
         assert!(p.ends_with("```\n````"), "{p}");
+    }
+
+    #[test]
+    fn allow_mcp_names_a_server_or_one_of_its_tools() {
+        let servers: std::collections::BTreeMap<_, _> = [(
+            "gh".to_string(),
+            ryter_core::config::McpServerConfig {
+                command: "true".into(),
+                args: Vec::new(),
+                enabled: true,
+                env: Default::default(),
+                timeout_secs: None,
+            },
+        )]
+        .into();
+        assert_eq!(
+            mcp_allows(&["gh".into(), "gh:create_issue".into()], &servers).unwrap(),
+            ["mcp-server:gh", "mcp:gh__create_issue"]
+        );
+        let said = mcp_allows(&["other:x".into()], &servers).unwrap_err();
+        assert!(said.contains("no MCP server called other"), "{said}");
+        assert!(said.contains("it has gh"), "{said}");
+        for bad in ["", ":x", "gh:"] {
+            assert!(mcp_allows(&[bad.into()], &servers).is_err(), "{bad:?}");
+        }
+        assert!(
+            mcp_allows(&["gh".into()], &Default::default())
+                .unwrap_err()
+                .contains("it has none")
+        );
     }
 
     #[test]

@@ -80,8 +80,10 @@ pub fn decide(name: &str, args: &Value, ctx: &ToolContext) -> Decision {
         "patch" => Decision::Allow,
         // The model's own list, kept with the session; no file is touched.
         "todo_write" => Decision::Allow,
-        "grep" | "glob" | "search_tool" | "use_tool" | "ask_user" | "request_hat"
-        | "load_skill" | "show_page" => Decision::Allow,
+        "grep" | "glob" | "search_tool" | "ask_user" | "request_hat" | "load_skill"
+        | "show_page" => Decision::Allow,
+        // An MCP server's tool (D11, ruled 2026-12-18).
+        "use_tool" => decide_mcp(args, ctx),
         // Each asks the user itself, every time, whatever the session allows.
         "update_rules" | "present_plan" => Decision::Allow,
         // Ryter writes the entry itself, in one file, and says so in the chat.
@@ -134,6 +136,29 @@ pub fn decide(name: &str, args: &Value, ctx: &ToolContext) -> Decision {
         }
         _ => Decision::Deny,
     }
+}
+
+/// An MCP tool call (`use_tool`, D11). A tool its server marks read-only
+/// (`readOnlyHint`) runs in every mode without a question. Any other is
+/// refused in plan and asked about in build (auto mode works as one of the
+/// two): the card offers a yes for the session for that one tool, unless
+/// the server marks it destructive. A call that names no known tool is let
+/// through, and the call itself says what is wrong with it.
+fn decide_mcp(args: &Value, ctx: &ToolContext) -> Decision {
+    match mcp_tool(args, ctx) {
+        None => Decision::Allow,
+        Some(tool) if tool.read_only => Decision::Allow,
+        Some(_) if ctx.role == Role::Plan => Decision::Deny,
+        Some(_) => Decision::Ask,
+    }
+}
+
+/// The MCP tool a `use_tool` call names, as its server listed it: `None`
+/// when no server is connected or none has it.
+pub(crate) fn mcp_tool(args: &Value, ctx: &ToolContext) -> Option<crate::mcp::RemoteTool> {
+    let key = args.get("name").and_then(Value::as_str)?;
+    let hub = ctx.mcp.as_ref()?.lock().ok()?;
+    hub.tool(key)
 }
 
 fn decide_read(args: &Value, ctx: &ToolContext) -> Decision {

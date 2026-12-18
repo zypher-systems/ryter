@@ -1839,6 +1839,41 @@ pub fn mcp_file_ok(home: &Path) -> Result<()> {
     })
 }
 
+/// The outbound MCP servers in a file given for one run (`ryter -p
+/// --mcp-config <file>`), in place of `~/.ryter/mcp.toml`'s: TOML with the
+/// servers as `mcp.toml` holds them (`[servers.<name>]`) or as `config.toml`
+/// does (`[mcp_servers.<name>]`). A file that holds neither, won't parse or
+/// names a server badly is refused, with why.
+pub fn mcp_servers_from_file(path: &Path) -> Result<BTreeMap<String, McpServerConfig>> {
+    #[derive(Deserialize)]
+    struct Given {
+        #[serde(default)]
+        servers: Option<BTreeMap<String, McpServerConfig>>,
+        #[serde(default)]
+        mcp_servers: Option<BTreeMap<String, McpServerConfig>>,
+    }
+    let said = |why: String| Error::Config(format!("--mcp-config {}: {why}", path.display()));
+    let text = fs::read_to_string(path).map_err(|e| said(e.to_string()))?;
+    let given: Given = toml::from_str(&text).map_err(|e| said(e.to_string()))?;
+    let servers = match (given.servers, given.mcp_servers) {
+        (Some(_), Some(_)) => {
+            return Err(said(
+                "holds both [servers] and [mcp_servers]; keep one of them".into(),
+            ));
+        }
+        (Some(s), None) | (None, Some(s)) => s,
+        (None, None) => {
+            return Err(said(
+                "names no servers: write them as [servers.<name>] with a command".into(),
+            ));
+        }
+    };
+    for name in servers.keys() {
+        mcp_server_name_ok(name).map_err(said)?;
+    }
+    Ok(servers)
+}
+
 fn apply_mcp_file(cfg: &mut Config, path: &Path) {
     let Ok(text) = fs::read_to_string(path) else {
         return;

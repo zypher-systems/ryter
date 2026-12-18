@@ -10,8 +10,8 @@
       the project, the project's .env) pauses for a y/n.                ┊   asks when risky
                                                                         ┊ ◇ Auto  plans and builds
    ○ always                                                             ┊
-      a yes to everything inside the project; writes outside it and     ┊
-      to the project's .env still ask.                                  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+      a yes to everything inside the project; writes outside it, the    ┊
+      project's .env and MCP servers' tools still ask.                  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                                                                         ┊ Context
    ○ yolo                                                               ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
       a yes to every question, outside the project too. Root still      ┊ 12k of 256k           5%

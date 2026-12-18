@@ -1018,7 +1018,7 @@ function card(c) {
   const btn = (label, cls, value, key) =>
     el("button", { type: "button", class: "btn " + cls, onclick: cls === "btn-yes" ? yes(value) : () => answer(c.id, value) }, label, key ? el("span", { class: "kbd" }, key) : null);
   if (c.kind === "permission") {
-    const title = c.tool + (c.reads_only ? " · only reads" : "");
+    const title = (c.label || c.tool) + (c.reads_only ? " · only reads" : "") + (c.strict && c.label ? " · asked every time" : "");
     const risk = c.risk ? c.risk : c.strict
       ? "can't be undone: only Yes runs it"
       : c.no_undo ? "can change things · no checkpoint here, so /undo can't put it back" : "can change things · /undo covers the project's files";
