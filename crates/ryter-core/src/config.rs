@@ -1490,7 +1490,13 @@ pub fn load_at(home: &Path, project_root: Option<&Path>, trusted: bool) -> Resul
                     ));
                     cfg.cache = own_cache;
                 }
-                check_key_file_mode(&project, &cfg)?;
+                // Only a key the project's file itself holds makes its mode
+                // matter: the merged config also carries the user's own key,
+                // which refused every trusted project with a plain 0644
+                // .ryter/config.toml once ~/.ryter/config.toml held one.
+                if file_has_api_key(&project) {
+                    check_mode_0600(&project)?;
+                }
             }
         }
     }
@@ -2794,6 +2800,22 @@ fn validate(cfg: &Config) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Whether `path`, a config file, names an `api_key` for any of its
+/// connections (`[connections.x] api_key`). A file that doesn't parse says
+/// no here: the loader reports it.
+fn file_has_api_key(path: &Path) -> bool {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|t| toml::from_str::<toml::Value>(&t).ok())
+        .and_then(|v| v.get("connections").and_then(|c| c.as_table()).cloned())
+        .is_some_and(|conns| {
+            conns.values().any(|c| {
+                c.get("api_key")
+                    .is_some_and(|k| !k.as_str().unwrap_or("x").is_empty())
+            })
+        })
 }
 
 fn check_key_file_mode(path: &Path, cfg: &Config) -> Result<()> {
@@ -5574,5 +5596,35 @@ mod tests {
         };
         save_settings_with(dir.path(), &cfg, &clear).unwrap();
         assert_eq!(load_at(dir.path(), None, false).unwrap().browser.path, None);
+    }
+
+    /// A trusted project's own `.ryter/config.toml` (0644, no key) loads
+    /// while the user's 0600 config.toml holds a key: it used to be refused
+    /// as if it held the user's key. A project file with its own key still
+    /// has to be 0600.
+    #[cfg(unix)]
+    #[test]
+    fn a_projects_keyless_config_loads_beside_the_users_key() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::TempDir::new().unwrap();
+        let root = tempfile::TempDir::new().unwrap();
+        let user = home.path().join("config.toml");
+        fs::write(&user, "[connections.mine]\nkind = \"openai_compat\"\nbase_url = \"http://127.0.0.1:9/v1\"\napi_key = \"k\"\n").unwrap();
+        fs::set_permissions(&user, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::create_dir_all(root.path().join(".ryter")).unwrap();
+        let project = root.path().join(".ryter/config.toml");
+        fs::write(
+            &project,
+            "[[hooks]]\nevent = \"Stop\"\ncommand = \"true\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&project, fs::Permissions::from_mode(0o644)).unwrap();
+        load_at(home.path(), Some(root.path()), true).expect("a keyless project file loads");
+        fs::write(&project, "[connections.p]\nkind = \"openai_compat\"\nbase_url = \"http://127.0.0.1:9/v1\"\napi_key = \"pk\"\n").unwrap();
+        fs::set_permissions(&project, fs::Permissions::from_mode(0o644)).unwrap();
+        let err = load_at(home.path(), Some(root.path()), true)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("contains api_key"), "{err}");
     }
 }
