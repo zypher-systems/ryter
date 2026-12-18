@@ -122,7 +122,7 @@ async fn the_page_is_an_image_and_the_browser_is_approved_once() {
         true,
     )
     .await;
-    let real = std::fs::canonicalize(&browser).unwrap();
+    let real = browser.clone();
     assert_eq!(
         asked,
         [format!("view_page: run the browser {}", real.display())]
@@ -256,7 +256,7 @@ async fn headless_runs_only_on_a_flag_and_keeps_nothing() {
     agent.ctx.always_approve = true;
     let (_, result, _) = view(&mut agent, json!({}), Permission::Allow, false).await;
     assert_eq!(result.parts.len(), 1, "{}", result.content);
-    let real = std::fs::canonicalize(&browser).unwrap();
+    let real = browser.clone();
     assert!(!crate::browser::approved(home.path(), cwd.path(), &real));
 }
 
@@ -287,12 +287,7 @@ async fn a_model_without_vision_gets_a_line() {
     let bin = TempDir::new().unwrap();
     let browser = fake_browser(bin.path());
     let (home, _cwd, _path, mut agent) = planner(Some(&browser));
-    crate::browser::approve(
-        home.path(),
-        &agent.root(),
-        &std::fs::canonicalize(&browser).unwrap(),
-    )
-    .unwrap();
+    crate::browser::approve(home.path(), &agent.root(), &browser).unwrap();
     crate::llm::model_cache::save(
         home.path(),
         "spacexsi",

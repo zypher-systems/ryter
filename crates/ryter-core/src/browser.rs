@@ -9,8 +9,11 @@
 //!
 //! The page is the product's own: the address must be at the run file's
 //! `ready` address (its scheme, host and port), on this machine. Every
-//! other address is refused here; the web tools' rules for the rest of the
-//! web are not changed by this.
+//! other address is refused here, and the browser is held to that address
+//! while it runs: every other host, a redirect's or a script's, a
+//! subresource's or a navigation's, goes to a proxy that doesn't exist
+//! ([`browser_args`]). The web tools' rules for the rest of the web are not
+//! changed by this.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -65,6 +68,11 @@ pub fn no_browser() -> String {
 /// The browser to run: the configured one when there is one, otherwise the
 /// first of [`NAMES`] in the folders `path` lists (the process's `PATH`).
 /// `Err` is what the model is told.
+///
+/// The path is kept as found, never resolved through its links: a snap's
+/// `/snap/bin/chromium` is a link to `/usr/bin/snap`, which picks the app
+/// to start by the name it was run as, so the link's own path is the one
+/// to run (and the one the user approves).
 pub fn find(
     configured: Option<&str>,
     path: Option<&std::ffi::OsStr>,
@@ -72,7 +80,7 @@ pub fn find(
     if let Some(c) = configured.map(str::trim).filter(|c| !c.is_empty()) {
         let p = crate::net::expand_home(c);
         return if runnable(&p) {
-            Ok(std::fs::canonicalize(&p).unwrap_or(p))
+            Ok(as_found(p))
         } else {
             Err(format!(
                 "the browser set in {TUI_SETTING} ({c}) is not a program that can be run. Tell \
@@ -87,7 +95,7 @@ pub fn find(
         for dir in &dirs {
             let p = dir.join(name);
             if runnable(&p) {
-                return Ok(std::fs::canonicalize(&p).unwrap_or(p));
+                return Ok(as_found(p));
             }
         }
     }
@@ -110,6 +118,12 @@ thread_local! {
     /// This thread's `PATH` for [`search_path`], in tests.
     pub(crate) static TEST_PATH: std::cell::RefCell<Option<std::ffi::OsString>> =
         const { std::cell::RefCell::new(None) };
+}
+
+/// `p` made absolute (a relative `PATH` entry, say) without following its
+/// links; see [`find`].
+fn as_found(p: PathBuf) -> PathBuf {
+    std::path::absolute(&p).unwrap_or(p)
 }
 
 fn runnable(p: &Path) -> bool {
@@ -297,11 +311,24 @@ impl Drop for Scratch {
     }
 }
 
+/// The proxy every address but the product's is sent to. `.invalid` never
+/// resolves (RFC 6761), so a request sent there fails at once, and
+/// Chromium does not fall back to a direct connection for a proxy set on
+/// its command line.
+pub const NO_PROXY: &str = "http://ryter-view-page.invalid:9";
+
 /// The arguments the browser is run with: headless, a fresh profile of its
 /// own, the screenshot to `shot`, and the page last. Its sandbox is left as
 /// Chromium sets it.
+///
+/// The browser reaches only the page's own `host:port`: everything else
+/// goes to [`NO_PROXY`] and fails, whether a redirect, a meta refresh, a
+/// script's navigation or a subresource asks for it. `<-loopback>` takes
+/// away Chromium's own exception for this machine's addresses, so another
+/// port here is held back too, and WebRTC is kept off UDP that the proxy
+/// can't see.
 pub fn browser_args(profile: &Path, shot: &Path, (w, h): (u32, u32), url: &str) -> Vec<String> {
-    vec![
+    let mut args: Vec<String> = vec![
         "--headless=new".into(),
         "--disable-gpu".into(),
         "--no-first-run".into(),
@@ -309,8 +336,13 @@ pub fn browser_args(profile: &Path, shot: &Path, (w, h): (u32, u32), url: &str) 
         format!("--user-data-dir={}", profile.display()),
         format!("--screenshot={}", shot.display()),
         format!("--window-size={w},{h}"),
-        url.into(),
-    ]
+        format!("--proxy-server={NO_PROXY}"),
+    ];
+    let own = origin(url).map_or_else(String::new, |(_, host, port)| format!("{host}:{port};"));
+    args.push(format!("--proxy-bypass-list={own}<-loopback>"));
+    args.push("--force-webrtc-ip-handling-policy=disable_non_proxied_udp".into());
+    args.push(url.into());
+    args
 }
 
 /// Shoot `url` at `size` with `browser`, in `cwd`, within `timeout`. The
@@ -431,15 +463,9 @@ mod tests {
         let empty = tempfile::tempdir().unwrap();
         // On PATH, by one of its names.
         let path = std::env::join_paths([empty.path(), dir.path()]).unwrap();
-        assert_eq!(
-            find(None, Some(&path)).unwrap(),
-            std::fs::canonicalize(&fake).unwrap()
-        );
+        assert_eq!(find(None, Some(&path)).unwrap(), fake);
         // Where the user set it, PATH or not.
-        assert_eq!(
-            find(Some(&fake.display().to_string()), None).unwrap(),
-            std::fs::canonicalize(&fake).unwrap()
-        );
+        assert_eq!(find(Some(&fake.display().to_string()), None).unwrap(), fake);
         // Set to something that isn't there: said, not looked past.
         let wrong = find(Some("/no/such/chromium"), Some(&path)).unwrap_err();
         assert!(wrong.contains("/settings → browser"), "{wrong}");
@@ -557,8 +583,15 @@ mod tests {
         assert!(args[4].starts_with("--user-data-dir="));
         assert!(args[5].starts_with("--screenshot="));
         assert_eq!(args[6], "--window-size=800,600");
-        assert_eq!(args[7], "http://127.0.0.1:9/");
-        assert_eq!(args.len(), 8);
+        // Held to the page's own host and port.
+        assert_eq!(args[7], format!("--proxy-server={NO_PROXY}"));
+        assert_eq!(args[8], "--proxy-bypass-list=127.0.0.1:9;<-loopback>");
+        assert_eq!(
+            args[9],
+            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
+        );
+        assert_eq!(args[10], "http://127.0.0.1:9/");
+        assert_eq!(args.len(), 11);
         // No sandbox flag: Chromium's own is left as it is.
         assert!(!args.iter().any(|a| a.contains("sandbox")));
         // The fresh profile and the shot are gone with the call.
@@ -611,5 +644,82 @@ mod tests {
         .unwrap_err();
         assert!(why.contains("took longer"), "{why}");
         assert!(t0.elapsed() < Duration::from_secs(10));
+    }
+
+    /// A link is run by its own path, not the file it points to: a snap's
+    /// `/snap/bin/chromium` → `/usr/bin/snap` picks the app by that name.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_browser_is_run_and_approved_by_the_links_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("snap");
+        // A multicall program: what it does depends on the name it was run as.
+        std::fs::write(
+            &real,
+            format!(
+                "#!/bin/sh\ncase \"$(basename \"$0\")\" in\n  chromium) for a in \"$@\"; do case \"$a\" in --screenshot=*) cp '{png}' \"${{a#--screenshot=}}\" ;; esac; done ;;\n  *) echo \"unknown flag $1\" >&2; exit 1 ;;\nesac\n",
+                png = {
+                    let png = dir.path().join("sample.png");
+                    std::fs::write(&png, crate::media::SAMPLE_PNG).unwrap();
+                    png.display().to_string()
+                }
+            ),
+        )
+        .unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let bin = dir.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let link = bin.join("chromium");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        let found = find(None, Some(bin.as_os_str())).unwrap();
+        assert_eq!(found, link);
+        assert_eq!(find(Some(&link.display().to_string()), None).unwrap(), link);
+        let cancel = crate::cancel::Cancel::new();
+        let part = screenshot(
+            &found,
+            "http://127.0.0.1:9/",
+            (800, 600),
+            dir.path(),
+            TIMEOUT,
+            &cancel,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(part.is_image());
+        // The yes names the link, and the target is another browser.
+        let home = tempfile::tempdir().unwrap();
+        approve(home.path(), dir.path(), &found).unwrap();
+        assert!(approved(home.path(), dir.path(), &link));
+        assert!(!approved(home.path(), dir.path(), &real));
+    }
+
+    #[test]
+    fn the_browser_is_held_to_the_pages_own_host_and_port() {
+        let args =
+            |url: &str| browser_args(Path::new("/p"), Path::new("/s.png"), DEFAULT_SIZE, url);
+        for (url, bypass) in [
+            (
+                "http://localhost:8000/settings",
+                "localhost:8000;<-loopback>",
+            ),
+            ("http://127.0.0.1/", "127.0.0.1:80;<-loopback>"),
+            ("https://[::1]:8443/a?b", "[::1]:8443;<-loopback>"),
+        ] {
+            let a = args(url);
+            assert!(a.contains(&format!("--proxy-server={NO_PROXY}")), "{a:?}");
+            assert!(
+                a.contains(&format!("--proxy-bypass-list={bypass}")),
+                "{a:?}"
+            );
+            assert_eq!(a.last().unwrap(), url);
+        }
+        // The proxy can't be reached: `.invalid` never resolves.
+        assert!(origin(NO_PROXY).unwrap().1.ends_with(".invalid"));
+        // Nothing is let past for an address with no origin.
+        assert!(args("not a url").contains(&"--proxy-bypass-list=<-loopback>".to_string()));
     }
 }
