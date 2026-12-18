@@ -1203,28 +1203,51 @@ mod tests {
 
     /// #205: a call whose tool failed reads as failed from the event log
     /// beside the transcript, and one Ryter answered with a stand-in when
-    /// the turn stopped as interrupted.
+    /// the turn stopped as interrupted. The log is written as the session
+    /// writes it, and where its flag and the text disagree the flag wins:
+    /// `error: …` logged as done reads ok, plain text logged as an error
+    /// reads failed.
     #[test]
     fn history_takes_each_calls_ending_from_the_log() {
+        use ryter_core::AgentEvent;
         let dir = tempfile::TempDir::new().unwrap();
         let missing = "read_file failed: No such file or directory (os error 2)";
+        let looks_bad = "error: none found\n";
+        let looks_fine = "all good";
+        let cancelled = ryter_core::session::CANCELLED;
         let lines = [
             json!({"role": "user", "content": "read it"}),
             json!({"role": "assistant", "content": "", "tool_calls": [
                 {"id": "a", "name": "read_file", "arguments": "{\"path\":\"a.rs\"}"},
                 {"id": "b", "name": "bash", "arguments": "{\"command\":\"ls\"}"},
+                {"id": "c", "name": "bash", "arguments": "{\"command\":\"grep x\"}"},
+                {"id": "d", "name": "bash", "arguments": "{\"command\":\"make\"}"},
             ]}),
             json!({"role": "tool", "content": missing, "tool_call_id": "a"}),
-            json!({"role": "tool", "content": ryter_core::session::CANCELLED, "tool_call_id": "b"}),
+            json!({"role": "tool", "content": cancelled, "tool_call_id": "b"}),
+            json!({"role": "tool", "content": looks_bad, "tool_call_id": "c"}),
+            json!({"role": "tool", "content": looks_fine, "tool_call_id": "d"}),
         ];
         let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
         std::fs::write(dir.path().join("transcript.jsonl"), text).unwrap();
         let events: String = [
-            json!({"kind": "tool_result", "id": "a", "output": missing, "is_error": true}),
-            json!({"kind": "tool_result", "id": "b", "output": ryter_core::session::CANCELLED, "is_error": true}),
+            ("a", missing, true),
+            ("b", cancelled, true),
+            ("c", looks_bad, false),
+            ("d", looks_fine, true),
         ]
         .iter()
-        .map(|l| format!("{l}\n"))
+        .map(|(id, output, is_error)| {
+            let line = serde_json::to_string(&AgentEvent::ToolResult {
+                id: (*id).into(),
+                output: (*output).into(),
+                is_error: *is_error,
+                duration_ms: Some(1),
+                diff: None,
+            })
+            .unwrap();
+            format!("{line}\n")
+        })
         .collect();
         std::fs::write(dir.path().join(ryter_core::session::EVENTS_FILE), events).unwrap();
         let items = history_of(&dir.path().join("transcript.jsonl"));
@@ -1233,7 +1256,7 @@ mod tests {
             .filter(|i| i["kind"] == "tool")
             .map(|i| i["outcome"].as_str().unwrap())
             .collect();
-        assert_eq!(tools, ["failed", "interrupted"]);
+        assert_eq!(tools, ["failed", "interrupted", "ok", "failed"]);
     }
 
     #[test]

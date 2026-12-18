@@ -86,8 +86,10 @@ pub fn logged(dir: &Path) -> Vec<Logged> {
     };
     let mut out = Vec::new();
     for line in BufReader::new(file).lines().map_while(Result::ok) {
-        // Most of a log is streamed text; only results count here.
-        if !line.starts_with("{\"kind\":\"tool_result\"") {
+        // Most of a log is streamed text: skip what cannot be a result
+        // before parsing. The kind is read from the parsed line, wherever
+        // its key sits, never from how the line happens to start.
+        if !line.contains("\"tool_result\"") {
             continue;
         }
         if let Ok(AgentEvent::ToolResult {
@@ -115,6 +117,10 @@ pub fn logged(dir: &Path) -> Vec<Logged> {
 pub fn failed(output: &str) -> bool {
     let c = output.trim_start();
     if c.starts_with("error") || c.starts_with("denied") || c.starts_with("unknown tool ") {
+        return true;
+    }
+    // Arguments that were not JSON, as older sessions worded the refusal.
+    if ryter_core::session::bad_arguments_refusal(c) {
         return true;
     }
     // `<tool> failed: <why>` from the tool layer, `hook denied: <why>`
@@ -174,7 +180,10 @@ pub fn outcome(output: &str, is_error: Option<bool>) -> Outcome {
 /// `log` is the session's event log ([`logged`]). Each result is matched to
 /// a logged one by id and text, from the end, so the reused ids pair with
 /// their own and a compacted transcript, missing the log's oldest rows,
-/// still pairs with the newest.
+/// still pairs with the newest. Compaction also shortens older results in
+/// the transcript while the log keeps them whole: a result that matches no
+/// logged text exactly pairs with a logged one of its id that compaction
+/// would shorten to it.
 pub fn calls(messages: &[Message], log: &[Logged]) -> Vec<Call> {
     let mut out: Vec<Call> = Vec::new();
     for (i, m) in messages.iter().enumerate() {
@@ -222,7 +231,13 @@ pub fn calls(messages: &[Message], log: &[Logged]) -> Vec<Call> {
     for &(_, k) in answered.iter().rev() {
         let c = &out[k];
         if let Some(same) = left.get_mut(c.id.as_str()) {
-            if let Some(at) = same.iter().rposition(|l| l.output == c.output) {
+            let at = same.iter().rposition(|l| l.output == c.output).or_else(|| {
+                same.iter().rposition(|l| {
+                    ryter_core::compact::shortened_output(&l.output).as_deref()
+                        == Some(c.output.as_str())
+                })
+            });
+            if let Some(at) = at {
                 flags[k] = Some(same.remove(at).is_error);
             }
         }
@@ -439,6 +454,110 @@ mod tests {
         })
         .unwrap();
         assert_eq!(logged(&s.dir), [log("a", MISSING, true)]);
+    }
+
+    fn logged_line(id: &str, output: &str, is_error: bool) -> String {
+        serde_json::to_string(&AgentEvent::ToolResult {
+            id: id.into(),
+            output: output.into(),
+            is_error,
+            duration_ms: Some(1),
+            diff: None,
+        })
+        .unwrap()
+    }
+
+    /// #205: the log is read as JSON, whatever order its keys are in, and
+    /// where it and the text disagree the log wins both ways.
+    #[test]
+    fn the_log_wins_where_it_and_the_text_disagree() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let sorted = serde_json::json!({
+            "diff": null,
+            "duration_ms": 1,
+            "id": "c",
+            "is_error": true,
+            "kind": "tool_result",
+            "output": "fine",
+        });
+        let lines = [
+            serde_json::to_string(&AgentEvent::Token {
+                text: "tool_result".into(),
+            })
+            .unwrap(),
+            logged_line("a", "error: none found\n", false),
+            logged_line("b", "all good", true),
+            sorted.to_string(),
+        ];
+        std::fs::write(
+            dir.path().join(ryter_core::session::EVENTS_FILE),
+            lines.join("\n") + "\n",
+        )
+        .unwrap();
+        let read = logged(dir.path());
+        assert_eq!(
+            read,
+            [
+                log("a", "error: none found\n", false),
+                log("b", "all good", true),
+                log("c", "fine", true),
+            ]
+        );
+        let messages = [
+            asks(&[("a", "bash"), ("b", "bash"), ("c", "read_file")]),
+            result("a", "error: none found\n"),
+            result("b", "all good"),
+            result("c", "fine"),
+        ];
+        // The text alone reads the other way each time.
+        let guessed: Vec<Outcome> = calls(&messages, &[]).iter().map(|c| c.outcome).collect();
+        assert_eq!(guessed, [Outcome::Failed, Outcome::Ok, Outcome::Ok]);
+        let got: Vec<Outcome> = calls(&messages, &read).iter().map(|c| c.outcome).collect();
+        assert_eq!(got, [Outcome::Ok, Outcome::Failed, Outcome::Failed]);
+    }
+
+    /// #205: compaction shortens an older result in the transcript while
+    /// the log keeps it whole; it still pairs with its logged flag.
+    #[test]
+    fn a_result_shortened_by_compaction_keeps_its_logged_flag() {
+        // Plain text that reads as done; the log says it failed.
+        let long: String = (0..400).map(|n| format!("line {n}\n")).collect();
+        let messages = vec![
+            msg("user", "fix it"),
+            asks(&[("a", "bash")]),
+            result("a", &long),
+            asks(&[("b", "read_file")]),
+            result("b", "fn main() {}"),
+        ];
+        let compacted = ryter_core::compact::compact(&messages, "", 1, 10_000);
+        let short = &compacted[2].content;
+        assert_ne!(short, &long, "compaction left the result whole");
+        assert!(short.contains("[earlier tool output shortened"), "{short}");
+        let saved = [log("a", &long, true), log("b", "fn main() {}", false)];
+        let got = calls(&compacted, &saved);
+        assert_eq!(got[0].outcome, Outcome::Failed);
+        assert_eq!(got[1].outcome, Outcome::Ok);
+        // Without the log it would have read as done.
+        assert_eq!(calls(&compacted, &[])[0].outcome, Outcome::Ok);
+    }
+
+    /// #205: arguments that were not JSON are the model's failure, not a
+    /// call the turn stopped before, in either wording.
+    #[test]
+    fn arguments_that_were_not_json_read_as_failed() {
+        let new = ryter_core::session::bad_arguments("EOF while parsing");
+        let old = "not run: the arguments were not valid JSON (EOF while parsing). Send the \
+                   call again with the arguments as one JSON object.";
+        for refused in [new.as_str(), old] {
+            let messages = [asks(&[("a", "bash")]), result("a", refused)];
+            for saved in [vec![], vec![log("a", refused, true)]] {
+                assert_eq!(
+                    calls(&messages, &saved)[0].outcome,
+                    Outcome::Failed,
+                    "{refused}"
+                );
+            }
+        }
     }
 
     #[test]

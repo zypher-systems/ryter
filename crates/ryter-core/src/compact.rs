@@ -358,11 +358,10 @@ pub fn compact(
         .rposition(|m| m.tool_calls.as_ref().is_some_and(|c| !c.is_empty()))
         .unwrap_or(0);
     for m in &mut out[..latest_call] {
-        if m.role == "tool" && m.content.len() > SHORTEN_OVER {
-            m.content = shorten(
-                &m.content,
-                "\n[earlier tool output shortened; re-read the source if needed]\n",
-            );
+        if m.role == "tool" {
+            if let Some(short) = shortened_output(&m.content) {
+                m.content = short;
+            }
         }
         if let Some(calls) = &mut m.tool_calls {
             for c in calls {
@@ -390,6 +389,18 @@ pub fn compact(
     } else {
         messages.to_vec()
     }
+}
+
+/// What compaction leaves of an older tool result: `None` when it is kept
+/// whole. Public so a saved session's results can still be matched to the
+/// event log's full outputs after compaction shortened them.
+pub fn shortened_output(output: &str) -> Option<String> {
+    (output.len() > SHORTEN_OVER).then(|| {
+        shorten(
+            output,
+            "\n[earlier tool output shortened; re-read the source if needed]\n",
+        )
+    })
 }
 
 /// `s` with only [`KEEP_EACH_END`] bytes of each end, `mark` between.

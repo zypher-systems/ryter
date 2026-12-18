@@ -743,15 +743,60 @@ const CARD_KEYS = {
 // meant for something else (sending a message, say), not the card.
 const CARD_GUARD_MS = 500;
 
+// The TUI's ENTER_REPEAT_MS: an Enter this soon after the one before is the
+// same key still held, where the browser doesn't say so (a key held from
+// before the window had focus, or a system that sends no repeat flag).
+const ENTER_REPEAT_MS = 200;
+
+// When the last Enter went down, anywhere in the window: the message box's
+// send included, since this capture handler sees every key before the box
+// does.
+let lastEnter = -Infinity;
+
+// Esc on a focused card answers no to it, as the TUI's Esc does on a
+// permission card (deny) and a plan or run (reject); Esc in a plan's change
+// field closes the field, as the TUI's leaves its adjust pane. Anywhere
+// else Esc keeps its meaning (stop the turn). Returns whether it took Esc.
+function cardEscape(e) {
+  // An open rail takes Esc first, as it does from everything else.
+  if ($("app").classList.contains("rail-open")) return false;
+  const a = document.activeElement;
+  const node = a && a.closest ? a.closest(".card") : null;
+  if (!node) return false;
+  const entry = [...S.cards.values()].find((c) => c.node === node);
+  if (!entry || !CARD_KEYS[entry.card.kind]) return false;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  // A held Esc is the one that was stopping the turn, not an answer.
+  if (e.repeat) return true;
+  if (a.tagName === "TEXTAREA") {
+    a.value = "";
+    a.hidden = true;
+    node.focus({ preventScroll: true });
+    return true;
+  }
+  answer(entry.card.id, CARD_KEYS[entry.card.kind].no);
+  return true;
+}
+
 // Enter, Shift+Enter and N answer the newest permission, plan or run card,
 // when the message box is empty: the TUI's keys. A card's own field (the
 // change to a plan) takes its keys as typing, and a focused button its
 // Enter as a click.
 document.addEventListener("keydown", (e) => {
+  // Every Enter is noted before anything can turn it away, so the next one
+  // is measured from it.
+  const now = performance.now();
+  let held = false;
+  if (e.key === "Enter") {
+    held = e.repeat || now - lastEnter < ENTER_REPEAT_MS;
+    lastEnter = now;
+  }
   if (composing(e)) return;
   // A sheet or menu over the conversation has the keys: its Enter and N
   // are not answers to a card it hides.
   if (covered()) return;
+  if (e.key === "Escape" && cardEscape(e)) return;
   const t = e.target;
   if (t && (t.tagName === "INPUT" || (t.tagName === "TEXTAREA" && (t.id !== "input" || t.value)))) return;
   if (e.key === "Enter" && t && t.tagName === "BUTTON" && t.closest(".card")) return;
@@ -766,8 +811,9 @@ document.addEventListener("keydown", (e) => {
   if (!yes && !always && !no) return;
   e.preventDefault();
   // A held key, or one pressed as the card appeared, is no answer: the
-  // TUI's guard, where a browser says a held key outright.
-  if (e.repeat || performance.now() - top.shown < CARD_GUARD_MS) return;
+  // TUI's guards, where a browser says a held key outright and where it
+  // doesn't (an Enter hard on the heels of the last).
+  if (e.repeat || held || now - top.shown < CARD_GUARD_MS) return;
   if (!no && readFirst(top)) return;
   answer(top.card.id, always ? "always" : yes ? keys.yes : keys.no);
 }, true);

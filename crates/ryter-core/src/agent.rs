@@ -239,10 +239,7 @@ async fn scout_rounds(
                 return Err(Error::Cancelled);
             }
             let out = match serde_json::from_str::<Value>(&tc.arguments) {
-                Err(e) => ToolOutput::err(format!(
-                    "not run: the arguments were not valid JSON ({e}). Send the call \
-                     again with the arguments as one JSON object."
-                )),
+                Err(e) => ToolOutput::err(crate::session::bad_arguments(e)),
                 Ok(_) if !crate::tools::SCOUT_TOOLS.contains(&tc.name.as_str()) => {
                     ToolOutput::err(format!(
                         "{} is not the scout's: it has read_file, list_dir, grep and glob \
@@ -1391,10 +1388,9 @@ impl Agent {
                     ),
                     // Run with `null` arguments, the call was refused as
                     // "outside policy" and the model resent the same JSON.
-                    Err(e) => Ok(crate::tools::ToolOutput::err(format!(
-                        "not run: the arguments were not valid JSON ({e}). Send the call \
-                         again with the arguments as one JSON object."
-                    ))),
+                    Err(e) => Ok(crate::tools::ToolOutput::err(
+                        crate::session::bad_arguments(e),
+                    )),
                     // The scout streams its own rounds: not a closure for
                     // `with_hooks`. Its reads run through the hooks one by one.
                     Ok(_) if call.name == "scout" => self.scout(&call.id, &args).await,
@@ -9346,6 +9342,14 @@ mod tests {
             .find(|m| m.role == "tool")
             .unwrap();
         assert!(tool.content.contains("not valid JSON"), "{}", tool.content);
+        // #205: the model's call failed; a saved session read back must
+        // not show it as a call the turn stopped before.
+        assert!(
+            !crate::session::never_ran(&tool.content),
+            "{}",
+            tool.content
+        );
+        assert!(crate::session::bad_arguments_refusal(&tool.content));
     }
 
     /// The project map is made when the session's first turn begins and
