@@ -30,6 +30,9 @@ pub const AGENT_EVENT: &str = "agent";
 pub const ASK_EVENT: &str = "ask";
 /// A card was answered, or the turn it belonged to ended.
 pub const ASK_DONE_EVENT: &str = "ask_done";
+/// A form's values didn't check (0.79.0): `id`, the card, stays open, and
+/// `message` says what is wrong, in ryter-app's words.
+pub const CARD_WARN_EVENT: &str = "card_warn";
 /// The files that differ from the last commit.
 pub const CHANGES_EVENT: &str = "changes";
 /// The project's sessions, newest first.
@@ -59,7 +62,7 @@ pub const SENT_EVENT: &str = "sent";
 /// and `level` (`warn`, or none).
 pub const SAY_EVENT: &str = "say";
 /// The palette's rows for your commands and skills (ryter-app's
-/// `slash::entries`).
+/// `slash::entries`), and the MCP servers' prompts (`slash::mcp_entries`).
 pub const SLASH_EVENT: &str = "slash";
 /// The project files that match an `@` mention being typed (#219).
 pub const MENTIONS_EVENT: &str = "mentions";
@@ -610,7 +613,7 @@ fn send_init(s: &Session, app: &AppHandle) {
         "context_windows": s.cfg.context_windows,
         "version": env!("CARGO_PKG_VERSION"),
         // Your commands and skills, for the palette.
-        "slash": ryter_app::slash::entries(&commands(s).load()),
+        "slash": slash_rows(s),
         // What waits beside the box, drawn again on a reload.
         "attachments": crate::attach::tray_json(&s.tray),
         // What waits its turn, drawn again on a reload.
@@ -723,8 +726,15 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
         AgentEvent::ModelsListed { .. } => {
             let _ = s.engine.work.send(Work::Context);
         }
-        // Kept for the settings sheet, which can open after the event.
-        AgentEvent::McpStatus { servers } => s.mcp_status = servers.clone(),
+        // Kept for the settings sheet, which can open after the event; its
+        // prompts are palette rows, and its resources `@` rows (0.79.0).
+        AgentEvent::McpStatus { servers } => {
+            let prompts_before = mcp_prompts(&s.mcp_status);
+            s.mcp_status = servers.clone();
+            if mcp_prompts(&s.mcp_status) != prompts_before {
+                let _ = app.emit(SLASH_EVENT, &slash_rows(s));
+            }
+        }
         AgentEvent::Session { id, title } => {
             s.session_id = id.clone();
             settings::seen(settings::Seen {
@@ -1338,14 +1348,20 @@ fn message(s: &mut Session, app: &AppHandle, text: &str, hold: bool) {
             (e.shown, e.prompt)
         }
         Slash::Removed(hint) => return say(app, &hint, Some("warn")),
-        // Screens part of 0.79.0: sent as `Work::McpPrompt`.
+        // An MCP server's prompt (0.79.0): the worker gets its text from
+        // the server (`prompts/get`) and sends that as the message. It
+        // can't steer or wait on the queue, which hold words only.
         Slash::McpPrompt(call) => {
-            let name = ryter_core::mcp::prompt_command(&call.server, &call.prompt);
-            return say(
-                app,
-                &ryter_app::slash::mcp_prompt_needs_screen(&name),
-                Some("warn"),
-            );
+            if route != Route::Send {
+                let name = ryter_core::mcp::prompt_command(&call.server, &call.prompt);
+                return say(
+                    app,
+                    &ryter_app::slash::mcp_prompt_between_turns(&name),
+                    Some("warn"),
+                );
+            }
+            let _ = app.emit(SENT_EVENT, &json!({ "text": call.shown, "steer": false }));
+            return start_mcp_prompt(s, app, call);
         }
         Slash::BuiltIn { name, .. } => {
             return say(
@@ -1401,6 +1417,45 @@ fn start_turn(s: &mut Session, app: &AppHandle, text: String) {
         reply: None,
         inbound: None,
     });
+}
+
+/// Hand an MCP prompt to the worker, with the tray, as [`start_turn`]
+/// hands a message. A prompt that can't be had starts no turn: its files
+/// and its line come back (`give_back` on its error), as for a model that
+/// refused them.
+fn start_mcp_prompt(s: &mut Session, app: &AppHandle, call: ryter_app::slash::McpPromptCall) {
+    let attachments = crate::attach::hand_over(&mut s.tray, &mut s.sent, &call.shown);
+    if !attachments.is_empty() {
+        crate::attach::turn_started(&mut s.sent);
+        emit_tray(s, app, None);
+    }
+    s.turn.sent();
+    let _ = s.engine.work.send(Work::McpPrompt { call, attachments });
+}
+
+/// The palette's rows: your commands and skills, then the prompts of the
+/// MCP servers that are up, as the TUI's palette lists them.
+fn slash_rows(s: &Session) -> Vec<ryter_app::slash::Entry> {
+    palette_rows(&commands(s).load(), &s.mcp_status)
+}
+
+fn palette_rows(
+    catalog: &ryter_core::SlashCatalog,
+    status: &[ryter_core::McpServerStatus],
+) -> Vec<ryter_app::slash::Entry> {
+    let mut rows = ryter_app::slash::entries(catalog);
+    rows.extend(ryter_app::slash::mcp_entries(&mcp_prompts(status)));
+    rows
+}
+
+/// Every prompt the servers that are up offer.
+fn mcp_prompts(status: &[ryter_core::McpServerStatus]) -> Vec<ryter_core::mcp::McpPrompt> {
+    status.iter().flat_map(|m| m.prompts.clone()).collect()
+}
+
+/// Every resource the servers that are up offer, for `@`.
+fn mcp_resources(status: &[ryter_core::McpServerStatus]) -> Vec<ryter_core::mcp::McpResource> {
+    status.iter().flat_map(|m| m.resources.clone()).collect()
 }
 
 /// The oldest queued message, sent as a turn of its own once none is
@@ -1474,7 +1529,7 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
     match c {
         Cmd::Hello => send_init(s, app),
         Cmd::SlashList => {
-            let _ = app.emit(SLASH_EVENT, &ryter_app::slash::entries(&commands(s).load()));
+            let _ = app.emit(SLASH_EVENT, &slash_rows(s));
         }
         Cmd::Send(text) => message(s, app, &text, false),
         Cmd::Queue(text) => message(s, app, &text, true),
@@ -1766,7 +1821,12 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
         }
         Cmd::Mentions(query) => {
             let generation = s.mention_index.generation();
-            let found = mention_matches(&s.mention_index, &s.cwd, &query);
+            let found = mention_matches(
+                &s.mention_index,
+                &s.cwd,
+                &query,
+                &mcp_resources(&s.mcp_status),
+            );
             s.mention_waiting = (found["reading"] == true).then_some((query, generation));
             let _ = app.emit(MENTIONS_EVENT, &found);
         }
@@ -1986,7 +2046,7 @@ fn answer_card(s: &mut Session, app: &AppHandle, id: u64, answer: &Value) {
     // A form whose values don't check stays open, and the page is told why.
     if let Some(Pending::Form(form, _)) = s.pending.get(&id) {
         if let Err(why) = form_answer(form, answer) {
-            say(app, &why, Some("warn"));
+            let _ = app.emit(CARD_WARN_EVENT, &json!({ "id": id, "message": why }));
             return;
         }
     }
@@ -2647,12 +2707,22 @@ fn clip(text: &str, max: usize) -> String {
 /// TUI's list has them (`ryter_core::mention`), with the query they are for
 /// and the hint the TUI shows under its list. `reading`: a walk of the
 /// project is running, and the page is sent the list again when it ends.
-/// Never waits for the walk.
-fn mention_matches(index: &ryter_core::mention::FileIndex, cwd: &Path, query: &str) -> Value {
+/// Never waits for the walk. `resources`: the MCP servers' resources that
+/// match (0.79.0), as `server:uri`, listed above the files, with their own
+/// hint; none until the query has a `:` or starts a server's name.
+fn mention_matches(
+    index: &ryter_core::mention::FileIndex,
+    cwd: &Path,
+    query: &str,
+    resources: &[ryter_core::mcp::McpResource],
+) -> Value {
     let found = index.matches(cwd, query, 50);
+    let resources = ryter_core::mention::rank_resources(resources, query, 8);
     json!({
         "query": query,
         "files": found.files,
+        "resource_hint": (!resources.is_empty()).then_some(ryter_core::mention::RESOURCE_HINT),
+        "resources": resources,
         "reading": found.reading,
         "hint": ryter_core::mention::HINT,
     })
@@ -2980,18 +3050,18 @@ mod tests {
         std::fs::write(p.join("out.log"), "x").unwrap();
         let index = ryter_core::mention::FileIndex::new();
         // The first ask starts the walk and does not wait for it.
-        let first = mention_matches(&index, p, "src/ma");
+        let first = mention_matches(&index, p, "src/ma", &[]);
         assert_eq!(first["reading"], true);
         assert_eq!(first["files"], json!([]));
         assert!(index.wait(std::time::Duration::from_secs(10)));
-        let got = mention_matches(&index, p, "src/ma");
+        let got = mention_matches(&index, p, "src/ma", &[]);
         assert_eq!(got["reading"], false);
         assert_eq!(got["files"], json!(["src/main.rs"]));
         assert_eq!(got["query"], "src/ma");
-        let all = mention_matches(&index, p, "");
+        let all = mention_matches(&index, p, "", &[]);
         assert_eq!(all["files"], json!([".gitignore", "src/main.rs"]));
         assert!(
-            mention_matches(&index, p, ".env")["files"]
+            mention_matches(&index, p, ".env", &[])["files"]
                 .as_array()
                 .unwrap()
                 .is_empty()
@@ -3001,6 +3071,231 @@ mod tests {
             ryter_core::mention::BLOCK_HEAD
         );
         assert_eq!(strip_note(&saved), "fix @src/main.rs");
+    }
+
+    /// A server that is up, offering these resources and prompts.
+    fn mcp_up(
+        name: &str,
+        resources: &[(&str, &str)],
+        prompts: &[(&str, &[(&str, bool)])],
+    ) -> ryter_core::McpServerStatus {
+        let mut st =
+            ryter_core::McpServerStatus::new(name, ryter_core::McpServerState::Up { tools: 1 });
+        st.resources = resources
+            .iter()
+            .map(|(uri, n)| ryter_core::mcp::McpResource {
+                server: name.into(),
+                uri: (*uri).into(),
+                name: (*n).into(),
+                description: String::new(),
+                mime_type: None,
+            })
+            .collect();
+        st.prompts = prompts
+            .iter()
+            .map(|(n, args)| ryter_core::mcp::McpPrompt {
+                server: name.into(),
+                name: (*n).into(),
+                description: String::new(),
+                arguments: args
+                    .iter()
+                    .map(|(a, required)| ryter_core::mcp::McpPromptArg {
+                        name: (*a).into(),
+                        description: String::new(),
+                        required: *required,
+                    })
+                    .collect(),
+            })
+            .collect();
+        st
+    }
+
+    /// `@docs:` offers the docs server's resources above the files, with
+    /// the TUI's hint for them; a plain path offers none (0.79.0).
+    #[test]
+    fn an_mcp_resource_is_offered_under_at() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        std::fs::write(p.join("docs.md"), "x").unwrap();
+        let index = ryter_core::mention::FileIndex::new();
+        let _ = mention_matches(&index, p, "", &[]);
+        assert!(index.wait(std::time::Duration::from_secs(10)));
+        let status = [
+            mcp_up(
+                "docs",
+                &[("file:///guide.md", "guide"), ("file:///faq.md", "faq")],
+                &[],
+            ),
+            mcp_up("github", &[("repo://x/issues", "issues")], &[]),
+        ];
+        let resources = mcp_resources(&status);
+        let got = mention_matches(&index, p, "docs:gui", &resources);
+        assert_eq!(got["resources"], json!(["docs:file:///guide.md"]));
+        assert_eq!(got["resource_hint"], ryter_core::mention::RESOURCE_HINT);
+        assert_eq!(got["hint"], ryter_core::mention::HINT);
+        // The server's start offers all of its resources; the files still
+        // come with them.
+        let got = mention_matches(&index, p, "do", &resources);
+        assert_eq!(got["resources"].as_array().unwrap().len(), 2);
+        assert_eq!(got["files"], json!(["docs.md"]));
+        // A path being typed is not buried under them.
+        let got = mention_matches(&index, p, "src/", &resources);
+        assert_eq!(got["resources"], json!([]));
+        assert_eq!(got["resource_hint"], Value::Null);
+        // A server that is down offers nothing.
+        let down = [ryter_core::McpServerStatus::new(
+            "docs",
+            ryter_core::McpServerState::Down {
+                reason: "exited".into(),
+            },
+        )];
+        assert!(mcp_resources(&down).is_empty());
+    }
+
+    /// The palette lists each prompt of a server that is up as
+    /// `/mcp__server__prompt`, after your own commands, with its
+    /// arguments, as the TUI's palette does (ryter-app's `mcp_entries`).
+    #[test]
+    fn the_palette_lists_mcp_prompts() {
+        let status = [mcp_up(
+            "github",
+            &[],
+            &[("review", &[("pr", true), ("focus", false)])],
+        )];
+        let rows = palette_rows(&ryter_core::SlashCatalog::default(), &status);
+        assert_eq!(rows.len(), 1);
+        let row = serde_json::to_value(&rows[0]).unwrap();
+        assert_eq!(row["name"], "mcp__github__review");
+        assert_eq!(row["kind"], ryter_app::slash::MCP_PROMPT_KIND);
+        assert_eq!(row["arguments"], "<pr> [focus]");
+        assert!(palette_rows(&ryter_core::SlashCatalog::default(), &[]).is_empty());
+        // The page groups the rows by that kind, and sends a picked one as
+        // a slash line the session reads (`Slash::McpPrompt`).
+        let panels = include_str!("../ui/panels.js");
+        let own = &panels[panels.find("function userCommands()").unwrap()..];
+        assert!(own.contains("e.kind === \"mcp prompt\""));
+        let line = "/mcp__github__review 12 speed";
+        let ryter_app::slash::Slash::McpPrompt(call) =
+            ryter_app::slash::resolve(&ryter_core::SlashCatalog::default(), line)
+        else {
+            panic!("not an MCP prompt");
+        };
+        assert_eq!(
+            (call.server.as_str(), call.prompt.as_str()),
+            ("github", "review")
+        );
+        assert_eq!(call.shown, line);
+        // The message path sends it to the worker, between turns only.
+        let send = include_str!("bridge.rs");
+        let arm = &send[send.find("Slash::McpPrompt(call) => {").unwrap()..];
+        let arm = &arm[..arm.find("Slash::BuiltIn").unwrap()];
+        assert!(arm.contains("mcp_prompt_between_turns") && arm.contains("start_mcp_prompt"));
+    }
+
+    /// A form: ryter-app's card, with its fields in the server's order and
+    /// a choice's options; what the page sends back is checked before it
+    /// reaches the server, and a wrong value keeps the card open.
+    #[test]
+    fn a_form_card_and_its_answers() {
+        let form = ryter_app::form::Form::from_fields(&json!([
+            {"name": "colour", "type": "choice", "options": ["red", "green"], "required": true},
+            {"name": "count", "type": "integer", "minimum": 1, "maximum": 5},
+            {"name": "sure", "type": "boolean"},
+            {"name": "note", "type": "text"}
+        ]))
+        .unwrap();
+        let (reply, _rx) = std::sync::mpsc::channel();
+        let (card, pending) = card_of(UserRequest::Form {
+            title: Some(ryter_core::mcp::elicit_title("github")),
+            message: "Pick one".into(),
+            form: form.clone(),
+            reply,
+        });
+        assert!(matches!(pending, Pending::Form(..)));
+        assert_eq!(card["kind"], "form");
+        assert_eq!(card["title"], "github asks");
+        assert_eq!(card["message"], "Pick one");
+        assert_eq!(card["send"], ryter_app::form::SEND);
+        assert_eq!(card["decline"], ryter_app::form::DECLINE);
+        assert_eq!(card["cancel"], ryter_app::form::CANCEL);
+        let kinds: Vec<&str> = card["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["kind"].as_str().unwrap())
+            .collect();
+        assert_eq!(kinds, ["choice", "integer", "boolean", "text"]);
+        assert_eq!(card["fields"][0]["options"], json!(["red", "green"]));
+        assert_eq!(card["fields"][1]["words"], "a whole number from 1 to 5");
+        use ryter_app::form::FormReply;
+        assert_eq!(
+            form_answer(&form, &json!("decline")),
+            Ok(FormReply::Decline)
+        );
+        assert_eq!(form_answer(&form, &json!("cancel")), Ok(FormReply::Cancel));
+        assert_eq!(
+            form_answer(
+                &form,
+                &json!({"values": {"colour": "green", "count": "3", "sure": true}})
+            ),
+            Ok(FormReply::Accept(
+                json!({"colour": "green", "count": 3, "sure": true})
+                    .as_object()
+                    .unwrap()
+                    .clone()
+            ))
+        );
+        assert_eq!(
+            form_answer(&form, &json!({"values": {"count": "9"}})),
+            Err("colour needs an answer · count is at most 5".into())
+        );
+        // The model's own form is a question.
+        let (reply, _rx) = std::sync::mpsc::channel();
+        let (card, _) = card_of(UserRequest::Form {
+            title: None,
+            message: "?".into(),
+            form,
+            reply,
+        });
+        assert_eq!(card["title"], "question");
+    }
+
+    /// The page draws a form's fields as the controls they are (a select
+    /// for a choice, a checkbox for yes/no, a number input), from text
+    /// nodes, and answers `"decline"`, `"cancel"` or `{values}`; a value
+    /// the session refuses is said on the card (`card_warn`).
+    #[test]
+    fn the_page_draws_a_form() {
+        let app = include_str!("../ui/app.js");
+        let body = &app[app.find("function formCard(").unwrap()..];
+        let body = &body[..body.find("\n}\n").unwrap()];
+        for needed in [
+            "el(\"select\"",
+            "type: \"checkbox\"",
+            "type: \"number\"",
+            "type: \"text\"",
+            "answer(c.id, \"decline\")",
+            "answer(c.id, \"cancel\")",
+            "answer(c.id, { values:",
+            "c.send",
+            "c.decline",
+            "c.cancel",
+            "fieldWords(f)",
+        ] {
+            assert!(body.contains(needed), "form card: {needed}");
+        }
+        assert!(app.contains("c.kind === \"form\""));
+        assert!(app.contains(&format!("listen(\"{CARD_WARN_EVENT}\"")));
+        let forms = include_str!("../ui/forms.js");
+        assert!(!forms.contains("innerHTML"));
+        let html = include_str!("../ui/index.html");
+        let at = html
+            .find("<script src=\"forms.js\"></script>")
+            .expect("loaded");
+        assert!(at < html.find("<script src=\"app.js\"></script>").unwrap());
+        // The `@` list draws the resources the session sends.
+        let mentions = include_str!("../ui/mentions.js");
+        assert!(mentions.contains("p.resources") && mentions.contains("p.resource_hint"));
     }
 
     /// A permission card carries the rule ryter-app drafts for it, the

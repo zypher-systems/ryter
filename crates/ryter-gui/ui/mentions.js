@@ -2,17 +2,21 @@
 // message box while an `@` word is typed, and the chips a sent message
 // shows for the files it named. The files and their order come from the
 // session (ryter_core::mention), as the TUI's list does; what the model is
-// told, and any read, happen in Rust when the message is sent.
+// told, and any read, happen in Rust when the message is sent. An MCP
+// server's resources come first once the query names a server or has a
+// `:` (0.79.0): `@docs:file:///guide.md` is read from the docs server.
 "use strict";
 
 const M = {
   typing: null,   // { start, end, attach, query } under the caret, or null
-  files: [],      // the files that match it, best first
+  files: [],      // the resources, then the files, that match it, best first
+  resources: 0,   // how many of M.files are MCP resources (`server:uri`)
   filesFor: null, // the query M.files answers: until it is M.typing's, no key completes from them
   reading: false, // the session is walking the project: the list may change
   pick: 0,        // the highlighted row
   closed: null,   // where the mention starts whose list Esc closed
   hint: "",
+  resourceHint: "", // the hint for resources, when any are listed
 };
 
 // The mention the caret is in, while its path is being typed: a word that
@@ -119,12 +123,13 @@ function mentionDraw() {
   const rows = fresh && M.files.length
     ? M.files.slice(0, 8).map((f, i) => el("button", {
         type: "button",
-        class: "menu-item" + (i === M.pick ? " cur" : ""),
+        class: "menu-item" + (i < M.resources ? " mention-res" : "") + (i === M.pick ? " cur" : ""),
         onmousedown: (e) => { e.preventDefault(); M.pick = i; mentionComplete(); },
       }, "@" + f))
     : [el("div", { class: "mention-empty" }, empty)];
   menu.replaceChildren(...rows,
-    el("div", { class: "mention-hint" }, "tab/enter complete · esc close", el("br"), M.hint));
+    el("div", { class: "mention-hint" }, "tab/enter complete · esc close", el("br"), M.hint,
+      fresh && M.resourceHint ? [el("br"), M.resourceHint] : null));
   menu.hidden = false;
 }
 
@@ -177,10 +182,13 @@ function mentionWire() {
     if (!M.typing || p.query !== M.typing.query) return;
     // A list sent again when a walk ends keeps the highlighted row.
     const again = M.filesFor === p.query;
-    M.files = p.files || [];
+    const resources = p.resources || [];
+    M.files = resources.concat(p.files || []);
+    M.resources = resources.length;
     M.filesFor = p.query;
     M.reading = !!p.reading;
     M.hint = p.hint || "";
+    M.resourceHint = p.resource_hint || "";
     M.pick = again ? Math.min(M.pick, Math.max(M.files.length, 1) - 1) : 0;
     mentionDraw();
   });

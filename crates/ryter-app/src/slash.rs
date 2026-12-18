@@ -182,6 +182,13 @@ pub fn mcp_prompt_needs_screen(name: &str) -> String {
     format!("/{name} is a prompt from an MCP server; it runs in the TUI and the window")
 }
 
+/// What both screens say of an MCP prompt sent while a turn runs: its
+/// text comes from the server when it is sent, so it can't steer the turn
+/// or wait on the queue, which hold typed words.
+pub fn mcp_prompt_between_turns(name: &str) -> String {
+    format!("/{name} runs between turns: send it again when this one ends")
+}
+
 /// `/mcp__server__prompt` read, or `None` when the name is not of that
 /// shape.
 fn mcp_prompt(cmd: &str, rest: &str) -> Option<McpPromptCall> {
@@ -521,6 +528,16 @@ mod tests {
             description: String::new(),
             required,
         }
+    }
+
+    /// An MCP prompt sent during a turn is refused in words both screens
+    /// show.
+    #[test]
+    fn an_mcp_prompt_waits_for_the_turn() {
+        assert_eq!(
+            mcp_prompt_between_turns("mcp__github__review"),
+            "/mcp__github__review runs between turns: send it again when this one ends"
+        );
     }
 
     /// `/mcp__github__review 42 be brief` reads as the server's prompt, and

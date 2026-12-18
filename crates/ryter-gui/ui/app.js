@@ -1074,6 +1074,8 @@ function card(c) {
       opts.length ? el("div", { class: "card-actions" }, opts) : null,
       el("div", { class: "card-actions" }, input, el("button", { type: "button", class: "btn btn-yes", onclick: () => answer(c.id, input.value) }, "Answer")));
     input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !composing(e)) { e.preventDefault(); answer(c.id, input.value); } });
+  } else if (c.kind === "form") {
+    node = formCard(c);
   } else if (c.kind === "password") {
     const pw = el("input", { type: "password", placeholder: "Password", autocomplete: "off" });
     // Kept for 5 minutes unless unticked, as the TUI's card does.
@@ -1132,6 +1134,77 @@ function card(c) {
   focusCard(node);
 }
 
+// A form (0.79.0): an MCP server asks for some values during a call, or the
+// model's ask_user names fields. The fields, their words and the buttons
+// are ryter-app's (FormState::card), as the TUI's card has them: a choice
+// is a list, a yes/no a tick box, a number a number box, the rest a line.
+// Send goes with the values (forms.js); the session checks them, and a
+// wrong one keeps the card open with a line saying why (`card_warn`).
+// Decline says no to giving them; Cancel (and Esc) closes it unanswered.
+function formCard(c) {
+  const fields = c.fields || [];
+  const read = [];
+  const rows = fields.map((f, i) => {
+    const id = `form-${c.id}-${i}`;
+    let control;
+    if (f.kind === "choice") {
+      const options = (f.options || []).map((o, j) => el("option", { value: o }, (f.labels || [])[j] || o));
+      control = el("select", { id }, el("option", { value: "" }, "—"), options);
+      control.value = startValue(f);
+      read.push(() => control.value);
+    } else if (f.kind === "boolean") {
+      control = el("input", { id, type: "checkbox" });
+      control.checked = startValue(f);
+      let touched = false;
+      control.addEventListener("change", () => { touched = true; });
+      read.push(() => flagValue(f, control.checked, touched));
+    } else if (f.kind === "integer" || f.kind === "number") {
+      control = el("input", { id, type: "number", step: f.kind === "integer" ? "1" : "any" });
+      control.value = startValue(f);
+      read.push(() => control.value);
+    } else {
+      control = el("input", { id, type: "text" });
+      control.value = startValue(f);
+      read.push(() => control.value);
+    }
+    control.classList.add("form-control");
+    const title = f.title || f.name;
+    const words = el("span", { class: "field-note" }, fieldWords(f));
+    const about = f.description ? el("span", { class: "field-note" }, f.description) : null;
+    return f.kind === "boolean"
+      ? el("div", { class: "field form-field" }, el("label", { class: "check" }, control, title), words, about)
+      : el("div", { class: "field form-field" }, el("label", { for: id, class: "field-label" }, title), control, words, about);
+  });
+  const send = () => answer(c.id, { values: formValues(fields, read.map((r) => r())) });
+  const node = el("div", { class: "card form-card" },
+    el("div", { class: "card-title" }, el("span", { class: "card-tag" }, c.title || "question"), el("span", {}, "")),
+    c.message ? el("div", { class: "md" }, markdown(c.message)) : null,
+    rows,
+    el("div", { class: "card-note card-warn", role: "status", hidden: true }),
+    el("div", { class: "card-actions" },
+      el("button", { type: "button", class: "btn btn-yes", onclick: send }, c.send || "Send", el("span", { class: "kbd" }, "Enter")),
+      el("button", { type: "button", class: "btn btn-no", onclick: () => answer(c.id, "decline") }, c.decline || "Decline"),
+      el("button", { type: "button", class: "btn", onclick: () => answer(c.id, "cancel") }, c.cancel || "Cancel", el("span", { class: "kbd" }, "Esc"))));
+  // Enter in a line or a number box sends, as the question card's does.
+  node.addEventListener("keydown", (e) => {
+    const t = e.target;
+    if (e.key !== "Enter" || composing(e) || e.repeat || !(t.tagName === "SELECT" || (t.tagName === "INPUT" && t.type !== "checkbox"))) return;
+    e.preventDefault();
+    send();
+  });
+  return node;
+}
+
+// The session refused a form's values: the card says why, and stays.
+function cardWarn(p) {
+  const e = S.cards.get(p.id);
+  if (!e) return;
+  const note = e.node.querySelector(".card-warn");
+  if (!note) return;
+  note.textContent = p.message || "";
+  note.hidden = !p.message;
+}
+
 // Something is open over the conversation: a sheet (the palette, Settings,
 // a dialog), the model menu, a small menu, or the project chooser. A card
 // under it neither takes the keys nor answers them.
@@ -1171,7 +1244,7 @@ function readFirst(entry) {
 // A card's own field takes the keys where it has one (an answer, sudo's
 // password); otherwise the card does, for Enter and N.
 function focusCard(node) {
-  const field = node.querySelector("input:not([type=checkbox])");
+  const field = node.querySelector(".form-control") || node.querySelector("input:not([type=checkbox])");
   (field || node).focus({ preventScroll: true });
 }
 
@@ -1181,6 +1254,7 @@ function cardLabel(c) {
     case "plan": return "Plan: " + (c.title || "approve it?");
     case "run": return c.title || "Run this project like this?";
     case "question": return c.title || "Question";
+    case "form": return c.title || "Question";
     case "password": return "sudo asks for your password";
     default: return "Ryter asks";
   }
@@ -1188,9 +1262,13 @@ function cardLabel(c) {
 
 // The tool row a card is about: the newest unfinished call of its tool. It
 // says "waiting on you" while the card is open; other running rows spin on.
+// A form is the model's ask_user (titled "question") or a server's, asked
+// during its tool's call through use_tool.
 const CARD_TOOL = { password: "bash", question: "ask_user", plan: "present_plan", run: "propose_run" };
 function waitingRow(c) {
-  const tool = c.kind === "permission" ? c.tool : CARD_TOOL[c.kind];
+  const tool = c.kind === "permission" ? c.tool
+    : c.kind === "form" ? (c.title === "question" ? "ask_user" : "use_tool")
+    : CARD_TOOL[c.kind];
   const rows = [...document.querySelectorAll(".tool")].filter((n) => n.dataset.tool === tool && n.querySelector(".spinner"));
   const row = rows[rows.length - 1] || null;
   if (row) row.classList.add("waiting");
@@ -1236,7 +1314,8 @@ let lastEnter = -Infinity;
 
 // Esc on a focused card answers no to it, as the TUI's Esc does on a
 // permission card (deny) and a plan or run (reject); Esc in a plan's change
-// field closes the field, as the TUI's leaves its adjust pane. Anywhere
+// field closes the field, as the TUI's leaves its adjust pane. Esc on a
+// form, or in one of its fields, cancels it (0.79.0). Anywhere
 // else Esc keeps its meaning (stop the turn). Returns whether it took Esc.
 function cardEscape(e) {
   // An open rail takes Esc first, as it does from everything else.
@@ -1245,7 +1324,8 @@ function cardEscape(e) {
   const node = a && a.closest ? a.closest(".card") : null;
   if (!node) return false;
   const entry = [...S.cards.values()].find((c) => c.node === node);
-  if (!entry || !CARD_KEYS[entry.card.kind]) return false;
+  const form = entry && entry.card.kind === "form";
+  if (!entry || (!CARD_KEYS[entry.card.kind] && !form)) return false;
   e.preventDefault();
   e.stopImmediatePropagation();
   // A held Esc is the one that was stopping the turn, not an answer.
@@ -1256,7 +1336,7 @@ function cardEscape(e) {
     node.focus({ preventScroll: true });
     return true;
   }
-  answer(entry.card.id, CARD_KEYS[entry.card.kind].no);
+  answer(entry.card.id, form ? "cancel" : CARD_KEYS[entry.card.kind].no);
   return true;
 }
 
@@ -1279,7 +1359,7 @@ document.addEventListener("keydown", (e) => {
   if (covered()) return;
   if (e.key === "Escape" && cardEscape(e)) return;
   const t = e.target;
-  if (t && (t.tagName === "INPUT" || (t.tagName === "TEXTAREA" && (t.id !== "input" || t.value)))) return;
+  if (t && (t.tagName === "INPUT" || t.tagName === "SELECT" || (t.tagName === "TEXTAREA" && (t.id !== "input" || t.value)))) return;
   if (e.key === "Enter" && t && t.tagName === "BUTTON" && t.closest(".card")) return;
   const open = [...S.cards.values()].filter((c) => CARD_KEYS[c.card.kind]);
   const top = open[open.length - 1];
@@ -1866,6 +1946,7 @@ async function main() {
   await listen("sent", (e) => { userMsg(e.payload.text, e.payload.steer); scrollDown(); });
   // A line in the chat: what the TUI says as a system or warning line.
   await listen("effort_menu", (e) => effortMenu(e.payload));
+  await listen("card_warn", (e) => cardWarn(e.payload));
   await listen("say", (e) => { sys(e.payload.text, e.payload.level); scrollDown(); });
   await listen("slash", (e) => { S.slash = e.payload || []; if (P.open === "palette" && P.redrawPalette) P.redrawPalette(); });
   await listen("models", (e) => {
