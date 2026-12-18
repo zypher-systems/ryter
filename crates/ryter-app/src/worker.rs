@@ -2482,7 +2482,9 @@ mod tests {
                 key: "k".into(),
             })
             .unwrap();
-        // The agent's own answer: the session's choice came with it.
+        // The new agent says what it took over: the session's choice.
+        assert_eq!(effort(), (None, Some("high".into())));
+        // Its own answer to the next choice keeps the session's.
         work_tx
             .send(Work::SetEffort {
                 scope: Scope::Next,
