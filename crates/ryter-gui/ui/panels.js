@@ -314,7 +314,7 @@ function showHelp() {
   const keys = [
     ["Enter", "send (Shift+Enter: a new line)"], ["Tab", "plan → build → auto, with the box empty"],
     ["Esc", "stop the turn, or close a panel"], ["Ctrl+K", "every command"], ["Ctrl+N", "a new session"],
-    ["Enter / Shift+Enter / N", "answer a permission card: yes / yes for the session / no"],
+    ["Enter / Shift+Enter / N", "answer a permission, plan or run card: yes / yes for the session / no"],
   ];
   showSheet("dialog", el("div", { class: "sheet narrow", role: "dialog", "aria-label": "Help" },
     sheetHead("Keys"),
