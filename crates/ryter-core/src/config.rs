@@ -212,7 +212,7 @@ pub struct UiConfig {
     /// What earns a desktop notification (0.78.0): `off` (the default,
     /// the 2026-10-04 ruling), `question` (a question waits for the
     /// person) or `question+done` (and a turn ends). The TUI writes OSC
-    /// 9 and 777 with a bell; the window asks for attention and shows a
+    /// 9 or 777, as the terminal takes, with a bell; the window asks for attention and shows a
     /// native notification. See [`NOTIFY_LEVELS`].
     pub notify: String,
     /// Notify only while the screen isn't focused (0.78.0). On by default.

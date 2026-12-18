@@ -213,7 +213,7 @@ pub fn run(opts: TuiOpts) -> ryter_core::Result<()> {
         want_edit: None,
         bells: 0,
         focused: None,
-        tmux: crate::notify::in_tmux(),
+        term: crate::notify::Term::detect(),
         frame: None,
         clip: None,
     };
@@ -554,7 +554,7 @@ fn loop_ui(
                 &cx.cfg.ui,
                 cx.focused,
                 &view.session_title,
-                cx.tmux,
+                cx.term,
             );
             if sent {
                 cx.bells = cx.bells.saturating_sub(1);

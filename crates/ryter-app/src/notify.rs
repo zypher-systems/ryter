@@ -3,7 +3,7 @@
 //!
 //! Both screens ask [`wanted`] whether an alert is due and say it in the
 //! words [`note`] gives. How it reaches the person is each screen's own:
-//! the TUI writes OSC 9 and OSC 777 with a bell, the window asks for the
+//! the TUI writes OSC 9 or OSC 777 with a bell, the window asks for the
 //! window manager's attention and shows a native notification.
 
 use ryter_core::AgentEvent;

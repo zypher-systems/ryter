@@ -87,9 +87,9 @@ pub struct Ctx {
     /// Whether the terminal is in front, as its focus reports say (0.78.0):
     /// `None` until it has said, which counts as in front.
     pub focused: Option<bool>,
-    /// The terminal runs inside tmux: notifications go through its
-    /// passthrough.
-    pub tmux: bool,
+    /// The terminal, as notifications reach it: which sequence it takes
+    /// and whether it runs inside tmux.
+    pub term: crate::notify::Term,
     /// The screen as last drawn, kept while the mouse is captured: what a
     /// selection outside the conversation reads its text from.
     pub frame: Option<ratatui::buffer::Buffer>,
