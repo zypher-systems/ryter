@@ -201,6 +201,17 @@ fn decide_write(name: &str, args: &Value, ctx: &ToolContext) -> Decision {
             Decision::Deny
         };
     }
+    // `ryter -p --deny edit`: none of the project's files, in any mode,
+    // the memory files below included. The session's own notes, kept with
+    // the session and not in the project, are Ryter's.
+    if ctx.permissions.run_deny_edit {
+        let notes = real_path(&ctx.notes_dir);
+        let own_notes =
+            is_under(&resolved, &notes) && !is_under(&notes, &real_path(&ctx.workspace));
+        if !own_notes {
+            return Decision::Deny;
+        }
+    }
     // `resolved` has its symlinks resolved; compare it with real paths too.
     // On macOS a temp folder lives behind /var -> /private/var, and the raw
     // paths never matched, so notes and memory writes were refused there.
@@ -2985,7 +2996,7 @@ fn decide_segment_in(seg: &str, ctx: &ToolContext, in_container: bool) -> Decisi
     }
     let judged = set.and(judge(seg, &words, &parsed, ctx, in_container));
     // `ryter -p --deny`: this run's own refusals, in every mode.
-    if ctx.permissions.denied_for_run(seg) {
+    if run_denies(seg, &words, &parsed, ctx) {
         return Decision::Deny;
     }
     // In the hats that do the work, the user's own answer for this command
@@ -3000,6 +3011,36 @@ fn decide_segment_in(seg: &str, ctx: &ToolContext, in_container: bool) -> Decisi
         Some(crate::permissions::Answer::Allow) => Decision::Allow,
         None => judged,
     }
+}
+
+/// Whether a `ryter -p --deny` pattern refuses this segment. A pattern
+/// names a command, not one way of writing it, so it is matched against
+/// the segment as written, its words as the shell reads them (quotes,
+/// backslashes and the loop's `do` gone), the command behind its wrappers
+/// and assignments (`env`, `timeout 60`, `nice`, `command`, `xargs`,
+/// `/usr/bin/git` as `git`), and for `git`, the verb on past git's own
+/// options (`git -C . push` is `git push`). `--yolo` and
+/// `--always-approve` turn the gate's asks into runs, so a spelling that
+/// only asked would have run.
+fn run_denies(seg: &str, words: &[String], parsed: &Parsed<'_>, ctx: &ToolContext) -> bool {
+    let rules = &ctx.permissions;
+    if rules.run_deny.is_empty() {
+        return false;
+    }
+    if rules.denied_for_run(seg) || rules.denied_for_run(&words.join(" ")) {
+        return true;
+    }
+    let Some(prog) = parsed.prog else {
+        return false;
+    };
+    let mut runs = vec![prog.to_string()];
+    runs.extend(words.iter().skip(parsed.args).cloned());
+    if rules.denied_for_run(&runs.join(" ")) {
+        return true;
+    }
+    prog == "git"
+        && git_verb_at(&runs)
+            .is_some_and(|at| rules.denied_for_run(&format!("git {}", runs[at..].join(" "))))
 }
 
 /// `NAME=value` (or `NAME+=value`), as a word that sets a variable. An
@@ -16386,5 +16427,98 @@ mod tests {
                 }
             }
         });
+    }
+
+    #[test]
+    fn a_run_deny_names_the_command_however_it_is_written() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut rules = crate::permissions::Permissions::default();
+        rules.deny_for_run("git push*").unwrap();
+        let rules = std::sync::Arc::new(rules);
+        for role in [Role::Build, Role::Plan] {
+            let mut c = ctx_for(role, dir.path());
+            c.yolo = true;
+            c.permissions = rules.clone();
+            for cmd in [
+                "git push origin main",
+                "env git push origin main",
+                "timeout 60 git push origin main",
+                "command git push",
+                "git -C . push",
+                "git --no-pager -c color.ui=never push origin",
+                "nice git push",
+                "nice -n 5 git push",
+                "git  push",
+                "\\git push",
+                "/usr/bin/git push",
+                "echo origin | xargs git push",
+                "FOO=1 git push",
+                "for x in a; do git push; done",
+                "while true; do git push; done",
+                "cd . && git push",
+                "if true; then git push; fi",
+            ] {
+                assert_eq!(
+                    decide("bash", &json!({"command": cmd}), &c),
+                    Decision::Deny,
+                    "{role:?}: {cmd}"
+                );
+            }
+        }
+        // Commands it doesn't name are left to the gate.
+        let mut c = ctx_for(Role::Build, dir.path());
+        c.permissions = rules;
+        for cmd in [
+            "git status",
+            "git pull",
+            "echo git push",
+            "git log --grep push",
+        ] {
+            assert_ne!(
+                decide("bash", &json!({"command": cmd}), &c),
+                Decision::Deny,
+                "{cmd}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_run_deny_of_edit_keeps_the_memory_files_too() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir(dir.path().join("notes")).unwrap();
+        let session_notes = tempfile::TempDir::new().unwrap();
+        let mut rules = crate::permissions::Permissions::default();
+        rules.deny_for_run("edit").unwrap();
+        let rules = std::sync::Arc::new(rules);
+        for role in [Role::Build, Role::Plan] {
+            let mut c = ctx_for(role, dir.path());
+            c.yolo = true;
+            c.always_approve = true;
+            // Without the deny, the memory files are open to both modes.
+            for path in ["ROADMAP.md", "DECISIONS.md", "notes/a.md"] {
+                let args = json!({"path": path, "content": "x"});
+                assert_eq!(
+                    decide("write", &args, &c),
+                    Decision::Allow,
+                    "{role:?}: {path}"
+                );
+            }
+            c.permissions = rules.clone();
+            for path in ["ROADMAP.md", "DECISIONS.md", "notes/a.md", "src/lib.rs"] {
+                for tool in ["write", "search_replace"] {
+                    let args = json!({"path": path, "content": "x"});
+                    assert_eq!(
+                        decide(tool, &args, &c),
+                        Decision::Deny,
+                        "{role:?}: {tool} {path}"
+                    );
+                }
+            }
+            // The session's own notes, kept outside the project, stay open.
+            c.notes_dir = session_notes.path().to_path_buf();
+            let note = session_notes.path().join("n.md");
+            let args = json!({"path": note.to_string_lossy(), "content": "x"});
+            assert_eq!(decide("write", &args, &c), Decision::Allow, "{role:?}");
+        }
     }
 }

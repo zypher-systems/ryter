@@ -255,6 +255,62 @@ fn a_piped_prompt_completes_with_a_result_record() {
     assert!(body.contains("+hello, world"), "{body}");
 }
 
+/// `ryter` with a pipe for stdin that the caller keeps open: `input` is
+/// written and the pipe is held until the run ends, as
+/// `subprocess.Popen(…, stdin=PIPE)` does when nobody closes it.
+fn run_with_open_pipe(place: &Place, args: &[&str], input: &str) -> (Output, Duration) {
+    let mut child = place
+        .command(place.project.path(), args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut held = child.stdin.take().unwrap();
+    held.write_all(input.as_bytes()).unwrap();
+    held.flush().unwrap();
+    let t0 = std::time::Instant::now();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(child.wait_with_output());
+    });
+    let out = rx
+        .recv_timeout(Duration::from_secs(60))
+        .expect("ryter waited on the open pipe")
+        .unwrap();
+    drop(held);
+    (out, t0.elapsed())
+}
+
+#[test]
+fn a_pipe_the_caller_keeps_open_is_not_waited_on_forever() {
+    let (base, seen) = stand_in(vec![Reply::Text("ok")]);
+    let place = Place::new(&base);
+    // `--no-stdin`: not read at all, so no wait.
+    let (out, took) = run_with_open_pipe(&place, &["-p", "fix it", "--no-stdin"], "");
+    assert_eq!(code(&out), 0, "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(took < Duration::from_secs(8), "{took:?}");
+    assert!(!seen.lock().unwrap()[0].contains("[Piped input"));
+    // Without it, what came before the pipe went quiet goes with the
+    // prompt, and the run says why it went on.
+    let (out, took) = run_with_open_pipe(&place, &["-p", "review this"], DIFF);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(code(&out), 0, "{err}");
+    assert!(took < Duration::from_secs(40), "{took:?}");
+    assert!(err.contains("stayed open"), "{err}");
+    let sent = seen.lock().unwrap();
+    let body = sent.last().unwrap();
+    assert!(
+        body.contains("[Piped input") && body.contains("+hello, world"),
+        "{body}"
+    );
+    drop(sent);
+    // `-p -` with --no-stdin is refused, before anything is sent.
+    let out = place.run(&["-p", "-", "--no-stdin"]);
+    assert_eq!(code(&out), 1);
+    assert_eq!(seen.lock().unwrap().len(), 2);
+}
+
 #[test]
 fn a_prompt_file_is_the_prompt() {
     let (base, seen) = stand_in(vec![Reply::Text("ok")]);
@@ -392,6 +448,21 @@ fn deny_narrows_even_under_yolo() {
     assert!(!place.project.path().join("b.txt").exists());
     // Without -p it is refused.
     assert_ne!(code(&place.run(&["--deny", "x"])), 0);
+
+    // The memory files are the project's too, in plan mode as in build.
+    let (base, _seen) = stand_in(vec![
+        Reply::Call(
+            "write",
+            serde_json::json!({"path": "ROADMAP.md", "content": "x"}),
+        ),
+        Reply::Text("done"),
+    ]);
+    let place = Place::new(&base);
+    let out = place.run(&["-p", "plan", "--json", "--mode", "plan", "--deny", "edit"]);
+    assert_eq!(code(&out), 0, "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(!place.project.path().join("ROADMAP.md").exists());
+    let (_, result) = lines(&out);
+    assert_eq!(result["files_changed"], serde_json::json!([]));
 }
 
 #[test]

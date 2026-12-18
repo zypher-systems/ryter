@@ -36,6 +36,11 @@ pub struct Permissions {
     /// specific rule says: they only narrow.
     #[serde(skip)]
     pub run_deny: Vec<String>,
+    /// `ryter -p --deny edit`: Ryter's edit tools may change none of the
+    /// project's files for this run, in any mode, its memory files
+    /// (`ROADMAP.md`, `DECISIONS.md`, `notes/`) included. Never saved.
+    #[serde(skip)]
+    pub run_deny_edit: bool,
 }
 
 impl Permissions {
@@ -59,15 +64,26 @@ impl Permissions {
 
     /// Whether any rule is set.
     pub fn is_empty(&self) -> bool {
-        self.edit.is_none() && self.bash.is_empty() && self.run_deny.is_empty()
+        self.edit.is_none()
+            && self.bash.is_empty()
+            && self.run_deny.is_empty()
+            && !self.run_deny_edit
     }
 
-    /// Whether a `--deny` pattern of this run refuses `command`.
+    /// Whether a `--deny` pattern of this run refuses `command`, as
+    /// written. Spaces between words count as one, in the pattern and in
+    /// the command: `git  push` is `git push`. The gate also hands this
+    /// the command it reads behind wrappers and options (`timeout 60 git
+    /// push`, `git -C . push`), so a pattern names the command, not one
+    /// spelling of it.
     pub fn denied_for_run(&self, command: &str) -> bool {
-        let command = command.trim();
+        if self.run_deny.is_empty() {
+            return false;
+        }
+        let command = squeeze(command);
         self.run_deny
             .iter()
-            .any(|p| glob_matches(p.trim(), command))
+            .any(|p| glob_matches(&squeeze(p), &command))
     }
 
     /// Narrow these rules for one run (`ryter -p --deny <pattern>`):
@@ -81,11 +97,17 @@ impl Permissions {
         }
         if p == "edit" {
             self.edit = Some(Answer::Deny);
+            self.run_deny_edit = true;
         } else if !self.run_deny.iter().any(|d| d == p) {
             self.run_deny.push(p.to_string());
         }
         Ok(())
     }
+}
+
+/// `text` with each run of whitespace made one space, and none at the ends.
+fn squeeze(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// A pattern a person can save from an allow card: the asking command, or
@@ -164,11 +186,18 @@ mod tests {
         assert_eq!(p.for_command("ls"), None);
         p.deny_for_run("edit").unwrap();
         assert_eq!(p.edit, Some(Answer::Deny));
+        assert!(p.run_deny_edit);
         assert!(p.deny_for_run("  ").is_err());
+        // Spaces count as one, in the command and in the pattern.
+        assert!(p.denied_for_run("git   push\torigin"));
+        p.deny_for_run("curl  -X *").unwrap();
+        assert!(p.denied_for_run("curl -X POST x"));
         // Never saved.
         let saved = toml::to_string(&p).unwrap();
         assert!(
-            !saved.contains("run_deny") && !saved.contains("git push*\""),
+            !saved.contains("run_deny")
+                && !saved.contains("git push*\"")
+                && !saved.contains("curl"),
             "{saved}"
         );
     }

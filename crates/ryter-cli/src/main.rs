@@ -35,6 +35,12 @@ struct Cli {
     #[arg(long = "prompt-file", value_name = "PATH", conflicts_with = "prompt")]
     prompt_file: Option<std::path::PathBuf>,
 
+    /// Leave stdin unread (with `-p <text>` or `--prompt-file`): nothing
+    /// piped goes with the prompt, and a pipe the caller keeps open isn't
+    /// waited on.
+    #[arg(long = "no-stdin")]
+    no_stdin: bool,
+
     /// Continue this session (id or unique prefix) headless. It must be
     /// one of this directory's.
     #[arg(long = "resume", value_name = "ID", conflicts_with = "resume")]
@@ -557,6 +563,8 @@ fn headless_only(cli: &Cli) -> Option<&'static str> {
         Some("--output-schema")
     } else if cli.json {
         Some("--json")
+    } else if cli.no_stdin {
+        Some("--no-stdin")
     } else {
         None
     }
@@ -597,9 +605,23 @@ async fn run_prompt(
         cli.prompt.as_deref(),
         cli.prompt_file.as_deref(),
         headless::Stdin::here(),
-        &mut io::stdin().lock(),
+        cli.no_stdin,
+        &mut headless::StdinSource::here(),
+        headless::PIPE_QUIET,
     )
     .map_err(Error::Config)?;
+    if input.piped_quiet {
+        eprintln!(
+            "ryter: stdin is a pipe that stayed open with nothing new for {}s; going on with {} \
+             (--no-stdin leaves it unread)",
+            headless::PIPE_QUIET.as_secs(),
+            if input.piped.is_some() {
+                "what came"
+            } else {
+                "the prompt alone"
+            }
+        );
+    }
     if !cfg.spend.enabled {
         eprintln!("warning: [spend] enabled = false; counters still increment");
     }

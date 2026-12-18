@@ -3,6 +3,7 @@
 
 use std::io::Read;
 use std::path::Path;
+use std::time::Duration;
 
 use ryter_core::StopReason;
 use ryter_core::stop;
@@ -16,6 +17,12 @@ pub const EVENT_SCHEMA: u32 = 1;
 /// The most a prompt read from stdin or a file, or piped input, may be.
 pub const MAX_INPUT: usize = 1 << 20;
 
+/// How long piped context may go quiet, with the pipe still open, before
+/// the run goes on with what came. A caller that hands `ryter -p "…"` a
+/// pipe it never writes to or closes (`subprocess.Popen(…,
+/// stdin=PIPE)`) waits this long, not forever.
+pub const PIPE_QUIET: Duration = Duration::from_secs(10);
+
 /// Where the prompt came from and what was piped beside it.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Input {
@@ -23,6 +30,101 @@ pub struct Input {
     pub prompt: String,
     /// What was piped into stdin, when the prompt came from elsewhere.
     pub piped: Option<String>,
+    /// The pipe was still open when it went quiet for [`PIPE_QUIET`], so
+    /// `piped` is what had come by then.
+    pub piped_quiet: bool,
+}
+
+/// Where stdin is read from: something that can say whether there is
+/// anything to read yet.
+pub trait Source: Read {
+    /// Whether something to read, or the end, comes within `within`.
+    fn ready(&mut self, within: Duration) -> bool;
+}
+
+impl Source for &[u8] {
+    fn ready(&mut self, _within: Duration) -> bool {
+        true
+    }
+}
+
+/// This process's stdin, read straight from its descriptor so nothing
+/// waits in a buffer the descriptor's readiness doesn't show.
+#[cfg(unix)]
+pub struct StdinSource(Option<std::fs::File>);
+
+#[cfg(unix)]
+impl StdinSource {
+    pub fn here() -> Self {
+        use std::os::fd::AsFd;
+        Self(
+            std::io::stdin()
+                .as_fd()
+                .try_clone_to_owned()
+                .ok()
+                .map(std::fs::File::from),
+        )
+    }
+}
+
+#[cfg(unix)]
+impl Read for StdinSource {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match &mut self.0 {
+            Some(f) => f.read(buf),
+            None => Ok(0),
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Source for StdinSource {
+    fn ready(&mut self, within: Duration) -> bool {
+        use rustix::event::{PollFd, PollFlags, Timespec, poll};
+        let Some(f) = &self.0 else {
+            return true;
+        };
+        let deadline = std::time::Instant::now() + within;
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let ts = Timespec {
+                tv_sec: left.as_secs().try_into().unwrap_or(i64::MAX),
+                tv_nsec: left.subsec_nanos().into(),
+            };
+            let mut fds = [PollFd::new(f, PollFlags::IN)];
+            match poll(&mut fds, Some(&ts)) {
+                Ok(0) => return false,
+                Ok(_) => return true,
+                Err(rustix::io::Errno::INTR) if !left.is_zero() => continue,
+                // Can't wait on it: read, as before.
+                Err(_) => return true,
+            }
+        }
+    }
+}
+
+#[cfg(not(unix))]
+pub struct StdinSource(std::io::Stdin);
+
+#[cfg(not(unix))]
+impl StdinSource {
+    pub fn here() -> Self {
+        Self(std::io::stdin())
+    }
+}
+
+#[cfg(not(unix))]
+impl Read for StdinSource {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+#[cfg(not(unix))]
+impl Source for StdinSource {
+    fn ready(&mut self, _within: Duration) -> bool {
+        true
+    }
 }
 
 /// How stdin is connected.
@@ -78,19 +180,55 @@ fn read_capped(r: &mut dyn Read, what: &str) -> Result<String, String> {
     String::from_utf8(buf).map_err(|_| format!("{what} is not UTF-8 text"))
 }
 
+/// Piped context: read to its end, at most [`MAX_INPUT`] bytes, unless the
+/// pipe goes quiet for `quiet` while still open. Then what came is what
+/// there is, and the second value says so.
+fn read_quiet(src: &mut dyn Source, what: &str, quiet: Duration) -> Result<(String, bool), String> {
+    let mut buf = Vec::new();
+    let mut chunk = vec![0u8; 64 * 1024];
+    let mut went_quiet = false;
+    while buf.len() <= MAX_INPUT {
+        if !src.ready(quiet) {
+            went_quiet = true;
+            break;
+        }
+        match src.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(format!("{what}: {e}")),
+        }
+    }
+    if buf.len() > MAX_INPUT {
+        return Err(format!(
+            "{what} is over {} KB; give the model a path to read instead",
+            MAX_INPUT / 1024
+        ));
+    }
+    let text = String::from_utf8(buf).map_err(|_| format!("{what} is not UTF-8 text"))?;
+    Ok((text, went_quiet))
+}
+
 /// The prompt, from `-p <text>`, `-p -` (stdin) or `--prompt-file`, and
 /// what was piped beside a prompt given another way.
+/// `--no-stdin` leaves stdin unread; otherwise piped context that goes
+/// quiet for `quiet` with its pipe still open is taken as it stands.
 pub fn read_prompt(
     arg: Option<&str>,
     file: Option<&Path>,
     stdin: Stdin,
-    input: &mut dyn Read,
+    no_stdin: bool,
+    input: &mut dyn Source,
+    quiet: Duration,
 ) -> Result<Input, String> {
     let prompt = match (arg, file) {
         (Some(_), Some(_)) => {
             return Err("give the prompt with -p or with --prompt-file, not both".into());
         }
         (Some("-"), None) => {
+            if no_stdin {
+                return Err("-p - reads the prompt from stdin, and --no-stdin says not to".into());
+            }
             if stdin == Stdin::Terminal {
                 return Err(
                     "-p - reads the prompt from stdin, and stdin is a terminal: pipe it in \
@@ -104,7 +242,7 @@ pub fn read_prompt(
             }
             return Ok(Input {
                 prompt: text,
-                piped: None,
+                ..Default::default()
             });
         }
         (Some(text), None) => text.to_string(),
@@ -119,12 +257,17 @@ pub fn read_prompt(
         }
         (None, None) => return Err("missing -p/--prompt".into()),
     };
-    let piped = if stdin == Stdin::Piped {
-        Some(read_capped(input, "the input on stdin")?).filter(|t| !t.trim().is_empty())
+    let (piped, piped_quiet) = if stdin == Stdin::Piped && !no_stdin {
+        let (text, quiet) = read_quiet(input, "the input on stdin", quiet)?;
+        (Some(text).filter(|t| !t.trim().is_empty()), quiet)
     } else {
-        None
+        (None, false)
     };
-    Ok(Input { prompt, piped })
+    Ok(Input {
+        prompt,
+        piped,
+        piped_quiet,
+    })
 }
 
 /// The prompt with what was piped in after it, as a block of its own that
@@ -306,7 +449,76 @@ mod tests {
         stdin: Stdin,
         input: &str,
     ) -> Result<Input, String> {
-        read_prompt(arg, file, stdin, &mut input.as_bytes())
+        read_prompt(arg, file, stdin, false, &mut input.as_bytes(), PIPE_QUIET)
+    }
+
+    /// A pipe that gives its chunks, then stays open with nothing more.
+    struct OpenPipe(Vec<&'static str>);
+
+    impl Read for OpenPipe {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let Some(c) = self.0.first().copied() else {
+                panic!("read past the quiet: this would have hung");
+            };
+            self.0.remove(0);
+            buf[..c.len()].copy_from_slice(c.as_bytes());
+            Ok(c.len())
+        }
+    }
+
+    impl Source for OpenPipe {
+        fn ready(&mut self, _within: Duration) -> bool {
+            !self.0.is_empty()
+        }
+    }
+
+    #[test]
+    fn a_pipe_left_open_is_not_waited_on_forever() {
+        let ms = Duration::from_millis(1);
+        // Nothing written, never closed: the run goes on without it.
+        let got = read_prompt(
+            Some("fix it"),
+            None,
+            Stdin::Piped,
+            false,
+            &mut OpenPipe(vec![]),
+            ms,
+        )
+        .unwrap();
+        assert_eq!(got.prompt, "fix it");
+        assert_eq!(got.piped, None);
+        assert!(got.piped_quiet);
+        // Some came, then quiet: what came goes with the prompt.
+        let mut pipe = OpenPipe(vec!["diff --git a b\n", "+x\n"]);
+        let got = read_prompt(Some("review"), None, Stdin::Piped, false, &mut pipe, ms).unwrap();
+        assert_eq!(got.piped.as_deref(), Some("diff --git a b\n+x\n"));
+        assert!(got.piped_quiet);
+        // --no-stdin leaves it alone, and refuses `-p -`.
+        let got = read_prompt(
+            Some("x"),
+            None,
+            Stdin::Piped,
+            true,
+            &mut OpenPipe(vec![]),
+            ms,
+        )
+        .unwrap();
+        assert_eq!((got.piped, got.piped_quiet), (None, false));
+        assert!(
+            read_prompt(
+                Some("-"),
+                None,
+                Stdin::Piped,
+                true,
+                &mut "do".as_bytes(),
+                ms
+            )
+            .is_err()
+        );
+        // A pipe that closes is read to its end, and not said to be quiet.
+        let got = read(Some("x"), None, Stdin::Piped, "all of it").unwrap();
+        assert_eq!(got.piped.as_deref(), Some("all of it"));
+        assert!(!got.piped_quiet);
     }
 
     #[test]
@@ -315,7 +527,7 @@ mod tests {
             read(Some("fix it"), None, Stdin::Other, "ignored").unwrap(),
             Input {
                 prompt: "fix it".into(),
-                piped: None
+                ..Default::default()
             }
         );
         let both = read(Some("review this"), None, Stdin::Piped, "diff --git a b\n").unwrap();
