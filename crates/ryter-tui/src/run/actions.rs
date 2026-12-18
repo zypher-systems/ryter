@@ -761,6 +761,10 @@ pub fn fill_view_from_session(view: &mut View, session: &Session) -> usize {
     let model = view.model.clone();
     let log = ryter_app::saved::logged(&session.dir);
     fill_chat(view, &session.transcript, &model, &log);
+    // Steps whose whole output was saved say so again, as they did live.
+    for (id, (path, bytes)) in ryter_app::saved::saved_outputs(&session.dir) {
+        crate::run::events::apply(view, AgentEvent::ToolOutputSaved { id, path, bytes });
+    }
     view.turn = view.turn.max(1);
     view.scroll.to_bottom();
     view.agent_hat = view.mode;

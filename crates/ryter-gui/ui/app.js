@@ -463,12 +463,16 @@ function toolRow(id, name, summary, done) {
   const body = el("div", { class: "tool-body" });
   const live = el("div", { class: "tool-live" });
   live.hidden = true;
+  // The whole output, saved because it was too long for the model: a
+  // link under the row opens it (see savedOutput).
+  const saved = el("div", { class: "tool-saved" });
+  saved.hidden = true;
   const node = el("details", { class: "tool", "data-tool": name },
     el("summary", {}, el("span", { class: "tool-verb" }, verb), whatNode, stat),
     body);
-  const wrap = el("div", {}, node, live);
+  const wrap = el("div", {}, node, live, saved);
   push(wrap);
-  S.tools.set(id, { node, stat, body, live, name, what: whatNode });
+  S.tools.set(id, { node, stat, body, live, saved, name, what: whatNode });
   return S.tools.get(id);
 }
 
@@ -517,6 +521,17 @@ function toolResult(ev) {
     if (ev.is_error) t.node.open = true;
   }
   t.node.classList.toggle("opens", t.body.childNodes.length > 0);
+}
+
+// A call's whole output was saved (it was too long for the model): its
+// row says so in the TUI's words (`full output saved (48 KB)`), as a link
+// to the read-only viewer (panels.js, openSavedOutput).
+function savedOutput(ev) {
+  const t = S.tools.get(ev.id);
+  if (!t || !ev.path) return;
+  t.saved.replaceChildren(el("button", { type: "button", class: "linkish", title: ev.path,
+    onclick: () => openSavedOutput(ev.path) }, ev.line || "full output saved"));
+  t.saved.hidden = false;
 }
 
 // A finished turn: its edits fold to their rows (file and counts), so
@@ -877,6 +892,7 @@ function onAgent(ev) {
       break;
     }
     case "tool_result": toolResult(ev); break;
+    case "tool_output_saved": savedOutput(ev); break;
     case "turn_started": staleForce();
       S.busy = true; S.turnTools = 0; S.turnStart = Date.now();
       S.agentMode = ev.role === "plan" ? "plan" : "build";
@@ -996,6 +1012,7 @@ function showHistory(items) {
         // failure stays folded to its row, or a long session read back
         // would open every one; a click opens it.
         toolResult({ id: it.id, is_error: it.outcome === "failed", output: it.output });
+        if (it.saved) savedOutput({ id: it.id, path: it.saved.path, line: it.saved.line });
         t.node.open = false;
       } else {
         // It never ran, or never came back: the turn stopped first. Not

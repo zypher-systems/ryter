@@ -15,6 +15,7 @@ pub mod mcp;
 pub mod modal;
 pub mod model_override;
 pub mod models;
+pub mod output;
 pub mod permissions;
 pub mod plan;
 pub mod providers;
@@ -504,6 +505,10 @@ pub fn open(view: &mut View, id: PanelId, env: &PanelEnv) -> Action {
         PanelId::Storage => Box::new(storage::Storage::new(view, env)),
         PanelId::Changes => Box::new(changes::Changes::new(view, env)),
         PanelId::Benchmark => Box::new(benchmark::Benchmark::new(view)),
+        PanelId::SavedOutput => match output::SavedOutput::newest(view) {
+            Some(p) => Box::new(p),
+            None => return Action::None,
+        },
         PanelId::Commit => {
             let (p, act) = commit::Commit::new(view, env);
             view.panels.push(Box::new(p));

@@ -140,6 +140,9 @@ pub struct MessageMeta {
     /// The hat the agent was in when this was said: a model's words are
     /// named in that hat's color.
     pub hat: Option<ryter_core::Role>,
+    /// A tool step's whole output, saved because it was too long for the
+    /// model: the file and its size (`AgentEvent::ToolOutputSaved`).
+    pub saved: Option<(String, u64)>,
 }
 
 /// One transcript entry.
@@ -388,6 +391,7 @@ pub fn render_message(msg: &Message, opts: &RenderOpts, theme: Theme) -> Vec<Lin
         }
     }
     if is_tool && msg.body.trim().is_empty() {
+        out.extend(saved_row(msg, opts, theme, width));
         return out;
     }
     // Bodies indent one column; user bodies carry a `▎` rule (`R-CHAT-10`).
@@ -456,7 +460,39 @@ pub fn render_message(msg: &Message, opts: &RenderOpts, theme: Theme) -> Vec<Lin
         spans.extend(row.spans);
         out.push(Line::from(spans));
     }
+    if is_tool {
+        out.extend(saved_row(msg, opts, theme, width));
+    }
     out
+}
+
+/// What a key opens a tool step's saved output with, said under its row.
+pub const SAVED_OUTPUT_KEY: &str = "⏎ on an empty prompt opens it";
+
+/// A tool step whose whole output was saved says so under it, in the
+/// window's words (`full output saved (48 KB)`), and how to open it.
+fn saved_row(
+    msg: &Message,
+    opts: &RenderOpts,
+    theme: Theme,
+    width: usize,
+) -> Option<Line<'static>> {
+    let (_, bytes) = msg.meta.saved.as_ref()?;
+    let said = ryter_app::wording::saved_output(*bytes);
+    // In line with the step's output lines above it.
+    let lead = if opts.ledger { "  " } else { "    " };
+    let inner = width.saturating_sub(wrap::width(lead));
+    let said = wrap::truncate(&said, inner);
+    let room = inner.saturating_sub(wrap::width(&said));
+    let mut spans = vec![
+        Span::styled(lead, theme.body()),
+        Span::styled(said, Style::default().fg(theme.accent).bg(theme.bg)),
+    ];
+    let key = format!(" · {SAVED_OUTPUT_KEY}");
+    if wrap::width(&key) <= room {
+        spans.push(Span::styled(key, theme.muted()));
+    }
+    Some(Line::from(spans))
 }
 
 fn header_row(msg: &Message, opts: &RenderOpts, theme: Theme, width: usize) -> Line<'static> {

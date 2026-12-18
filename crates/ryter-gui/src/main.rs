@@ -126,6 +126,12 @@ fn changes_view(scope: String, cmds: Cmds<'_>) {
     let _ = cmds.send(Cmd::ChangesView(scope));
 }
 
+/// A tool output saved whole: the read-only viewer's text.
+#[tauri::command]
+fn saved_output(path: String, cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::SavedOutput(path));
+}
+
 /// Put a file back, or one change of it.
 #[tauri::command]
 fn revert(base: String, path: String, hunk: Option<usize>, cmds: Cmds<'_>) {
@@ -326,6 +332,7 @@ fn main() -> ExitCode {
             set_tools,
             stop_product,
             changes_view,
+            saved_output,
             revert,
             commit_open,
             draft_commit,

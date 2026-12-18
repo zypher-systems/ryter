@@ -128,6 +128,9 @@ fn apply_inner(view: &mut View, ev: &AgentEvent) {
             }
         }
         AgentEvent::ToolLive { id, tail } => on_tool_live(view, id, tail),
+        AgentEvent::ToolOutputSaved { id, path, bytes } => {
+            on_tool_output_saved(view, id, path, *bytes)
+        }
         AgentEvent::TurnStarted { .. } => {
             view.tally = Default::default();
             view.lookups = None;
@@ -600,6 +603,20 @@ fn on_tool_call(
 /// A tool finished: its row says what came of it (`new · 48 lines`,
 /// `✓ 12 passed`, `✗ exit 1` and the last lines of output), and the turn's
 /// tally counts it. A failed lookup, folded away, still shows its error.
+/// A step's whole output was saved: its row says so, and Enter on an
+/// empty prompt opens it. A lookup has no row of its own to say it on.
+fn on_tool_output_saved(view: &mut View, id: &str, path: &str, bytes: u64) {
+    if let Some(m) = view
+        .messages
+        .iter_mut()
+        .rev()
+        .find(|m| m.meta.tool_id.as_deref() == Some(id))
+    {
+        m.meta.saved = Some((path.to_string(), bytes));
+        m.touch();
+    }
+}
+
 fn on_tool_result(
     view: &mut View,
     id: &str,

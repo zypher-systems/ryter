@@ -376,6 +376,11 @@ fn submit(view: &mut View) -> Action {
     let text = view.composer.take();
     let trimmed = text.trim();
     if trimmed.is_empty() {
+        // A tool step's whole output was saved: Enter here opens the
+        // newest in the pager (#220). Nothing is sent either way.
+        if view.messages.iter().any(|m| m.meta.saved.is_some()) {
+            return Action::OpenPanel(PanelId::SavedOutput);
+        }
         view.composer.rejected = true;
         return Action::None;
     }

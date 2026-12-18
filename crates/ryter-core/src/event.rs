@@ -80,6 +80,17 @@ pub enum AgentEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         diff: Option<Box<crate::diff::FileDiff>>,
     },
+    /// A tool call's result was longer than the model is sent, and the
+    /// whole of it was saved: the model's copy names the file. Comes just
+    /// before the call's [`AgentEvent::ToolResult`].
+    ToolOutputSaved {
+        /// Provider tool-call id.
+        id: String,
+        /// The file, absolute: `<session>/out/<call id>.txt`.
+        path: String,
+        /// Its size in bytes.
+        bytes: u64,
+    },
     /// Newest lines from a running `bash` (or `run_project` shell step).
     /// Ephemeral screen update: not written to `events.jsonl`.
     ToolLive {

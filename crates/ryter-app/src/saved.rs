@@ -109,6 +109,27 @@ pub fn logged(dir: &Path) -> Vec<Logged> {
     out
 }
 
+/// The tool calls whose whole output was saved (`AgentEvent::ToolOutputSaved`
+/// in the session's event log, `events.jsonl` in `dir`), by call id: the
+/// file and its size. A resumed row says so, as it did live, on both
+/// screens. An id seen twice keeps its newest, which is what its file
+/// holds.
+pub fn saved_outputs(dir: &Path) -> HashMap<String, (String, u64)> {
+    let mut out = HashMap::new();
+    let Ok(file) = std::fs::File::open(dir.join(ryter_core::session::EVENTS_FILE)) else {
+        return out;
+    };
+    for line in BufReader::new(file).lines().map_while(Result::ok) {
+        if !line.contains("\"tool_output_saved\"") {
+            continue;
+        }
+        if let Ok(AgentEvent::ToolOutputSaved { id, path, bytes }) = serde_json::from_str(&line) {
+            out.insert(id, (path, bytes));
+        }
+    }
+    out
+}
+
 /// Whether a saved tool result reads as a failure, for a result the event
 /// log has no record of. Goes by how the tools word their errors: a
 /// leading `error` or `denied`, a first line `read_file failed: …` or

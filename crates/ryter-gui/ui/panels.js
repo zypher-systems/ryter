@@ -6,7 +6,7 @@
 // ── an overlay: one sheet at a time ───────────────────────────────────────
 
 const P = {
-  open: null,        // "palette" | "changes" | "commit" | "context" | "dialog"
+  open: null,        // "palette" | "changes" | "commit" | "context" | "saved" | "dialog"
   changes: null,     // the last changes_view payload
   pick: 0,           // the file shown in Changes
   scope: "turn",
@@ -134,6 +134,29 @@ function showProduct(ev) {
   P.product = ev.running ? ev : null;
   $("product-sec").hidden = !ev.running;
   if (ev.running) $("product-text").textContent = ev.address || "started " + (ev.at || "");
+}
+
+// ── a saved output ────────────────────────────────────────────────────────
+
+// A call's whole output, saved because it was too long for the model: the
+// session reads the file (only one in its own out/ folder) and sends its
+// text. Read only; the TUI's pager shows the same.
+function openSavedOutput(path) {
+  call("saved_output", { path });
+}
+
+function drawSavedOutput(v) {
+  const title = (S.wording && S.wording.saved_output_title) || "full output";
+  const body = el("div", { class: "sheet-body" });
+  if (v.error) body.append(el("div", { class: "dialog-body muted" }, "Can't show it: " + v.error));
+  else body.append(el("pre", { class: "saved-out" }, v.text || "(empty)"));
+  const kb = v.bytes != null ? ` · ${Math.ceil(v.bytes / 1024)} KB` : "";
+  showSheet("saved", el("div", { class: "sheet", role: "dialog", "aria-label": title },
+    sheetHead(title[0].toUpperCase() + title.slice(1), (v.name || "") + kb),
+    body,
+    el("div", { class: "sheet-foot" },
+      el("span", { class: "sheet-sub", title: v.path || "" }, "Read only. The model reads this file by range with read_file."),
+      el("span", { class: "sheet-fill" }))));
 }
 
 // ── Changes ───────────────────────────────────────────────────────────────
@@ -396,6 +419,7 @@ listen("confirm_close", () => {
       el("button", { type: "button", class: "btn btn-yes", onclick: () => { call("stop_product"); setTimeout(leave, 1500); } }, "Stop it and close"))));
 });
 listen("changes_view", (e) => drawChangesView(e.payload));
+listen("saved_output", (e) => drawSavedOutput(e.payload));
 listen("commit_view", (e) => {
   const v = e.payload;
   if (!v.files.length) { toast("Nothing to commit: the files match the last commit."); return; }

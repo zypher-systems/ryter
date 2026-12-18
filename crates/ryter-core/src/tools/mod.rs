@@ -232,6 +232,10 @@ pub struct ToolOutput {
     /// write, before any hook ran: what a patch put back is measured by.
     /// Never sent to the model.
     pub wrote: Option<(String, String)>,
+    /// The whole text, when [`cap_output`] cut it for the model: what
+    /// [`save_full_output`] writes to the session's `out/` folder.
+    /// Never sent to the model.
+    pub full: Option<String>,
 }
 
 /// Ceiling on one tool result, in bytes (~8k tokens at the bytes/4 estimate).
@@ -249,15 +253,119 @@ pub fn cap_output(text: String) -> String {
     if text.len() <= MAX_TOOL_OUTPUT_BYTES {
         return text;
     }
+    cap_saying(&text, None)
+}
+
+/// [`cap_output`]'s cut, its elision line naming where the whole text was
+/// saved when it was.
+fn cap_saying(text: &str, saved: Option<&std::path::Path>) -> String {
     let keep = MAX_TOOL_OUTPUT_BYTES / 2;
-    let head_end = floor_boundary(&text, keep);
-    let tail_start = ceil_boundary(&text, text.len() - keep);
+    let head_end = floor_boundary(text, keep);
+    let tail_start = ceil_boundary(text, text.len() - keep);
     let dropped = tail_start - head_end;
-    format!(
-        "{}\n… {dropped} bytes elided; narrow the command or read a range …\n{}",
-        &text[..head_end],
-        &text[tail_start..]
-    )
+    let said = match saved {
+        Some(path) => format!(
+            "… {dropped} bytes elided; the whole output is saved at {}: read_file it \
+             with offset and limit, or grep it, instead of running this again …",
+            path.display()
+        ),
+        None => format!("… {dropped} bytes elided; narrow the command or read a range …"),
+    };
+    format!("{}\n{said}\n{}", &text[..head_end], &text[tail_start..])
+}
+
+/// Where a call's whole output was saved, and how big it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedOutput {
+    /// The file: `<session>/out/<call id>.txt`, absolute.
+    pub path: std::path::PathBuf,
+    /// Its size in bytes.
+    pub bytes: u64,
+}
+
+/// The file name a call's output is saved under: its id, with anything
+/// but letters, digits, `-` and `_` made `_`, so no id names another
+/// folder.
+pub fn saved_output_name(call_id: &str) -> String {
+    let mut name: String = call_id
+        .chars()
+        .take(120)
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if name.is_empty() {
+        name.push('_');
+    }
+    name.push_str(".txt");
+    name
+}
+
+/// Write the whole of a result [`cap_output`] cut to `dir/<call id>.txt`
+/// (the folder `0700`, the file `0600`: as private as the transcript
+/// beside it), and make the elision line the model reads name it. A
+/// result that was not cut is left as it is, and so is one whose file
+/// could not be written: the model is never pointed at a file that is not
+/// there.
+pub fn save_full_output(
+    out: &mut ToolOutput,
+    dir: &std::path::Path,
+    call_id: &str,
+) -> std::io::Result<Option<SavedOutput>> {
+    let Some(full) = out.full.as_deref() else {
+        return Ok(None);
+    };
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // A real folder of its own, never a link to somewhere else.
+        if !std::fs::symlink_metadata(dir)?.file_type().is_dir() {
+            return Err(std::io::Error::other("out is not a folder"));
+        }
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    let path = dir.join(saved_output_name(call_id));
+    // A link left where the file goes is replaced, not written through.
+    if std::fs::symlink_metadata(&path).is_ok_and(|m| !m.file_type().is_file()) {
+        std::fs::remove_file(&path)?;
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600)
+            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+    }
+    {
+        use std::io::Write;
+        let mut file = opts.open(&path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        file.write_all(full.as_bytes())?;
+    }
+    let bytes = full.len() as u64;
+    let path = std::fs::canonicalize(&path).unwrap_or(path);
+    let capped = cap_saying(full, None);
+    let said = cap_saying(full, Some(&path));
+    // Anything added after the cut (a note from Ryter) stays.
+    out.text = match out.text.strip_prefix(&capped) {
+        Some(rest) => format!("{said}{rest}"),
+        None => format!(
+            "{}\n[Ryter] the whole output is saved at {}",
+            out.text,
+            path.display()
+        ),
+    };
+    Ok(Some(SavedOutput { path, bytes }))
 }
 
 /// Largest char boundary at or below `at`.
@@ -280,11 +388,19 @@ fn ceil_boundary(s: &str, at: usize) -> usize {
 
 impl ToolOutput {
     pub(crate) fn ok(text: impl Into<String>) -> Self {
+        Self::capped(text.into(), false)
+    }
+
+    /// The text as the model gets it, the whole of it kept beside when the
+    /// cap cut it.
+    fn capped(text: String, is_error: bool) -> Self {
+        let full = (text.len() > MAX_TOOL_OUTPUT_BYTES).then(|| text.clone());
         Self {
-            text: cap_output(text.into()),
-            is_error: false,
+            text: cap_output(text),
+            is_error,
             diff: None,
             wrote: None,
+            full,
         }
     }
 
@@ -299,12 +415,7 @@ impl ToolOutput {
     }
 
     pub(crate) fn err(text: impl Into<String>) -> Self {
-        Self {
-            text: cap_output(text.into()),
-            is_error: true,
-            diff: None,
-            wrote: None,
-        }
+        Self::capped(text.into(), true)
     }
 }
 
@@ -997,6 +1108,7 @@ fn read_many(reads: &[Value], ctx: &ToolContext) -> Result<ToolOutput> {
         is_error: failed == reads.len(),
         diff: None,
         wrote: None,
+        full: None,
     })
 }
 
@@ -1804,6 +1916,83 @@ mod tests {
             out.text.len()
         );
         assert!(out.text.contains("elided"), "{}", out.text);
+    }
+
+    /// Past the cap the whole result is kept in the session's `out/`
+    /// folder, private to the user (#220), and the line the model reads
+    /// where the middle was cut names the file. A result under the cap
+    /// writes nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_cut_result_is_saved_whole_and_its_elision_names_the_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new().unwrap();
+        let out_dir = dir.path().join("s1/out");
+        let whole: String = (1..=20_000).map(|n| format!("{n}\n")).collect();
+        assert!(whole.len() > MAX_TOOL_OUTPUT_BYTES);
+        let mut out = ToolOutput::err(whole.clone());
+        assert_eq!(out.full.as_deref(), Some(whole.as_str()));
+        // A note Ryter adds after the cut stays after it.
+        out.text.push_str("\n[Ryter] a note");
+        let saved = save_full_output(&mut out, &out_dir, "call/1:x")
+            .unwrap()
+            .unwrap();
+        let path = std::fs::canonicalize(out_dir.join("call_1_x.txt")).unwrap();
+        assert_eq!(saved.path, path);
+        assert_eq!(saved.bytes, whole.len() as u64);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), whole);
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(&out_dir), 0o700);
+        assert!(
+            out.text
+                .contains(&format!("the whole output is saved at {}", path.display())),
+            "{}",
+            out.text
+        );
+        assert!(out.text.contains("read_file it with offset and limit"));
+        assert!(out.text.starts_with("1\n2\n"), "the head stays");
+        assert!(
+            out.text.ends_with("20000\n\n[Ryter] a note"),
+            "the tail and the note stay"
+        );
+        assert!(out.text.len() < MAX_TOOL_OUTPUT_BYTES + 400);
+        // Written again under the same id: the newest, still private.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let mut again = ToolOutput::ok(whole.clone());
+        save_full_output(&mut again, &out_dir, "call/1:x").unwrap();
+        assert_eq!(mode(&path), 0o600);
+        // Small: nothing written, nothing said.
+        let mut small = ToolOutput::ok("fine");
+        assert!(small.full.is_none());
+        assert!(
+            save_full_output(&mut small, &dir.path().join("s2/out"), "c")
+                .unwrap()
+                .is_none()
+        );
+        assert!(!dir.path().join("s2/out").exists());
+        assert_eq!(small.text, "fine");
+    }
+
+    /// A link left where a saved output goes is replaced, never written
+    /// through.
+    #[cfg(unix)]
+    #[test]
+    fn saving_an_output_never_writes_through_a_link() {
+        let dir = TempDir::new().unwrap();
+        let out_dir = dir.path().join("out");
+        std::fs::create_dir_all(&out_dir).unwrap();
+        let target = dir.path().join("target.txt");
+        std::fs::write(&target, "keep").unwrap();
+        std::os::unix::fs::symlink(&target, out_dir.join("c1.txt")).unwrap();
+        let mut out = ToolOutput::ok("x".repeat(MAX_TOOL_OUTPUT_BYTES + 10));
+        save_full_output(&mut out, &out_dir, "c1").unwrap().unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+        assert!(
+            std::fs::symlink_metadata(out_dir.join("c1.txt"))
+                .unwrap()
+                .is_file()
+        );
     }
 
     /// A multibyte file must not panic the head/tail split.

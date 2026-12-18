@@ -1502,7 +1502,26 @@ impl Agent {
                         }
                     }
                 }
-                let sig = format!("{}\u{0}{args}\u{0}{}", call.name, out.text);
+                // Too long for the model: the whole of it goes to the
+                // session's `out/` folder, and the model's copy says where,
+                // so it reads the middle instead of running it again. A
+                // file read is already on disk, by range.
+                let saved = if call.name == "read_file" {
+                    None
+                } else {
+                    self.save_full_output(&call.id, &mut out)
+                };
+                // The same call with the same result, whatever file it was
+                // saved to.
+                let sig = match out.full.take() {
+                    Some(full) if saved.is_some() => {
+                        use std::hash::{Hash, Hasher};
+                        let mut h = std::collections::hash_map::DefaultHasher::new();
+                        full.hash(&mut h);
+                        format!("{}\u{0}{args}\u{0}saved {:x}", call.name, h.finish())
+                    }
+                    _ => format!("{}\u{0}{args}\u{0}{}", call.name, out.text),
+                };
                 if !out.is_error
                     && matches!(call.name.as_str(), "write" | "search_replace" | "patch")
                 {
@@ -1531,6 +1550,13 @@ impl Agent {
                             false,
                         );
                     }
+                }
+                if let Some(saved) = saved {
+                    self.emit(AgentEvent::ToolOutputSaved {
+                        id: call.id.clone(),
+                        path: saved.path.display().to_string(),
+                        bytes: saved.bytes,
+                    })?;
                 }
                 self.emit(AgentEvent::ToolResult {
                     id: call.id.clone(),
@@ -2004,6 +2030,7 @@ impl Agent {
                 is_error: false,
                 diff: None,
                 wrote: None,
+                full: None,
             });
         }
         // Auto mode moves between plan and build on its own (#129).
@@ -2050,6 +2077,7 @@ impl Agent {
                     is_error: false,
                     diff: None,
                     wrote: None,
+                    full: None,
                 })
             }
             crate::user_io::Permission::TimedOut => Ok(ToolOutput::err(
@@ -4896,6 +4924,26 @@ impl Agent {
         Ok(())
     }
 
+    /// Save the whole of a result the cap cut ([`crate::tools::save_full_output`])
+    /// in this session's `out/` folder. A file that can't be written is
+    /// said once, and the model keeps the cut copy it would have had.
+    fn save_full_output(
+        &mut self,
+        id: &str,
+        out: &mut crate::tools::ToolOutput,
+    ) -> Option<crate::tools::SavedOutput> {
+        out.full.as_ref()?;
+        match crate::tools::save_full_output(out, &self.session.out_dir(), id) {
+            Ok(saved) => saved,
+            Err(e) => {
+                let _ = self.emit(AgentEvent::Notice {
+                    message: format!("couldn't save the whole output of a tool call: {e}"),
+                });
+                None
+            }
+        }
+    }
+
     /// Pass a running command's newest lines to the screen. Sink only — not
     /// the session log (several a second is noise; finished calls still log).
     fn listen_for_live(&mut self, id: &str, name: &str) {
@@ -6627,6 +6675,85 @@ mod tests {
         agent.turn("change them").await.unwrap();
         let events = rx.try_iter().collect();
         (cwd, agent, events)
+    }
+
+    /// A command whose output passes the cap (#220): the whole of it is in
+    /// the session's `out/` folder, the model's copy names the file, both
+    /// screens are told, and the model reads the middle back with
+    /// `read_file` without a question (nobody is here to answer one) and
+    /// without running the command again.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_long_output_is_saved_and_read_back_by_range_without_asking() {
+        // Ryter's folder as it is named for real: every other reader
+        // refuses a path in a `.ryter` folder.
+        let home = TempDir::new().unwrap();
+        let cwd = TempDir::new().unwrap();
+        let ryter = home.path().join(".ryter");
+        std::fs::create_dir_all(&ryter).unwrap();
+        let mut agent = setup_at(ReplayProvider::scripted(vec![]), &ryter, cwd.path());
+        agent.ctx.always_approve = false;
+        let file = agent.session.out_dir().join("c0.txt");
+        assert!(file.to_string_lossy().contains("/.ryter/"));
+        agent.provider = Arc::new(ReplayProvider::scripted(vec![
+            at_once(&[("bash", serde_json::json!({"command": "seq 1 30000"}))]),
+            at_once(&[(
+                "read_file",
+                serde_json::json!({"path": file.display().to_string(), "offset": 15000, "limit": 2}),
+            )]),
+            say("done"),
+        ]));
+        let (tx, rx) = std::sync::mpsc::channel();
+        agent.sink = Some(tx);
+        agent.turn("run it").await.unwrap();
+        let events: Vec<AgentEvent> = rx.try_iter().collect();
+        let whole: String = (1..=30000).map(|n| format!("{n}\n")).collect();
+        let file = std::fs::canonicalize(&file).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), whole);
+        let saved: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::ToolOutputSaved { id, path, bytes } => {
+                    Some((id.clone(), path.clone(), *bytes))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            saved,
+            [(
+                "c0".to_string(),
+                file.display().to_string(),
+                whole.len() as u64
+            )]
+        );
+        // Said just before the call's result, which the screens attach it to.
+        let at = |f: &dyn Fn(&AgentEvent) -> bool| events.iter().position(f).unwrap();
+        assert_eq!(
+            at(&|e| matches!(e, AgentEvent::ToolOutputSaved { .. })) + 1,
+            at(&|e| matches!(e, AgentEvent::ToolResult { id, .. } if id == "c0"))
+        );
+        let got = answers(&agent);
+        assert!(
+            got[0]
+                .1
+                .contains(&format!("the whole output is saved at {}", file.display())),
+            "{}",
+            got[0].1
+        );
+        assert!(!got[1].1.contains("denied"), "{}", got[1].1);
+        assert!(got[1].1.contains("|15000"), "{}", got[1].1);
+        assert!(got[1].1.contains("|15001"), "{}", got[1].1);
+        // Nothing asked: the read is free, and nobody could have answered.
+        assert!(
+            !events.iter().any(|e| matches!(e, AgentEvent::Asked { .. })),
+            "{events:?}"
+        );
+        // A read of a file is already on disk: nothing is saved for it.
+        assert_eq!(
+            std::fs::read_dir(file.parent().unwrap()).unwrap().count(),
+            1
+        );
     }
 
     fn file_rows(events: &[AgentEvent]) -> Vec<(String, bool, Option<String>)> {

@@ -543,6 +543,12 @@ pub fn grep(args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
     // containment check as every other path argument.
     let root = match args.get("path").and_then(Value::as_str) {
         Some(p) if !p.is_empty() => crate::tools::policy::resolve(ctx, p)
+            // The session's own saved outputs (#220), and nothing else
+            // outside the project.
+            .or_else(|| {
+                crate::tools::policy::resolve_outside(ctx, p)
+                    .filter(|r| crate::tools::policy::own_output(r, ctx))
+            })
             .ok_or_else(|| Error::Config(format!("grep: {p} is outside the workspace")))?,
         _ => ctx.workspace.clone(),
     };
@@ -565,7 +571,8 @@ pub fn grep(args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
         }
         let path = dent.path();
         if !dent.file_type().is_some_and(|kind| kind.is_file())
-            || crate::tools::policy::is_secret(path, ctx)
+            || (crate::tools::policy::is_secret(path, ctx)
+                && !crate::tools::policy::own_output(path, ctx))
         {
             continue;
         }
@@ -635,6 +642,18 @@ fn open_for_read(path: &std::path::Path, ctx: &ToolContext) -> std::io::Result<f
             }
         }
     }
+    // The session's own saved outputs (#220) sit in Ryter's folder, which
+    // every other reader refuses. Read through plain components below it,
+    // so a link there is refused too.
+    if let Some(out) = crate::tools::policy::own_output_dir(ctx) {
+        for base in [out.clone(), fs::canonicalize(&out).unwrap_or(out)] {
+            if let Ok(rel) = path.strip_prefix(&base) {
+                if crate::tools::policy::own_output(path, ctx) {
+                    return crate::project_file::open(&base, rel);
+                }
+            }
+        }
+    }
     // Direct reads may also have been authorized outside the project by
     // require_resolved. They arrive canonicalized; retain that permission
     // while refusing links swapped in after the gate checked the path.
@@ -690,6 +709,7 @@ fn require_resolved(ctx: &ToolContext, raw: &str) -> Result<std::path::PathBuf> 
             crate::tools::policy::resolve_outside(ctx, raw).filter(|p| {
                 ctx.role == crate::role::Role::Build
                     || crate::tools::policy::free_place(p, ctx, false)
+                    || crate::tools::policy::own_output(p, ctx)
             })
         })
         .ok_or_else(|| Error::Config(format!("path escapes workspace: {raw}")))

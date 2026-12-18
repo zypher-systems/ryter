@@ -56,6 +56,9 @@ pub enum PanelId {
     Benchmark,
     /// `/commit`.
     Commit,
+    /// Enter on an empty prompt: the pager on the newest tool output that
+    /// was saved whole (#220).
+    SavedOutput,
 }
 
 /// Everything the loop knows how to do.

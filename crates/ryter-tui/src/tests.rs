@@ -5777,3 +5777,88 @@ fn mcp_edit_keeps_a_dotted_name_and_spaced_arguments() {
     assert_eq!(v.mcp_servers["brave.search"].args, args);
     assert_eq!(v.mcp_servers["brave.search"].env["KEY"], "s3cret");
 }
+
+/// A step whose whole output was saved (#220) says so under its row, in
+/// the window's words; Enter on an empty prompt opens the newest in the
+/// pager, which reads only this session's own `out/` folder.
+#[test]
+fn a_saved_output_is_said_on_its_row_and_enter_opens_it() {
+    let home = tempfile::TempDir::new().unwrap();
+    let cwd = tempfile::TempDir::new().unwrap();
+    let s = ryter_core::Session::create(home.path(), cwd.path(), "c".into(), "m".into()).unwrap();
+    let other =
+        ryter_core::Session::create(home.path(), cwd.path(), "c".into(), "m".into()).unwrap();
+    std::fs::create_dir_all(s.out_dir()).unwrap();
+    std::fs::create_dir_all(other.out_dir()).unwrap();
+    let whole: String = (1..=3000).map(|n| format!("line {n}\n")).collect();
+    let mine = s.out_dir().join("b1.txt");
+    std::fs::write(&mine, &whole).unwrap();
+    let theirs = other.out_dir().join("b2.txt");
+    std::fs::write(&theirs, "not yours\n").unwrap();
+    let mut v = idle();
+    v.ryter_home = Some(home.path().to_path_buf());
+    v.session_id = s.meta.id.to_string();
+    let run = |v: &mut View, id: &str, path: &std::path::Path, bytes: u64| {
+        crate::run_events_apply(
+            v,
+            AgentEvent::ToolCall {
+                turn: 0,
+                at: 0,
+                id: id.into(),
+                name: "bash".into(),
+                args: serde_json::json!({"command": "cargo test"}),
+                role: Role::Build,
+                summary: Some("run cargo test".into()),
+            },
+        );
+        crate::run_events_apply(
+            v,
+            AgentEvent::ToolOutputSaved {
+                id: id.into(),
+                path: path.display().to_string(),
+                bytes,
+            },
+        );
+        crate::run_events_apply(
+            v,
+            AgentEvent::ToolResult {
+                id: id.into(),
+                output: "line 1\n… elided …\nline 3000".into(),
+                is_error: false,
+                duration_ms: Some(1200),
+                diff: None,
+            },
+        );
+    };
+    run(&mut v, "b2", &theirs, 10);
+    run(&mut v, "b1", &mine, whole.len() as u64);
+    let screen = render_to_string(&v, 120, 40);
+    assert!(screen.contains("full output saved (29 KB)"), "{screen}");
+    assert!(screen.contains("full output saved (1 KB)"), "{screen}");
+    // Enter on an empty prompt: the newest, in the pager.
+    let a = crate::run_keys_handle(&mut v, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(a, Action::OpenPanel(PanelId::SavedOutput));
+    let _ = panel::open(&mut v, PanelId::SavedOutput, &env());
+    let shown = render_to_string(&v, 120, 40);
+    assert!(shown.contains("full output"), "{shown}");
+    assert!(shown.contains("b1.txt · 29 KB · 2 of 2"), "{shown}");
+    assert!(shown.contains("line 1 "), "{shown}");
+    let _ = crate::run_keys_handle(&mut v, KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+    assert!(render_to_string(&v, 120, 40).contains("line 21 "));
+    // ← steps to the older one, which is another session's: refused.
+    let _ = crate::run_keys_handle(&mut v, KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+    let refused = render_to_string(&v, 120, 40);
+    assert!(
+        refused.contains("not a saved output of this session"),
+        "{refused}"
+    );
+    assert!(!refused.contains("not yours"), "{refused}");
+    // With nothing saved, Enter on an empty prompt still sends nothing.
+    let mut plain = idle();
+    let a = crate::run_keys_handle(
+        &mut plain,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+    );
+    assert_eq!(a, Action::None);
+    assert!(plain.panels.is_empty());
+}

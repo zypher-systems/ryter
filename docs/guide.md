@@ -726,7 +726,9 @@ When a terminal isn't the right place for an answer (a report, a comparison, a c
 - **Hooks see these tools too.** `PreToolUse` and `PostToolUse` hooks run for `show_page`, `load_skill` and `request_hat`, just as for `bash` or `write`. A hook can deny a page.
 - **The skill tells the model** to use only facts from the session, to say where they came from, and to make the page work in light and dark and at phone width.
 
-Tool output is bounded while it is read. Shell commands retain the first and last output bytes and report how much was omitted. File reads support `offset` and `limit`; a line over 32 KB is shortened explicitly. Search skips lines over 64 KB and reports that its results may be incomplete. Whole-file edit/diff tools stop at 2 MB; use a focused project command for larger files. Directory listings show at most 1,000 sorted names, and prompt memory includes at most 128 Markdown note files within its 48 KB total cap.
+Tool output is bounded while it is read. Shell commands retain the first and last output bytes and report how much was omitted.
+
+**Full output kept.** A tool result longer than the model is sent (32 KB) reaches it as its head and tail, and the whole of it is saved in the session's folder, `out/<call id>.txt` (the folder `0700`, the file `0600`, as private as the transcript beside it). The line where the middle was cut names that file, so the model reads the part it needs with `read_file` (`offset` and `limit`) or `grep` instead of running a long test suite again. That file is the one place in Ryter's own folder the read tools may open, and only this session's: another session's `out/`, a link out of the folder, and the shell (`cat`, `sed`) are refused as before, and nothing may write there. A shell command's capture still keeps its first and last 512 KB, so past a megabyte the saved file holds those and says what was dropped; a file read is already on disk and isn't saved again. The step's row says **full output saved (48 KB)** in both screens. In the TUI, `Enter` on an empty prompt opens the newest in a pager (`↑↓` and `PgUp`/`PgDn` scroll, `←→` step to the conversation's other saved outputs, `Esc` closes); in the window, the line is a link that opens it in a read-only sheet. Both read only files in the open session's own `out/` folder. `/storage` counts the files with their session, and they go when the session is deleted. File reads support `offset` and `limit`; a line over 32 KB is shortened explicitly. Search skips lines over 64 KB and reports that its results may be incomplete. Whole-file edit/diff tools stop at 2 MB; use a focused project command for larger files. Directory listings show at most 1,000 sorted names, and prompt memory includes at most 128 Markdown note files within its 48 KB total cap.
 
 ## Context
 
@@ -759,7 +761,7 @@ A sandbox limits which files the model's commands can reach. It is enforced by t
 **When to use each:**
 
 - **`off`:** you are watching each step. Ryter's own rules still apply: destructive commands ask; supported toolchains and project commands can run without asking. The gate refuses direct reads of protected credentials. Nothing stops a command you approved from reaching the rest of your machine.
-- **`workspace`:** tools run without asking (`/tools always`, `--always-approve`, `ryter serve`), or you are working on code you don't trust. Commands can write the project, scratch directories, allowed tool caches, and the active session’s notes and pages.
+- **`workspace`:** tools run without asking (`/tools always`, `--always-approve`, `ryter serve`), or you are working on code you don't trust. Commands can write the project, scratch directories, allowed tool caches, and the active session’s notes and pages, and read its saved tool output (`out/`).
 - **`read-only`:** you only want a review. Nothing in the project can be changed either, which also means nothing can be built into it.
 
 **What "your tools" means.** Under `workspace` and `read-only`, commands can read and run:
@@ -854,6 +856,7 @@ No SQLite. `ryter spend` uses the latest session for this directory.
 | What | Where | Note |
 |---|---|---|
 | A session | `~/.ryter/sessions/<cwd-slug>/<id>/` | Above. Deleting a session removes this folder |
+| Saved tool output | `out/<call id>.txt` in the session's folder | A result too long for the model, kept whole for it to read by range. `/storage` counts it; deleting the session removes it |
 | Recovery copies | `<log>.jsonl.recovery-<id>.bak`, beside the log | The whole log as it was, kept when resume repairs a torn final record. Yours to delete; `/storage` removes them too |
 | Project spend | `~/.ryter/projects/<project>.json` | A running total of the sessions' `spend.jsonl`, which stay the truth: a missing or wrong total is rebuilt from them |
 | Checkpoints | `refs/ryter/undo/` in the project's own Git repository | What `/undo` and `/redo` restore from. Nothing prunes them on its own, and deleting a session leaves them: `/storage` removes the ones no session can reach |

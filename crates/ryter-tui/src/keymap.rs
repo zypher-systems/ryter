@@ -257,7 +257,7 @@ pub const KEYMAP: &[Binding] = &[
         Ctx::Composer,
         "Enter",
         KeyAction::Send,
-        "send (while working: steer)",
+        "send (while working: steer); on an empty prompt, open the newest full output saved",
     ),
     b(
         Ctx::Composer,

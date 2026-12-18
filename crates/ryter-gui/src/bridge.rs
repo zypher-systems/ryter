@@ -40,6 +40,8 @@ pub const HISTORY_EVENT: &str = "history";
 pub const NOTICE_EVENT: &str = "notice";
 /// The Changes view: the files a scope changed, each with its diff.
 pub const CHANGES_VIEW_EVENT: &str = "changes_view";
+/// A saved tool output's text, for the read-only viewer, or why not.
+pub const SAVED_OUTPUT_EVENT: &str = "saved_output";
 /// The commit panel: the files to commit and the receipt's line.
 pub const COMMIT_VIEW_EVENT: &str = "commit_view";
 /// The model each mode runs on, after any change to one of them.
@@ -87,6 +89,9 @@ pub enum Cmd {
     /// Show what changed: `turn` (since the last build turn's checkpoint) or
     /// `uncommitted` (since the last commit).
     ChangesView(String),
+    /// Show a tool output saved whole (#220): only a file in this
+    /// session's own `out/` folder is read.
+    SavedOutput(String),
     /// Put one file back as `base` had it.
     Revert { base: String, path: String },
     /// Put one change of a file back.
@@ -482,6 +487,10 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
     {
         v["line"] = json!(ryter_app::wording::model_unusable(seat, model, why));
     }
+    // A saved output is named in the TUI's words.
+    if let AgentEvent::ToolOutputSaved { bytes, .. } = &ev {
+        v["line"] = json!(ryter_app::wording::saved_output(*bytes));
+    }
     // The check loop's stop says where the window changes it.
     if let AgentEvent::Notice { message } = &ev {
         v["message"] = json!(ryter_app::sidecar_settings::check_rounds_notice(
@@ -775,6 +784,10 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
             view["scope"] = json!(scope);
             let _ = app.emit(CHANGES_VIEW_EVENT, &view);
         }
+        Cmd::SavedOutput(path) => {
+            let view = saved_output_view(&s.home, &s.session_id, &path);
+            let _ = app.emit(SAVED_OUTPUT_EVENT, &view);
+        }
         Cmd::Revert { base, path } => {
             if s.busy {
                 return notice(app, "A turn is running: stop it first.");
@@ -1037,6 +1050,20 @@ fn changes(cwd: &Path) -> Value {
     }
 }
 
+/// What the window's viewer shows of a saved tool output: its text, read
+/// as the TUI's pager reads it (only a file in this session's own `out/`
+/// folder), or why it can't be shown.
+fn saved_output_view(home: &Path, session_id: &str, path: &str) -> Value {
+    let name = Path::new(path)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    match ryter_core::session::read_saved_output(home, session_id, Path::new(path)) {
+        Ok(text) => json!({ "path": path, "name": name, "bytes": text.len(), "text": text }),
+        Err(e) => json!({ "path": path, "name": name, "error": e.to_string() }),
+    }
+}
+
 /// What a saved conversation shows: what was typed, what was answered, and
 /// each tool call in a line with how it ended (`ok`, `failed`, or
 /// `interrupted` when it never ran) and what it returned. Read straight
@@ -1054,6 +1081,10 @@ pub fn history_of(path: &Path) -> Vec<Value> {
     let log = path
         .parent()
         .map(ryter_app::saved::logged)
+        .unwrap_or_default();
+    let saved = path
+        .parent()
+        .map(ryter_app::saved::saved_outputs)
         .unwrap_or_default();
     let mut calls = ryter_app::saved::calls(&messages, &log)
         .into_iter()
@@ -1088,6 +1119,11 @@ pub fn history_of(path: &Path) -> Vec<Value> {
                         "summary": ryter_core::tool_summary(&c.name, &args),
                         "outcome": c.outcome.as_str(),
                         "output": clip(&c.output, HISTORY_OUTPUT),
+                        "saved": saved.get(&c.id).map(|(path, bytes)| json!({
+                            "path": path,
+                            "bytes": bytes,
+                            "line": ryter_app::wording::saved_output(*bytes),
+                        })),
                     }));
                 }
             }
@@ -1273,6 +1309,66 @@ mod tests {
         let cut = clip(&long, HISTORY_OUTPUT);
         assert_eq!(cut, format!("{}\n… cut", "a".repeat(HISTORY_OUTPUT - 1)));
         assert_eq!(clip("short", HISTORY_OUTPUT), "short");
+    }
+
+    /// The viewer reads a saved output of this session only (#220), and a
+    /// resumed call's row still links to it, in the TUI's words.
+    #[test]
+    fn the_viewer_reads_only_this_sessions_saved_outputs() {
+        use ryter_core::{AgentEvent, Session};
+        let home = tempfile::TempDir::new().unwrap();
+        let cwd = tempfile::TempDir::new().unwrap();
+        let s = Session::create(home.path(), cwd.path(), "c".into(), "m".into()).unwrap();
+        let other = Session::create(home.path(), cwd.path(), "c".into(), "m".into()).unwrap();
+        let id = s.meta.id.to_string();
+        let mut saved = Vec::new();
+        for x in [&s, &other] {
+            std::fs::create_dir_all(x.out_dir()).unwrap();
+            let f = x.out_dir().join("c1.txt");
+            std::fs::write(&f, "the whole of it\n").unwrap();
+            saved.push(f.display().to_string());
+        }
+        let v = saved_output_view(home.path(), &id, &saved[0]);
+        assert_eq!(v["text"], "the whole of it\n", "{v}");
+        assert_eq!(v["name"], "c1.txt");
+        for refused in [
+            saved[1].clone(),
+            s.dir.join("meta.json").display().to_string(),
+            "/etc/hosts".into(),
+            format!("{}/../meta.json", s.out_dir().display()),
+        ] {
+            let v = saved_output_view(home.path(), &id, &refused);
+            assert!(v.get("text").is_none(), "{refused}: {v}");
+            assert!(
+                v["error"].as_str().unwrap().contains("not a saved output"),
+                "{v}"
+            );
+        }
+        // History: the saved call's row carries the file and the line.
+        let lines = [
+            json!({"role": "user", "content": "run it"}),
+            json!({"role": "assistant", "content": "", "tool_calls": [
+                {"id": "c1", "name": "bash", "arguments": "{\"command\":\"seq 1 99999\"}"},
+            ]}),
+            json!({"role": "tool", "content": "1\n…", "tool_call_id": "c1"}),
+        ];
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        std::fs::write(s.dir.join("transcript.jsonl"), text).unwrap();
+        let ev = serde_json::to_string(&AgentEvent::ToolOutputSaved {
+            id: "c1".into(),
+            path: saved[0].clone(),
+            bytes: 49_152,
+        })
+        .unwrap();
+        std::fs::write(
+            s.dir.join(ryter_core::session::EVENTS_FILE),
+            format!("{ev}\n"),
+        )
+        .unwrap();
+        let items = history_of(&s.dir.join("transcript.jsonl"));
+        let tool = items.iter().find(|i| i["kind"] == "tool").unwrap();
+        assert_eq!(tool["saved"]["path"], saved[0]);
+        assert_eq!(tool["saved"]["line"], "full output saved (48 KB)");
     }
 
     /// #205: a call whose tool failed reads as failed from the event log

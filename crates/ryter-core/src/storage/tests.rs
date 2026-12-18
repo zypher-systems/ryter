@@ -426,3 +426,39 @@ fn a_symbolic_ref_under_the_prefix_never_takes_its_branch() {
         sha
     );
 }
+
+/// A session's saved tool outputs (#220) are counted with it in /storage,
+/// and go with it when it is removed.
+#[test]
+fn saved_outputs_are_counted_and_go_with_their_session() {
+    let f = fixture();
+    let s = f.session();
+    let before = f.report();
+    let mine = before
+        .sessions
+        .iter()
+        .find(|u| u.id == s.meta.id.to_string())
+        .unwrap()
+        .bytes;
+    let mut out = crate::tools::ToolOutput {
+        text: String::new(),
+        is_error: false,
+        diff: None,
+        wrote: None,
+        full: Some("x".repeat(100_000)),
+    };
+    crate::tools::save_full_output(&mut out, &s.out_dir(), "c1").unwrap();
+    let after = f.report();
+    let now = after
+        .sessions
+        .iter()
+        .find(|u| u.id == s.meta.id.to_string())
+        .unwrap()
+        .bytes;
+    assert_eq!(now, mine + 100_000);
+    assert_eq!(after.all_bytes, before.all_bytes + 100_000);
+    let dir = s.dir.clone();
+    drop(s);
+    Session::remove(&dir).unwrap();
+    assert!(!dir.join("out").exists());
+}

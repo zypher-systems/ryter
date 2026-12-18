@@ -31,7 +31,7 @@
        ⌥pgdn      reasoning pane down                                                                            ┆  ┊
                                                                                                                  ┆  ┊
       COMPOSER                                                                                                   ┆  ┊
-       enter      send (while working: steer)                                                                    ┆  ┊
+       enter      send (while working: steer); on an empty prompt, open the newest full output saved             ┆  ┊
        ^n         send when the turn is done                                                                     ┆  ┊
        ⇧enter     newline                                                                                        ┆  ┊
        ⌥enter     newline                                                                                        ┆  ┊
