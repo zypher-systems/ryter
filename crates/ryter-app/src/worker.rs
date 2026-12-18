@@ -465,6 +465,10 @@ pub fn run(init: WorkerInit) {
     };
     let mut session_hold = Some(session);
     let mut agent: Option<Agent> = None;
+    // `/effort` chosen while there is no agent (no key yet): held here, said
+    // back to the screens, and handed to the agent when one is built, so the
+    // confirmation the screens showed holds (0.77.0).
+    let mut held_effort = ryter_core::llm::effort::Override::default();
     // The key the live provider was built with, kept so that a change of
     // routing rules rebuilds it without resolving the key again.
     let mut live_key = String::new();
@@ -548,6 +552,12 @@ pub fn run(init: WorkerInit) {
             Ok(Work::SetEffort { scope, choice }) => {
                 if let Some(a) = &mut agent {
                     a.set_effort(scope, choice);
+                } else {
+                    held_effort.set(scope, choice);
+                    let _ = ev_tx.send(AgentEvent::Effort {
+                        next: held_effort.next.clone(),
+                        session: held_effort.session.clone(),
+                    });
                 }
             }
             Ok(Work::Turn {
@@ -1190,6 +1200,9 @@ pub fn run(init: WorkerInit) {
                     // As at startup: a product an earlier session left
                     // running is still this one's to stop.
                     let _ = a.announce_product();
+                    // An effort chosen before there was a key is the new
+                    // agent's.
+                    a.controls.effort = std::mem::take(&mut held_effort);
                     agent = Some(a);
                 }
             }
@@ -2294,6 +2307,81 @@ mod tests {
             unreachable!()
         };
         assert!(items.is_empty());
+        work_tx.send(Work::Shutdown).unwrap();
+        worker.join().unwrap();
+    }
+
+    /// `/effort` before there is a key: the worker says it back, and the
+    /// agent a key later builds runs on it, as the screens' confirmation
+    /// said (0.77.0).
+    #[test]
+    fn effort_chosen_without_an_agent_reaches_the_agent_built_later() {
+        use ryter_core::llm::effort::Scope;
+        let home = tempfile::TempDir::new().unwrap();
+        let cwd = tempfile::TempDir::new().unwrap();
+        let cfg = Config::default();
+        let conn = cfg.connections["openrouter"].clone();
+        let session =
+            Session::create(home.path(), cwd.path(), "openrouter".into(), "m".into()).unwrap();
+        let (work_tx, work_rx) = mpsc::channel();
+        let (ev_tx, events) = mpsc::channel();
+        let (user_io, _asks) = UserIo::pair();
+        let worker = std::thread::spawn({
+            let home = home.path().to_path_buf();
+            let cwd = cwd.path().to_path_buf();
+            move || {
+                run(WorkerInit {
+                    cfg,
+                    conn,
+                    key: None,
+                    session,
+                    cwd,
+                    home,
+                    trusted: false,
+                    conn_name: "openrouter".into(),
+                    model: "m".into(),
+                    always_approve: false,
+                    yolo: false,
+                    profile: SandboxProfile::Off,
+                    work_rx,
+                    ev_tx,
+                    cancel: Cancel::new(),
+                    steer: Default::default(),
+                    live_status: Default::default(),
+                    live_spend: Default::default(),
+                    live_transcript: Default::default(),
+                    user_io,
+                })
+            }
+        });
+        let effort = || loop {
+            let ev = events.recv_timeout(Duration::from_secs(10)).unwrap();
+            if let AgentEvent::Effort { next, session } = ev {
+                return (next, session);
+            }
+        };
+        work_tx
+            .send(Work::SetEffort {
+                scope: Scope::Session,
+                choice: Some("high".into()),
+            })
+            .unwrap();
+        assert_eq!(effort(), (None, Some("high".into())));
+        work_tx
+            .send(Work::Reconnect {
+                name: "openrouter".into(),
+                model: "m".into(),
+                key: "k".into(),
+            })
+            .unwrap();
+        // The agent's own answer: the session's choice came with it.
+        work_tx
+            .send(Work::SetEffort {
+                scope: Scope::Next,
+                choice: Some("low".into()),
+            })
+            .unwrap();
+        assert_eq!(effort(), (Some("low".into()), Some("high".into())));
         work_tx.send(Work::Shutdown).unwrap();
         worker.join().unwrap();
     }
