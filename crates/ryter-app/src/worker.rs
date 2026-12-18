@@ -553,7 +553,7 @@ pub fn run(init: WorkerInit) {
                     a.ctx.mcp = connect_mcp(&servers, &ev_tx);
                 } else {
                     // No agent yet: still report per-server status so `/mcp` is honest.
-                    drop(connect_mcp(&servers, &ev_tx));
+                    probe_mcp(&servers, &ev_tx);
                 }
             }
             Ok(Work::ReconnectMcp { name }) => {
@@ -563,7 +563,7 @@ pub fn run(init: WorkerInit) {
                         ryter_core::McpHub::reconnect(hub, &name, server.as_ref());
                     }
                     Some(none) => *none = connect_mcp(&cfg.mcp_servers, &ev_tx),
-                    None => drop(connect_mcp(&cfg.mcp_servers, &ev_tx)),
+                    None => probe_mcp(&cfg.mcp_servers, &ev_tx),
                 }
             }
             Ok(Work::SetHooks { hooks }) => {
@@ -1078,6 +1078,40 @@ fn connect_mcp(
         .map(|h| Arc::new(Mutex::new(h)))
 }
 
+/// With no agent to hold them, start the servers only to learn whether
+/// they work, stop them, and say so last: a server that came up is told
+/// down, since nothing is running once the probe ends.
+fn probe_mcp(servers: &BTreeMap<String, McpServerConfig>, tx: &mpsc::Sender<AgentEvent>) {
+    let Some(hub) = connect_mcp(servers, tx) else {
+        return;
+    };
+    let status = hub.lock().map(|h| h.status()).unwrap_or_default();
+    drop(hub);
+    let _ = tx.send(AgentEvent::McpStatus {
+        servers: probed(status),
+    });
+}
+
+/// The states a probe leaves: up becomes down, with what it found.
+fn probed(status: Vec<ryter_core::mcp::McpServerStatus>) -> Vec<ryter_core::mcp::McpServerStatus> {
+    use ryter_core::mcp::McpServerState;
+    status
+        .into_iter()
+        .map(|s| match s.state {
+            McpServerState::Up { tools } => ryter_core::mcp::McpServerStatus::new(
+                &s.name,
+                McpServerState::Down {
+                    reason: format!(
+                        "not running until a provider is set (it started with {tools} tool{})",
+                        if tools == 1 { "" } else { "s" }
+                    ),
+                },
+            ),
+            _ => s,
+        })
+        .collect()
+}
+
 fn refresh_live(
     agent: &Agent,
     status: &Mutex<StatusSnapshot>,
@@ -1403,6 +1437,80 @@ mod tests {
         status_of(&events, |s| *s == St::Up { tools: 1 });
         let again = std::fs::read_to_string(&pid_file).unwrap();
         assert_ne!(again.trim(), pid.trim(), "a new process");
+        work_tx.send(Work::Shutdown).unwrap();
+        worker.join().unwrap();
+    }
+
+    /// With no key there is no agent to hold the servers: `SetMcp` and
+    /// `ReconnectMcp` start them only to check them, and the last word is
+    /// that they aren't running, not "up".
+    #[test]
+    fn without_an_agent_a_checked_server_is_not_left_up() {
+        use ryter_core::McpServerState as St;
+        let home = tempfile::TempDir::new().unwrap();
+        let cwd = tempfile::TempDir::new().unwrap();
+        let pid_file = home.path().join("fake.pid");
+        let cfg = Config::default();
+        let conn = cfg.connections["openrouter"].clone();
+        let session =
+            Session::create(home.path(), cwd.path(), "openrouter".into(), "m".into()).unwrap();
+        let (work_tx, work_rx) = mpsc::channel();
+        let (ev_tx, events) = mpsc::channel();
+        let (user_io, _asks) = UserIo::pair();
+        let worker = std::thread::spawn({
+            let home = home.path().to_path_buf();
+            let cwd = cwd.path().to_path_buf();
+            move || {
+                run(WorkerInit {
+                    cfg,
+                    conn,
+                    key: None,
+                    session,
+                    cwd,
+                    home,
+                    trusted: false,
+                    conn_name: "openrouter".into(),
+                    model: "m".into(),
+                    always_approve: false,
+                    yolo: false,
+                    profile: SandboxProfile::Off,
+                    work_rx,
+                    ev_tx,
+                    cancel: Cancel::new(),
+                    steer: Default::default(),
+                    live_status: Default::default(),
+                    live_spend: Default::default(),
+                    live_transcript: Default::default(),
+                    user_io,
+                })
+            }
+        });
+        let mut servers = BTreeMap::new();
+        servers.insert("fake".to_string(), fake_server(&pid_file));
+        work_tx.send(Work::SetMcp { servers }).unwrap();
+        for nudge in [
+            None,
+            Some(Work::ReconnectMcp {
+                name: "fake".into(),
+            }),
+        ] {
+            if let Some(w) = nudge {
+                work_tx.send(w).unwrap();
+            }
+            status_of(&events, |s| *s == St::Up { tools: 1 });
+            let last = status_of(&events, |s| matches!(s, St::Down { .. }));
+            assert!(
+                last.text().contains("not running until a provider is set"),
+                "{}",
+                last.text()
+            );
+            let pid = std::fs::read_to_string(&pid_file).unwrap();
+            let alive = std::process::Command::new("sh")
+                .args(["-c", &format!("kill -0 {} 2>/dev/null", pid.trim())])
+                .status()
+                .unwrap();
+            assert!(!alive.success(), "the checked server was stopped");
+        }
         work_tx.send(Work::Shutdown).unwrap();
         worker.join().unwrap();
     }

@@ -290,7 +290,7 @@ const DRAW = {
       group("TCP", el("div", { class: "row" },
         toggle(bind.on, (b) => { bind.on = b; setBind(); }), bindIn),
         m.listening ? "Listening on " + m.listening + (m.bind !== m.listening ? "; the change takes effect at the next start" : "")
-          : bind.on ? "Saved; not listening yet" : "Off. Clients need a token to connect over TCP"),
+          : bind.on ? (m.inbound ? "Saved; not listening yet" : "Saved, but Inbound MCP is off, so TCP won't listen at the next start") : "Off. Clients need a token to connect over TCP"),
       group("Token", el("div", { class: "row" },
         el("span", { class: "mono grow" }, shown || (m.tokens.includes(tok) ? "••••••••" : "none yet")),
         m.tokens.includes(tok) && !shown ? el("button", { type: "button", class: "btn btn-sm", onclick: () => act({ do: "mcp_token_reveal", name: tok }) }, "Reveal") : null,

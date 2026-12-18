@@ -496,6 +496,11 @@ impl Panel for Mcp {
                             Outcome::Act(Action::SaveMcp)
                         } else {
                             view.mcp_bind = Some("127.0.0.1:8765".into());
+                            // TCP listens at each start only with inbound on.
+                            if !view.mcp_inbound {
+                                view.mcp_inbound = true;
+                                view.system("inbound MCP is on too: TCP needs it at each start");
+                            }
                             if view.mcp_tokens.is_empty() {
                                 view.mcp_tokens
                                     .push(("default".into(), ryter_core::new_inbound_token()));

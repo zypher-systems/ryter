@@ -511,16 +511,39 @@ pub fn act(s: &mut Session, app: &AppHandle, v: &Value) {
 }
 
 /// Inbound MCP over TCP on `bind`, or off: saved to `mcp.toml` as the
-/// TUI's `/mcp` saves it, and listening from now when it can. A token is
-/// made first when there is none, and shown, since TCP needs one. Off
-/// stops listening at the next start, as in the TUI.
+/// TUI's `/mcp` saves it, and listening from now when it can. An address
+/// Ryter won't listen on is refused before it is saved. TCP comes back at
+/// the next start only with inbound MCP on, so turning TCP on turns that
+/// on too. A token is made first when there is none, and shown, since TCP
+/// needs one. Off stops listening at the next start, as in the TUI.
 fn mcp_bind(s: &mut Session, app: &AppHandle, bind: Option<String>) {
-    s.cfg.mcp.bind = bind.clone();
+    let bind = bind.map(|b| b.trim().to_string());
+    if let Some(b) = &bind {
+        if let Err(e) = host::check_bind(b) {
+            return notice(
+                app,
+                &format!("Inbound MCP over TCP: {e}. Nothing was saved."),
+            );
+        }
+    }
+    let inbound_was = s.cfg.mcp.inbound;
+    let bind_was = std::mem::replace(&mut s.cfg.mcp.bind, bind.clone());
+    if bind.is_some() {
+        s.cfg.mcp.inbound = true;
+    }
     if let Some(p) = &s.socket {
         s.cfg.mcp.socket = Some(p.display().to_string());
     }
     if let Err(e) = config::save_mcp(&s.home, &s.cfg) {
+        s.cfg.mcp.inbound = inbound_was;
+        s.cfg.mcp.bind = bind_was;
         return notice(app, &e.to_string());
+    }
+    if bind.is_some() && !inbound_was {
+        notice(
+            app,
+            "Inbound MCP is on too: TCP listens at each start only with it on.",
+        );
     }
     let Some(bind) = bind else {
         if s.tcp.is_some() {

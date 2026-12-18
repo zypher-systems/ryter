@@ -5520,4 +5520,13 @@ fn mcp_servers_show_their_state_and_reconnect_one_at_a_time() {
         press(&mut v, KeyCode::Enter),
         Action::CopyText(ryter_app::host::CLIENT_SNIPPET.into())
     );
+    // TCP turned on turns inbound on too: without it, TCP wouldn't come
+    // back at the next start.
+    v.mcp_inbound = false;
+    v.mcp_bind = None;
+    press(&mut v, KeyCode::Up);
+    press(&mut v, KeyCode::Up);
+    assert_eq!(press(&mut v, KeyCode::Enter), Action::McpListenTcp);
+    assert_eq!(v.mcp_bind.as_deref(), Some("127.0.0.1:8765"));
+    assert!(v.mcp_inbound);
 }
