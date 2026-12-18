@@ -371,14 +371,11 @@ mod tests {
             }
         };
         let both = env(&[("VISUAL", "nvim"), ("EDITOR", "code --wait")]);
-        assert_eq!(editor_command(&both, false).as_deref(), Some("nvim"));
-        assert_eq!(editor_command(&both, true).as_deref(), Some("code --wait"));
+        assert_eq!(editor_command(both, false).as_deref(), Some("nvim"));
+        assert_eq!(editor_command(both, true).as_deref(), Some("code --wait"));
         let term = env(&[("EDITOR", "/usr/bin/vim")]);
-        assert_eq!(editor_command(&term, true), None);
-        assert_eq!(
-            editor_command(&term, false).as_deref(),
-            Some("/usr/bin/vim")
-        );
+        assert_eq!(editor_command(term, true), None);
+        assert_eq!(editor_command(term, false).as_deref(), Some("/usr/bin/vim"));
         assert_eq!(editor_command(env(&[]), false), None);
     }
 

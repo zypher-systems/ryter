@@ -43,6 +43,9 @@ pub const CHANGES_VIEW_EVENT: &str = "changes_view";
 /// A saved tool output's text, for the read-only viewer, or why not.
 pub const SAVED_OUTPUT_EVENT: &str = "saved_output";
 
+/// A project file for the read-only viewer, highlighted, or why not.
+pub const FILE_VIEW_EVENT: &str = "file_view";
+
 /// A file the system prompt holds, for the read-only viewer, or why not.
 pub const PROMPT_FILE_EVENT: &str = "prompt_file";
 /// The commit panel: the files to commit and the receipt's line.
@@ -111,6 +114,12 @@ pub enum Cmd {
     /// Show a file the system prompt holds, opened from the Context
     /// sheet: only a file the last context event named is read.
     PromptFile(String),
+    /// Show a file a reply or a tool row names (`src/a.rs:42`) in the
+    /// read-only viewer: only one ryter-app's open check passes.
+    ViewFile(String),
+    /// Open a file in the user's editor, or with the system's opener, at
+    /// a line: only one ryter-app's open check passes.
+    OpenInEditor { path: String, line: Option<u32> },
     /// Put one file back as `base` had it.
     Revert { base: String, path: String },
     /// Put one change of a file back.
@@ -571,6 +580,12 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
             ryter_core::ryterignore::Ignores::from_config(&s.cfg.ignore),
         ));
     }
+    // The file a call works on, for its row's link to the viewer.
+    if let AgentEvent::ToolCall { name, args, .. } = &ev {
+        if let Some((path, line)) = ryter_app::open::tool_target(name, args) {
+            v["open"] = json!({ "path": path, "line": line });
+        }
+    }
     // A saved output is named in the TUI's words.
     if let AgentEvent::ToolOutputSaved { bytes, .. } = &ev {
         v["line"] = json!(ryter_app::wording::saved_output(*bytes));
@@ -904,6 +919,29 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
         Cmd::PromptFile(file) => {
             let _ = app.emit(PROMPT_FILE_EVENT, &prompt_file_view(&s.ctx_parts, &file));
         }
+        Cmd::ViewFile(target) => {
+            let view = file_view(&s.cwd, &shown_files(&s.ctx_parts), &target);
+            let _ = app.emit(FILE_VIEW_EVENT, &view);
+        }
+        Cmd::OpenInEditor { path, line } => {
+            // On a thread of its own: the system's opener may take a moment
+            // to answer, and the session's events don't wait for it.
+            let (cwd, shown, app) = (s.cwd.clone(), shown_files(&s.ctx_parts), app.clone());
+            thread::spawn(move || {
+                let said = open_in_editor(
+                    &cwd,
+                    &shown,
+                    &path,
+                    line,
+                    |k| std::env::var(k).ok(),
+                    &spawn_editor,
+                    &|p| ryter_core::page::open(p),
+                );
+                if let Err(e) = said {
+                    notice(&app, &e);
+                }
+            });
+        }
         Cmd::Revert { base, path } => {
             if s.busy {
                 return notice(app, "A turn is running: stop it first.");
@@ -1216,6 +1254,135 @@ fn saved_output_view(home: &Path, session_id: &str, path: &str) -> Value {
     }
 }
 
+/// A code block's runs for the window: `{lang, skipped, rows}`, each row a
+/// list of `[text, slot]` pairs, where the slot names the CSS class
+/// (`syn-<slot>`) the stylesheet colours in the window's theme. The same
+/// highlighter and slots the TUI's code blocks use.
+pub fn highlight_view(lang: Option<&str>, hint: Option<&str>, code: &str) -> Value {
+    let lines: Vec<String> = code.split('\n').map(str::to_string).collect();
+    let h = ryter_app::highlight::highlight(lang, hint, &lines);
+    let rows: Vec<Value> = h
+        .rows
+        .iter()
+        .map(|row| {
+            Value::Array(
+                row.iter()
+                    .map(|span| json!([span.text, span.slot.name()]))
+                    .collect(),
+            )
+        })
+        .collect();
+    json!({ "lang": h.lang, "skipped": h.skipped, "rows": rows })
+}
+
+/// Open a link from a reply in the system's browser, after ryter-app's
+/// check: never in the window. `open` is the system's opener; false when
+/// it could not start.
+pub fn open_link(url: &str, open: &dyn Fn(&Path) -> bool) -> Result<(), String> {
+    let url = ryter_app::open::check_link(url)?;
+    if open(Path::new(&url)) {
+        Ok(())
+    } else {
+        Err(format!(
+            "Not opened: no browser answered. The link is {url}"
+        ))
+    }
+}
+
+/// The files outside the project the window already showed as the user's
+/// own: those the Context sheet lists. They open too, unless secret.
+fn shown_files(parts: &[ryter_core::event::ContextPart]) -> Vec<PathBuf> {
+    parts
+        .iter()
+        .filter_map(|p| p.file.as_deref())
+        .map(PathBuf::from)
+        .collect()
+}
+
+/// How much of a file the viewer shows.
+const VIEW_BYTES: u64 = 512 * 1024;
+
+/// What the window's viewer shows of a file a reply or a tool row names
+/// (`src/a.rs:42`): its text in highlighted rows, the line to show first,
+/// or why it can't be shown.
+fn file_view(cwd: &Path, shown: &[PathBuf], target: &str) -> Value {
+    use std::io::Read;
+    let (path, line) = ryter_app::open::split_line(target);
+    let real = match ryter_app::open::check_open_shown(cwd, path, shown) {
+        Ok(p) => p,
+        Err(e) => return json!({ "path": path, "error": e }),
+    };
+    let mut bytes = Vec::new();
+    let read =
+        std::fs::File::open(&real).and_then(|f| f.take(VIEW_BYTES + 1).read_to_end(&mut bytes));
+    if let Err(e) = read {
+        return json!({ "path": path, "error": format!("Not opened: {path} could not be read ({e}).") });
+    }
+    let cut = bytes.len() as u64 > VIEW_BYTES;
+    bytes.truncate(VIEW_BYTES as usize);
+    if bytes.contains(&0) {
+        return json!({ "path": path, "error": format!("Not shown: {path} is not text.") });
+    }
+    let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    if text.ends_with('\n') {
+        text.pop();
+    }
+    let hint = ryter_app::highlight::lang_from_path(path);
+    let mut view = highlight_view(None, hint.as_deref(), &text);
+    view["path"] = json!(path);
+    view["real"] = json!(real.to_string_lossy());
+    view["line"] = json!(line);
+    view["bytes"] = json!(bytes.len());
+    view["cut"] = json!(cut);
+    view
+}
+
+/// Start a graphical editor on its own, without a terminal: its output
+/// goes nowhere, and it is reaped when it exits.
+fn spawn_editor(argv: &[String]) -> Result<(), String> {
+    let (prog, args) = argv.split_first().ok_or("no editor")?;
+    let mut child = std::process::Command::new(prog)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Not opened: {prog} could not start ({e})."))?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+/// Open a file a reply names in the user's editor at `line`: `$VISUAL` or
+/// `$EDITOR` when one draws its own window, else the system's opener. Only
+/// a file ryter-app's open check passes. What was run, or why not.
+fn open_in_editor(
+    cwd: &Path,
+    shown: &[PathBuf],
+    path: &str,
+    line: Option<u32>,
+    env: impl Fn(&str) -> Option<String>,
+    spawn: &dyn Fn(&[String]) -> Result<(), String>,
+    system: &dyn Fn(&Path) -> bool,
+) -> Result<String, String> {
+    let (path, own_line) = ryter_app::open::split_line(path);
+    let real = ryter_app::open::check_open_shown(cwd, path, shown)?;
+    let line = line.or(own_line);
+    match ryter_app::open::editor_command(env, true) {
+        Some(editor) => {
+            let argv = ryter_app::open::editor_argv(&editor, &real, line);
+            spawn(&argv)?;
+            Ok(argv.join(" "))
+        }
+        None if system(&real) => Ok(format!("opened {}", real.to_string_lossy())),
+        None => Err(format!(
+            "Not opened: set $VISUAL to an editor with a window of its own, or install a desktop opener (xdg-open). The file is {}",
+            real.to_string_lossy()
+        )),
+    }
+}
+
 /// What the window's viewer shows of a file the system prompt holds: its
 /// text, read as the TUI's /context reads it, or why it can't be shown.
 /// Only a file the last context event named is read.
@@ -1279,6 +1446,8 @@ pub fn history_of(path: &Path) -> Vec<Value> {
                         "id": c.id,
                         "name": c.name,
                         "summary": ryter_core::tool_summary(&c.name, &args),
+                        "open": ryter_app::open::tool_target(&c.name, &args)
+                            .map(|(path, line)| json!({ "path": path, "line": line })),
                         "outcome": c.outcome.as_str(),
                         "note": ryter_core::tools::result_note(&c.name, &c.output),
                         "output": clip(&c.output, HISTORY_OUTPUT),
@@ -1826,5 +1995,279 @@ mod tests {
         let refused = prompt_file_view(&parts, &other);
         assert!(refused["text"].is_null(), "{refused}");
         assert_eq!(refused["error"], "it is not part of the prompt");
+    }
+
+    /// The 0.69.0 acceptance reply: its Rust block comes back from the
+    /// bridge as runs in palette slots, the same slots the TUI colours,
+    /// and the runs put together are the block's text.
+    #[test]
+    fn a_replys_rust_block_comes_back_in_palette_slots() {
+        let reply = "## Plan\n\n> a quote\n\n| a | `b|c` |\n|---|:-:|\n| `x | y |\n\nSee [docs](https://example.com).\n\n```rust\n// say hi\nfn main() {\n    let n: u32 = 42;\n    println!(\"hi {n}\");\n}\n```\n";
+        let open = reply.find("```rust\n").unwrap() + "```rust\n".len();
+        let close = open + reply[open..].find("\n```").unwrap();
+        let code = &reply[open..close];
+        let v = highlight_view(Some("rust"), None, code);
+        assert_eq!(v["lang"], "rust");
+        assert_eq!(v["skipped"], false);
+        let rows = v["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), code.lines().count());
+        let mut slots = std::collections::HashSet::new();
+        for (row, line) in rows.iter().zip(code.lines()) {
+            let mut joined = String::new();
+            for span in row.as_array().unwrap() {
+                joined.push_str(span[0].as_str().unwrap());
+                slots.insert(span[1].as_str().unwrap().to_string());
+            }
+            assert_eq!(joined, line);
+        }
+        for want in ["comment", "keyword", "number", "string"] {
+            assert!(slots.contains(want), "{want}: {slots:?}");
+        }
+        // Every slot named has its class in the stylesheet, in both themes.
+        let css = include_str!("../ui/style.css");
+        for slot in &slots {
+            assert!(css.contains(&format!(".syn-{slot}")), "{slot}");
+        }
+        // A language it doesn't know is plain code, not an error.
+        let v = highlight_view(Some("nope-lang"), None, "a\nb");
+        assert_eq!(v["rows"], json!([[["a", "code"]], [["b", "code"]]]));
+        assert!(v["lang"].is_null());
+    }
+
+    /// Every slot ryter-app can name is coloured in the window's dark and
+    /// light themes.
+    #[test]
+    fn every_slot_has_a_colour_in_both_themes() {
+        use ryter_app::highlight::Slot;
+        let css = include_str!("../ui/style.css");
+        let dark = &css[css.find(":root {").unwrap()..];
+        let dark = &dark[..dark.find('}').unwrap()];
+        let light = &css[css.find(":root[data-theme=\"light\"] {").unwrap()..];
+        let light = &light[..light.find('}').unwrap()];
+        for slot in [
+            Slot::Comment,
+            Slot::String,
+            Slot::Number,
+            Slot::Keyword,
+            Slot::Function,
+            Slot::Type,
+            Slot::Variable,
+            Slot::Punct,
+            Slot::Attr,
+        ] {
+            let var = format!("--syn-{}:", slot.name());
+            assert!(dark.contains(&var), "dark {var}");
+            assert!(light.contains(&var), "light {var}");
+        }
+        for slot in [
+            Slot::Code,
+            Slot::Invalid,
+            Slot::DiffMeta,
+            Slot::DiffHunk,
+            Slot::DiffAdd,
+            Slot::DiffDel,
+            Slot::DiffContext,
+        ] {
+            assert!(
+                css.contains(&format!(".syn-{} ", slot.name())),
+                "{}",
+                slot.name()
+            );
+        }
+    }
+
+    /// A link goes to the system's opener only after the check, and a
+    /// refused one never reaches it.
+    #[test]
+    fn a_link_opens_through_the_check_and_the_opener() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let opener = |p: &Path| {
+            asked.borrow_mut().push(p.to_string_lossy().into_owned());
+            true
+        };
+        assert_eq!(open_link("https://example.com/x", &opener), Ok(()));
+        let e = open_link("javascript:alert(1)", &opener).unwrap_err();
+        assert!(
+            e.starts_with("Not opened: only http, https and mailto"),
+            "{e}"
+        );
+        assert!(open_link("file:///etc/passwd", &opener).is_err());
+        assert_eq!(*asked.borrow(), ["https://example.com/x"]);
+        let e = open_link("https://example.com", &|_: &Path| false).unwrap_err();
+        assert!(e.contains("no browser answered"), "{e}");
+    }
+
+    /// The viewer reads a project file, highlighted, at the line named;
+    /// a secret or a file outside is refused in ryter-app's words.
+    #[test]
+    fn the_viewer_reads_a_project_file_and_refuses_secrets() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cwd = tmp.path().join("p");
+        std::fs::create_dir_all(cwd.join("src")).unwrap();
+        std::fs::write(cwd.join("src/main.rs"), "fn main() {\n    let x = 1;\n}\n").unwrap();
+        std::fs::write(cwd.join(".env"), "KEY=v\n").unwrap();
+        std::fs::write(cwd.join("blob.bin"), b"a\0b").unwrap();
+        std::fs::write(tmp.path().join("rules.md"), "# mine\n").unwrap();
+        let v = file_view(&cwd, &[], "src/main.rs:2");
+        assert_eq!(v["path"], "src/main.rs");
+        assert_eq!(v["line"], 2);
+        assert_eq!(v["lang"], "rust");
+        assert_eq!(v["rows"].as_array().unwrap().len(), 3);
+        assert!(v["error"].is_null(), "{v}");
+        let v = file_view(&cwd, &[], ".env");
+        assert_eq!(v["error"], "Not opened: .env is a secret file.");
+        assert!(v["rows"].is_null());
+        let v = file_view(&cwd, &[], "../rules.md");
+        assert_eq!(
+            v["error"],
+            "Not opened: ../rules.md is outside the project."
+        );
+        // The user's own file the Context sheet showed opens.
+        let shown = [tmp.path().join("rules.md")];
+        let v = file_view(&cwd, &shown, &shown[0].to_string_lossy());
+        assert!(v["error"].is_null(), "{v}");
+        let v = file_view(&cwd, &[], "blob.bin");
+        assert_eq!(v["error"], "Not shown: blob.bin is not text.");
+    }
+
+    /// "Open in editor": a graphical `$VISUAL`/`$EDITOR` at the line, the
+    /// system's opener when there is only a terminal editor, and nothing
+    /// at all for a file the check refuses. Nothing real is started.
+    #[test]
+    fn open_in_editor_picks_a_windowed_editor_or_the_opener() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cwd = tmp.path().to_path_buf();
+        std::fs::write(cwd.join("a.rs"), "x\n").unwrap();
+        std::fs::write(cwd.join("id.pem"), "k\n").unwrap();
+        let real = cwd.join("a.rs").canonicalize().unwrap();
+        let ran = std::cell::RefCell::new(Vec::<Vec<String>>::new());
+        let spawn = |argv: &[String]| {
+            ran.borrow_mut().push(argv.to_vec());
+            Ok(())
+        };
+        let opened = std::cell::RefCell::new(Vec::<PathBuf>::new());
+        let system = |p: &Path| {
+            opened.borrow_mut().push(p.to_path_buf());
+            true
+        };
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        let r = open_in_editor(
+            &cwd,
+            &[],
+            "a.rs:3",
+            None,
+            env(&[("VISUAL", "code --wait")]),
+            &spawn,
+            &system,
+        );
+        assert!(r.is_ok(), "{r:?}");
+        let file = real.to_string_lossy().into_owned();
+        assert_eq!(
+            ran.borrow()[0],
+            ["code", "--wait", "-g", &format!("{file}:3")]
+        );
+        // A terminal editor is passed over: the system's opener opens it.
+        let r = open_in_editor(
+            &cwd,
+            &[],
+            "a.rs",
+            Some(1),
+            env(&[("EDITOR", "vim")]),
+            &spawn,
+            &system,
+        );
+        assert!(r.is_ok(), "{r:?}");
+        assert_eq!(*opened.borrow(), [real.clone()]);
+        assert_eq!(ran.borrow().len(), 1);
+        // Refused: nothing starts.
+        let e = open_in_editor(
+            &cwd,
+            &[],
+            "id.pem",
+            None,
+            env(&[("VISUAL", "code")]),
+            &spawn,
+            &system,
+        )
+        .unwrap_err();
+        assert_eq!(e, "Not opened: id.pem is a secret file.");
+        assert_eq!(ran.borrow().len(), 1);
+        assert_eq!(opened.borrow().len(), 1);
+        // No opener answered.
+        let e = open_in_editor(&cwd, &[], "a.rs", None, env(&[]), &spawn, &|_: &Path| false)
+            .unwrap_err();
+        assert!(e.contains("set $VISUAL"), "{e}");
+    }
+
+    /// A tool row names its file for the viewer, live and read back.
+    #[test]
+    fn a_tool_row_carries_the_file_it_opens() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join("transcript.jsonl");
+        let lines = [
+            json!({"role": "assistant", "content": "", "tool_calls": [
+                {"id": "c1", "name": "read_file", "arguments": "{\"path\":\"src/lib.rs\",\"offset\":12}"}
+            ]}),
+            json!({"role": "tool", "content": "x", "tool_call_id": "c1"}),
+        ];
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        std::fs::write(&path, text).unwrap();
+        let items = history_of(&path);
+        let tool = items
+            .iter()
+            .find(|i| i["kind"] == "tool")
+            .expect("a tool row");
+        assert_eq!(tool["open"], json!({ "path": "src/lib.rs", "line": 12 }));
+    }
+
+    /// A reply is drawn as text nodes: the parser is pure data, the drawing
+    /// sets no HTML and no style, a link has no href (the window can't go
+    /// to it) and goes through `open_link`, a path through `view_file`.
+    #[test]
+    fn replies_are_drawn_as_text_nodes_and_never_navigate() {
+        let parser = include_str!("../ui/markdown.js");
+        for banned in ["document", "innerHTML", "invoke(", "window."] {
+            assert!(!parser.contains(banned), "markdown.js: {banned}");
+        }
+        let app = include_str!("../ui/app.js");
+        let draw = &app[app.find("// ── markdown ──").unwrap()..app.find("const usd = ").unwrap()];
+        for banned in [
+            "innerHTML",
+            "outerHTML",
+            "insertAdjacentHTML",
+            ".style",
+            "href",
+            "location",
+        ] {
+            assert!(!draw.contains(banned), "drawing: {banned}");
+        }
+        assert!(draw.contains("invoke(\"open_link\", { url })"));
+        assert!(draw.contains("call(\"view_file\", { path })"));
+        assert!(draw.contains("invoke(\"highlight\""));
+        for js in [
+            app,
+            include_str!("../ui/panels.js"),
+            include_str!("../ui/settings.js"),
+            include_str!("../ui/mentions.js"),
+            include_str!("../ui/projects.js"),
+            parser,
+        ] {
+            assert!(!js.contains("innerHTML") && !js.contains("insertAdjacentHTML"));
+        }
+        let html = include_str!("../ui/index.html");
+        let md = html
+            .find("<script src=\"markdown.js\"></script>")
+            .expect("loaded");
+        assert!(md < html.find("<script src=\"app.js\"></script>").unwrap());
+        // The policy still allows no inline style or script.
+        let conf = include_str!("../tauri.conf.json");
+        assert!(conf.contains("style-src 'self';") && conf.contains("script-src 'self';"));
     }
 }

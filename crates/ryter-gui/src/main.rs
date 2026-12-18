@@ -152,6 +152,39 @@ fn prompt_file(file: String, cmds: Cmds<'_>) {
     let _ = cmds.send(Cmd::PromptFile(file));
 }
 
+/// A code block's highlighted runs (the TUI's highlighter), no session
+/// needed. Off the main thread: the first block loads the syntaxes.
+#[tauri::command]
+async fn highlight(lang: Option<String>, hint: Option<String>, code: String) -> serde_json::Value {
+    tauri::async_runtime::spawn_blocking(move || {
+        bridge::highlight_view(lang.as_deref(), hint.as_deref(), &code)
+    })
+    .await
+    .unwrap_or(serde_json::Value::Null)
+}
+
+/// A link from a reply: checked, then given to the system's browser. The
+/// window itself never goes to it.
+/// Off the main thread: the opener may take a moment to answer.
+#[tauri::command]
+async fn open_link(url: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || bridge::open_link(&url, &ryter_core::page::open))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// A file a reply or a tool row names, for the read-only viewer.
+#[tauri::command]
+fn view_file(path: String, cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::ViewFile(path));
+}
+
+/// Open a file in the user's editor (or with the system's opener).
+#[tauri::command]
+fn open_in_editor(path: String, line: Option<u32>, cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::OpenInEditor { path, line });
+}
+
 /// Put a file back, or one change of it.
 #[tauri::command]
 fn revert(base: String, path: String, hunk: Option<usize>, cmds: Cmds<'_>) {
@@ -368,6 +401,10 @@ fn main() -> ExitCode {
             changes_view,
             saved_output,
             prompt_file,
+            highlight,
+            open_link,
+            view_file,
+            open_in_editor,
             revert,
             commit_open,
             draft_commit,

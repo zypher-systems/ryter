@@ -6,7 +6,7 @@
 // ── an overlay: one sheet at a time ───────────────────────────────────────
 
 const P = {
-  open: null,        // "palette" | "changes" | "commit" | "context" | "saved" | "prompt_file" | "dialog"
+  open: null,        // "palette" | "changes" | "commit" | "context" | "saved" | "prompt_file" | "file_view" | "dialog"
   changes: null,     // the last changes_view payload
   pick: 0,           // the file shown in Changes
   scope: "turn",
@@ -326,7 +326,45 @@ function drawPromptFile(v) {
     el("div", { class: "sheet-foot" },
       el("span", { class: "sheet-sub", title: v.file || "" }, (S.wording && S.wording.prompt_file_note) || "Read only."),
       el("span", { class: "sheet-fill" }),
+      v.error || !v.file ? null : el("button", { type: "button", class: "btn", title: "Open it in your editor ($VISUAL), or with the system's opener",
+        onclick: () => call("open_in_editor", { path: v.file, line: null }) }, "Open in editor"),
       el("button", { type: "button", class: "btn", onclick: openContext }, "Back to Context"))));
+}
+
+// ── a file a reply or a tool row names ────────────────────────────────────
+
+// The read-only viewer: the file's text, highlighted by the TUI's
+// highlighter, the named line marked and scrolled to; "Open in editor"
+// hands it to $VISUAL (an editor with a window of its own) or the system's
+// opener. What it may open is ryter-app's open check, as the TUI's.
+function drawFileView(v) {
+  const body = el("div", { class: "sheet-body" });
+  let mark = null;
+  if (v.error) body.append(el("div", { class: "dialog-body muted" }, v.error));
+  else {
+    const rows = v.rows || [];
+    const width = String(rows.length).length;
+    const lines = rows.map((row, i) => {
+      const n = i + 1;
+      const line = el("div", { class: "fv-line" + (n === v.line ? " on" : "") },
+        el("span", { class: "ln" }, String(n).padStart(width, " ")),
+        el("span", { class: "fv-text" }, row.map(([text, slot]) => (slot === "code" ? text : el("span", { class: "syn-" + slot }, text)))));
+      if (n === v.line) mark = line;
+      return line;
+    });
+    body.append(el("div", { class: "file-view" }, lines));
+    if (v.cut) body.append(el("div", { class: "muted small fv-cut" }, "Only the first 512 KB is shown."));
+  }
+  const sub = v.error ? "" : (v.lang ? v.lang + " · " : "") + `${(v.rows || []).length} lines`;
+  showSheet("file_view", el("div", { class: "sheet", role: "dialog", "aria-label": "View " + (v.path || "") },
+    sheetHead(v.path || "file", sub),
+    body,
+    el("div", { class: "sheet-foot" },
+      el("span", { class: "sheet-sub", title: v.real || "" }, "Read only."),
+      el("span", { class: "sheet-fill" }),
+      v.error ? null : el("button", { type: "button", class: "btn", title: "Open it in your editor ($VISUAL), or with the system's opener",
+        onclick: () => call("open_in_editor", { path: v.path, line: v.line || null }) }, "Open in editor"))));
+  if (mark) mark.scrollIntoView({ block: "center" });
 }
 
 // ── the command palette ───────────────────────────────────────────────────
@@ -513,6 +551,7 @@ listen("confirm_close", () => {
 listen("changes_view", (e) => drawChangesView(e.payload));
 listen("saved_output", (e) => drawSavedOutput(e.payload));
 listen("prompt_file", (e) => drawPromptFile(e.payload));
+listen("file_view", (e) => drawFileView(e.payload));
 listen("commit_view", (e) => {
   const v = e.payload;
   if (!v.files.length) { toast("Nothing to commit: the files match the last commit."); return; }

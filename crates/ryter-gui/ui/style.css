@@ -19,6 +19,11 @@
   --user: #aeb7c6;
   --mode: var(--build);
   --chip-text: #0c0d10;
+  /* Code, in the TUI's dark palette slots (ryter-app's highlight::Slot). */
+  --syn-comment: #a7aeb8; --syn-string: #8fc9a2; --syn-number: #b39ddb;
+  --syn-keyword: #8eb4e4; --syn-function: #e7e9ee; --syn-type: #b39ddb;
+  --syn-variable: #e7e9ee; --syn-punct: #a7aeb8; --syn-attr: #d7b87e;
+  --link: #8eb4e4;
   --ui: "Inter", "Cantarell", "Noto Sans", system-ui, sans-serif;
   --mono: "JetBrains Mono", "Fira Code", "Noto Sans Mono", "DejaVu Sans Mono", ui-monospace, monospace;
   color-scheme: dark;
@@ -31,6 +36,10 @@
   --plan: #2d5d9c; --build: #1d7a44; --warn: #8f6418; --err: #a33d38;
   --addbg: #e5f5eb; --delbg: #fbeceb; --sel: #e6e8ee; --user: #1b1d21;
   --chip-text: #ffffff;
+  --syn-comment: #5d6470; --syn-string: #1d7a44; --syn-number: #7a3da8;
+  --syn-keyword: #2d5d9c; --syn-function: #1b1d21; --syn-type: #7a3da8;
+  --syn-variable: #1b1d21; --syn-punct: #5d6470; --syn-attr: #8d6128;
+  --link: #2d5d9c;
   color-scheme: light;
 }
 :root[data-theme="light"] .winbtn-close:hover { background: #f3d6d4; }
@@ -173,7 +182,53 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 
 .md p { margin: 0 0 8px; }
 .md p:last-child { margin-bottom: 0; }
-.md h4 { margin: 10px 0 6px; font-size: 14px; }
+.md .md-h { margin: 12px 0 6px; line-height: 1.3; font-weight: 650; }
+.md .md-h:first-child { margin-top: 0; }
+.md h1 { font-size: 18px; }
+.md h2 { font-size: 16px; }
+.md h3 { font-size: 14.5px; }
+.md h4, .md h5, .md h6 { font-size: 14px; color: var(--dim); }
+.md blockquote { margin: 0 0 8px; padding: 2px 0 2px 12px; border-left: 3px solid var(--border); color: var(--dim); }
+.md blockquote p:last-child { margin-bottom: 0; }
+.md hr { border: 0; border-top: 1px solid var(--rule); margin: 10px 0; }
+.md li > p { margin: 0; }
+.md li > ul, .md li > ol { margin-bottom: 0; }
+.md s { color: var(--dim); }
+.md-link { color: var(--link); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.md-link:hover, .md-link:focus-visible { color: var(--fg); }
+.md-path { cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
+.md-path:hover, .md-path:focus-visible { color: var(--link); text-decoration-style: solid; }
+.codeblock { margin: 0 0 8px; border: 1px solid var(--rule); border-radius: 8px; background: var(--code); overflow: hidden; }
+.md .codeblock pre { margin: 0; border: 0; border-radius: 0; }
+.code-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 3px 6px 3px 12px; border-bottom: 1px solid var(--rule); font-size: 11px; color: var(--faint); min-height: 24px; }
+.code-lang { font-family: var(--mono); }
+.copy-btn { border: 1px solid var(--rule); background: var(--card); color: var(--dim); border-radius: 5px; padding: 0 7px; font-size: 11px; line-height: 18px; cursor: pointer; }
+.copy-btn:hover, .copy-btn:focus-visible { color: var(--fg); border-color: var(--border); }
+.msg-head .copy-btn { opacity: 0; transition: opacity .12s; }
+.msg:hover .msg-head .copy-btn, .msg-head .copy-btn:focus-visible { opacity: 1; }
+/* Highlighted code: the palette's slots. */
+.syn-comment { color: var(--syn-comment); font-style: italic; }
+.syn-string { color: var(--syn-string); }
+.syn-number { color: var(--syn-number); }
+.syn-keyword { color: var(--syn-keyword); font-weight: 600; }
+.syn-function { color: var(--syn-function); }
+.syn-type { color: var(--syn-type); }
+.syn-variable { color: var(--syn-variable); }
+.syn-punct { color: var(--syn-punct); }
+.syn-attr { color: var(--syn-attr); }
+.syn-invalid { color: var(--err); }
+.syn-code { color: inherit; }
+.syn-diff-meta { color: var(--dim); font-weight: 600; }
+.syn-diff-hunk { color: var(--plan); }
+.syn-diff-add { color: var(--build); }
+.syn-diff-del { color: var(--err); }
+.syn-diff-ctx { color: var(--dim); }
+/* The read-only file viewer. */
+.file-view { font-family: var(--mono); font-size: 12px; padding: 8px 0; user-select: text; }
+.fv-line { display: grid; grid-template-columns: max-content 1fr; gap: 12px; padding: 0 16px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.fv-line .ln { color: var(--faint); user-select: none; white-space: pre; }
+.fv-line.on { background: var(--sel); }
+.fv-cut { padding: 6px 16px; }
 .md ul, .md ol { margin: 0 0 8px; padding-left: 22px; }
 .md code { font-family: var(--mono); font-size: 12.5px; background: var(--code); border: 1px solid var(--rule); border-radius: 4px; padding: 0 4px; }
 .md pre { background: var(--code); border: 1px solid var(--rule); border-radius: 8px; padding: 10px 12px; overflow-x: auto; margin: 0 0 8px; }
