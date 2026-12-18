@@ -24,6 +24,10 @@ enum Pane {
         event: String,
         target: String,
     },
+    /// Seconds it may take; empty is the default.
+    Timeout {
+        hook: HookConfig,
+    },
     Review {
         hook: HookConfig,
     },
@@ -48,14 +52,6 @@ impl Default for Hooks {
     }
 }
 
-fn describe_event(e: HookEvent) -> &'static str {
-    match e {
-        HookEvent::PreToolUse => "before a tool runs · exit 2 / 4xx denies",
-        HookEvent::PostToolUse => "after a tool returns",
-        HookEvent::SessionStart => "when the agent starts a session",
-    }
-}
-
 fn target_of(h: &HookConfig) -> String {
     h.command
         .clone()
@@ -63,12 +59,25 @@ fn target_of(h: &HookConfig) -> String {
         .unwrap_or_default()
 }
 
+/// Steps in adding a hook.
+const STEPS: usize = 5;
+
+/// A hook's timeout as the list and the review show it.
+fn timeout_of(h: &HookConfig) -> String {
+    format!(
+        "{}s",
+        h.timeout_secs
+            .unwrap_or(ryter_core::hooks::DEFAULT_TIMEOUT_SECS)
+    )
+}
+
 fn step_of(p: &Pane) -> Option<(usize, &'static str)> {
     match p {
         Pane::Event { .. } => Some((1, "event")),
         Pane::Target { .. } => Some((2, "command or url")),
         Pane::Matcher { .. } => Some((3, "tool matcher (optional)")),
-        Pane::Review { .. } => Some((4, "review")),
+        Pane::Timeout { .. } => Some((4, "timeout")),
+        Pane::Review { .. } => Some((5, "review")),
         _ => None,
     }
 }
@@ -95,7 +104,7 @@ impl Panel for Hooks {
 
     fn status(&self, view: &View) -> String {
         match step_of(&self.pane) {
-            Some((s, _)) => format!("step {s} of 4"),
+            Some((s, _)) => format!("step {s} of {STEPS}"),
             None => format!("{}", view.hooks.len()),
         }
     }
@@ -114,13 +123,19 @@ impl Panel for Hooks {
         match &self.pane {
             Pane::Target { .. } => Some("command or url".into()),
             Pane::Matcher { .. } => Some("matcher".into()),
+            Pane::Timeout { .. } => Some("seconds".into()),
             Pane::ConfirmRemove(_) => None,
             _ => None,
         }
     }
 
     fn size(&self, view: &View) -> (u16, u16) {
-        (super::MEDIUM, (view.hooks.len() + 6).clamp(8, 20) as u16)
+        // The event step lists every event; the rest, the hooks.
+        let rows = match self.pane {
+            Pane::Event { .. } => HookEvent::all().len() + 4,
+            _ => view.hooks.len() + 6,
+        };
+        (super::MEDIUM, rows.clamp(8, 20) as u16)
     }
 
     fn render(&self, view: &View, width: u16, _height: u16, theme: Theme) -> Body {
@@ -135,26 +150,31 @@ impl Panel for Hooks {
                     .hooks
                     .iter()
                     .map(|h| {
+                        let kind = if h.url.is_some() { "url" } else { "command" };
                         vec![
                             h.event.clone(),
                             h.matcher.clone().unwrap_or_else(|| "*".into()),
-                            if h.url.is_some() {
-                                "url".into()
+                            // A trusted project's hook: its approve is
+                            // never taken, and it isn't saved to yours.
+                            if h.project {
+                                format!("{kind} · project")
                             } else {
-                                "command".into()
+                                kind.into()
                             },
+                            timeout_of(h),
                             target_of(h),
                         ]
                     })
                     .collect();
                 if !rows.is_empty() {
                     lines.extend(widgets::table(
-                        &["event", "matcher", "kind", "target"],
+                        &["event", "matcher", "kind", "timeout", "target"],
                         &rows,
                         &[
                             widgets::Al::L,
                             widgets::Al::L,
                             widgets::Al::L,
+                            widgets::Al::R,
                             widgets::Al::L,
                         ],
                         Some(self.selected.min(view.hooks.len().saturating_sub(1))),
@@ -185,13 +205,13 @@ impl Panel for Hooks {
                 }
             }
             Pane::Event { idx } => {
-                lines.push(widgets::step_line(1, 4, "event", theme));
+                lines.push(widgets::step_line(1, STEPS, "event", theme));
                 lines.push(widgets::blank(theme));
                 for (i, e) in HookEvent::all().iter().enumerate() {
                     lines.push(widgets::list_row(
                         "◇",
                         e.as_str(),
-                        describe_event(*e),
+                        e.describe(),
                         "",
                         i == *idx,
                         w,
@@ -201,7 +221,7 @@ impl Panel for Hooks {
                 }
             }
             Pane::Target { .. } => {
-                lines.push(widgets::step_line(2, 4, "command or url", theme));
+                lines.push(widgets::step_line(2, STEPS, "command or url", theme));
                 lines.push(widgets::blank(theme));
                 lines.push(widgets::text(
                     "shell command (receives JSON on stdin) or an http(s):// URL to POST to",
@@ -209,15 +229,26 @@ impl Panel for Hooks {
                 ));
             }
             Pane::Matcher { .. } => {
-                lines.push(widgets::step_line(3, 4, "tool matcher", theme));
+                lines.push(widgets::step_line(3, STEPS, "tool matcher", theme));
                 lines.push(widgets::blank(theme));
                 lines.push(widgets::text(
                     "glob on the tool name for Pre/Post hooks, e.g. `bash*`; empty = all",
                     theme,
                 ));
             }
+            Pane::Timeout { .. } => {
+                lines.push(widgets::step_line(4, STEPS, "timeout", theme));
+                lines.push(widgets::blank(theme));
+                lines.push(widgets::text(
+                    &format!(
+                        "seconds the hook may take before it is stopped; empty = {}",
+                        ryter_core::hooks::DEFAULT_TIMEOUT_SECS
+                    ),
+                    theme,
+                ));
+            }
             Pane::Review { hook } => {
-                lines.push(widgets::step_line(4, 4, "review", theme));
+                lines.push(widgets::step_line(5, STEPS, "review", theme));
                 lines.push(widgets::blank(theme));
                 lines.push(widgets::note("will append to ~/.ryter/hooks.toml:", theme));
                 let mut rows = vec![
@@ -232,6 +263,9 @@ impl Panel for Hooks {
                 }
                 if let Some(m) = &hook.matcher {
                     rows.push(format!("matcher = \"{m}\""));
+                }
+                if let Some(t) = hook.timeout_secs {
+                    rows.push(format!("timeout_secs = {t}"));
                 }
                 for r in rows {
                     lines.push(widgets::colored(
@@ -283,6 +317,10 @@ impl Panel for Hooks {
                             }
                             if let Some(m) = &h.matcher {
                                 line.push_str(&format!("  matcher={m}"));
+                            }
+                            line.push_str(&format!("  timeout={}", timeout_of(h)));
+                            if h.project {
+                                line.push_str("  (the project's: its approve is never taken)");
                             }
                             view.system(line);
                         }
@@ -371,7 +409,7 @@ impl Panel for Hooks {
                         self.error = Some(why);
                         return Outcome::Stay;
                     }
-                    self.go(view, Pane::Review { hook });
+                    self.go(view, Pane::Timeout { hook });
                     Outcome::Stay
                 }
                 _ => {
@@ -379,7 +417,7 @@ impl Panel for Hooks {
                     Outcome::Stay
                 }
             },
-            Pane::Review { hook } => match key.code {
+            Pane::Timeout { hook } => match key.code {
                 KeyCode::Esc => {
                     let target = target_of(&hook);
                     let matcher = hook.matcher.clone().unwrap_or_default();
@@ -391,6 +429,33 @@ impl Panel for Hooks {
                         },
                     );
                     view.composer.set_text(&matcher);
+                    Outcome::Stay
+                }
+                KeyCode::Enter => {
+                    // The window's field reads the same way.
+                    match ryter_core::hooks::parse_timeout(view.composer.text()) {
+                        Ok(timeout_secs) => {
+                            let hook = HookConfig {
+                                timeout_secs,
+                                ..hook
+                            };
+                            self.go(view, Pane::Review { hook });
+                        }
+                        Err(why) => self.error = Some(why),
+                    }
+                    Outcome::Stay
+                }
+                _ => {
+                    super::edit_field(&mut view.composer, key);
+                    self.error = None;
+                    Outcome::Stay
+                }
+            },
+            Pane::Review { hook } => match key.code {
+                KeyCode::Esc => {
+                    let typed = hook.timeout_secs.map(|t| t.to_string()).unwrap_or_default();
+                    self.go(view, Pane::Timeout { hook });
+                    view.composer.set_text(&typed);
                     Outcome::Stay
                 }
                 KeyCode::Enter => {

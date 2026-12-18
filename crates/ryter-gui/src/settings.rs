@@ -252,6 +252,17 @@ pub fn snapshot(s: &Session) -> Value {
         },
         "permissions": s.cfg.permissions,
         "hooks": s.cfg.hooks,
+        // Every event a hook can listen for, described as /hooks
+        // describes it, and what the timeout field takes.
+        "hook_events": ryter_core::HookEvent::all()
+            .iter()
+            .map(|e| [e.as_str(), e.describe()])
+            .collect::<Vec<_>>(),
+        "hook_timeout": {
+            "default": ryter_core::hooks::DEFAULT_TIMEOUT_SECS,
+            "max": ryter_core::hooks::MAX_TIMEOUT_SECS,
+            "fault": ryter_core::hooks::timeout_fault(),
+        },
         "mcp": {
             // Env values stay here: the page gets their names only.
             "servers": overrides::masked_all(&s.cfg.mcp_servers),
@@ -1738,6 +1749,22 @@ mod tests {
 
     /// Settings > Models' price fields read as the TUI's line does: all
     /// empty clears, input and output both are needed.
+    /// The hooks form lists the events the engine sends it, no longer three
+    /// of its own, and has a timeout field read as the TUI reads it.
+    #[test]
+    fn the_hooks_form_lists_every_event_and_a_timeout() {
+        let js = include_str!("../ui/settings.js");
+        let form = &js[js.find("  hooks(s) {").unwrap()..js.find("  mcp(s) {").unwrap()];
+        assert!(form.contains("s.hook_events"), "{form}");
+        assert!(!form.contains("\"A session starts\""), "{form}");
+        assert!(form.contains("field(\"Timeout\""), "{form}");
+        assert!(form.contains("hook.timeout_secs = time.secs"), "{form}");
+        assert!(form.contains("x.project"), "{form}");
+        let snapshot = include_str!("settings.rs");
+        assert!(snapshot.contains("ryter_core::HookEvent::all()"));
+        assert!(snapshot.contains("ryter_core::hooks::timeout_fault()"));
+    }
+
     #[test]
     fn the_price_fields_are_read() {
         assert_eq!(price_of(&json!({})), Ok(None));

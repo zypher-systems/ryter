@@ -479,7 +479,7 @@ pub fn run(init: WorkerInit) {
     let start = key.and_then(|key| Some((key, session_hold.take()?)));
     if let Some((key, s)) = start {
         live_key = key.clone();
-        let a = build_agent(BuildAgent {
+        let mut a = build_agent(BuildAgent {
             cfg: &cfg,
             profile,
             conn,
@@ -503,7 +503,6 @@ pub fn run(init: WorkerInit) {
         refresh_live(&a, &live_status, &live_spend, &live_transcript);
         let _ = ev_tx.send(a.checkpoint_event());
         let _ = ev_tx.send(a.todos_event());
-        let mut a = a;
         // A product an earlier session left running is still Ryter's to stop.
         let _ = a.announce_product();
         agent = Some(a);
@@ -1170,7 +1169,7 @@ pub fn run(init: WorkerInit) {
                     refresh_live(a, &live_status, &live_spend, &live_transcript);
                 } else if let Some(mut s) = session_hold.take() {
                     let _ = s.set_route(name.clone(), new_model.clone());
-                    let a = build_agent(BuildAgent {
+                    let mut a = build_agent(BuildAgent {
                         cfg: &cfg,
                         profile,
                         conn: c,
@@ -1193,7 +1192,6 @@ pub fn run(init: WorkerInit) {
                     }
                     refresh_live(&a, &live_status, &live_spend, &live_transcript);
                     let _ = ev_tx.send(a.checkpoint_event());
-                    let mut a = a;
                     // As at startup: a product an earlier session left
                     // running is still this one's to stop.
                     let _ = a.announce_product();
@@ -1291,6 +1289,10 @@ pub fn run(init: WorkerInit) {
                 let _ = ev_tx.send(AgentEvent::ModelsNote { note });
             }
         }
+    }
+    // Ryter is closing: the session ends here.
+    if let Some(a) = &agent {
+        a.fire_session_end("exit");
     }
 }
 

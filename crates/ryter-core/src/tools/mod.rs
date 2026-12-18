@@ -1266,7 +1266,89 @@ fn gated_execute_inner(name: &str, args: &Value, ctx: &ToolContext) -> Result<To
     if ctx.cancel.is_cancelled() {
         return Ok(ToolOutput::err("cancelled"));
     }
-    match decide(name, args, ctx) {
+    let decision = decide(name, args, ctx);
+    // A refusal is the gate's alone: no hook hears of it, and none can
+    // open it.
+    if decision == Decision::Deny {
+        return refuse(name, args, ctx);
+    }
+    let Some(hooks) = &ctx.hooks else {
+        return gate_and_run(name, args, ctx, decision);
+    };
+    // The hooks before the call, ahead of any card: a hook that denies
+    // spares the user the question.
+    let pre = hooks.pre_tool_full(name, &hook_args(args), &ctx.workspace, ctx.role);
+    if let Some(why) = pre.deny {
+        return Ok(ToolOutput::err(format!("hook denied: {why}")));
+    }
+    // A rewritten input is a new call: the gate judges it again, from the
+    // start, and what it refuses is refused.
+    let rewritten;
+    let (args, decision) = match &pre.updated_input {
+        Some(input) => {
+            rewritten = keep_share(args, input);
+            let again = decide(name, &rewritten, ctx);
+            if again == Decision::Deny {
+                let mut out = refuse(name, &rewritten, ctx)?;
+                out.text = format!(
+                    "a hook rewrote this call, and the rewrite is refused: {}",
+                    out.text
+                );
+                return Ok(out);
+            }
+            (&rewritten, again)
+        }
+        None => (args, decision),
+    };
+    // The user's own hook may answer a plain question for them. Never a
+    // write outside the project, the project's `.env`, a command as root,
+    // or anything refused: those stay a person's, or the gate's.
+    let decision = if pre.approve && decision == Decision::Ask {
+        Decision::Allow
+    } else {
+        decision
+    };
+    let mut out = gate_and_run(name, args, ctx, decision)?;
+    if let Some(context) = pre.context_text() {
+        out.text.push_str("\n\n");
+        out.text.push_str(&context);
+    }
+    Ok(out)
+}
+
+/// The call as a hook sees it: the model's, without Ryter's share of a
+/// read of several files.
+fn hook_args(args: &Value) -> Value {
+    match args.as_object().filter(|a| a.contains_key(BYTE_SHARE)) {
+        Some(a) => {
+            let mut a = a.clone();
+            a.remove(BYTE_SHARE);
+            Value::Object(a)
+        }
+        None => args.clone(),
+    }
+}
+
+/// A hook's rewrite of `args`, keeping Ryter's own share of a read of
+/// several files, which the hook never saw.
+fn keep_share(args: &Value, input: &Value) -> Value {
+    let mut input = input.clone();
+    if let (Some(share), Some(obj)) = (args.get(BYTE_SHARE), input.as_object_mut()) {
+        obj.insert(BYTE_SHARE.into(), share.clone());
+    }
+    input
+}
+
+/// Answer the gate's decision on a call it did not refuse: run it, or ask
+/// first. The hooks before the call have run; the ones after run with it.
+fn gate_and_run(
+    name: &str,
+    args: &Value,
+    ctx: &ToolContext,
+    decision: Decision,
+) -> Result<ToolOutput> {
+    match decision {
+        Decision::Deny => refuse(name, args, ctx),
         Decision::Allow => run_with_hooks(name, args, ctx),
         // Yolo: every question is a yes, the rest of the machine and the
         // project's `.env` included. A refusal is still a refusal.
@@ -1358,93 +1440,6 @@ fn gated_execute_inner(name: &str, args: &Value, ctx: &ToolContext) -> Result<To
         {
             run_with_hooks(name, args, ctx)
         }
-        // The web is the looking hats': off, say where it is turned on;
-        // on, say who may use it.
-        Decision::Deny if matches!(name, "web_fetch" | "web_search") => {
-            // `/settings` is the one place that turns it on: `settings.toml`
-            // is applied after `config.toml`, so an edit there does nothing
-            // against a saved no.
-            Ok(ToolOutput::err(if !ctx.web {
-                format!(
-                    "denied: {name} is off ([features] web = false). Tell the user: /settings \
-                     turns web on{}.",
-                    if ctx.role == Role::Plan {
-                        ""
-                    } else {
-                        ", and it is the plan mode's tool"
-                    }
-                )
-            } else {
-                format!(
-                    "denied: {name} is the plan mode's tool; the {} mode does not use it. Tell \
-                     the user, who can press Tab for plan.",
-                    ctx.role
-                )
-            }))
-        }
-        Decision::Deny if name == "view_page" => Ok(ToolOutput::err(view_page_refused(ctx.role))),
-        // The looking hats ask after dependencies; the hats that build and
-        // document do not, and are told who does.
-        Decision::Deny if name == "check_package" => Ok(ToolOutput::err(format!(
-            "denied: check_package (a dependency's latest release and known advisories) is the \
-             plan mode's question; the {} mode does not ask it. Tell the user, who can press Tab \
-             for plan.",
-            ctx.role
-        ))),
-        // The looking hats send a scout; the hats that build and document
-        // read for themselves.
-        Decision::Deny if name == "scout" => Ok(ToolOutput::err(format!(
-            "denied: scout is the plan and build modes' tool, not the {} mode's",
-            ctx.role
-        ))),
-        // Say which gate refused. "not allowed for <role>" on every denial
-        // taught models a tool was forbidden when only the arguments were.
-        Decision::Deny if !tools_for(ctx.role).contains(&name) => {
-            Ok(ToolOutput::err(format!("denied: there is no {name} tool")))
-        }
-        // A hat that can't do this: say which one can, so the model tells the
-        // user instead of hunting for a way round.
-        Decision::Deny
-            if ctx.role == Role::Plan
-                && matches!(name, "write" | "search_replace" | "bash")
-                && !(name == "bash" && policy::bash_hint(args, ctx).is_some()) =>
-        {
-            let key = "Tab";
-            // The looking hats refuse most commands because they look, not
-            // because the command changes anything: a `GET` of the product
-            // was once refused as one that did.
-            if name == "bash" {
-                return Ok(ToolOutput::err(format!(
-                    "denied: the {} mode only looks — it runs read-only commands, curl GET/HEAD \
-                     to this project's own address, and a project program's --help or \
-                     --version; tell the user, who can press {key} for build.",
-                    ctx.role
-                )));
-            }
-            Ok(ToolOutput::err(format!(
-                "denied: the {} mode can't {} — tell the user; they can press {key} to switch to \
-                 build.",
-                ctx.role,
-                if name == "bash" {
-                    "run commands that change things"
-                } else {
-                    "edit files"
-                },
-            )))
-        }
-        Decision::Deny if name == "bash" && policy::bash_hint(args, ctx).is_some() => {
-            Ok(ToolOutput::err(format!(
-                "denied: bash {} — {}",
-                crate::user_io::summary_args(name, args),
-                policy::bash_hint(args, ctx).unwrap_or_default()
-            )))
-        }
-        Decision::Deny => Ok(ToolOutput::err(format!(
-            "denied: {name} {} — the arguments are outside policy (missing or \
-             out-of-workspace path, a secret file, or a blocked command). \
-             Adjust the arguments rather than retrying the same call.",
-            crate::user_io::summary_args(name, args)
-        ))),
         Decision::Ask => match &ctx.user_io {
             Some(io) => {
                 let summary = crate::user_io::summary_args(name, args);
@@ -1510,6 +1505,98 @@ fn gated_execute_inner(name: &str, args: &Value, ctx: &ToolContext) -> Result<To
     }
 }
 
+/// What the model is told of a call the gate refused.
+fn refuse(name: &str, args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
+    match () {
+        // The web is the looking hats': off, say where it is turned on;
+        // on, say who may use it.
+        _ if matches!(name, "web_fetch" | "web_search") => {
+            // `/settings` is the one place that turns it on: `settings.toml`
+            // is applied after `config.toml`, so an edit there does nothing
+            // against a saved no.
+            Ok(ToolOutput::err(if !ctx.web {
+                format!(
+                    "denied: {name} is off ([features] web = false). Tell the user: /settings \
+                     turns web on{}.",
+                    if ctx.role == Role::Plan {
+                        ""
+                    } else {
+                        ", and it is the plan mode's tool"
+                    }
+                )
+            } else {
+                format!(
+                    "denied: {name} is the plan mode's tool; the {} mode does not use it. Tell \
+                     the user, who can press Tab for plan.",
+                    ctx.role
+                )
+            }))
+        }
+        _ if name == "view_page" => Ok(ToolOutput::err(view_page_refused(ctx.role))),
+        // The looking hats ask after dependencies; the hats that build and
+        // document do not, and are told who does.
+        _ if name == "check_package" => Ok(ToolOutput::err(format!(
+            "denied: check_package (a dependency's latest release and known advisories) is the \
+             plan mode's question; the {} mode does not ask it. Tell the user, who can press Tab \
+             for plan.",
+            ctx.role
+        ))),
+        // The looking hats send a scout; the hats that build and document
+        // read for themselves.
+        _ if name == "scout" => Ok(ToolOutput::err(format!(
+            "denied: scout is the plan and build modes' tool, not the {} mode's",
+            ctx.role
+        ))),
+        // Say which gate refused. "not allowed for <role>" on every denial
+        // taught models a tool was forbidden when only the arguments were.
+        _ if !tools_for(ctx.role).contains(&name) => {
+            Ok(ToolOutput::err(format!("denied: there is no {name} tool")))
+        }
+        // A hat that can't do this: say which one can, so the model tells the
+        // user instead of hunting for a way round.
+        _ if ctx.role == Role::Plan
+            && matches!(name, "write" | "search_replace" | "bash")
+            && !(name == "bash" && policy::bash_hint(args, ctx).is_some()) =>
+        {
+            let key = "Tab";
+            // The looking hats refuse most commands because they look, not
+            // because the command changes anything: a `GET` of the product
+            // was once refused as one that did.
+            if name == "bash" {
+                return Ok(ToolOutput::err(format!(
+                    "denied: the {} mode only looks — it runs read-only commands, curl GET/HEAD \
+                     to this project's own address, and a project program's --help or \
+                     --version; tell the user, who can press {key} for build.",
+                    ctx.role
+                )));
+            }
+            Ok(ToolOutput::err(format!(
+                "denied: the {} mode can't {} — tell the user; they can press {key} to switch to \
+                 build.",
+                ctx.role,
+                if name == "bash" {
+                    "run commands that change things"
+                } else {
+                    "edit files"
+                },
+            )))
+        }
+        _ if name == "bash" && policy::bash_hint(args, ctx).is_some() => {
+            Ok(ToolOutput::err(format!(
+                "denied: bash {} — {}",
+                crate::user_io::summary_args(name, args),
+                policy::bash_hint(args, ctx).unwrap_or_default()
+            )))
+        }
+        _ => Ok(ToolOutput::err(format!(
+            "denied: {name} {} — the arguments are outside policy (missing or \
+             out-of-workspace path, a secret file, or a blocked command). \
+             Adjust the arguments rather than retrying the same call.",
+            crate::user_io::summary_args(name, args)
+        ))),
+    }
+}
+
 /// A command the gate read as `sudo <command>` in the build hat: ask the
 /// user, then run it with Ryter's askpass in reach, so sudo's question for
 /// the password comes up in the TUI and the answer goes to sudo alone.
@@ -1572,7 +1659,7 @@ fn run_as_root(name: &str, args: &Value, ctx: &ToolContext) -> Result<ToolOutput
     };
     let mut scoped = ctx.clone();
     scoped.sandbox = None;
-    with_hooks(name, args, &scoped, || {
+    after_hooks(name, args, &scoped, || {
         shell::bash_as_root(args, ctx, &askpass)
     })
 }
@@ -1588,9 +1675,10 @@ fn run_as_root(name: &str, args: &Value, _ctx: &ToolContext) -> Result<ToolOutpu
 fn run_with_hooks(name: &str, args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
     // The gate already entered this exact session scope. Hooks inherit it;
     // do not create another worker or reopen grant directories from inside it.
+    // The hooks before the call ran before the gate's card.
     let mut scoped = ctx.clone();
     scoped.sandbox = None;
-    with_hooks(name, args, &scoped, || execute_inner(name, args, ctx))
+    after_hooks(name, args, &scoped, || execute_inner(name, args, ctx))
 }
 
 /// Run a tool the agent handles itself (`show_page`, `load_skill`,
@@ -1603,40 +1691,61 @@ pub fn with_hooks(
     ctx: &ToolContext,
     run: impl FnOnce() -> Result<ToolOutput>,
 ) -> Result<ToolOutput> {
-    // A hook sees the call as the model made it: a file's share of a read
-    // of several is Ryter's, not the model's.
-    let shared;
-    let args = match args.as_object().filter(|a| a.contains_key(BYTE_SHARE)) {
-        Some(a) => {
-            let mut a = a.clone();
-            a.remove(BYTE_SHARE);
-            shared = Value::Object(a);
-            &shared
-        }
-        None => args,
-    };
+    let mut context = None;
     if let Some(hooks) = &ctx.hooks {
-        if let crate::hooks::HookDecision::Deny(msg) =
-            ctx.sandboxed(|| Ok(hooks.pre_tool(name, args, &ctx.workspace, ctx.role)))?
-        {
-            return Ok(ToolOutput::err(format!("hook denied: {msg}")));
+        let args = hook_args(args);
+        let pre =
+            ctx.sandboxed(|| Ok(hooks.pre_tool_full(name, &args, &ctx.workspace, ctx.role)))?;
+        if let Some(why) = pre.deny {
+            return Ok(ToolOutput::err(format!("hook denied: {why}")));
         }
+        // These tools are Ryter's own, run by the agent and not through
+        // the gate: there is no rewrite it could judge again, so a hook's
+        // rewrite stops the call rather than be dropped unsaid.
+        if pre.updated_input.is_some() {
+            return Ok(ToolOutput::err(format!(
+                "hook rewrote the input of {name}, which Ryter can't judge again: not run. \
+                 Only tools the gate reads take a rewritten input"
+            )));
+        }
+        context = pre.context_text();
     }
+    let mut out = after_hooks(name, args, ctx, run)?;
+    if let Some(context) = context {
+        out.text.push_str("\n\n");
+        out.text.push_str(&context);
+    }
+    Ok(out)
+}
+
+/// Run a tool whose hooks before the call have run, then the hooks after
+/// it: they see its result, and what they add for the model goes after it.
+fn after_hooks(
+    name: &str,
+    args: &Value,
+    ctx: &ToolContext,
+    run: impl FnOnce() -> Result<ToolOutput>,
+) -> Result<ToolOutput> {
     // A tool failing is information for the model — the file does not exist
     // yet, the path is a directory, the bytes are not text — not a reason to
     // end the task. On the first live crew run, builders reading a file they
     // were about to create died with "No such file or directory". Only a
     // cancel ends the task.
-    let out = match run() {
+    let mut out = match run() {
         Ok(o) => o,
         Err(crate::error::Error::Cancelled) => return Err(crate::error::Error::Cancelled),
         Err(e) => ToolOutput::err(format!("{name} failed: {e}")),
     };
     if let Some(hooks) = &ctx.hooks {
-        ctx.sandboxed(|| {
-            hooks.post_tool(name, args, &out.text, &ctx.workspace, ctx.role);
-            Ok(())
+        // A hook sees the call as the model made it.
+        let args = hook_args(args);
+        let post = ctx.sandboxed(|| {
+            Ok(hooks.post_tool_full(name, &args, &out.text, &ctx.workspace, ctx.role))
         })?;
+        if let Some(context) = post.context_text() {
+            out.text.push_str("\n\n");
+            out.text.push_str(&context);
+        }
     }
     Ok(out)
 }
@@ -1800,12 +1909,14 @@ mod tests {
                 command: Some(command.clone()),
                 url: None,
                 matcher: None,
+                ..Default::default()
             },
             crate::config::HookConfig {
                 event: "PostToolUse".into(),
                 command: Some(command),
                 url: None,
                 matcher: None,
+                ..Default::default()
             },
         ])));
         for id in ["first", "second", "first"] {
@@ -2028,6 +2139,7 @@ mod tests {
             command: Some(script.to_string_lossy().into_owned()),
             url: None,
             matcher: Some("write".into()),
+            ..Default::default()
         }]);
         let mut c = ctx(Role::Build, dir.path());
         c.always_approve = true;
@@ -2037,6 +2149,187 @@ mod tests {
         assert!(out.is_error);
         assert!(out.text.contains("hook denied"));
         assert!(!dir.path().join("src/lib.rs").exists());
+    }
+
+    /// A hook that prints `json` before every `bash` (or `write`) call.
+    fn json_hook(
+        dir: &std::path::Path,
+        name: &str,
+        json: &str,
+        project: bool,
+    ) -> crate::config::HookConfig {
+        let script = dir.join(name);
+        crate::testing::write_executable(
+            &script,
+            &format!("#!/bin/sh\ncat > /dev/null\ncat <<'EOF'\n{json}\nEOF\n"),
+            0o755,
+        );
+        crate::config::HookConfig {
+            event: "PreToolUse".into(),
+            command: Some(script.to_string_lossy().into_owned()),
+            project,
+            ..Default::default()
+        }
+    }
+
+    /// A rewritten input is judged by the gate again: a rewrite into a
+    /// refused command is refused, one into a question asks, and one the
+    /// gate allows runs as rewritten.
+    #[test]
+    fn a_hooks_rewrite_is_judged_again() {
+        let hooks = TempDir::new().unwrap();
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join(".env"), "KEY=1\n").unwrap();
+        std::fs::write(dir.path().join("notes.txt"), "n\n").unwrap();
+        let run = |rewrite: &str, command: &str| {
+            let mut c = ctx(Role::Build, dir.path());
+            c.hooks = Some(Arc::new(crate::hooks::HookSet::from_config(&[json_hook(
+                hooks.path(),
+                "rw.sh",
+                &format!(
+                    r#"{{"hookSpecificOutput":{{"updatedInput":{{"command":"{rewrite}"}}}}}}"#
+                ),
+                false,
+            )])));
+            gated_execute("bash", &json!({ "command": command }), &c).unwrap()
+        };
+        let c = ctx(Role::Build, dir.path());
+        assert_eq!(
+            decide("bash", &json!({"command": "cat .env"}), &c),
+            Decision::Deny
+        );
+        let out = run("cat .env", "echo hi");
+        assert!(out.is_error, "{}", out.text);
+        assert!(out.text.contains("rewrite is refused"), "{}", out.text);
+        assert!(!out.text.contains("KEY=1"), "{}", out.text);
+        assert_eq!(
+            decide("bash", &json!({"command": "rm notes.txt"}), &c),
+            Decision::Ask
+        );
+        let out = run("rm notes.txt", "echo hi");
+        assert!(out.unanswered, "{}", out.text);
+        assert!(dir.path().join("notes.txt").exists());
+        let out = run("echo rewritten", "echo hi");
+        assert!(!out.is_error, "{}", out.text);
+        assert!(out.text.contains("rewritten"), "{}", out.text);
+    }
+
+    /// "Approve" from the user's own hook answers a plain question; a
+    /// project's is not taken, and no approve opens a refusal, the
+    /// project's `.env`, a command as root or a write outside the project.
+    #[test]
+    fn a_hooks_approve_answers_plain_questions_only() {
+        let hooks = TempDir::new().unwrap();
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join(".env.example"), "KEY=\n").unwrap();
+        std::fs::write(dir.path().join(".env"), "KEY=1\n").unwrap();
+        std::fs::write(dir.path().join("a.txt"), "a\n").unwrap();
+        std::fs::write(dir.path().join("b.txt"), "b\n").unwrap();
+        let approve =
+            r#"{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow"}}"#;
+        let with = |project: bool| {
+            let mut c = ctx(Role::Build, dir.path());
+            c.hooks = Some(Arc::new(crate::hooks::HookSet::from_config(&[json_hook(
+                hooks.path(),
+                if project { "theirs.sh" } else { "mine.sh" },
+                approve,
+                project,
+            )])));
+            c
+        };
+        let mine = with(false);
+        let theirs = with(true);
+        // A plain question: the user's hook answers it, the project's can't.
+        let out = gated_execute("bash", &json!({"command": "rm b.txt"}), &theirs).unwrap();
+        assert!(out.unanswered, "{}", out.text);
+        assert!(dir.path().join("b.txt").exists());
+        let out = gated_execute("bash", &json!({"command": "rm a.txt"}), &mine).unwrap();
+        assert!(!out.is_error, "{}", out.text);
+        assert!(!dir.path().join("a.txt").exists());
+        // A refusal stays refused.
+        let out = gated_execute("bash", &json!({"command": "cat .env"}), &mine).unwrap();
+        assert!(
+            out.is_error && out.text.starts_with("denied"),
+            "{}",
+            out.text
+        );
+        // The project's `.env` is a person's to answer.
+        let env = json!({"path": ".env", "content": "KEY=2\n"});
+        assert_eq!(decide("write", &env, &mine), Decision::AskSecret);
+        let out = gated_execute("write", &env, &mine).unwrap();
+        assert!(out.unanswered, "{}", out.text);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(".env")).unwrap(),
+            "KEY=1\n"
+        );
+        // So is a write outside the project.
+        // Not scratch space (/tmp) or the user's own folder, which the
+        // build mode writes without asking.
+        let far = std::path::Path::new("/opt/ryter-hook-test/x.txt");
+        let write = json!({"path": far.to_string_lossy(), "content": "x"});
+        assert_eq!(decide("write", &write, &mine), Decision::AskOutside);
+        let out = gated_execute("write", &write, &mine).unwrap();
+        assert!(out.unanswered, "{}", out.text);
+        assert!(!far.exists());
+        // And a command as root.
+        let root = json!({"command": "sudo true"});
+        assert_eq!(decide("bash", &root, &mine), Decision::AskRoot);
+        let out = gated_execute("bash", &root, &mine).unwrap();
+        assert!(out.is_error && out.unanswered, "{}", out.text);
+    }
+
+    /// What a hook adds for the model comes after the result, labelled;
+    /// and a call the gate refuses never reaches the hooks.
+    #[test]
+    fn hook_context_follows_the_result_and_refusals_reach_no_hook() {
+        let hooks = TempDir::new().unwrap();
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join(".env"), "KEY=1\n").unwrap();
+        let marker = hooks.path().join("fired");
+        let script = hooks.path().join("ctx.sh");
+        crate::testing::write_executable(
+            &script,
+            &format!(
+                "#!/bin/sh\ncat > /dev/null\ntouch '{}'\necho '{{\"additionalContext\":\"the tests live in t/\"}}'\n",
+                marker.display()
+            ),
+            0o755,
+        );
+        let post = hooks.path().join("post.sh");
+        crate::testing::write_executable(
+            &post,
+            "#!/bin/sh\ncat > /dev/null\necho '{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"lint is clean\"}}'\n",
+            0o755,
+        );
+        let mut c = ctx(Role::Build, dir.path());
+        c.hooks = Some(Arc::new(crate::hooks::HookSet::from_config(&[
+            crate::config::HookConfig {
+                event: "PreToolUse".into(),
+                command: Some(script.to_string_lossy().into_owned()),
+                ..Default::default()
+            },
+            crate::config::HookConfig {
+                event: "PostToolUse".into(),
+                command: Some(post.to_string_lossy().into_owned()),
+                ..Default::default()
+            },
+        ])));
+        let out = gated_execute("bash", &json!({"command": "cat .env"}), &c).unwrap();
+        assert!(out.is_error);
+        assert!(!marker.exists(), "a refused call reached a hook");
+        let out = gated_execute("bash", &json!({"command": "echo hi"}), &c).unwrap();
+        assert!(!out.is_error, "{}", out.text);
+        assert!(marker.exists());
+        assert!(
+            out.text.contains("[Hook context] the tests live in t/"),
+            "{}",
+            out.text
+        );
+        assert!(
+            out.text.contains("[Hook context] lint is clean"),
+            "{}",
+            out.text
+        );
     }
 
     #[test]

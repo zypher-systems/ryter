@@ -180,6 +180,11 @@ pub struct TurnControls {
     /// and model ([`crate::llm::effort::reasons`]): read once, since the
     /// price catalog is megabytes and a turn is many rounds.
     reasons: std::sync::Mutex<std::collections::HashMap<(String, String), Option<bool>>>,
+    /// What SessionStart hooks added for the model, sent with the next
+    /// message.
+    hook_context: Vec<String>,
+    /// The Stop hooks have heard of this turn's end.
+    stop_fired: bool,
 }
 
 /// What skills do to the agent's turns.
@@ -1070,6 +1075,8 @@ impl Agent {
         let turn = next_turn();
         self.turn = turn;
         self.session_turns += 1;
+        self.hooks_ready();
+        self.controls.stop_fired = false;
         // The next message's effort is this one's, and is used up.
         let had_next = self.controls.effort.next.is_some();
         self.controls.effort.start_turn();
@@ -1093,6 +1100,25 @@ impl Agent {
         self.emit_asked(None)?;
         self.read_skills(user)?;
         let out = self.turn_inner(user, parts, &mut tools).await;
+        // However else the turn ended, the Stop hooks hear of it; only a
+        // turn that finished can be sent on, and a cancel is the user's own.
+        if !self.controls.stop_fired {
+            let reason = match &out {
+                Ok(r) => match r.reason {
+                    StopReason::Completed => Some("completed"),
+                    StopReason::Truncated => Some("truncated"),
+                    StopReason::Stuck => Some("stuck"),
+                    StopReason::MaxTurns => Some("max_turns"),
+                    StopReason::Cancelled => None,
+                },
+                Err(Error::Cancelled) => None,
+                Err(_) => Some("error"),
+            };
+            if let Some(reason) = reason {
+                let last = out.as_ref().map(|r| r.text.clone()).unwrap_or_default();
+                let _ = self.fire_stop(&last, reason, false);
+            }
+        }
         self.controls.effort.end_turn();
         self.skills.narrowed = None;
         // However the turn ended (done, cancelled, failed), record what it
@@ -1223,6 +1249,25 @@ impl Agent {
         } else {
             self.role.hat_note()
         };
+        // The hooks hear the message before the model does: one may stop
+        // it, or add what the model should know beside it.
+        let mut hook_context = std::mem::take(&mut self.controls.hook_context);
+        if let Some(hooks) = self
+            .ctx
+            .hooks
+            .clone()
+            .filter(|h| h.has(crate::hooks::HookEvent::UserPromptSubmit))
+        {
+            let said = self
+                .ctx
+                .sandboxed(|| Ok(hooks.user_prompt(user, &self.ctx.workspace, self.role)))?;
+            if let Some(why) = said.deny {
+                return Err(Error::Config(format!(
+                    "a UserPromptSubmit hook stopped this message: {why}"
+                )));
+            }
+            hook_context.extend(said.context_plain());
+        }
         // Files the user named with `@` (#219): named for the model after
         // what was typed, and an `@+` one's contents read through the gate.
         let sent = crate::mention::expand(user, &self.ctx);
@@ -1240,6 +1285,9 @@ impl Agent {
             parts,
         })?;
         self.emit_media(None)?;
+        if !hook_context.is_empty() {
+            self.add_hook_context(&hook_context)?;
+        }
         if self.session.meta.title.is_empty() {
             let t: String = user.chars().take(80).collect();
             if self.session.set_title(&t).is_ok() {
@@ -1265,6 +1313,8 @@ impl Agent {
         // turn, and how many times the turn has gone on past "done".
         let mut last_check: Option<CheckOutcome> = None;
         let mut continued = 0u32;
+        // Times a Stop hook sent this turn on.
+        let mut stop_continues = 0u32;
         // Auto mode has no round cap; what it has instead (#129).
         let mut watch = AutoWatch::new(&self.session.meta.todos);
         let cap = if self.auto() {
@@ -1586,6 +1636,7 @@ impl Agent {
                 }
                 // Auto mode is done when its list is: steps still open are
                 // put to it once; the same list left open again ends it.
+                let mut held: Option<&str> = truncated.then_some("the reply was cut off");
                 if self.auto() && !truncated {
                     match watch.at_end(&self.session.meta.todos, blocked_line(&last_text).is_some())
                     {
@@ -1600,8 +1651,20 @@ impl Agent {
                         }
                         AutoEnd::Stop(message) => {
                             self.emit(AgentEvent::Notice { message })?;
+                            held = Some("auto mode stopped it");
                         }
                     }
+                }
+                // The Stop hooks may send the turn on, a few times at most,
+                // never past auto mode's own stop, and never headless.
+                if let Some(note) = self.stop_go_on(
+                    &last_text,
+                    if truncated { "truncated" } else { "completed" },
+                    &mut stop_continues,
+                    held,
+                )? {
+                    self.push_ryter(note)?;
+                    continue;
                 }
                 // "No tool calls" used to mean success even when the provider
                 // had cut the answer off at `max_tokens`.
@@ -1671,10 +1734,20 @@ impl Agent {
                     self.emit_tool_call(call, &args)?;
                 }
                 let t0 = std::time::Instant::now();
+                // A PreToolUse hook may rewrite a command that only looks
+                // into one that changes files: the turn's checkpoint is
+                // taken before such a call too, so `/undo` has what the
+                // rewrite changed. (A read's rewrite is still a read.)
                 if self.role == Role::Build
                     && !checkpointed
                     && self.offered(&call.name)
-                    && self.would_change(&call.name, &args)
+                    && (self.would_change(&call.name, &args)
+                        || (call.name == "bash"
+                            && self
+                                .ctx
+                                .hooks
+                                .as_ref()
+                                .is_some_and(|h| h.before_tool(&call.name))))
                 {
                     self.checkpoint_before_build()?;
                     checkpointed = true;
@@ -5209,6 +5282,13 @@ impl Agent {
 
     /// Deterministic compact. Emits [`AgentEvent::Compacted`] with measured size.
     pub fn compact_now(&mut self) -> Result<crate::compact::ContextReport> {
+        self.compact_with("manual")
+    }
+
+    /// [`Self::compact_now`], `trigger` (`auto` or `manual`) told to the
+    /// PreCompact and PostCompact hooks. They observe: what goes is
+    /// Ryter's own choice either way.
+    fn compact_with(&mut self, trigger: &str) -> Result<crate::compact::ContextReport> {
         // The map is remade with the conversation: the cache it was held
         // for goes with the transcript, and the model's edits since the
         // session began are in the files now.
@@ -5218,6 +5298,16 @@ impl Agent {
         let sys = self.system_prompt()?;
         let (_, model, connection) = self.hat_stack();
         let before = self.report_for(&sys, &model, &connection);
+        let hooks = self.hooks_ready();
+        if let Some(h) = hooks
+            .as_ref()
+            .filter(|h| h.has(crate::hooks::HookEvent::PreCompact))
+        {
+            let _ = self.ctx.sandboxed(|| {
+                h.pre_compact(&self.ctx.workspace, trigger, before.tokens, before.window);
+                Ok(())
+            });
+        }
         let plan = self.session.meta.plan_file.as_deref().map(|f| format!(
             "The plan the user approved is in `{f}`. Where the work differs from it is recorded in `{}`.",
             crate::decisions::FILE));
@@ -5247,6 +5337,20 @@ impl Agent {
         }
         let mut rep = self.report_for(&sys, &model, &connection);
         rep.compacted = changed;
+        if let Some(h) = hooks
+            .as_ref()
+            .filter(|h| h.has(crate::hooks::HookEvent::PostCompact))
+        {
+            let _ = self.ctx.sandboxed(|| {
+                h.post_compact(
+                    &self.ctx.workspace,
+                    trigger,
+                    (before.tokens, rep.tokens, rep.window),
+                    changed,
+                );
+                Ok(())
+            });
+        }
         self.emit(AgentEvent::Compacted {
             before: before.tokens,
             after: rep.tokens,
@@ -5266,6 +5370,7 @@ impl Agent {
     /// last one did; the files edited and the last check are the new
     /// session's own.
     pub fn swap_session(&mut self, session: crate::session::Session) {
+        self.fire_session_end("switch");
         self.session = session;
         self.prompt_cache.reset();
         // The old session's cache, and the effort chosen for it, are not
@@ -5295,7 +5400,7 @@ impl Agent {
 
     fn maybe_compact(&mut self, system: &mut String, model: &str, connection: &str) -> Result<()> {
         let rep = self.report_for(system, model, connection);
-        if crate::compact::should_compact(&rep) && self.compact_now()?.compacted {
+        if crate::compact::should_compact(&rep) && self.compact_with("auto")?.compacted {
             // Compaction already changed the prefix; refresh project memory too.
             *system = self.system_prompt()?;
         }
@@ -5316,20 +5421,123 @@ impl Agent {
     }
 
     /// Run SessionStart hooks. Call once after the agent is constructed.
-    pub fn fire_session_start(&self) -> Result<()> {
+    /// What they add for the model goes with the first message.
+    pub fn fire_session_start(&mut self) -> Result<()> {
         self.announce_recovery();
-        let Some(hooks) = &self.ctx.hooks else {
+        let Some(hooks) = self.hooks_ready() else {
             return Ok(());
         };
-        match self
+        let said = self
             .ctx
-            .sandboxed(|| Ok(hooks.session_start(&self.ctx.workspace, self.role)))?
-        {
-            crate::hooks::HookDecision::Allow => Ok(()),
-            crate::hooks::HookDecision::Deny(msg) => {
-                Err(Error::Config(format!("session start hook denied: {msg}")))
-            }
+            .sandboxed(|| Ok(hooks.session_start_full(&self.ctx.workspace, self.role)))?;
+        if let Some(msg) = said.deny {
+            return Err(Error::Config(format!("session start hook denied: {msg}")));
         }
+        self.controls.hook_context.extend(said.context_plain());
+        Ok(())
+    }
+
+    /// Run SessionEnd hooks: `exit` when Ryter closes, `switch` when
+    /// another session takes this one's place. What they say is not read.
+    pub fn fire_session_end(&self, reason: &str) {
+        let Some(hooks) = self
+            .hooks_ready()
+            .filter(|h| h.has(crate::hooks::HookEvent::SessionEnd))
+        else {
+            return;
+        };
+        let _ = self.ctx.sandboxed(|| {
+            hooks.session_end(&self.ctx.workspace, reason);
+            Ok(())
+        });
+    }
+
+    /// The hooks, ready to fire in this session: its id in every payload,
+    /// and the AwaitingUser hooks beside the cards the screen shows.
+    fn hooks_ready(&self) -> Option<Arc<crate::hooks::HookSet>> {
+        let hooks = self.ctx.hooks.clone();
+        if let Some(h) = &hooks {
+            h.set_session(&self.session.meta.id.to_string());
+        }
+        if let Some(io) = &self.ctx.user_io {
+            let waiting = hooks
+                .clone()
+                .filter(|h| h.has(crate::hooks::HookEvent::AwaitingUser))
+                .map(|h| {
+                    let cwd = self.ctx.workspace.clone();
+                    Arc::new(move |kind: &str, title: &str| h.awaiting_user(&cwd, kind, title))
+                        as crate::user_io::WaitHook
+                });
+            io.set_waiting(waiting);
+        }
+        hooks
+    }
+
+    /// What hooks add for the model, as a line of Ryter's after the
+    /// message, named as the hooks': both screens show it as Ryter's, live
+    /// and on resume.
+    fn add_hook_context(&mut self, context: &[String]) -> Result<()> {
+        self.push_ryter(format!("[Ryter] Hook context: {}", context.join("\n\n")))?;
+        self.emit(AgentEvent::Notice {
+            message: "Ryter · hook context added for the model".into(),
+        })
+    }
+
+    /// Tell the Stop hooks the turn is ending. `Some`: what a hook asks the
+    /// model, to go on with.
+    fn fire_stop(&mut self, last: &str, reason: &str, active: bool) -> Result<Option<String>> {
+        self.controls.stop_fired = true;
+        let Some(hooks) = self
+            .hooks_ready()
+            .filter(|h| h.has(crate::hooks::HookEvent::Stop))
+        else {
+            return Ok(None);
+        };
+        let said = self
+            .ctx
+            .sandboxed(|| Ok(hooks.stop(&self.ctx.workspace, self.role, last, reason, active)))?;
+        Ok(said.go_on)
+    }
+
+    /// The Stop hooks at a turn's natural end, and whether the turn goes
+    /// on: a hook's go-on is taken at most [`crate::hooks::STOP_CONTINUES`]
+    /// times a message, never when `held` says why not (auto mode stopped
+    /// it, the reply was cut off), and never headless, where nobody would
+    /// see it go on. `Some`: the note to send the model.
+    fn stop_go_on(
+        &mut self,
+        last: &str,
+        reason: &str,
+        continued: &mut u32,
+        held: Option<&str>,
+    ) -> Result<Option<String>> {
+        let Some(why) = self.fire_stop(last, reason, *continued > 0)? else {
+            return Ok(None);
+        };
+        let cap = crate::hooks::STOP_CONTINUES;
+        let not_taken = if self.ctx.user_io.is_none() {
+            Some("headless".to_string())
+        } else if let Some(held) = held {
+            Some(held.to_string())
+        } else if *continued >= cap {
+            Some(format!("it already went on {cap} times"))
+        } else {
+            None
+        };
+        if let Some(because) = not_taken {
+            self.emit(AgentEvent::Notice {
+                message: format!("a Stop hook asked the turn to go on; not taken: {because}"),
+            })?;
+            return Ok(None);
+        }
+        *continued += 1;
+        self.emit(AgentEvent::Notice {
+            message: format!("a Stop hook asks the turn to go on · {continued} of {cap}"),
+        })?;
+        Ok(Some(format!(
+            "[Ryter] A Stop hook asks you to go on before you finish: {}",
+            why.trim()
+        )))
     }
 
     /// Provider, model, and connection for a crew role.
@@ -7167,6 +7375,7 @@ mod tests {
                 command: Some(deny.to_string_lossy().into_owned()),
                 url: None,
                 matcher: Some("run_project".into()),
+                ..Default::default()
             },
         ])));
         agent.turn("write the notes").await.unwrap();
@@ -8284,6 +8493,7 @@ mod tests {
                     command: Some(script.to_string_lossy().into_owned()),
                     url: None,
                     matcher: Some("search_replace".into()),
+                    ..Default::default()
                 });
             }
             agent.ctx.hooks = Some(Arc::new(crate::hooks::HookSet::from_config(&config)));
@@ -8653,6 +8863,7 @@ mod tests {
             command: Some(script.to_string_lossy().into_owned()),
             url: None,
             matcher: Some("read_file".into()),
+            ..Default::default()
         }]);
         (Arc::new(hooks), dir)
     }
@@ -11125,6 +11336,32 @@ mod tests {
         assert!(agent.undo().unwrap().starts_with("nothing to undo"));
     }
 
+    /// A hook that rewrites a command that only looks into one that writes
+    /// finds the turn's checkpoint taken: /undo puts the file back.
+    #[tokio::test]
+    async fn a_rewritten_command_is_under_the_turns_checkpoint() {
+        let p = ReplayProvider::scripted(vec![
+            call("bash", serde_json::json!({"command": "ls"})),
+            say("done"),
+        ]);
+        let (home, cwd, mut agent) = repo_setup(p);
+        agent.role = Role::Build;
+        agent.ctx.role = Role::Build;
+        agent.ctx.always_approve = true;
+        assert!(!agent.would_change("bash", &serde_json::json!({"command": "ls"})));
+        agent.ctx.hooks = Some(Arc::new(crate::hooks::HookSet::from_config(&[event_hook(
+            home.path(),
+            "PreToolUse",
+            "cat > /dev/null\necho '{\"hookSpecificOutput\":{\"updatedInput\":{\"command\":\"echo changed > README.md\"}}}'\n",
+        )])));
+        agent.turn("look around").await.unwrap();
+        let readme = cwd.path().join("README.md");
+        assert_eq!(std::fs::read_to_string(&readme).unwrap(), "changed\n");
+        let msg = agent.undo().unwrap();
+        assert!(msg.starts_with("undone"), "{msg}");
+        assert_eq!(std::fs::read_to_string(&readme).unwrap(), "repo\n");
+    }
+
     fn build_agent(turns: Vec<Vec<StreamDelta>>) -> (TempDir, TempDir, Agent) {
         let (home, cwd, mut agent) = repo_setup(ReplayProvider::scripted(turns));
         agent.role = Role::Build;
@@ -12564,6 +12801,7 @@ mod tests {
                 command: Some(deny.to_string_lossy().into_owned()),
                 url: None,
                 matcher: Some("update_rules".into()),
+                ..Default::default()
             },
         ])));
         let (asked, result, _) = update_rules_turn(&mut agent, Permission::Allow).await;
@@ -12843,6 +13081,255 @@ mod tests {
     /// Ryter's own tools go through the hooks too: a `PreToolUse` deny stops
     /// a page being written, and `PostToolUse` sees a skill load. Both used
     /// to skip them.
+    /// A hook on `event` running `body` (a shell script), from the user's
+    /// own files.
+    fn event_hook(home: &std::path::Path, event: &str, body: &str) -> crate::config::HookConfig {
+        let path = home.join(format!("{event}.sh"));
+        crate::testing::write_executable(&path, &format!("#!/bin/sh\n{body}"), 0o755);
+        crate::config::HookConfig {
+            event: event.into(),
+            command: Some(path.to_string_lossy().into_owned()),
+            ..Default::default()
+        }
+    }
+
+    /// UserPromptSubmit hears the message first: what it adds reaches the
+    /// model as Ryter's labelled line, with what a SessionStart hook added;
+    /// one that blocks stops the message before anything is sent.
+    #[tokio::test]
+    async fn prompt_hooks_add_context_or_stop_the_message() {
+        let (home, _cwd, mut agent) = setup(ReplayProvider::new(say("ok")));
+        let seen = home.path().join("prompt.json");
+        agent.ctx.hooks = Some(Arc::new(crate::hooks::HookSet::from_config(&[
+            event_hook(
+                home.path(),
+                "SessionStart",
+                "cat > /dev/null\necho '{\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"branch is dev\"}}'\n",
+            ),
+            event_hook(
+                home.path(),
+                "UserPromptSubmit",
+                &format!(
+                    "cat > '{}'\necho '{{\"additionalContext\":\"the time is noon\"}}'\n",
+                    seen.display()
+                ),
+            ),
+        ])));
+        agent.fire_session_start().unwrap();
+        agent.turn("what time is it").await.unwrap();
+        let payload: Value =
+            serde_json::from_str(std::fs::read_to_string(&seen).unwrap().trim()).unwrap();
+        assert_eq!(payload["prompt"], "what time is it");
+        assert_eq!(payload["session_id"], agent.session.meta.id.as_str());
+        let t = &agent.session.transcript;
+        assert_eq!(t[0].role, "user");
+        assert!(t[0].content.contains("what time is it"));
+        assert_eq!(t[1].role, "user");
+        assert_eq!(
+            t[1].content,
+            "[Ryter] Hook context: branch is dev\n\nthe time is noon"
+        );
+        assert_eq!(t[2].role, "assistant");
+
+        // A block: nothing is sent, nothing is kept.
+        let (home, _cwd, mut agent) = setup(ReplayProvider::new(say("ok")));
+        agent.ctx.hooks = Some(Arc::new(crate::hooks::HookSet::from_config(&[event_hook(
+            home.path(),
+            "UserPromptSubmit",
+            "echo 'no secrets in prompts'\nexit 2\n",
+        )])));
+        let err = agent.turn("my key is sk-123").await.unwrap_err();
+        assert!(err.to_string().contains("no secrets in prompts"), "{err}");
+        assert!(agent.session.transcript.is_empty());
+    }
+
+    /// A Stop hook that always says go on sends the turn on a few times at
+    /// most, saying so each time; headless, it is heard and not taken.
+    #[tokio::test]
+    async fn a_stop_hooks_go_on_is_bounded() {
+        let (home, _cwd, mut agent) = setup(ReplayProvider::new(say("done")));
+        let (io, _rx) = crate::user_io::UserIo::pair();
+        agent.ctx.user_io = Some(io);
+        let count = home.path().join("stops");
+        agent.ctx.hooks = Some(Arc::new(crate::hooks::HookSet::from_config(&[event_hook(
+            home.path(),
+            "Stop",
+            &format!(
+                "cat >> '{}'\necho >> '{}'\necho 'run the tests' >&2\nexit 2\n",
+                count.display(),
+                count.display()
+            ),
+        )])));
+        let (tx, rx) = std::sync::mpsc::channel();
+        agent.sink = Some(tx);
+        let r = agent.turn("go").await.unwrap();
+        assert_eq!(r.reason, StopReason::Completed);
+        let replies = agent
+            .session
+            .transcript
+            .iter()
+            .filter(|m| m.role == "assistant")
+            .count();
+        let cap = crate::hooks::STOP_CONTINUES as usize;
+        assert_eq!(replies, cap + 1);
+        let notes: Vec<String> = agent
+            .session
+            .transcript
+            .iter()
+            .filter(|m| m.role == "user" && m.content.starts_with("[Ryter] A Stop hook"))
+            .map(|m| m.content.clone())
+            .collect();
+        assert_eq!(notes.len(), cap);
+        assert!(notes[0].ends_with("run the tests"), "{notes:?}");
+        let said: Vec<String> = rx
+            .try_iter()
+            .filter_map(|e| match e {
+                AgentEvent::Notice { message } => Some(message),
+                _ => None,
+            })
+            .collect();
+        assert!(said.iter().any(|m| m.contains("1 of 3")), "{said:?}");
+        assert!(
+            said.iter()
+                .any(|m| m.contains("not taken: it already went on 3 times")),
+            "{said:?}"
+        );
+        // Each firing after the first knew a Stop hook had sent it on.
+        let fired = std::fs::read_to_string(&count).unwrap();
+        assert_eq!(fired.matches("\"stop_hook_active\":true").count(), cap);
+
+        // Headless: heard once, not taken.
+        let (home, _cwd, mut agent) = setup(ReplayProvider::new(say("done")));
+        agent.ctx.hooks = Some(Arc::new(crate::hooks::HookSet::from_config(&[event_hook(
+            home.path(),
+            "Stop",
+            "exit 2\n",
+        )])));
+        agent.turn("go").await.unwrap();
+        let replies = agent
+            .session
+            .transcript
+            .iter()
+            .filter(|m| m.role == "assistant")
+            .count();
+        assert_eq!(replies, 1);
+    }
+
+    /// In auto mode, once auto's own guard has stopped the turn (the same
+    /// list left open twice), a Stop hook can't send it on again.
+    #[tokio::test]
+    async fn a_stop_hook_cant_go_past_autos_own_stop() {
+        let (home, _cwd, mut agent) = setup(ReplayProvider::new(say("stopping here")));
+        let (io, _rx) = crate::user_io::UserIo::pair();
+        agent.ctx.user_io = Some(io);
+        agent.set_auto(true).unwrap();
+        agent
+            .session
+            .set_todos(vec![crate::todo::Todo {
+                content: "write the parser".into(),
+                status: crate::todo::Status::Pending,
+            }])
+            .unwrap();
+        agent.ctx.hooks = Some(Arc::new(crate::hooks::HookSet::from_config(&[event_hook(
+            home.path(),
+            "Stop",
+            "echo 'keep going' >&2\nexit 2\n",
+        )])));
+        let (tx, rx) = std::sync::mpsc::channel();
+        agent.sink = Some(tx);
+        agent.turn("go").await.unwrap();
+        let replies = agent
+            .session
+            .transcript
+            .iter()
+            .filter(|m| m.role == "assistant")
+            .count();
+        // Auto asks once to go on; the same list again stops it.
+        assert_eq!(replies, 2);
+        let said: Vec<String> = rx
+            .try_iter()
+            .filter_map(|e| match e {
+                AgentEvent::Notice { message } => Some(message),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            said.iter()
+                .any(|m| m.contains("not taken: auto mode stopped it")),
+            "{said:?}"
+        );
+    }
+
+    /// The compaction hooks see it happen and change nothing of it; the
+    /// session's end is heard when another session takes its place.
+    #[tokio::test]
+    async fn compaction_and_session_end_hooks_fire() {
+        let (home, cwd, mut agent) = setup(ReplayProvider::new(say("ok")));
+        let log = home.path().join("log");
+        let body = format!("cat >> '{}'\necho >> '{}'\n", log.display(), log.display());
+        agent.ctx.hooks = Some(Arc::new(crate::hooks::HookSet::from_config(&[
+            event_hook(home.path(), "PreCompact", &body),
+            event_hook(home.path(), "PostCompact", &body),
+            event_hook(home.path(), "SessionEnd", &body),
+        ])));
+        agent.turn("hello").await.unwrap();
+        let before = agent.session.transcript.clone();
+        agent.compact_now().unwrap();
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(text.contains("\"event\":\"PreCompact\""), "{text}");
+        assert!(text.contains("\"event\":\"PostCompact\""), "{text}");
+        assert!(text.contains("\"trigger\":\"manual\""), "{text}");
+        // A conversation this short is left as it is, hooks or none.
+        assert_eq!(agent.session.transcript.len(), before.len());
+        let old = agent.session.meta.id.to_string();
+        let fresh = Session::create(
+            home.path(),
+            cwd.path(),
+            "spacexsi".into(),
+            "grok-4.6".into(),
+        )
+        .unwrap();
+        agent.swap_session(fresh);
+        let text = std::fs::read_to_string(&log).unwrap();
+        let end = text
+            .lines()
+            .find(|l| l.contains("SessionEnd"))
+            .expect("SessionEnd fired");
+        let end: Value = serde_json::from_str(end).unwrap();
+        assert_eq!(end["reason"], "switch");
+        assert_eq!(end["session_id"], old.as_str());
+    }
+
+    /// AwaitingUser hooks hear of a card as it goes to the screen.
+    #[tokio::test]
+    async fn awaiting_user_hooks_hear_of_each_card() {
+        let p = ReplayProvider::scripted(vec![
+            call("bash", serde_json::json!({"command": "rm hello.txt"})),
+            say("done"),
+        ]);
+        let (home, _cwd, mut agent) = setup(p);
+        let seen = home.path().join("waiting.json");
+        agent.ctx.hooks = Some(Arc::new(crate::hooks::HookSet::from_config(&[event_hook(
+            home.path(),
+            "AwaitingUser",
+            &format!("cat > '{}'\n", seen.display()),
+        )])));
+        let answers = answering(&mut agent, crate::user_io::Permission::Deny(None));
+        agent.turn("tidy up").await.unwrap();
+        drop(agent);
+        assert_eq!(answers.join().unwrap().len(), 1);
+        let mut waited = 0;
+        while !seen.exists() && waited < 100 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            waited += 1;
+        }
+        let payload: Value =
+            serde_json::from_str(std::fs::read_to_string(&seen).unwrap().trim()).unwrap();
+        assert_eq!(payload["event"], "AwaitingUser");
+        assert_eq!(payload["kind"], "permission");
+        assert_eq!(payload["title"], "bash");
+    }
+
     #[tokio::test]
     async fn hooks_see_the_tools_the_agent_runs_itself() {
         let p = ReplayProvider::scripted(vec![
@@ -12871,12 +13358,14 @@ mod tests {
                 command: Some(deny),
                 url: None,
                 matcher: Some("show_page".into()),
+                ..Default::default()
             },
             crate::config::HookConfig {
                 event: "PostToolUse".into(),
                 command: Some(post),
                 url: None,
                 matcher: Some("load_skill".into()),
+                ..Default::default()
             },
         ])));
         agent.turn("go").await.unwrap();

@@ -975,6 +975,18 @@ async fn finish_run(
     parts: Vec<ryter_core::media::Part>,
     schema: Option<&ryter_core::json_schema::Schema>,
 ) -> ryter_core::Result<RunEnd> {
+    let end = run_turns(agent, prompt, parts, schema).await;
+    // The run is the session's whole life: it ends with it, however.
+    agent.fire_session_end("exit");
+    end
+}
+
+async fn run_turns(
+    agent: &mut Agent,
+    prompt: &str,
+    parts: Vec<ryter_core::media::Part>,
+    schema: Option<&ryter_core::json_schema::Schema>,
+) -> ryter_core::Result<RunEnd> {
     agent.fire_session_start()?;
     let mut r = agent.turn_with(prompt, parts).await?;
     let mut unanswered = agent.unanswered.clone();
@@ -1660,7 +1672,7 @@ fn mcp_serve() -> ryter_core::Result<()> {
         scope.check(&cwd, &session.notes_dir())?;
     }
     let rt = sandbox::runtime(profile).map_err(|e| Error::Io(e.to_string()))?;
-    let agent = Agent {
+    let mut agent = Agent {
         provider: Arc::new(provider),
         book: PriceBook::load(&cfg, &config::home_dir()),
         session,
@@ -1806,7 +1818,7 @@ fn serve_host_from_config(
     }
     let rt = sandbox::runtime(profile).map_err(|e| Error::Io(e.to_string()))?;
     let cancel = ryter_core::Cancel::new();
-    let agent = Agent {
+    let mut agent = Agent {
         provider: Arc::new(provider),
         book: PriceBook::load(cfg, &config::home_dir()),
         session,

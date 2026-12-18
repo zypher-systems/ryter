@@ -3598,6 +3598,7 @@ fn removing_a_hook_is_a_plain_question() {
         command: Some("echo hi".into()),
         url: None,
         matcher: None,
+        ..Default::default()
     }];
     let _ = panel::open(&mut v, PanelId::Hooks, &env());
     let legend = |v: &View| v.panels.top().map(|p| p.legend(v)).unwrap_or_default();
@@ -3612,6 +3613,58 @@ fn removing_a_hook_is_a_plain_question() {
     press(&mut v, KeyCode::Char('d'));
     assert_eq!(press(&mut v, KeyCode::Enter), Action::SaveHooks);
     assert!(v.hooks.is_empty(), "Enter removes it");
+}
+
+/// `/hooks` offers every event the engine listens for, and a timeout:
+/// a bad one is refused in the window's words, a good one saved.
+#[test]
+fn the_hooks_wizard_offers_every_event_and_a_timeout() {
+    let mut v = idle();
+    let _ = panel::open(&mut v, PanelId::Hooks, &env());
+    let press = |v: &mut View, code: KeyCode| {
+        crate::run_keys_handle(v, KeyEvent::new(code, KeyModifiers::NONE))
+    };
+    press(&mut v, KeyCode::Char('a'));
+    let screen = render_to_string(&v, 140, 40);
+    for e in ryter_core::HookEvent::all() {
+        assert!(
+            screen.contains(e.as_str()),
+            "{} missing:\n{screen}",
+            e.as_str()
+        );
+    }
+    assert!(screen.contains("step 1 of 5"), "{screen}");
+    let stop = ryter_core::HookEvent::all()
+        .iter()
+        .position(|e| *e == ryter_core::HookEvent::Stop)
+        .unwrap();
+    for _ in 0..stop {
+        press(&mut v, KeyCode::Down);
+    }
+    press(&mut v, KeyCode::Enter);
+    type_text(&mut v, "notify-send done");
+    press(&mut v, KeyCode::Enter);
+    press(&mut v, KeyCode::Enter); // no matcher
+    assert!(render_to_string(&v, 140, 40).contains("step 4 of 5"));
+    type_text(&mut v, "soon");
+    press(&mut v, KeyCode::Enter);
+    let screen = render_to_string(&v, 140, 40);
+    assert!(
+        screen.contains(&ryter_core::hooks::timeout_fault()),
+        "{screen}"
+    );
+    for _ in 0..4 {
+        press(&mut v, KeyCode::Backspace);
+    }
+    type_text(&mut v, "30");
+    press(&mut v, KeyCode::Enter);
+    assert!(render_to_string(&v, 140, 40).contains("timeout_secs = 30"));
+    assert_eq!(press(&mut v, KeyCode::Enter), Action::SaveHooks);
+    assert_eq!(v.hooks.len(), 1);
+    assert_eq!(v.hooks[0].event, "Stop");
+    assert_eq!(v.hooks[0].command.as_deref(), Some("notify-send done"));
+    assert_eq!(v.hooks[0].timeout_secs, Some(30));
+    assert!(render_to_string(&v, 140, 40).contains("30s"));
 }
 
 /// A first run with no key on any connection opens `/provider` by itself

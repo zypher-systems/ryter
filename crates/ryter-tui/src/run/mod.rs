@@ -164,6 +164,7 @@ pub fn run(opts: TuiOpts) -> ryter_core::Result<()> {
         steer,
         host,
         checks,
+        stopped,
     } = ryter_app::spawn(ryter_app::Spawn {
         cfg: &cfg,
         opts: &opts,
@@ -251,6 +252,9 @@ pub fn run(opts: TuiOpts) -> ryter_core::Result<()> {
         },
     );
     let _ = work_tx.send(Work::Shutdown);
+    // The session's end is heard before the program goes: a short wait,
+    // and none without a SessionEnd hook.
+    stopped.wait(ryter_core::hooks::end_wait(&cx.cfg.hooks));
     result
 }
 

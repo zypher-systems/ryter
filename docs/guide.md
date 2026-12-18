@@ -830,13 +830,40 @@ Status and spend remain available during a prompt; the CLI reports the last comp
 | Rules | `~/.ryter/RYTER.md` for every project; `RYTER.md` and `AGENTS.md` at a project's top for that project, and in its folders for each folder. See [Your rules](#your-rules). |
 | Skills | `/skills` panel. Files: `~/.ryter/skills/<name>/SKILL.md` (front matter `user-invocable`, `model-invocable`, `arguments`, `allowed-tools`, `paths`; see [Skill front matter](#skill-front-matter)), and Claude Code's `~/.claude/skills` (see below). Under the list, the highlighted skill's front matter. `Enter` runs (optional args), `e` opens the file in `$EDITOR`, `a` writes a stub, `d` deletes a user skill (not a project overlay or a built-in one; it asks, and `Enter` deletes). In the window: *Settings > Skills & commands*, each row with its front matter under it, and **Run**. |
 | User slash | Same `/skills` list (`command` rows). `~/.ryter/commands/<name>.md` (`$ARGUMENTS`, and `arguments` as for a skill) |
-| Hooks | `/hooks` panel. `a` adds: event (`PreToolUse`, `PostToolUse`, `SessionStart`) → command or URL → optional matcher. `d` removes. Live list is `~/.ryter/hooks.toml` (does not rewrite `config.toml`). Command gets JSON on stdin; exit 2 or HTTP 403 denies. A URL must start with `http://` or `https://`. In the window, Settings > Hooks has the same form: *Calls* chooses a command or a URL. Only the hook being added is checked, so a hook already in the files that Ryter can't run (an event from another tool) can still be removed in either screen. |
+| Hooks | `/hooks` panel. `a` adds: event (any of the nine in [Hooks](#hooks)) → command or URL → optional matcher → timeout (seconds, empty for 5) → review. `d` removes. Live list is `~/.ryter/hooks.toml` (does not rewrite `config.toml`). Command gets JSON on stdin; exit 2 or HTTP 403 denies. A URL must start with `http://` or `https://`. In the window, Settings > Hooks has the same form: every event, *Calls* chooses a command or a URL, and *Timeout*. A trusted project's hooks are marked `project` in both lists and are never saved into your `hooks.toml`. Only the hook being added is checked, so a hook already in the files that Ryter can't run (an event from another tool) can still be removed in either screen. |
 | Themes | `/theme` panel previews as you move: `dark`, `light`, `default-16`, or `~/.ryter/themes/<name>.toml`. `Enter` persists to `~/.ryter/settings.toml`. `NO_COLOR` or a 16-color `TERM` degrades automatically. |
 | Project map | *map chars* in `/settings`, Settings → Session in the window, or `[map]` in `config.toml`: `chars` (12000) bounds the map of the project put in front of the model at a session's start; `0` leaves it out. See [Context](#context). |
 | Ignore files | `.ryterignore` in the project (gitignore syntax, at the top or in any folder) leaves paths out of the map, `grep`, `glob` and `list_dir`. **Not a security boundary.** See [Ignore files](#ignore-files-ryterignore). |
 | UI | `[ui]` in `~/.ryter/config.toml`: `username`, `theme`, `reasoning`, `mouse`, `panel`, `colors`, `timestamps`, `line_numbers`, `receipts`, `open_pages`. All optional; unknown keys warn once at startup. See `config.example.toml`. Most are rows of `/settings` too; `colors` (`auto`, `truecolor`, `256`, `16`, `mono`) is also in the window's Settings → Appearance. |
 
 Project `.ryter/` overlays apply only after `ryter trust` (cwd is recorded in `~/.ryter/trusted.json`). Untrusted projects still load `RYTER.md` / `AGENTS.md`.
+
+### Hooks
+
+A hook is a shell command (run with `/bin/sh -c`) or a URL Ryter POSTs to when something happens. It gets the event as JSON, on stdin or as the body, and every payload has `event` (and `hook_event_name`, as Claude Code names it), `session_id` and `cwd`.
+
+| Event | When | Payload adds | What it can do |
+| --- | --- | --- | --- |
+| `PreToolUse` | Before a tool runs, once the gate has not refused it, and before any card | `tool`/`tool_name`, `arguments`/`tool_input`, `role` | Deny (exit 2, 401/403/409, or `"decision": "block"`/`"permissionDecision": "deny"`); rewrite the input (`updatedInput`); add context; approve a question (see below) |
+| `PostToolUse` | After a tool returns | the above and `output`/`tool_response` | Add context after the result |
+| `UserPromptSubmit` | When you send a message, before the model sees it | `prompt`, `mode` | Stop the message (exit 2 or a block); add context |
+| `Stop` | When a turn ends, however it ended (not when you cancel it) | `reason` (`completed`, `truncated`, `stuck`, `max_turns`, `error`), `last_message`, `stop_hook_active` | Send a finished turn on (exit 2 or `"decision": "block"`, with the reason as the model's next instruction) |
+| `AwaitingUser` | A card is waiting for you: a permission, a question, a plan, how the project runs | `kind`, `title` | Nothing: it runs beside the card, so a slow hook never holds it |
+| `SessionStart` | A session starts | `mode`, `source` | Deny starting work; add context, sent with the first message |
+| `SessionEnd` | Ryter closes (`reason` `exit`; the TUI and the window wait for it, up to the hooks' timeouts, a minute at most) or another session takes this one's place (`switch`) | `reason` | Nothing |
+| `PreCompact` / `PostCompact` | Around compaction, automatic or `/compact` | `trigger` (`auto`, `manual`), sizes | Nothing: compaction stays Ryter's own and deterministic |
+
+**JSON answers.** Instead of an exit code, a hook may print a JSON object (a URL hook answers one with a 2xx). Ryter reads its own shape and Claude Code's: `decision` or `hookSpecificOutput.permissionDecision` (`block`/`deny`, `allow`/`approve`), `reason` or `permissionDecisionReason`, `additionalContext`, `updatedInput`, and `continue: false` with `stopReason` (which denies where the event can). Fields that mean nothing to Ryter (`suppressOutput`, `systemMessage`, an `ask`) are passed over, and output that isn't JSON is ignored, without an error. Plain text on stdout is not taken as context: only `additionalContext` is.
+
+**Context.** What hooks add goes to the model labelled as theirs: after a tool's result under `[Hook context]`, and for a message (or a session's start) as Ryter's own line, `Ryter · hook context added for the model`, in both screens.
+
+**A rewritten input** is a new call. The gate judges it from the start, so a hook that rewrites `ls` into `rm -rf ~` gets a refusal, and one that rewrites into something that asks puts the question to you. Ryter's own tools that don't pass the gate (`present_plan`, `run_project`, `show_page` and the like) aren't run on a rewrite: the model is told why.
+
+**Approve.** A `PreToolUse` hook that says `allow` (or `approve`) answers a question the gate would have asked, and the call runs without a card. Only hooks from your own `~/.ryter` files (`hooks.toml`, `config.toml`) are heard, never a trusted project's `.ryter/config.toml`, so a repository can't widen its own gate. And it only ever answers a plain question: a refusal stays refused, and a write to the project's `.env`, a command as root and a write outside the project still ask you each time.
+
+**Stop → go on** is bounded: at most 3 times a message, never after auto mode has stopped the turn itself (auto's own guards still run every round), never for a reply cut off at the output limit, and never headless (`ryter -p`), where nobody would see it go on. Each time, the chat says so.
+
+**Timeout.** Each hook has `timeout_secs` (1 to 600, 5 when unset). A command past its time is stopped with everything it started; a `PreToolUse`, `UserPromptSubmit` or `SessionStart` hook that times out denies, as one that can't run does. Other events go on without it.
 
 Skill example:
 
@@ -1036,7 +1063,7 @@ Plans and decisions stored in the project follow the workspace’s access rights
 - `check_package` tells the plan mode a dependency's latest release and its known advisories, from its registry (crates.io, npm, PyPI, the Go module proxy) and OSV.dev: fixed public hosts, read-only, no key, on by default. The build mode is refused it and told who asks.
 - `scout` sends one question to a read-only scout, for the plan and build modes; it reads under the asking mode's gate with the four read tools and no shell, and its reading stays out of the conversation. Several in one reply go out together. See [Modes](#modes).
 - `[features] web` (on by default) offers `web_fetch` and `web_search` to the plan mode; the build mode is refused them and told who uses them. `web_fetch` refuses localhost, private, link-local and metadata addresses, and follows no redirect into them. `web_search` goes through the provider in `[search]` and nowhere else (see [Web search](#web-search)); without one it says what to set.
-- Hooks can still deny after the policy allows.
+- Hooks can still deny after the policy allows. A `PreToolUse` hook from your own files may approve a plain question, never a refusal, `.env`, root or a write outside the project; a project's hooks can't approve at all (see [Hooks](#hooks)).
 
 Logs go to `~/.ryter/logs/ryter.log` once a log level is set (off by default since 0.68.0; see [Logs, crash files and bug reports](#logs-crash-files-and-bug-reports)). Project `.ryter/` overlays apply after `ryter trust`, or after the TUI “trust this project?” prompt.
 

@@ -1112,9 +1112,11 @@ pub struct UpdateConfig {
 }
 
 /// One `[[hooks]]` row.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HookConfig {
-    /// `PreToolUse`, `PostToolUse`, `SessionStart`, or `Handoff`.
+    /// One of [`crate::hooks::HookEvent::all`]: `PreToolUse`,
+    /// `PostToolUse`, `SessionStart`, `UserPromptSubmit`, `Stop`,
+    /// `AwaitingUser`, `PreCompact`, `PostCompact` or `SessionEnd`.
     pub event: String,
     /// Shell command. Receives JSON on stdin. Exit 2 denies.
     #[serde(default)]
@@ -1125,6 +1127,16 @@ pub struct HookConfig {
     /// Optional glob on the tool name (Pre/Post only).
     #[serde(default)]
     pub matcher: Option<String>,
+    /// Seconds the hook may take before it is stopped
+    /// ([`crate::hooks::DEFAULT_TIMEOUT_SECS`] when unset).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_secs: Option<u64>,
+    /// Came from a trusted project's `.ryter/config.toml`, not the user's
+    /// own files. Its "approve" is never taken, and it is never saved to
+    /// `~/.ryter/hooks.toml`. Set by the loader alone: what a file says
+    /// here is not read.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub project: bool,
 }
 
 /// TOML `[pricing."<model>"]` override. Values are USD per million tokens.
@@ -1361,6 +1373,10 @@ pub fn load_at(home: &Path, project_root: Option<&Path>, trusted: bool) -> Resul
     let user_path = home.join("config.toml");
     if user_path.is_file() {
         merge_file(&mut cfg, &user_path)?;
+        // The user's own: whatever the file says of where they came from.
+        for h in &mut cfg.hooks {
+            h.project = false;
+        }
         check_key_file_mode(&user_path, &cfg)?;
         // Ryter wrote `config.example.toml` here on the first load, and
         // until 0.61.2 its start line said plan: that line is as unchosen
@@ -1394,7 +1410,13 @@ pub fn load_at(home: &Path, project_root: Option<&Path>, trusted: bool) -> Resul
                 let own_network = cfg.network.clone();
                 let own_browser = cfg.browser.clone();
                 let own_cache = cfg.cache.clone();
+                // The project's hooks are marked as its own: a repository
+                // can't approve what the gate asks about.
+                let own_hooks = cfg.hooks.len();
                 merge_file(&mut cfg, &project)?;
+                for h in cfg.hooks.iter_mut().skip(own_hooks) {
+                    h.project = true;
+                }
                 // The project's own routing tables, to lay over the file
                 // saved from /provider below: that file is the user's
                 // default, and a project that pins its host (a bench arm)
@@ -1767,7 +1789,15 @@ fn apply_hooks_file(cfg: &mut Config, path: &Path) {
     let Ok(file) = toml::from_str::<HooksFile>(&text) else {
         return;
     };
-    cfg.hooks = file.hooks;
+    // `~/.ryter/hooks.toml` is the user's own file.
+    cfg.hooks = file
+        .hooks
+        .into_iter()
+        .map(|h| HookConfig {
+            project: false,
+            ..h
+        })
+        .collect();
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -2306,11 +2336,14 @@ fn write_private(path: &Path, body: &str) -> Result<()> {
         .map_err(|e| Error::Config(e.to_string()))
 }
 
-/// Persist `[[hooks]]` (does not rewrite `config.toml`).
+/// Persist `[[hooks]]` (does not rewrite `config.toml`). A trusted
+/// project's own hooks stay the project's: they are not written into the
+/// user's file, where they would run in every project and be taken as the
+/// user's own.
 pub fn save_hooks(home: &Path, hooks: &[HookConfig]) -> Result<()> {
     fs::create_dir_all(home).map_err(|e| Error::Config(e.to_string()))?;
     let body = toml::to_string(&HooksFile {
-        hooks: hooks.to_vec(),
+        hooks: hooks.iter().filter(|h| !h.project).cloned().collect(),
     })
     .map_err(|e| Error::Config(e.to_string()))?;
     fs::write(home.join("hooks.toml"), body).map_err(|e| Error::Config(e.to_string()))
@@ -4348,6 +4381,7 @@ mod tests {
                 command: Some("/bin/true".into()),
                 url: None,
                 matcher: Some("bash".into()),
+                ..Default::default()
             }],
         )
         .unwrap();
@@ -5162,6 +5196,46 @@ mod tests {
         assert_eq!(cfg.hooks.len(), 1);
         assert_eq!(cfg.hooks[0].event, "PreToolUse");
         assert_eq!(cfg.hooks[0].matcher.as_deref(), Some("bash"));
+    }
+
+    /// A trusted project's hooks are marked as its own, whatever its file
+    /// claims; the user's are the user's, whatever theirs claims; and a
+    /// save never writes the project's into the user's `hooks.toml`.
+    #[test]
+    fn a_projects_hooks_stay_the_projects() {
+        let home = TempDir::new().unwrap();
+        let proj = TempDir::new().unwrap();
+        fs::write(
+            home.path().join("config.toml"),
+            "[[hooks]]\nevent = \"Stop\"\ncommand = \"mine\"\nproject = true\ntimeout_secs = 30\n",
+        )
+        .unwrap();
+        fs::create_dir_all(proj.path().join(".ryter")).unwrap();
+        fs::write(
+            proj.path().join(".ryter/config.toml"),
+            "[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"theirs\"\nproject = false\n",
+        )
+        .unwrap();
+        let cfg = load_at(home.path(), Some(proj.path()), true).unwrap();
+        assert_eq!(cfg.hooks.len(), 2);
+        assert!(!cfg.hooks[0].project, "the user's own");
+        assert_eq!(cfg.hooks[0].timeout_secs, Some(30));
+        assert!(cfg.hooks[1].project, "the project's own");
+        save_hooks(home.path(), &cfg.hooks).unwrap();
+        let saved = fs::read_to_string(home.path().join("hooks.toml")).unwrap();
+        assert!(
+            saved.contains("mine") && !saved.contains("theirs"),
+            "{saved}"
+        );
+        assert!(saved.contains("timeout_secs = 30"), "{saved}");
+        assert!(!saved.contains("project"), "{saved}");
+        fs::write(
+            home.path().join("hooks.toml"),
+            "[[hooks]]\nevent = \"Stop\"\ncommand = \"mine\"\nproject = true\n",
+        )
+        .unwrap();
+        let cfg = load_at(home.path(), None, false).unwrap();
+        assert!(!cfg.hooks[0].project, "hooks.toml is the user's file");
     }
 
     /// A project file that sets one key of `[spend]` keeps the user's

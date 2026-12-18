@@ -416,43 +416,64 @@ const DRAW = {
   hooks(s) {
     const hooks = s.hooks.map((x) => ({ ...x }));
     const save = () => act({ do: "hooks", hooks });
-    const add = { event: "PreToolUse", kind: "command", target: "", matcher: "" };
+    // Every event the engine listens for, in the words /hooks uses: the
+    // list comes from the bridge, not from here.
+    const events = (s.hook_events || []).map(([name, about]) => [name, name + " · " + about]);
+    const limit = s.hook_timeout || { default: 5, max: 600, fault: "" };
+    const add = { event: events.length ? events[0][0] : "PreToolUse", kind: "command", target: "", matcher: "", timeout: "" };
     // A hook runs a command or POSTs to a URL, as the TUI's /hooks offers;
     // the bridge checks it as the TUI does before it's saved.
     const target = text("", "./scripts/check.sh", { oninput: (e) => { add.target = e.target.value; err.textContent = ""; } });
     const label = el("span", { class: "field-label" }, "Command");
-    const note = el("span", { class: "field-note" }, "Gets the call as JSON on stdin; exit 2 refuses it.");
+    const note = el("span", { class: "field-note" }, "Gets the event as JSON on stdin; exit 2 refuses it.");
     const err = el("span", { class: "field-note bad" }, "");
     const kind = (k) => {
       add.kind = k;
       label.textContent = k === "url" ? "URL" : "Command";
       target.placeholder = k === "url" ? "https://hooks.example/ryter" : "./scripts/check.sh";
-      note.textContent = k === "url" ? "Gets the call as JSON in a POST; 401, 403 or 409 refuses it." : "Gets the call as JSON on stdin; exit 2 refuses it.";
+      note.textContent = k === "url" ? "Gets the event as JSON in a POST; 401, 403 or 409 refuses it." : "Gets the event as JSON on stdin; exit 2 refuses it.";
       err.textContent = "";
+    };
+    // Read as ryter_core::hooks::parse_timeout reads the TUI's field:
+    // empty is the default, otherwise whole seconds from 1 to the most.
+    const timeoutOf = (typed) => {
+      const t = typed.trim().replace(/s$/, "").trim();
+      if (!t) return { ok: true, secs: null };
+      if (!/^\d+$/.test(t)) return { ok: false };
+      const n = Number(t);
+      return n >= 1 && n <= limit.max ? { ok: true, secs: n } : { ok: false };
     };
     const addHook = () => {
       const t = add.target.trim();
       if (!t) { err.textContent = add.kind === "url" ? "A URL is needed." : "A command is needed."; return; }
       if (add.kind === "url" && !/^https?:\/\/\S+$/.test(t)) { err.textContent = "A URL hook needs an http:// or https:// address."; return; }
+      const time = timeoutOf(add.timeout);
+      if (!time.ok) { err.textContent = limit.fault.charAt(0).toUpperCase() + limit.fault.slice(1) + "."; return; }
       // An http(s):// address is a URL hook whichever is chosen, as the
       // TUI's /hooks reads one (ryter_core::hooks::hook_from_target).
-      hooks.push(add.kind === "url" || /^https?:\/\//.test(t)
+      const hook = add.kind === "url" || /^https?:\/\//.test(t)
         ? { event: add.event, url: t, command: null, matcher: add.matcher.trim() || null }
-        : { event: add.event, command: t, url: null, matcher: add.matcher.trim() || null });
+        : { event: add.event, command: t, url: null, matcher: add.matcher.trim() || null };
+      if (time.secs !== null) hook.timeout_secs = time.secs;
+      hooks.push(hook);
       save();
     };
     return [
-      h("Hooks", "Commands or URLs Ryter calls around tool calls and at a session's start. A PreToolUse hook that exits 2, or whose URL answers 401, 403 or 409, refuses the call."),
+      h("Hooks", "Commands or URLs Ryter calls around tool calls, each message, a turn's end, a card waiting for you, compaction, and a session's start and end. A PreToolUse hook that exits 2, or whose URL answers 401, 403 or 409, refuses the call. A project's hooks can't approve what the gate asks."),
       el("div", { class: "table" }, hooks.map((x, i) => el("div", { class: "tr" },
-        el("span", { class: "tag" }, x.event), x.url ? el("span", { class: "tag" }, "url") : null, el("span", { class: "mono grow" }, x.command || x.url || ""),
+        el("span", { class: "tag" }, x.event), x.url ? el("span", { class: "tag" }, "url") : null,
+        x.project ? el("span", { class: "tag", title: "From this project's .ryter/config.toml: its approve is never taken, and it isn't saved to your hooks." }, "project") : null,
+        el("span", { class: "mono grow" }, x.command || x.url || ""),
         x.matcher ? el("span", { class: "muted" }, "on " + x.matcher) : null,
+        el("span", { class: "muted" }, (x.timeout_secs || limit.default) + "s"),
         el("button", { type: "button", class: "btn btn-sm btn-no", onclick: () => { hooks.splice(i, 1); save(); } }, "Remove"))),
         hooks.length ? null : el("div", { class: "muted" }, "No hooks.")),
       el("div", { class: "grid2" },
-        field("Event", select([["PreToolUse", "Before a tool runs"], ["PostToolUse", "After a tool runs"], ["SessionStart", "A session starts"]], add.event, (v) => { add.event = v; })),
+        field("Event", select(events, add.event, (v) => { add.event = v; })),
         field("Calls", select([["command", "A command"], ["url", "A URL"]], add.kind, kind)),
         el("label", { class: "field" }, label, target, note, err),
-        field("Only for tools", text("", "bash, write", { oninput: (e) => { add.matcher = e.target.value; } }), "Optional")),
+        field("Only for tools", text("", "bash, write", { oninput: (e) => { add.matcher = e.target.value; } }), "Optional; PreToolUse and PostToolUse"),
+        field("Timeout", text("", String(limit.default), { oninput: (e) => { add.timeout = e.target.value; err.textContent = ""; } }), "Seconds it may take before it is stopped; empty is " + limit.default)),
       el("div", { class: "row" }, el("button", { type: "button", class: "btn btn-sm", onclick: addHook }, "Add hook")),
     ];
   },

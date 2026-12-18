@@ -813,6 +813,7 @@ mod tests {
             command: Some(script.to_string_lossy().into_owned()),
             url: None,
             matcher: Some("read_file".into()),
+            ..Default::default()
         };
         let mut c = ctx(dir.path());
         c.hooks = Some(std::sync::Arc::new(crate::hooks::HookSet::from_config(&[

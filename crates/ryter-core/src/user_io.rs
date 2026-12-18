@@ -162,7 +162,13 @@ pub struct UserIo {
     /// the user approves. `Err` inside: why it could not be set up.
     #[cfg(unix)]
     askpass: Arc<std::sync::OnceLock<Result<Arc<crate::sudo::Askpass>, String>>>,
+    /// Told of each card as it goes to the screen: the AwaitingUser hooks.
+    waiting: Arc<Mutex<Option<WaitHook>>>,
 }
+
+/// Told that a card is waiting for the user: its kind (`permission`,
+/// `question`, `plan`, `run`) and title.
+pub type WaitHook = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
 /// The TUI's password panel, as sudo's askpass reaches it.
 #[cfg(unix)]
@@ -225,9 +231,17 @@ impl UserIo {
                 asked: Arc::default(),
                 #[cfg(unix)]
                 askpass: Arc::default(),
+                waiting: Arc::default(),
             },
             rx,
         )
+    }
+
+    /// Who is told of each card from now on (`None`: nobody).
+    pub fn set_waiting(&self, hook: Option<WaitHook>) {
+        if let Ok(mut w) = self.waiting.lock() {
+            *w = hook;
+        }
     }
 
     /// Where sudo gets its password for a root command the user approved:
@@ -452,7 +466,26 @@ impl UserIo {
 
     fn send(&self, req: UserRequest) -> Result<(), ()> {
         let tx = self.tx.lock().map_err(|_| ())?;
-        tx.send(req).map_err(|_| ())
+        let card = match &req {
+            UserRequest::Permission { tool, .. } => Some(("permission", tool.clone())),
+            UserRequest::Question {
+                title, question, ..
+            } => Some((
+                "question",
+                title.clone().unwrap_or_else(|| question.clone()),
+            )),
+            UserRequest::Plan { title, .. } => Some(("plan", title.clone())),
+            UserRequest::Run { .. } => Some(("run", "how the project runs".to_string())),
+            _ => None,
+        };
+        tx.send(req).map_err(|_| ())?;
+        // Beside the card, never in its way: a slow hook doesn't hold the
+        // question back, and what it says is not read.
+        let hook = self.waiting.lock().ok().and_then(|w| w.clone());
+        if let (Some(hook), Some((kind, title))) = (hook, card) {
+            std::thread::spawn(move || hook(kind, &title));
+        }
+        Ok(())
     }
 }
 

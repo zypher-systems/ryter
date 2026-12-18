@@ -559,6 +559,10 @@ fn run(s: &mut Session, app: &AppHandle, cmds: &Receiver<Cmd>) {
     );
     s.engine.cancel.cancel();
     let _ = s.engine.work.send(Work::Shutdown);
+    // The session's end is heard before the window goes, as in the TUI.
+    s.engine
+        .stopped
+        .wait(ryter_core::hooks::end_wait(&s.cfg.hooks));
     if let Some(p) = &s.socket {
         let _ = std::fs::remove_file(p);
     }

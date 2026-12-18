@@ -202,11 +202,25 @@ allow_dangerous = false
 # cached_per_million = 0.50
 # output_per_million = 6.00
 
-# Lifecycle hooks. Command gets JSON on stdin; exit 2 (or HTTP 403) denies.
+# Lifecycle hooks, run with /bin/sh. A command gets the event as JSON on stdin
+# (a URL as a POST), with `session_id` in every payload. Exit 2 (or HTTP 401,
+# 403, 409) denies; a hook may instead print JSON, Ryter's or Claude Code's
+# shape: `additionalContext` (text for the model), `updatedInput` (PreToolUse
+# rewrites the input, and the gate judges it again), `decision`/
+# `permissionDecision` ("deny", "block", "allow"), `continue`/`stopReason`.
+# "allow" from a PreToolUse hook answers a question the gate would ask, but
+# only from your own ~/.ryter files, never a project's, and never for a
+# refusal, .env, a command as root or a write outside the project.
+# A Stop hook that exits 2 (or says "decision": "block") sends the turn on
+# with its reason, up to 3 times a message; never headless.
+# Also set in /hooks or Settings > Hooks, saved to ~/.ryter/hooks.toml.
 # [[hooks]]
-# event = "PreToolUse"          # PreToolUse | PostToolUse | SessionStart | Handoff
+# event = "PreToolUse"          # PreToolUse | PostToolUse | UserPromptSubmit | Stop
+#                               # | AwaitingUser | SessionStart | SessionEnd
+#                               # | PreCompact | PostCompact
 # command = "/usr/local/bin/ryter-pre-tool"
-# matcher = "bash"              # optional glob on the tool name
+# matcher = "bash"              # optional glob on the tool name (Pre/PostToolUse)
+# timeout_secs = 5              # stopped after this long (1 to 600)
 # # url = "http://127.0.0.1:9/hook"
 
 # Landlock. Off by default. `workspace` or `read-only` fail closed if the kernel cannot enforce.
