@@ -330,6 +330,7 @@ impl PermissionModal {
                 false,
             ),
             "propose_edit" => ("edits a file; your yes is the sign-off".into(), false),
+            "view_page" => (ryter_core::browser::CARD_NOTE.into(), false),
             _ => (String::new(), false),
         }
     }
@@ -1518,6 +1519,12 @@ mod tests {
             card("search_replace", false, false)
                 .0
                 .contains("/undo puts it back")
+        );
+        // The browser's card (view_page) says what a yes runs, as the
+        // window's does.
+        assert_eq!(
+            card("view_page", false, true),
+            (ryter_core::browser::CARD_NOTE.to_string(), false)
         );
     }
 

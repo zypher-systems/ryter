@@ -1215,6 +1215,7 @@ fn read_sidecar(cfg: &config::Config, v: &Value) -> ryter_app::SidecarSettings {
         ("ca_file", &mut out.ca_file),
         ("proxy", &mut out.proxy),
         ("no_proxy", &mut out.no_proxy),
+        ("browser", &mut out.browser),
     ] {
         if let Some(v) = x.get(key) {
             *into = v
@@ -1572,6 +1573,16 @@ mod tests {
         assert_eq!(sent.ca_file.as_deref(), Some("~/corp.pem"));
         assert_eq!(sent.proxy.as_deref(), Some("proxy.corp:3128"));
         assert_eq!(sent.no_proxy, None, "empty is none set");
+        // The browser view_page runs, as the TUI's row sends it.
+        let browser = read_sidecar(
+            &cfg,
+            &json!({ "sidecar": { "browser": " /usr/bin/chromium " } }),
+        );
+        assert_eq!(browser.browser.as_deref(), Some("/usr/bin/chromium"));
+        assert_eq!(
+            read_sidecar(&cfg, &json!({ "sidecar": { "browser": "" } })).browser,
+            None
+        );
         // What the save makes of the proxy, the CA file left out.
         let mut p = sent.clone();
         p.ca_file = None;

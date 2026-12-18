@@ -697,6 +697,9 @@ fn card_of(req: UserRequest) -> (Value, Pending) {
                 "kind": "permission", "tool": tool, "summary": summary,
                 "preview": preview, "strict": strict, "scope": scope, "whole": whole,
                 "asks": asks, "reads_only": reads_only, "no_undo": no_undo,
+                // What a yes runs, where the TUI's card says it in its own
+                // words: the browser's (view_page).
+                "risk": (tool == "view_page").then_some(ryter_core::browser::CARD_NOTE),
             }),
             Pending::Permission(reply),
         ),
@@ -1867,6 +1870,12 @@ mod tests {
         );
         let root = format!("bash {}", ryter_core::tools::AS_ROOT);
         assert_eq!(ask(&root, None, "apt install x")["rule"], Value::Null);
+        // The browser's card says what a yes runs, in the TUI's words.
+        assert_eq!(
+            ask("view_page", None, "run the browser /usr/bin/chromium")["risk"],
+            json!(ryter_core::browser::CARD_NOTE)
+        );
+        assert_eq!(ask("bash", None, "ls")["risk"], Value::Null);
     }
 
     /// Each mode runs on its own model where it has one, otherwise the

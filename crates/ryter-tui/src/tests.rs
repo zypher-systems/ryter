@@ -6612,6 +6612,74 @@ fn a_tool_row_says_the_images_it_returned() {
     assert!(screen.contains("[image: x.png · 1 KB]"), "{screen}");
 }
 
+/// `view_page`'s row (0.71.0): "viewed page <url> W×H", in the window's
+/// words, with the screenshot's tag under it.
+#[test]
+fn a_page_row_says_the_address_the_size_and_the_screenshot() {
+    let mut v = idle();
+    let _ = v.submit_user("look".into(), "look".into());
+    let args =
+        serde_json::json!({"url": "http://127.0.0.1:3000/settings", "width": 800, "height": 600});
+    let summary = ryter_core::tool_summary("view_page", &args);
+    assert_eq!(
+        summary,
+        "viewed page http://127.0.0.1:3000/settings 800×600"
+    );
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::ToolCall {
+            turn: 1,
+            at: 0,
+            id: "p1".into(),
+            name: "view_page".into(),
+            args,
+            role: Role::Plan,
+            summary: Some(summary),
+        },
+    );
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::ToolResult {
+            id: "p1".into(),
+            output:
+                "Screenshot of http://127.0.0.1:3000/settings at 800×600; it follows as an image."
+                    .into(),
+            is_error: false,
+            duration_ms: Some(1),
+            diff: None,
+        },
+    );
+    let info = ryter_core::media::from_bytes("page 800×600.png", ryter_core::media::SAMPLE_PNG)
+        .unwrap()
+        .info();
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::Media {
+            id: Some("p1".into()),
+            items: vec![info],
+        },
+    );
+    let row = v
+        .messages
+        .iter()
+        .find(|m| matches!(&m.kind, MessageKind::Tool { name, .. } if name == "viewed"))
+        .expect("a viewed row");
+    assert_eq!(
+        row.meta.label.as_deref(),
+        Some("page http://127.0.0.1:3000/settings 800×600")
+    );
+    assert_eq!(row.meta.media, ["[image: page 800×600.png · 1 KB]"]);
+    let screen = render_to_string(&v, 100, 30);
+    assert!(
+        screen.contains("viewed page http://127.0.0.1:3000/settings 800×600"),
+        "{screen}"
+    );
+    assert!(
+        screen.contains("[image: page 800×600.png · 1 KB]"),
+        "{screen}"
+    );
+}
+
 /// The prompt with two chips, and a sent message with its image.
 #[test]
 fn snapshot_attachments() {

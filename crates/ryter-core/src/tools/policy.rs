@@ -100,6 +100,15 @@ pub fn decide(name: &str, args: &Value, ctx: &ToolContext) -> Decision {
                 Decision::Deny
             }
         }
+        // The product's own page, through a browser the user approved:
+        // the plan mode's, as the web tools are (D6, unruled).
+        "view_page" => {
+            if ctx.role == Role::Plan {
+                Decision::Allow
+            } else {
+                Decision::Deny
+            }
+        }
         // Fixed public registries and OSV.dev, read-only, no key: the
         // hats that look ask; the hats that build and document do not
         // (the user's placing, 2026-10-05).
