@@ -991,6 +991,11 @@ impl Panel for PasswordModal {
 }
 
 /// `ask_user` prompt (`R-POP-78`).
+///
+/// The options always stay on the card. A question longer than the card
+/// (a drafted file shown whole, as `/init` does) scrolls above them with
+/// PgUp/PgDn, and no option answers until its last row has been drawn: a
+/// choice is made with all of the question seen.
 #[derive(Debug, Clone)]
 pub struct AskModal {
     /// Question text.
@@ -1000,6 +1005,16 @@ pub struct AskModal {
     selected: usize,
     /// Who asks, when it is Ryter and not the model.
     title: Option<String>,
+    /// First row of the question asked for, when it is longer than the card.
+    top: usize,
+    /// The furthest `top` can go, and the question's rows that fit, as last
+    /// drawn.
+    max_top: std::cell::Cell<usize>,
+    page: std::cell::Cell<usize>,
+    /// Every row of the question has been drawn. Only drawing sets it.
+    read: std::cell::Cell<bool>,
+    /// An answer was asked for before the end was drawn: say how to get there.
+    nudge: bool,
 }
 
 impl AskModal {
@@ -1010,6 +1025,11 @@ impl AskModal {
             options,
             selected: 0,
             title: None,
+            top: 0,
+            max_top: std::cell::Cell::new(0),
+            page: std::cell::Cell::new(1),
+            read: std::cell::Cell::new(false),
+            nudge: false,
         }
     }
 
@@ -1017,6 +1037,15 @@ impl AskModal {
     pub fn titled(mut self, title: Option<String>) -> Self {
         self.title = title;
         self
+    }
+
+    /// Answer with option `i`, once the whole question has been on screen.
+    fn choose(&mut self, i: usize) -> Outcome {
+        if !self.read.get() {
+            self.nudge = true;
+            return Outcome::Stay;
+        }
+        Outcome::CloseAct(Action::AskUserReply(self.options[i].clone()))
     }
 }
 
@@ -1033,10 +1062,15 @@ impl Panel for AskModal {
     }
 
     fn legend(&self, _view: &View) -> String {
-        if self.options.is_empty() {
-            "type your answer · enter send · esc send empty".into()
+        let more = if self.max_top.get() > 0 {
+            " · PgUp PgDn more of the question"
         } else {
-            "↑↓ or 1-9 choose · enter send · esc send empty".into()
+            ""
+        };
+        if self.options.is_empty() {
+            format!("type your answer · enter send · esc send empty{more}")
+        } else {
+            format!("↑↓ or 1-9 choose · enter send · esc send empty{more}")
         }
     }
 
@@ -1055,17 +1089,20 @@ impl Panel for AskModal {
         Some(ModalKind::Ask)
     }
 
-    fn render(&self, _view: &View, width: u16, _height: u16, theme: Theme) -> Body {
+    fn render(&self, _view: &View, width: u16, height: u16, theme: Theme) -> Body {
         let w = usize::from(width);
-        let mut lines: Vec<Line<'static>> = Vec::new();
+        let height = usize::from(height);
+        let mut question: Vec<Line<'static>> = Vec::new();
         for para in self.question.lines() {
             for row in wrap::wrap_plain(para, w.saturating_sub(2)) {
-                lines.push(widgets::text(&row, theme));
+                question.push(widgets::text(&row, theme));
             }
         }
-        lines.push(widgets::blank(theme));
+        // What sits under the question, and is never cut: the blank, the
+        // options (or the composer note), and the nudge.
+        let mut foot: Vec<Line<'static>> = vec![widgets::blank(theme)];
         if self.options.is_empty() {
-            lines.push(widgets::note("answer in the composer below", theme));
+            foot.push(widgets::note("answer in the composer below", theme));
         }
         for (i, o) in self.options.iter().enumerate() {
             let n = if i < 9 {
@@ -1073,7 +1110,7 @@ impl Panel for AskModal {
             } else {
                 " ".into()
             };
-            lines.push(widgets::list_row(
+            foot.push(widgets::list_row(
                 &n,
                 o,
                 "",
@@ -1084,6 +1121,46 @@ impl Panel for AskModal {
                 Some(theme.accent),
             ));
         }
+        if self.nudge && !self.read.get() {
+            foot.push(widgets::colored(
+                "There's more of the question above the options: read to its end (PgDn), then choose",
+                theme.warn,
+                theme,
+            ));
+        }
+        let total = question.len();
+        // At least two rows of the question, even when that cuts options.
+        let avail = height.saturating_sub(foot.len()).max(2.min(height));
+        let mut lines: Vec<Line<'static>> = Vec::new();
+        if total <= avail {
+            self.max_top.set(0);
+            self.page.set(total.max(1));
+            self.read.set(true);
+            lines.extend(question);
+        } else {
+            // One row says how much is left.
+            let shown = avail.saturating_sub(1).max(1);
+            let max_top = total - shown;
+            let top = self.top.min(max_top);
+            self.max_top.set(max_top);
+            self.page.set(shown);
+            if top + shown >= total {
+                self.read.set(true);
+            }
+            lines.extend(question.into_iter().skip(top).take(shown));
+            let below = total - top - shown;
+            let note = if below > 0 {
+                format!(
+                    "↓ {below} more row{} of the question · PgDn",
+                    if below == 1 { "" } else { "s" }
+                )
+            } else {
+                "the end of the question · PgUp to go back".to_string()
+            };
+            lines.push(widgets::note(&note, theme));
+        }
+        lines.extend(foot);
+        lines.truncate(height);
         Body {
             lines,
             scroll: None,
@@ -1097,12 +1174,23 @@ impl Panel for AskModal {
                 view.composer.clear();
                 Outcome::CloseAct(Action::AskUserReply(String::new()))
             }
+            KeyCode::PageUp | KeyCode::PageDown if self.max_top.get() > 0 => {
+                let max_top = self.max_top.get();
+                let top = self.top.min(max_top);
+                let page = self.page.get().saturating_sub(1).max(1);
+                self.top = if key.code == KeyCode::PageUp {
+                    top.saturating_sub(page)
+                } else {
+                    (top + page).min(max_top)
+                };
+                Outcome::Stay
+            }
             KeyCode::Enter => {
                 if n == 0 {
                     let text = view.composer.take();
                     Outcome::CloseAct(Action::AskUserReply(text))
                 } else {
-                    Outcome::CloseAct(Action::AskUserReply(self.options[self.selected].clone()))
+                    self.choose(self.selected)
                 }
             }
             KeyCode::Up if n > 0 => {
@@ -1116,7 +1204,7 @@ impl Panel for AskModal {
             KeyCode::Char(c) if n > 0 && c.is_ascii_digit() && c != '0' => {
                 let i = (c as u8 - b'1') as usize;
                 if i < n {
-                    return Outcome::CloseAct(Action::AskUserReply(self.options[i].clone()));
+                    return self.choose(i);
                 }
                 Outcome::Stay
             }
@@ -2119,6 +2207,84 @@ mod tests {
         assert!(matches!(
             press(&mut v, KeyCode::Esc),
             Outcome::CloseAct(Action::TrustProject(false))
+        ));
+    }
+
+    /// A question longer than the card (a drafted file shown whole) keeps
+    /// every option on screen, scrolls with PgDn, and no option answers
+    /// until its last row has been drawn.
+    #[test]
+    fn a_long_question_keeps_its_options_and_answers_once_read() {
+        let theme = Theme::truecolor_dark();
+        let mut v = view();
+        let draft: String = (0..40).map(|i| format!("draft line {i}\n")).collect();
+        let mut m = AskModal::new(
+            format!("./RYTER.md would hold:\n{draft}"),
+            vec![
+                "Write it".into(),
+                "Change something".into(),
+                "Don't write it".into(),
+            ],
+        );
+        let press = |m: &mut AskModal, v: &mut View, code: KeyCode| {
+            m.key(KeyEvent::new(code, KeyModifiers::NONE), v)
+        };
+        let (_, h) = m.size(&v);
+        let rows = text(&m.render(&v, 90, h, theme));
+        assert!(rows.len() <= usize::from(h), "{rows:?}");
+        for o in ["Write it", "Change something", "Don't write it"] {
+            assert!(rows.iter().any(|l| l.contains(o)), "{o}: {rows:?}");
+        }
+        assert!(rows.iter().any(|l| l.contains("more rows of the question")));
+        assert!(m.legend(&v).contains("PgUp PgDn"));
+        // Enter and a digit do not answer yet, and say why.
+        assert!(matches!(
+            press(&mut m, &mut v, KeyCode::Enter),
+            Outcome::Stay
+        ));
+        assert!(matches!(
+            press(&mut m, &mut v, KeyCode::Char('1')),
+            Outcome::Stay
+        ));
+        let rows = text(&m.render(&v, 90, h, theme));
+        assert!(
+            rows.iter().any(|l| l.contains("read to its end")),
+            "{rows:?}"
+        );
+        assert!(
+            rows.iter().any(|l| l.contains("Don't write it")),
+            "{rows:?}"
+        );
+        // Page to the end: the last line is drawn, and then Enter answers.
+        for _ in 0..20 {
+            press(&mut m, &mut v, KeyCode::PageDown);
+            m.render(&v, 90, h, theme);
+        }
+        let rows = text(&m.render(&v, 90, h, theme));
+        assert!(rows.iter().any(|l| l.contains("draft line 39")), "{rows:?}");
+        assert!(rows.iter().any(|l| l.contains("the end of the question")));
+        assert!(matches!(
+            press(&mut m, &mut v, KeyCode::Enter),
+            Outcome::CloseAct(Action::AskUserReply(ref a)) if a == "Write it"
+        ));
+    }
+
+    /// A question that fits answers at once, as before.
+    #[test]
+    fn a_short_question_answers_at_once() {
+        let theme = Theme::truecolor_dark();
+        let mut v = view();
+        let mut m = AskModal::new("Which?".into(), vec!["a".into(), "b".into()]);
+        let (_, h) = m.size(&v);
+        let rows = text(&m.render(&v, 90, h, theme));
+        assert!(
+            !rows.iter().any(|l| l.contains("of the question")),
+            "{rows:?}"
+        );
+        assert!(!m.legend(&v).contains("PgDn"));
+        assert!(matches!(
+            m.key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE), &mut v),
+            Outcome::CloseAct(Action::AskUserReply(ref a)) if a == "b"
         ));
     }
 }

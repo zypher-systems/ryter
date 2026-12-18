@@ -212,6 +212,7 @@ pub fn invoked_skill(message: &str) -> Option<&str> {
 /// replaces one.
 const BUNDLED: &[(&str, &str)] = &[
     ("canvas", include_str!("../skills/canvas/SKILL.md")),
+    ("init", include_str!("../skills/init/SKILL.md")),
     ("rules", include_str!("../skills/rules/SKILL.md")),
 ];
 
@@ -1137,6 +1138,7 @@ mod tests {
             cat.names(),
             vec![
                 "canvas".to_string(),
+                "init".to_string(),
                 "review".to_string(),
                 "rules".to_string()
             ]
@@ -1160,6 +1162,37 @@ mod tests {
         ] {
             assert!(rules.body.contains(part), "{part}");
         }
+    }
+
+    /// Ryter ships `/init`: the user runs it, the model never loads it on
+    /// its own, and it drafts the project's file and asks before writing.
+    #[test]
+    fn the_init_skill_ships() {
+        let home = TempDir::new().unwrap();
+        let cat = load_catalog(home.path(), None, false);
+        assert!(cat.model_skill("init").is_none(), "slash only");
+        let init = cat
+            .skills
+            .iter()
+            .find(|s| s.name == "init")
+            .expect("built in");
+        assert!(init.user_invocable && init.description.contains("RYTER.md"));
+        for part in [
+            "AGENTS.md",
+            "ask_user",
+            "Never write the file without the user's yes",
+            "Write it",
+            "request_hat",
+        ] {
+            assert!(init.body.contains(part), "{part}");
+        }
+        // Writing is never the first option: an unread answer writes nothing.
+        assert!(
+            init.body
+                .contains("`Change something`, `Don't write it`, `Write it`"),
+            "option order"
+        );
+        assert!(cat.expand("init", "").unwrap().starts_with("# Skill: init"));
     }
 
     #[test]

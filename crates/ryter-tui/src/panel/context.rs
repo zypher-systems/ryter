@@ -52,7 +52,11 @@ impl Panel for Context {
             } else {
                 super::WIDE
             },
-            (8 + assumed + view.ctx_breakdown.len() + parts).min(34) as u16,
+            (8 + assumed
+                + usize::from(view.ctx_ignored.is_some())
+                + view.ctx_breakdown.len()
+                + parts)
+                .min(34) as u16,
         )
     }
 
@@ -150,6 +154,14 @@ impl Panel for Context {
                 &[widgets::Al::L, widgets::Al::L, widgets::Al::R],
                 Some(at),
                 w,
+                theme,
+            ));
+        }
+        // What `.ryterignore` leaves out of the map, grep, glob and
+        // list_dir, and that it is no security boundary.
+        if let Some(line) = &view.ctx_ignored {
+            lines.push(widgets::note(
+                &wrap::truncate(line, w.saturating_sub(2)),
                 theme,
             ));
         }
@@ -351,5 +363,18 @@ mod tests {
         assert!(!rendered(&v).contains("assumed"));
         v.ctx_window_assumed = true;
         assert!(rendered(&v).contains("200k is assumed"), "{}", rendered(&v));
+    }
+
+    /// The ignore files' count is shown once it has been asked for.
+    #[test]
+    fn the_ignored_paths_are_counted() {
+        let mut v = View::new("c".into(), "m".into(), "/tmp".into());
+        assert!(!rendered(&v).contains("ignored"));
+        v.ctx_ignored = Some("3 paths ignored by .ryterignore · not a security boundary".into());
+        assert!(
+            rendered(&v).contains("3 paths ignored by .ryterignore · not a security boundary"),
+            "{}",
+            rendered(&v)
+        );
     }
 }

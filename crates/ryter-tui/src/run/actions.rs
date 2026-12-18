@@ -372,7 +372,14 @@ pub fn perform(view: &mut View, cx: &mut Ctx, action: Action) {
                 view.theme_generation += 1;
             }
         }
-        Action::Context => cx.send(Work::Context),
+        Action::Context => {
+            // The ignore files' count, from the same code the window uses.
+            view.ctx_ignored = Some(ryter_core::ryterignore::context_line(
+                &cx.workspace,
+                ryter_core::ryterignore::Ignores::from_config(&cx.cfg.ignore),
+            ));
+            cx.send(Work::Context);
+        }
         Action::Compact => cx.send(Work::Compact),
         Action::UseConnection(name) => use_connection(view, cx, &name),
         Action::SetKey { name, key } => set_key(view, cx, &name, &key),

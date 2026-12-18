@@ -623,6 +623,7 @@ mod tests {
             sessions: Vec::new(),
             search: Default::default(),
             seen: Default::default(),
+            ignores: Default::default(),
         }
     }
 

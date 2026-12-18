@@ -204,6 +204,9 @@ pub struct ToolContext {
     /// was then ([`fs::Seen`]): a `write` over a file the model has not
     /// seen as it is now is refused, so nothing is lost unread.
     pub seen: Arc<Mutex<std::collections::HashMap<std::path::PathBuf, Seen>>>,
+    /// The ignore files (`.ryterignore`) that narrow `grep`, `glob` and
+    /// `list_dir`, beside `.gitignore`. Not a security boundary.
+    pub ignores: crate::ryterignore::Ignores,
 }
 
 impl ToolContext {
@@ -525,7 +528,7 @@ fn spec(name: &str) -> Option<ToolSpec> {
             json!({"type":"object","properties":{"path":{"type":"string"}}}),
         ),
         "grep" => (
-            "Search file contents with a regex. Respects .gitignore. Narrow with \
+            "Search file contents with a regex. Respects .gitignore and .ryterignore. Narrow with \
              path (a directory) and include (a glob such as \"*.rs\"). Use this to \
              find code before reading files, not bash grep. context (or before and \
              after) shows lines around each match, so you need not read the file for \
@@ -545,7 +548,7 @@ fn spec(name: &str) -> Option<ToolSpec> {
         ),
         "glob" => (
             "Find files by glob relative to the workspace (\"src/**/*.rs\"). Respects \
-             .gitignore, as grep does.",
+             .gitignore and .ryterignore, as grep does.",
             json!({"type":"object","properties":{"pattern":{"type":"string"}},"required":["pattern"]}),
         ),
         "write" => (
@@ -1565,6 +1568,7 @@ mod tests {
             sessions: Vec::new(),
             search: Default::default(),
             seen: Default::default(),
+            ignores: Default::default(),
         }
     }
 
@@ -2289,6 +2293,91 @@ mod tests {
         // No other hat is asked: it is refused.
         let out = gated_execute("write", &args, &ctx(Role::Plan, dir.path())).unwrap();
         assert!(out.is_error, "{out:?}");
+    }
+
+    /// `.ryterignore` narrows grep, glob and list_dir, beside
+    /// `.gitignore`; `.aiderignore` and `.cursorignore` only when asked
+    /// for; nothing when turned off. It is not a security boundary: a file
+    /// it names is still read by name.
+    #[test]
+    fn ryterignore_narrows_grep_glob_and_list_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(root.join("fixtures")).unwrap();
+        std::fs::write(root.join("src/main.rs"), "needle\n").unwrap();
+        std::fs::write(root.join("src/gen.rs"), "needle\n").unwrap();
+        std::fs::write(root.join("fixtures/big.rs"), "needle\n").unwrap();
+        std::fs::write(root.join("cursor.rs"), "needle\n").unwrap();
+        std::fs::write(root.join(".ryterignore"), "fixtures/\nsrc/gen.rs\n").unwrap();
+        std::fs::write(root.join(".cursorignore"), "cursor.rs\n").unwrap();
+        let run = |c: &ToolContext, tool: &str, args: Value| {
+            let out = gated_execute(tool, &args, c).unwrap();
+            assert!(!out.is_error, "{tool}: {}", out.text);
+            out.text
+        };
+        let grep =
+            |c: &ToolContext| run(c, "grep", json!({"pattern": "needle", "output": "files"}));
+        let glob = |c: &ToolContext| run(c, "glob", json!({"pattern": "**/*.rs"}));
+        let list = |c: &ToolContext, p: &str| run(c, "list_dir", json!({"path": p}));
+
+        // On, as by default.
+        let c = ctx(Role::Plan, root);
+        assert!(c.ignores.ryterignore && !c.ignores.others);
+        let found = grep(&c);
+        assert!(
+            found.contains("src/main.rs") && found.contains("cursor.rs"),
+            "{found}"
+        );
+        assert!(
+            !found.contains("gen.rs") && !found.contains("fixtures"),
+            "{found}"
+        );
+        let globbed = glob(&c);
+        assert!(globbed.contains("src/main.rs"), "{globbed}");
+        assert!(
+            !globbed.contains("gen.rs") && !globbed.contains("fixtures"),
+            "{globbed}"
+        );
+        let top = list(&c, ".");
+        assert!(top.contains("src/") && !top.contains("fixtures"), "{top}");
+        assert!(top.ends_with("… 1 more left out by .ryterignore"), "{top}");
+        let src = list(&c, "src");
+        assert_eq!(src, "main.rs\n… 1 more left out by .ryterignore");
+        // Nothing found but what it hides: not offered as .gitignore's.
+        assert_eq!(
+            run(&c, "glob", json!({"pattern": "**/gen.rs"})),
+            "(no file matches `**/gen.rs`)"
+        );
+        // Not a security boundary: a path named outright is still read,
+        // and a folder named outright looked in, as for .gitignore.
+        assert_eq!(
+            run(&c, "glob", json!({"pattern": "fixtures/*.rs"})),
+            "fixtures/big.rs"
+        );
+        assert!(run(&c, "read_file", json!({"path": "src/gen.rs"})).contains("needle"));
+        assert!(run(&c, "list_dir", json!({"path": "fixtures"})).contains("big.rs"));
+
+        // The other tools' files too.
+        let mut c = ctx(Role::Plan, root);
+        c.ignores.others = true;
+        assert!(!grep(&c).contains("cursor.rs"));
+        assert!(!glob(&c).contains("cursor.rs"));
+        assert!(
+            list(&c, ".")
+                .ends_with("… 2 more left out by .ryterignore, .aiderignore, .cursorignore")
+        );
+
+        // Off: everything, as before.
+        let mut c = ctx(Role::Plan, root);
+        c.ignores = crate::ryterignore::Ignores::NONE;
+        let found = grep(&c);
+        assert!(
+            found.contains("gen.rs") && found.contains("fixtures/big.rs"),
+            "{found}"
+        );
+        assert!(glob(&c).contains("fixtures/big.rs"));
+        assert!(!list(&c, ".").contains("left out"));
     }
 
     /// A listing with nothing in it says so. An empty answer for a new

@@ -137,6 +137,8 @@ pub fn snapshot(s: &Session) -> Value {
         // and the terminal's colors, as ryter-app saves them for both
         // screens.
         "sidecar": ryter_app::SidecarSettings::from_config(&s.cfg),
+        // What the ignore files do, in the words /settings and /context use.
+        "ignore_about": ryter_core::ryterignore::ABOUT,
         "efforts": ryter_app::sidecar_settings::EFFORTS,
         "colors": ryter_app::sidecar_settings::COLORS,
         "permissions": s.cfg.permissions,
@@ -171,6 +173,8 @@ pub fn snapshot(s: &Session) -> Value {
             "project": std::fs::read_to_string(&project_rules_path).unwrap_or_default(),
             "project_where": project_rules_label,
         },
+        // No RYTER.md or AGENTS.md yet: Settings > Rules offers /init.
+        "rules_missing": !project_rules_path.is_file(),
     })
 }
 
@@ -1046,6 +1050,12 @@ fn read_sidecar(cfg: &config::Config, v: &Value) -> ryter_app::SidecarSettings {
     if let Some(c) = opt_str(x, "colors") {
         out.colors = c;
     }
+    if let Some(b) = x.get("ryterignore").and_then(Value::as_bool) {
+        out.ryterignore = b;
+    }
+    if let Some(b) = x.get("other_ignores").and_then(Value::as_bool) {
+        out.other_ignores = b;
+    }
     out
 }
 
@@ -1358,6 +1368,8 @@ mod tests {
                 "map_chars": 4000,
                 "reasoning_effort": { "build": "high" },
                 "colors": "16",
+                "ryterignore": false,
+                "other_ignores": true,
             } }),
         );
         assert_eq!(sent.effort("plan"), "auto", "not sent, kept");
@@ -1376,6 +1388,7 @@ mod tests {
             ("auto", "high")
         );
         assert_eq!(back.colors, "16");
+        assert_eq!((back.ryterignore, back.other_ignores), (false, true));
         assert_eq!(
             std::fs::read_to_string(home.path().join("config.toml")).unwrap(),
             original

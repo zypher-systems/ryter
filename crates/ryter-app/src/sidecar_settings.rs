@@ -1,8 +1,8 @@
 //! Settings that were `config.toml`-only until 0.64.0, saved the same way
 //! by both screens: the scout (`[scout]`), check rounds
 //! (`[limits] check_rounds`), the project map's size (`[map] chars`), each
-//! mode's reasoning effort (`[reasoning_effort]`) and the terminal's colors
-//! (`[ui] colors`).
+//! mode's reasoning effort (`[reasoning_effort]`), the terminal's colors
+//! (`[ui] colors`) and the ignore files read (`[ignore]`, `.ryterignore`).
 //!
 //! They go to `~/.ryter/settings.toml` with the rest of `/settings`, never
 //! to `config.toml`. As for the settings already saved there, the saved
@@ -57,6 +57,17 @@ pub struct SidecarSettings {
     pub reasoning_effort: BTreeMap<String, String>,
     /// `[ui] colors`, one of [`COLORS`].
     pub colors: String,
+    /// `[ignore] ryterignore`: `.ryterignore` narrows the map, grep, glob
+    /// and list_dir. Not a security boundary.
+    #[serde(default = "yes")]
+    pub ryterignore: bool,
+    /// `[ignore] others`: `.aiderignore` and `.cursorignore` do too.
+    #[serde(default)]
+    pub other_ignores: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// A mode's effort as the screens name it, from what a config file says:
@@ -103,6 +114,8 @@ impl SidecarSettings {
                 .map(|m| ((*m).to_string(), effort_word(cfg.reasoning_effort.get(*m))))
                 .collect(),
             colors,
+            ryterignore: cfg.ignore.ryterignore,
+            other_ignores: cfg.ignore.others,
         }
     }
 
@@ -198,6 +211,8 @@ impl SidecarSettings {
                 .filter(|m| self.effort(m) != was.effort(m))
                 .map(|m| ((*m).to_string(), effort_saved(self.effort(m)).to_string()))
                 .collect(),
+            ryterignore: (self.ryterignore != was.ryterignore).then_some(self.ryterignore),
+            other_ignores: (self.other_ignores != was.other_ignores).then_some(self.other_ignores),
         }
     }
 
@@ -216,6 +231,16 @@ impl SidecarSettings {
             );
         }
         cfg.ui.colors = self.colors.clone();
+        cfg.ignore.ryterignore = self.ryterignore;
+        cfg.ignore.others = self.other_ignores;
+    }
+
+    /// The ignore files these settings read.
+    pub fn ignores(&self) -> ryter_core::ryterignore::Ignores {
+        ryter_core::ryterignore::Ignores {
+            ryterignore: self.ryterignore,
+            others: self.other_ignores,
+        }
     }
 
     /// What the scout runs on, in a few words, for either screen.
@@ -292,6 +317,9 @@ mod tests {
         want.reasoning_effort.insert("plan".into(), "auto".into());
         want.reasoning_effort.insert("build".into(), "off".into());
         want.colors = "256".into();
+        assert!(want.ryterignore && !want.other_ignores, "the defaults");
+        want.ryterignore = false;
+        want.other_ignores = true;
         save(home.path(), &mut cfg, &want).unwrap();
         assert_eq!(
             std::fs::read_to_string(home.path().join("config.toml")).unwrap(),
@@ -308,6 +336,16 @@ mod tests {
         );
         assert_eq!((got.effort("plan"), got.effort("build")), ("auto", "off"));
         assert_eq!(got.colors, "256");
+        assert_eq!((got.ryterignore, got.other_ignores), (false, true));
+        assert_eq!(
+            ryter_core::ryterignore::Ignores::from_config(&again.ignore),
+            got.ignores()
+        );
+        assert!(
+            std::fs::read_to_string(home.path().join("settings.toml"))
+                .unwrap()
+                .contains("[ignore]\nryterignore = false\nothers = true")
+        );
         assert_eq!(got, SidecarSettings::from_config(&cfg), "as saved");
         // What the engine reads: plan is back to its own default, build
         // sends nothing, and config.toml's review level is kept.

@@ -294,6 +294,11 @@ const DRAW = {
         field("Open pages the model shows", toggle(v.open_pages, (b) => { v.open_pages = b; })),
         field("Receipts on commits", toggle(v.receipts, (b) => { v.receipts = b; })),
         field("Inbound MCP (other agents can prompt this session)", toggle(v.mcp_inbound, (b) => { v.mcp_inbound = b; }))),
+      // Not a security boundary, in the words /settings and /context use.
+      h("Ignore files", s.ignore_about ? s.ignore_about[0].toUpperCase() + s.ignore_about.slice(1) + "." : null),
+      el("div", { class: "toggles" },
+        field(".ryterignore", toggle(sc.ryterignore, (b) => { sc.ryterignore = b; }), "Gitignore syntax, at the project's top or in any folder"),
+        field(".aiderignore and .cursorignore too", toggle(sc.other_ignores, (b) => { sc.other_ignores = b; }))),
       h("Updates", "Ryter updates the TUI and the window together, from signed releases."),
       el("div", { class: "grid2" },
         field("At launch", select([["install", "Install at launch"], ["notify", "Say when one is out"], ["off", "Don't check"]], v.update, (x) => { v.update = x; })),
@@ -496,7 +501,11 @@ const DRAW = {
       s.rules.global_writable ? el("div", { class: "row" }, el("button", { type: "button", class: "btn btn-sm", onclick: () => act({ do: "rules_save", scope: "global", text: g.value }) }, "Save")) : el("div", { class: "muted" }, "This is Claude Code's file: Ryter reads it and doesn't write it."),
       h("This project's rules", s.rules.project_where),
       p,
-      el("div", { class: "row" }, el("button", { type: "button", class: "btn btn-sm", onclick: () => act({ do: "rules_save", scope: "project", text: p.value }) }, "Save")),
+      el("div", { class: "row" },
+        el("button", { type: "button", class: "btn btn-sm", onclick: () => act({ do: "rules_save", scope: "project", text: p.value }) }, "Save"),
+        // No RYTER.md or AGENTS.md yet: the model drafts one with /init, as
+        // in the TUI, and writes it only once you say yes.
+        s.rules_missing ? el("button", { type: "button", class: "btn btn-sm", title: "Runs /init: the model reads the project and drafts the file; it asks before writing it", onclick: () => { closeSheet(); runSlash("/init"); } }, "Draft one") : null),
     ];
   },
 

@@ -185,6 +185,25 @@ impl Settings {
                 .origin(origin(&view.web, &false)),
             Field::new("claude", "read ~/.claude files", Kind::Toggle(view.claude))
                 .origin(origin(&view.claude, &true)),
+            // `.ryterignore` narrows what the model is shown; it keeps
+            // nothing from it, and the header says so.
+            Field::new(
+                "g_ignore",
+                format!("ignore files · {}", ryter_core::ryterignore::NOT_A_BOUNDARY),
+                Kind::Header,
+            ),
+            Field::new(
+                "ryterignore",
+                ryter_core::ryterignore::RYTERIGNORE,
+                Kind::Toggle(sc.ryterignore),
+            )
+            .origin(origin(&sc.ryterignore, &sd.ryterignore)),
+            Field::new(
+                "other_ignores",
+                ".aider/.cursorignore",
+                Kind::Toggle(sc.other_ignores),
+            )
+            .origin(origin(&sc.other_ignores, &sd.other_ignores)),
             Field::new("g_sandbox", "sandbox", Kind::Header),
             select(
                 "sandbox",
@@ -391,6 +410,12 @@ impl Settings {
         }
         if let Some(v) = sel("colors") {
             sc.colors = v;
+        }
+        if let Some(v) = toggle("ryterignore") {
+            sc.ryterignore = v;
+        }
+        if let Some(v) = toggle("other_ignores") {
+            sc.other_ignores = v;
         }
     }
 }
@@ -832,6 +857,9 @@ mod tests {
             "rounds a question",
             "the calling mode's model",
             "colors",
+            "IGNORE FILES · NOT A SECURITY BOUNDARY",
+            ".ryterignore",
+            ".aider/.cursorignore",
         ] {
             assert!(shown.contains(want), "{want}: {shown}");
         }
@@ -847,6 +875,10 @@ mod tests {
         s.form.adjust(1);
         s.form.selected = at(&s, "colors");
         s.form.adjust(2);
+        s.form.selected = at(&s, "ryterignore");
+        s.form.adjust(1);
+        s.form.selected = at(&s, "other_ignores");
+        s.form.adjust(1);
         let out = s.key(ctrl_s(), &mut v);
         assert!(matches!(out, Outcome::Act(Action::SaveSettings)));
         let sc = &v.sidecar;
@@ -856,6 +888,7 @@ mod tests {
         );
         assert_eq!((sc.effort("plan"), sc.effort("build")), ("low", "off"));
         assert_eq!(sc.colors, "256");
+        assert_eq!((sc.ryterignore, sc.other_ignores), (false, true));
         // Through the save both screens use, and back from disk.
         let home = tempfile::tempdir().unwrap();
         std::fs::write(home.path().join("config.toml"), "").unwrap();
@@ -872,6 +905,8 @@ mod tests {
             ("effort_build", "off"),
             ("scout_rounds", "13"),
             ("colors", "256"),
+            ("ryterignore", "[ off ]"),
+            ("other_ignores", "[ on ]"),
         ] {
             assert_eq!(s.form.fields[at(&s, id)].value_text(), want, "{id}");
         }
