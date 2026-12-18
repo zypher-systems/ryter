@@ -259,7 +259,7 @@ fn approvals_here(path: &Path) -> Result<BTreeMap<String, String>> {
 }
 
 /// The name a project's approval is kept under: its real path.
-fn key(root: &Path) -> String {
+pub(crate) fn key(root: &Path) -> String {
     std::fs::canonicalize(root)
         .unwrap_or_else(|_| root.to_path_buf())
         .display()

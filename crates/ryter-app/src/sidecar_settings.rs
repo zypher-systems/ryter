@@ -79,6 +79,10 @@ pub struct SidecarSettings {
     /// `[network] no_proxy`: hosts that go direct; `None` is `NO_PROXY`'s.
     #[serde(default)]
     pub no_proxy: Option<String>,
+    /// `[browser] path`: the Chromium `view_page` runs; `None` is the
+    /// first on `PATH`.
+    #[serde(default)]
+    pub browser: Option<String>,
 }
 
 fn log_off() -> String {
@@ -154,6 +158,7 @@ impl SidecarSettings {
             ca_file: cfg.network.ca_file.clone(),
             proxy: cfg.network.proxy.clone(),
             no_proxy: cfg.network.no_proxy.clone(),
+            browser: cfg.browser.path.clone(),
         }
     }
 
@@ -250,6 +255,14 @@ impl SidecarSettings {
         {
             s.no_proxy = cfg.network.no_proxy.clone();
         }
+        s.browser = named(&self.browser);
+        if let Some(b) = &s.browser {
+            if s.browser != cfg.browser.path && ryter_core::browser::find(Some(b), None).is_err() {
+                return Err(format!(
+                    "The browser wasn't set: {b} is not a program that can be run."
+                ));
+            }
+        }
         s.colors = self.colors.trim().to_ascii_lowercase();
         if !COLORS.contains(&s.colors.as_str()) {
             return Err(format!(
@@ -293,6 +306,7 @@ impl SidecarSettings {
             ca_file: (self.ca_file != was.ca_file).then(|| self.ca_file.clone()),
             proxy: (self.proxy != was.proxy).then(|| self.proxy.clone()),
             no_proxy: (self.no_proxy != was.no_proxy).then(|| self.no_proxy.clone()),
+            browser: (self.browser != was.browser).then(|| self.browser.clone()),
         }
     }
 
@@ -317,6 +331,7 @@ impl SidecarSettings {
         cfg.network.ca_file = self.ca_file.clone();
         cfg.network.proxy = self.proxy.clone();
         cfg.network.no_proxy = self.no_proxy.clone();
+        cfg.browser.path = self.browser.clone();
     }
 
     /// The ignore files these settings read.
@@ -664,6 +679,43 @@ mod tests {
         let mut cfg = load(home.path());
         save(home.path(), &mut cfg, &back).unwrap();
         assert_eq!(load(home.path()).network, Default::default());
+    }
+
+    /// The browser `view_page` runs is checked before it's saved, saved to
+    /// settings.toml only, read back, and cleared to the one on PATH.
+    #[cfg(unix)]
+    #[test]
+    fn the_browser_is_checked_and_saved() {
+        let home = home_with("");
+        let mut cfg = load(home.path());
+        let good = SidecarSettings::from_config(&cfg);
+        assert_eq!(good.browser, None);
+        let mut s = good.clone();
+        s.browser = Some(home.path().join("no-chromium").display().to_string());
+        assert!(
+            save(home.path(), &mut cfg, &s)
+                .unwrap_err()
+                .starts_with("The browser wasn't set:")
+        );
+        let chromium = home.path().join("chromium");
+        std::fs::write(&chromium, "#!/bin/sh\n").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&chromium, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        s.browser = Some(format!(" {} ", chromium.display()));
+        save(home.path(), &mut cfg, &s).unwrap();
+        let cfg = load(home.path());
+        assert_eq!(cfg.browser.path, Some(chromium.display().to_string()));
+        assert_eq!(
+            SidecarSettings::from_config(&cfg).browser,
+            Some(chromium.display().to_string())
+        );
+        let mut back = SidecarSettings::from_config(&cfg);
+        back.browser = Some(String::new());
+        let mut cfg = load(home.path());
+        save(home.path(), &mut cfg, &back).unwrap();
+        assert_eq!(load(home.path()).browser.path, None);
     }
 
     /// A proxy password is never shown on either screen, and the row sent

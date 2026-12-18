@@ -751,6 +751,13 @@ pub fn tool_summary(name: &str, args: &Value) -> String {
             format!("test {}", parts.join(" · "))
         };
     }
+    if name == "view_page" {
+        return format!(
+            "{} {}",
+            crate::browser::VERB,
+            crate::browser::row_words(args)
+        );
+    }
     if name == "patch" {
         let paths: Vec<String> = edited_paths(name, args)
             .iter()
@@ -1524,6 +1531,7 @@ impl Agent {
                                 | "update_rules"
                                 | "todo_write"
                                 | "view_terminal_app"
+                                | "view_page"
                         ) =>
                     {
                         let ctx = self.ctx.clone();
@@ -1540,6 +1548,7 @@ impl Agent {
                                 "update_rules" => self.update_rules(&args),
                                 "todo_write" => self.todo_write(&args),
                                 "view_terminal_app" => self.view_terminal_app(&args),
+                                "view_page" => self.view_page(&args),
                                 _ => self.show_page(&args),
                             }
                         })
@@ -1989,6 +1998,13 @@ impl Agent {
 
     /// Say a call is starting: its row on the screen and in the log.
     fn emit_tool_call(&mut self, call: &AssistantToolCall, args: &Value) -> Result<()> {
+        // A page's row names the address it will shoot and the window's
+        // size, filled in where the call left them out.
+        let args = &if call.name == "view_page" {
+            self.view_page_shown(args)
+        } else {
+            args.clone()
+        };
         self.emit(AgentEvent::ToolCall {
             id: call.id.clone(),
             name: call.name.clone(),
@@ -3269,6 +3285,164 @@ impl Agent {
                 "the user rejected it: nothing was saved or run. Ask how they start and test \
                  the project; don't propose the same commands again",
             )),
+        })
+    }
+
+    /// `view_page`'s call as its row shows it: the address it will shoot
+    /// and the window's size, filled in where the call left them out.
+    fn view_page_shown(&self, args: &Value) -> Value {
+        let mut shown = args.clone();
+        if !shown.is_object() {
+            shown = serde_json::json!({});
+        }
+        let asked = args.get("url").and_then(Value::as_str);
+        let ready = match crate::run::find(&self.root(), &self.home) {
+            crate::run::Found::Approved(run) => run.ready,
+            _ => None,
+        };
+        if let Some(Ok(url)) = ready.map(|r| crate::browser::target(&r, asked)) {
+            shown["url"] = Value::from(url);
+        }
+        let (w, h) = crate::browser::size(args);
+        shown["width"] = Value::from(w);
+        shown["height"] = Value::from(h);
+        shown
+    }
+
+    /// `view_page` (0.71.0): a screenshot of the product's own page, with
+    /// a headless Chromium the user approved for this project, back to the
+    /// model as an image. The plan mode's (D6, unruled), as the web tools
+    /// are. A model that can't see images gets a line in its place, as for
+    /// any tool's image ([`crate::media::for_wire`]).
+    fn view_page(&mut self, args: &Value) -> Result<crate::tools::ToolOutput> {
+        use crate::tools::ToolOutput;
+        if crate::tools::decide("view_page", args, &self.ctx) != crate::tools::Decision::Allow {
+            return Ok(ToolOutput::err(crate::tools::view_page_refused(self.role)));
+        }
+        let root = self.root();
+        // The product's address, from the run file the user approved.
+        let ready = match crate::run::find(&root, &self.home) {
+            crate::run::Found::Approved(run) => run.ready,
+            crate::run::Found::None => {
+                return Ok(ToolOutput::err(format!(
+                    "this project has no `{}`, so there is no address of the product's to look \
+                     at. The build mode proposes one with propose_run.",
+                    crate::run::FILE
+                )));
+            }
+            crate::run::Found::Broken(why) => {
+                return Ok(ToolOutput::err(format!(
+                    "`{}` can't be read ({why}), so there is no address of the product's to look at.",
+                    crate::run::FILE
+                )));
+            }
+            crate::run::Found::Unapproved(..) => {
+                return Ok(ToolOutput::err(format!(
+                    "`{}` is not as the user last approved it, so its address isn't used. The \
+                     build mode's run_project asks them to approve it.",
+                    crate::run::FILE
+                )));
+            }
+        };
+        let Some(ready) = ready else {
+            return Ok(ToolOutput::err(format!(
+                "`{}` names no `ready` address, so there is no page of the product's to look at.",
+                crate::run::FILE
+            )));
+        };
+        let url = match crate::browser::target(&ready, args.get("url").and_then(Value::as_str)) {
+            Ok(u) => u,
+            Err(why) => return Ok(ToolOutput::err(why)),
+        };
+        let configured = self.cfg.as_ref().and_then(|c| c.browser.path.clone());
+        let path = crate::browser::search_path();
+        let browser = match crate::browser::find(configured.as_deref(), path.as_deref()) {
+            Ok(b) => b,
+            Err(why) => return Ok(ToolOutput::err(why)),
+        };
+        if !crate::browser::approved(&self.home, &root, &browser) {
+            if let Some(refused) = self.ask_browser(&root, &browser)? {
+                return Ok(refused);
+            }
+        }
+        let size = crate::browser::size(args);
+        let ctx = self.ctx.clone();
+        let shot = ctx.sandboxed(|| {
+            crate::browser::screenshot(
+                &browser,
+                &url,
+                size,
+                &ctx.workspace,
+                crate::browser::TIMEOUT,
+                &ctx.cancel,
+            )
+        })?;
+        Ok(match shot {
+            Ok(part) => {
+                let (w, h) = size;
+                let mut out = ToolOutput::ok(format!(
+                    "Screenshot of {url} at {w}×{h}; it follows as an image."
+                ));
+                out.parts.push(part);
+                out
+            }
+            Err(why) => ToolOutput::err(why),
+        })
+    }
+
+    /// Ask the user, once for this project, to approve running `browser`.
+    /// `None`: approved (and, with a person to ask, remembered); `Some`
+    /// is what the model is told.
+    fn ask_browser(
+        &mut self,
+        root: &std::path::Path,
+        browser: &std::path::Path,
+    ) -> Result<Option<crate::tools::ToolOutput>> {
+        use crate::tools::ToolOutput;
+        use crate::user_io::Permission;
+        let summary = format!("run the browser {}", browser.display());
+        let Some(io) = self.ctx.user_io.clone() else {
+            // Headless: a flag is not a person having read it, so the yes
+            // is this once and not kept, as for a run file.
+            return Ok((!(self.ctx.always_approve || self.ctx.yolo)).then(|| {
+                ToolOutput::err(format!(
+                    "nobody can approve the browser here (headless), so view_page did not run \
+                     {}. --always-approve lets it run.",
+                    browser.display()
+                ))
+            }));
+        };
+        let answer = io.ask_tool(
+            crate::user_io::ToolAsk {
+                tool: "view_page".into(),
+                summary: summary.clone(),
+                no_undo: true,
+                ..Default::default()
+            },
+            &self.ctx.cancel,
+        );
+        if self.ctx.cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        Ok(match answer {
+            Permission::Allow | Permission::Always => {
+                match crate::browser::approve(&self.home, root, browser) {
+                    Ok(()) => None,
+                    Err(e) => Some(ToolOutput::err(format!(
+                        "the user approved the browser, but it could not be saved ({e}), so \
+                         nothing ran. Tell them."
+                    ))),
+                }
+            }
+            Permission::TimedOut => Some(ToolOutput::err(crate::user_io::timed_out_waiting(
+                "view_page",
+                &summary,
+            ))),
+            Permission::Deny => Some(ToolOutput::err(format!(
+                "denied by user: view_page may not run {}. Don't ask again: carry on without \
+                 it, or tell the user what you wanted to see.",
+                browser.display()
+            ))),
         })
     }
 
@@ -5417,6 +5591,7 @@ impl Agent {
 #[cfg(test)]
 mod tests {
     mod acceptance;
+    mod view_page;
     mod wire;
     use super::*;
     use crate::llm::{MessagesBlock, ReplayProvider};

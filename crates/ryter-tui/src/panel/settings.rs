@@ -194,6 +194,8 @@ impl Settings {
                 .origin(origin(&view.web, &false)),
             Field::new("claude", "read ~/.claude files", Kind::Toggle(view.claude))
                 .origin(origin(&view.claude, &true)),
+            // The Chromium view_page runs; empty, the first on PATH.
+            net_text("browser", "browser", sc.browser.as_deref()),
             // `.ryterignore` narrows what the model is shown; it keeps
             // nothing from it, and the header says so.
             Field::new(
@@ -455,6 +457,9 @@ impl Settings {
         }
         if let Some(v) = text("no_proxy") {
             sc.no_proxy = set(v);
+        }
+        if let Some(v) = text("browser") {
+            sc.browser = set(v);
         }
     }
 }
@@ -919,6 +924,30 @@ mod tests {
         s.key(enter(), &mut v);
         s.key(ctrl_s(), &mut v);
         assert_eq!(v.sidecar.proxy, None);
+    }
+
+    /// The browser view_page runs is a text row of the tools group, and a
+    /// save carries it to the view; emptied, it is the one on PATH.
+    #[test]
+    fn the_browser_row_is_typed_and_saved() {
+        let mut v = view();
+        let mut s = Settings::new(&v);
+        let enter = || KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        s.form.selected = at(&s, "browser");
+        s.key(enter(), &mut v);
+        v.composer.set_text("/opt/chromium/chrome");
+        s.key(enter(), &mut v);
+        assert!(matches!(
+            s.key(ctrl_s(), &mut v),
+            Outcome::Act(Action::SaveSettings)
+        ));
+        assert_eq!(v.sidecar.browser.as_deref(), Some("/opt/chromium/chrome"));
+        s.form.selected = at(&s, "browser");
+        s.key(enter(), &mut v);
+        v.composer.set_text("");
+        s.key(enter(), &mut v);
+        s.key(ctrl_s(), &mut v);
+        assert_eq!(v.sidecar.browser, None);
     }
 
     fn at(s: &Settings, id: &str) -> usize {

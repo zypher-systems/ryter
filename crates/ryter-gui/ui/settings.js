@@ -336,6 +336,10 @@ const DRAW = {
       el("div", { class: "grid2" },
         field("Model", select([["", "The calling mode's model"], ...scoutOpts], scoutNow, pickScout)),
         field("Rounds a question", text(String(sc.scout_rounds), "", { type: "number", min: "1", onchange: (e) => { sc.scout_rounds = Math.max(1, parseInt(e.target.value || "1", 10)); } }), "It answers with what it has when they run out")),
+      // The TUI's /settings → browser row: empty, the first on PATH.
+      h("Browser", "The headless Chromium view_page runs to see the product's page. Ryter ships none: empty, the first of chromium, chromium-browser, google-chrome or google-chrome-stable on PATH."),
+      el("div", { class: "grid2" },
+        field("Path", text(sc.browser || "", "/usr/bin/chromium", { oninput: (e) => { sc.browser = e.target.value; } }), "Asked about once per project before it first runs")),
       el("div", { class: "toggles" },
         field("Web tools (search and fetch)", toggle(v.web, (b) => { v.web = b; })),
         field("Claude Code's rules and skills", toggle(v.claude, (b) => { v.claude = b; })),

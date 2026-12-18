@@ -68,6 +68,15 @@ pub fn result_note(name: &str, output: &str) -> Option<String> {
 }
 pub(crate) use web::TAVILY_KEY_VAR;
 
+/// What a mode other than plan is told of `view_page` (D6: plan-only, as
+/// the web tools are, until it is ruled on).
+pub fn view_page_refused(role: Role) -> String {
+    format!(
+        "denied: view_page is the plan mode's tool; the {role} mode does not use it. Tell the \
+         user, who can press Tab for plan."
+    )
+}
+
 /// What `a` ("allow for this session") on this call's prompt would cover:
 /// a key, and the words for it. `None` when the prompt must not offer it.
 ///
@@ -853,6 +862,20 @@ fn spec(name: &str) -> Option<ToolSpec> {
                 "timeout_secs":{"type":"integer","description":"the most the whole view may take, 1 to 120 (30 by default)"}
             }}),
         ),
+        "view_page" => (
+            "Take a screenshot of a page of the running product with a headless Chromium on \
+             this machine, and see it as an image: how it lays out, what it says. For the plan \
+             mode. Only the product's own address: the run file's `ready` address (its scheme, \
+             host and port). url is a path there (\"/settings\") or a whole address at it; left \
+             out, the ready address itself. The product must be running (the build mode starts \
+             it with run_project). The user approves the browser the first time, once for the \
+             project. width and height set the window, 1280×800 by default.",
+            json!({"type":"object","properties":{
+                "url":{"type":"string","description":"a path at the product's address (/settings), or an address at it"},
+                "width":{"type":"integer","description":"window width in pixels, 200 to 2560"},
+                "height":{"type":"integer","description":"window height in pixels, 200 to 2560"}
+            }}),
+        ),
         "web_search" => (
             "Search the web through the user's configured provider ([search] in config: tavily or \
              searxng) and return titles, addresses and snippets. For the plan mode. For \
@@ -904,6 +927,7 @@ pub fn tools_for(role: Role) -> &'static [&'static str] {
             "web_fetch",
             "web_search",
             "view_terminal_app",
+            "view_page",
             "scout",
         ],
         // A mode or a role that is gone: nothing runs as it.
@@ -940,7 +964,7 @@ fn execute_inner(name: &str, args: &Value, ctx: &ToolContext) -> Result<ToolOutp
         // The agent loop answers this itself: it changes who the agent is.
         "request_hat" | "present_plan" | "record_decision" | "load_skill" | "show_page"
         | "update_rules" | "propose_run" | "run_project" | "test" | "build" | "check" | "lint"
-        | "format" | "scout" | "view_terminal_app" => Ok(ToolOutput::err(format!(
+        | "format" | "scout" | "view_terminal_app" | "view_page" => Ok(ToolOutput::err(format!(
             "{name} is handled by the agent loop"
         ))),
         "check_package" => packages::check_package(args, ctx),
@@ -1335,6 +1359,7 @@ fn gated_execute_inner(name: &str, args: &Value, ctx: &ToolContext) -> Result<To
                 )
             }))
         }
+        Decision::Deny if name == "view_page" => Ok(ToolOutput::err(view_page_refused(ctx.role))),
         // The looking hats ask after dependencies; the hats that build and
         // document do not, and are told who does.
         Decision::Deny if name == "check_package" => Ok(ToolOutput::err(format!(

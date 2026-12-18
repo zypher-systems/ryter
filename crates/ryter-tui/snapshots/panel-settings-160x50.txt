@@ -28,11 +28,11 @@
                        permission mode          ‹ ask ›                                  default ┆                  ┊
                        web tools                [ off ]                                  default ┆                  ┊
                        read ~/.claude files     [ on ]                                   default ┆                  ┊
+                       browser                                                           default ┆                  ┊
                                                                                                  ┆                  ┊
                       IGNORE FILES · NOT A SECURITY BOUNDARY                                     ┆                  ┊
                        .ryterignore             [ on ]                                   default ┆                  ┊
                        .aider/.cursorignore     [ off ]                                  default ┆                  ┊
-                                                                                                 ┆                  ┊
                       ↑↓ move   space/←→ change   enter edit   esc done                          ┆                  ┊
                     ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘                  ┊
                                                                                                                     ┊

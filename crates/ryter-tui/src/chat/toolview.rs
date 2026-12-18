@@ -29,6 +29,7 @@ pub fn verb(tool: &str) -> &str {
         "propose_run" => "setup",
         "web_fetch" => "fetch",
         "web_search" => "web",
+        "view_page" => ryter_core::browser::VERB,
         "check_package" => "package",
         "scout" => "scout",
         "run_project" => "run",
@@ -58,6 +59,7 @@ mod verbs {
             "present_plan",
             "check_package",
             "view_terminal_app",
+            "view_page",
         ] {
             let v = super::verb(tool);
             assert!(v != tool && v.len() <= 7, "{tool} -> {v}");
@@ -116,6 +118,11 @@ pub fn target(tool: &str, args: &Value) -> String {
     // `screen 80×24`: what the row says it viewed, in the window's words.
     if tool == "view_terminal_app" {
         return ryter_core::termview::size_words(args);
+    }
+    // The address the page was shot at and the window's size, in the
+    // words the window shows too.
+    if tool == "view_page" {
+        return ryter_core::browser::row_words(args);
     }
     let t = match tool {
         "bash" => arg(args, &["command"]),

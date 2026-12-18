@@ -104,7 +104,9 @@ pub fn decide(name: &str, args: &Value, ctx: &ToolContext) -> Decision {
         // plan mode's, as the web tools are, until decision D6 places it.
         // The command is the run file's, which the gate already judged as
         // bash when it was approved and judges again each time it runs.
-        "view_terminal_app" => {
+        // The product's own page, through a browser the user approved:
+        // the plan mode's, as the web tools are (D6, unruled).
+        "view_terminal_app" | "view_page" => {
             if ctx.role == Role::Plan {
                 Decision::Allow
             } else {
