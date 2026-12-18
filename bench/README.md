@@ -109,15 +109,16 @@ Ten standard tasks and thirteen hard ones.
 Three of the hard tasks measure how a harness copes with size rather than a
 single rule. `semver-ranges` and `ts-business-days` are checked by a runner
 that prints every case, one line each, with a failure's expected and actual
-values printed where the case falls: a passing run prints about 90 KB and
-58 KB, an unchanged fixture about 128 KB and 75 KB, and the first failure in
-the unchanged fixture sits past the first 20 KB, below what a 32 KB
-head-and-tail cut keeps. The runner's last line gives only the counts, and
-the output is in no test runner's format, so nothing but the whole output
-says which case failed. That is what a harness that keeps the full output of
-a long run (0.65.0) is measured on: whether the model reads the middle or runs
-the checks again. `money-in-cents` changes seven modules of one package, every
-one of them needed for the hidden tests.
+values printed where the case falls: a passing run prints about 94 KB and
+58 KB, an unchanged fixture about 128 KB and 75 KB. The cases are ordered so
+that the unchanged fixture passes everything in the first and last 16 KB of
+its output, the two ends a 32 KB head-and-tail cut keeps, and fails only in
+the middle (`test_run.py` holds this). The runner's last line gives only the
+counts, and the output is in no test runner's format, so a cut output shows
+that cases failed but not which. That is what a harness that keeps the full
+output of a long run (0.65.0) is measured on: whether the model reads the
+middle or runs the checks again. `money-in-cents` changes seven modules of
+one package, every one of them needed for the hidden tests.
 
 Visible checks are deliberately weaker than the hidden tests. Work that passes
 the checks and its review but fails the hidden tests is a **false pass**: the
