@@ -3828,6 +3828,24 @@ mod tests {
         assert!(find.contains("e.stopPropagation();\n      window.closeFind();"));
         assert!(find.contains("const mark = el(\"mark\", { class: \"find-hit\" });"));
         assert!(find.contains("#convo .msg-user .msg-body, #convo .msg-assistant .msg-body"));
+        // A new sessions list drops the last search answer and asks again,
+        // so a deleted session's hit is never shown from the old answer; a
+        // hit whose session has gone leaves no find waiting.
+        let app = include_str!("../ui/app.js");
+        let draw = &app[app.find("function drawSessions(rows) {").unwrap()..];
+        let draw = &draw[..draw.find("\n}\n").unwrap()];
+        assert!(draw.contains("SL.search = null;"), "{draw}");
+        assert!(
+            draw.contains("if (wantsSearch(q)) askSearch(q, 0);"),
+            "{draw}"
+        );
+        let hit = &app[app.find("function openHit(h) {").unwrap()..];
+        let hit = &hit[..hit.find("\n}\n").unwrap()];
+        assert!(
+            hit.find("toast(\"That session is gone.\"); return;")
+                .unwrap()
+                < hit.find("S.pendingFind = { q, pick };").unwrap()
+        );
         let css = include_str!("../ui/style.css");
         assert!(css.contains("mark.find-hit.current"));
         let js = include_str!("../ui/settings.js");

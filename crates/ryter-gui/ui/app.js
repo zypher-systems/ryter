@@ -344,9 +344,26 @@ function drawSpend() {
 const PAGE = 50;
 const SL = { shown: PAGE, archivedShown: PAGE, archivedOpen: false, filter: "", search: null, timer: null };
 
+// A new list (a delete, a new turn, a pin, an archive) can change what a
+// search finds, so the last answer is dropped and, if the box still needs
+// one, asked for again.
 function drawSessions(rows) {
   S.sessionRows = rows || [];
+  SL.search = null;
   drawSessionList();
+  const q = SL.filter.trim();
+  if (wantsSearch(q)) askSearch(q, 0);
+}
+
+// Words no title has: those are looked for in what was said.
+function wantsSearch(q) {
+  const lq = q.toLowerCase();
+  return !!q && !(S.sessionRows || []).some((r) => (r.title || "").toLowerCase().includes(lq));
+}
+
+function askSearch(q, wait) {
+  clearTimeout(SL.timer);
+  SL.timer = setTimeout(() => call("search_sessions", { query: q }), wait);
 }
 
 function sessRow(r) {
@@ -453,6 +470,9 @@ function openHit(h) {
   };
   if (h.session === S.sessionId) { openFind(q, pick); return; }
   if (S.busy) { toast("A turn is running: stop it first."); return; }
+  // Gone since the search: no find is left waiting for a session that
+  // never opens.
+  if (!(S.sessionRows || []).some((x) => x.id === h.session)) { toast("That session is gone."); return; }
   S.pendingFind = { q, pick };
   resume(h.session);
 }
@@ -464,10 +484,11 @@ function wireSessionFilter() {
     drawSessionList();
     clearTimeout(SL.timer);
     const q = f.value.trim();
-    const lq = q.toLowerCase();
-    if (!q || (S.sessionRows || []).some((r) => (r.title || "").toLowerCase().includes(lq))) return;
+    if (!wantsSearch(q)) return;
+    // The answer kept is for the list as it is now: drawSessions drops it
+    // whenever the list changes.
     if (SL.search && SL.search.query === q) return;
-    SL.timer = setTimeout(() => call("search_sessions", { query: q }), 200);
+    askSearch(q, 200);
   });
   f.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && f.value) {
