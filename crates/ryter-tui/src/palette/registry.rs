@@ -189,6 +189,17 @@ pub const COMMANDS: &[CommandSpec] = &[
         run_models,
     ),
     spec(
+        "effort",
+        &[],
+        Category::Model,
+        ryter_app::effort::SUMMARY,
+        Some("<level> [session]"),
+        false,
+        None,
+        false,
+        run_effort,
+    ),
+    spec(
         "provider",
         &["providers", "connections"],
         Category::Model,
@@ -837,6 +848,26 @@ fn run_delete(_view: &mut View, rest: &str) -> Action {
         Action::OpenPanel(PanelId::Sessions(SessionsMode::Delete))
     } else {
         Action::DeleteSession(rest.to_string())
+    }
+}
+
+/// `/effort <level> [session]` (0.77.0); alone, what is chosen and how
+/// to choose.
+fn run_effort(view: &mut View, rest: &str) -> Action {
+    if rest.trim().is_empty() {
+        view.system(
+            view.effort_status()
+                .unwrap_or_else(|| ryter_app::effort::NONE_CHOSEN.to_string()),
+        );
+        view.system(format!("Usage: {}", ryter_app::effort::USAGE));
+        return Action::None;
+    }
+    match ryter_app::effort::parse(rest) {
+        Ok((scope, choice)) => Action::SetEffort { scope, choice },
+        Err(e) => {
+            view.warn(e);
+            Action::None
+        }
     }
 }
 

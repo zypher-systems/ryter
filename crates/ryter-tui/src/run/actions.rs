@@ -111,6 +111,27 @@ impl Ctx {
     }
 }
 
+/// `/effort`: sent to the worker, which answers with the choices now held
+/// (the status says them); said in the words the window uses, with a line
+/// when the model the next message goes to doesn't take that level.
+fn set_effort(
+    view: &mut View,
+    cx: &mut Ctx,
+    scope: ryter_core::llm::effort::Scope,
+    choice: Option<String>,
+) {
+    view.system(ryter_app::effort::confirmation(scope, choice.as_deref()));
+    let hat = view.mode;
+    let connection = view.connection_of(hat).to_string();
+    let model = view.model_of(hat).to_string();
+    if let Some(note) =
+        ryter_app::effort::fit_note(&cx.home, &cx.cfg, &connection, &model, choice.as_deref())
+    {
+        view.system(note);
+    }
+    cx.send(Work::SetEffort { scope, choice });
+}
+
 /// Run one action (recursing for `Many`).
 pub fn perform(view: &mut View, cx: &mut Ctx, action: Action) {
     match action {
@@ -296,6 +317,22 @@ pub fn perform(view: &mut View, cx: &mut Ctx, action: Action) {
             }
             cx.send(Work::SetModelReasoning(view.model_reasoning.clone()));
         }
+        Action::CycleModelReasoning {
+            connection,
+            model,
+            forward,
+        } => {
+            let level = ryter_app::effort::cycle(
+                &cx.home,
+                &cx.cfg,
+                &connection,
+                &model,
+                view.model_reasoning.get(&model).map(String::as_str),
+                forward,
+            );
+            perform(view, cx, Action::SetModelReasoning { model, level });
+        }
+        Action::SetEffort { scope, choice } => set_effort(view, cx, scope, choice),
         Action::SetContextWindow { model, window } => {
             let saved = ryter_app::overrides::save_window(
                 &cx.home,

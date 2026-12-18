@@ -316,6 +316,22 @@ impl Settings {
                 Kind::Toggle(view.ui.open_pages),
             )
             .origin(origin(&view.ui.open_pages, &d.open_pages)),
+            // The prompt cache (0.77.0): saved to settings.toml. Keeping
+            // it warm is off until the user turns it on: each ping is spend.
+            Field::new("g_cache", "prompt cache", Kind::Header),
+            select(
+                "cache_ttl",
+                ryter_app::sidecar_settings::CACHE_TTL_ROW,
+                &ryter_app::sidecar_settings::CACHE_TTLS,
+                &sc.cache_ttl,
+                &sd.cache_ttl,
+            ),
+            Field::new(
+                "keep_warm",
+                ryter_app::sidecar_settings::KEEP_WARM_ROW,
+                Kind::Toggle(sc.keep_warm),
+            )
+            .origin(origin(&sc.keep_warm, &sd.keep_warm)),
             // The diagnostic log (0.68.0): ~/.ryter/logs, never sent.
             Field::new("g_diag", "diagnostics · never sent", Kind::Header),
             select(
@@ -456,6 +472,12 @@ impl Settings {
         }
         if let Some(v) = sel("session_titles") {
             sc.session_titles = v;
+        }
+        if let Some(v) = sel("cache_ttl") {
+            sc.cache_ttl = v;
+        }
+        if let Some(v) = toggle("keep_warm") {
+            sc.keep_warm = v;
         }
         // Checked and tidied when saved (ryter_app::sidecar_settings): an
         // empty row is none set.
@@ -673,6 +695,25 @@ impl Panel for Settings {
                     &self.form.fields[i].value_text(),
                 )),
             ));
+        }
+        // A longer note, wrapped to the panel.
+        let notes = |text: &str| -> Vec<ratatui::text::Line<'static>> {
+            wrap::wrap_plain(text, usize::from(width).saturating_sub(6))
+                .into_iter()
+                .flat_map(|l| note(&l))
+                .collect()
+        };
+        if let Some(i) = at("cache_ttl") {
+            inserts.push((
+                i,
+                notes(ryter_app::sidecar_settings::cache_ttl_note(
+                    &self.form.fields[i].value_text(),
+                )),
+            ));
+        }
+        if let Some(i) = at("keep_warm") {
+            let on = matches!(self.form.fields[i].kind, Kind::Toggle(true));
+            inserts.push((i, notes(&ryter_app::sidecar_settings::keep_warm_note(on))));
         }
         inserts.sort_by_key(|(i, _)| *i);
         // Each field given rows, with how many rows were added up to and
@@ -1012,6 +1053,57 @@ mod tests {
         s.form.selected = at(&s, "log_level");
         let shown = rows(&s, &v, 90, 26).join("\n");
         assert!(shown.contains("log level"), "{shown}");
+    }
+
+    /// The prompt cache's rows (0.77.0): the TTL, 5m or 1h, and keeping
+    /// it warm, off until turned on, each with what it does under it in
+    /// the window's words (a ping is spend, shown as cache warm), saved
+    /// through the sidecar (settings.toml).
+    #[test]
+    fn the_cache_rows_are_changed_and_saved() {
+        use ryter_app::sidecar_settings::{
+            CACHE_TTL_ROW, KEEP_WARM_ROW, cache_ttl_note, keep_warm_note,
+        };
+        let mut v = view();
+        assert_eq!(
+            (v.sidecar.cache_ttl.as_str(), v.sidecar.keep_warm),
+            ("5m", false)
+        );
+        let mut s = Settings::new(&v);
+        s.form.selected = at(&s, "cache_ttl");
+        let shown = rows(&s, &v, 90, 26).join("\n");
+        assert!(shown.contains("PROMPT CACHE"), "{shown}");
+        assert!(shown.contains(CACHE_TTL_ROW), "{shown}");
+        assert!(shown.contains("‹ 5m ›"), "{shown}");
+        assert!(shown.contains(cache_ttl_note("5m")), "{shown}");
+        assert!(shown.contains(KEEP_WARM_ROW), "{shown}");
+        assert!(shown.contains(&keep_warm_note(false)), "{shown}");
+        s.form.adjust(1);
+        let shown = rows(&s, &v, 90, 26).join("\n");
+        assert!(shown.contains("‹ 1h ›"), "{shown}");
+        assert!(shown.contains("2× input"), "{shown}");
+        s.form.selected = at(&s, "keep_warm");
+        s.key(
+            KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE),
+            &mut v,
+        );
+        let shown = rows(&s, &v, 90, 26).join("\n");
+        assert!(shown.contains("cache warm"), "{shown}");
+        assert!(!shown.contains(&keep_warm_note(false)), "{shown}");
+        assert!(matches!(
+            s.key(ctrl_s(), &mut v),
+            Outcome::Act(Action::SaveSettings)
+        ));
+        assert_eq!(
+            (v.sidecar.cache_ttl.as_str(), v.sidecar.keep_warm),
+            ("1h", true)
+        );
+        let s = Settings::new(&v);
+        assert_eq!(s.form.fields[at(&s, "cache_ttl")].value_text(), "1h");
+        assert!(matches!(
+            s.form.fields[at(&s, "keep_warm")].kind,
+            Kind::Toggle(true)
+        ));
     }
 
     fn at(s: &Settings, id: &str) -> usize {

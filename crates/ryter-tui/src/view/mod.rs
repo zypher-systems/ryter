@@ -465,6 +465,11 @@ pub struct View {
     /// A step with no row of its own went by since the model last wrote:
     /// what it writes next starts a new paragraph.
     pub text_parted: bool,
+    /// `/effort` for the next message (0.77.0), as the worker last said:
+    /// used up when that message is sent.
+    pub effort_next: Option<String>,
+    /// `/effort … session`, as the worker last said.
+    pub effort_session: Option<String>,
 }
 
 /// Aggregated spend row for `/spend`.
@@ -554,6 +559,22 @@ impl View {
             .filter(|r| r.is_override())
             .and_then(|r| r.model.as_deref())
             .unwrap_or(&self.model)
+    }
+
+    /// The connection `hat` runs on: its own where the user gave it one,
+    /// otherwise the session's.
+    pub fn connection_of(&self, hat: ryter_core::Role) -> &str {
+        self.hats
+            .get(hat.as_str())
+            .filter(|r| r.is_override())
+            .and_then(|r| r.connection.as_deref())
+            .unwrap_or(&self.connection)
+    }
+
+    /// What the status says of an effort chosen with `/effort` (0.77.0),
+    /// in the window's words: `effort high · next message`.
+    pub fn effort_status(&self) -> Option<String> {
+        ryter_app::effort::status(self.effort_next.as_deref(), self.effort_session.as_deref())
     }
 
     /// The hat whose model is working: the agent's own while a turn runs,
@@ -725,6 +746,8 @@ impl View {
             todos: Vec::new(),
             auto: false,
             text_parted: false,
+            effort_next: None,
+            effort_session: None,
         }
     }
 

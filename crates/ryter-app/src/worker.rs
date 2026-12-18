@@ -465,6 +465,10 @@ pub fn run(init: WorkerInit) {
     };
     let mut session_hold = Some(session);
     let mut agent: Option<Agent> = None;
+    // `/effort` chosen while the session is held with no agent (no key
+    // yet): kept here and handed to the agent a later connection builds,
+    // so the screen's confirmation holds.
+    let mut held_effort = ryter_core::llm::effort::Override::default();
     // The key the live provider was built with, kept so that a change of
     // routing rules rebuilds it without resolving the key again.
     let mut live_key = String::new();
@@ -546,9 +550,7 @@ pub fn run(init: WorkerInit) {
                 }
             }
             Ok(Work::SetEffort { scope, choice }) => {
-                if let Some(a) = &mut agent {
-                    a.set_effort(scope, choice);
-                }
+                choose_effort(agent.as_mut(), &mut held_effort, scope, choice, &ev_tx);
             }
             Ok(Work::Turn {
                 text,
@@ -720,6 +722,11 @@ pub fn run(init: WorkerInit) {
                                     title: f.meta.title.clone(),
                                 });
                                 session_hold = Some(f);
+                                // As a live agent's swap does: the effort
+                                // chosen for the old session is not this
+                                // one's.
+                                held_effort = Default::default();
+                                let _ = ev_tx.send(effort_event(&held_effort));
                             }
                         }
                         let _ = ev_tx.send(AgentEvent::Notice {
@@ -1190,6 +1197,7 @@ pub fn run(init: WorkerInit) {
                     // As at startup: a product an earlier session left
                     // running is still this one's to stop.
                     let _ = a.announce_product();
+                    hand_held_effort(&mut a, &mut held_effort, &ev_tx);
                     agent = Some(a);
                 }
             }
@@ -1560,6 +1568,48 @@ fn go_on_in(
 
 /// The session the worker is on: the agent's, or the one held until a
 /// connection is set up.
+/// `/effort`: the live agent takes the choice and says so; with none (the
+/// session held without a key), the worker keeps it for the agent a later
+/// connection builds, and says so itself, so the screens show it either
+/// way.
+fn choose_effort(
+    agent: Option<&mut Agent>,
+    held: &mut ryter_core::llm::effort::Override,
+    scope: ryter_core::llm::effort::Scope,
+    choice: Option<String>,
+    ev_tx: &mpsc::Sender<AgentEvent>,
+) {
+    match agent {
+        Some(a) => a.set_effort(scope, choice),
+        None => {
+            held.set(scope, choice);
+            let _ = ev_tx.send(effort_event(held));
+        }
+    }
+}
+
+/// An agent built from the held session takes the effort chosen while it
+/// was held.
+fn hand_held_effort(
+    a: &mut Agent,
+    held: &mut ryter_core::llm::effort::Override,
+    ev_tx: &mpsc::Sender<AgentEvent>,
+) {
+    let held = std::mem::take(held);
+    if held != Default::default() {
+        a.controls.effort = held;
+        let _ = ev_tx.send(effort_event(&a.controls.effort));
+    }
+}
+
+/// The effort as the screens are told it.
+fn effort_event(o: &ryter_core::llm::effort::Override) -> AgentEvent {
+    AgentEvent::Effort {
+        next: o.next.clone(),
+        session: o.session.clone(),
+    }
+}
+
 fn current<'a>(agent: &'a Option<Agent>, hold: &'a Option<Session>) -> Option<&'a Session> {
     agent.as_ref().map(|a| &a.session).or(hold.as_ref())
 }
@@ -1847,6 +1897,77 @@ mod tests {
         ));
         assert_eq!(cfg.connections["ghost"].routing, None);
         assert_eq!(a.cfg.as_ref().unwrap().connections["ghost"].routing, None);
+    }
+
+    /// `/effort` while the session is held with no agent (no key yet) is
+    /// kept, said to the screens, and handed to the agent a later
+    /// connection builds: the screen's confirmation holds. It used to be
+    /// dropped, and the agent started with nothing chosen.
+    #[test]
+    fn effort_chosen_with_no_agent_is_kept_for_the_one_built_later() {
+        use ryter_core::llm::effort::{Override, Scope};
+        let home = tempfile::TempDir::new().unwrap();
+        let cwd = tempfile::TempDir::new().unwrap();
+        let mut cfg = Config::default();
+        let mut ghost = cfg.connections["openrouter"].clone();
+        ghost.env_key = Some("RYTER_TEST_KEY_THAT_IS_NOT_SET".into());
+        ghost.api_key = None;
+        cfg.connections.insert("ghost".into(), ghost.clone());
+        let (ev_tx, ev_rx) = mpsc::channel();
+        let mut held = Override::default();
+        choose_effort(None, &mut held, Scope::Session, Some("high".into()), &ev_tx);
+        choose_effort(None, &mut held, Scope::Next, Some("low".into()), &ev_tx);
+        let told: Vec<_> = ev_rx
+            .try_iter()
+            .map(|e| match e {
+                AgentEvent::Effort { next, session } => (next, session),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            told,
+            vec![
+                (None, Some("high".into())),
+                (Some("low".into()), Some("high".into()))
+            ]
+        );
+        // The agent a later connection builds takes it.
+        let session = Session::create(home.path(), cwd.path(), "ghost".into(), "m".into()).unwrap();
+        let (user_io, _asks) = UserIo::pair();
+        let mut a = build_agent(BuildAgent {
+            cfg: &cfg,
+            profile: SandboxProfile::Off,
+            conn: ghost,
+            key: "k".into(),
+            session,
+            cwd: cwd.path(),
+            home: home.path(),
+            trusted: false,
+            conn_name: "ghost".into(),
+            model: "m".into(),
+            always_approve: false,
+            yolo: false,
+            ev_tx: ev_tx.clone(),
+            cancel: Cancel::new(),
+            steer: Default::default(),
+            user_io,
+        });
+        assert_eq!(a.controls.effort, Override::default());
+        hand_held_effort(&mut a, &mut held, &ev_tx);
+        assert_eq!(a.controls.effort.session.as_deref(), Some("high"));
+        assert_eq!(a.controls.effort.next.as_deref(), Some("low"));
+        assert_eq!(held, Override::default(), "handed over, not kept twice");
+        assert!(ev_rx.try_iter().any(|e| matches!(
+            e,
+            AgentEvent::Effort { next: Some(n), session: Some(s) } if n == "low" && s == "high"
+        )));
+        // With a live agent, the agent takes the choice itself.
+        choose_effort(Some(&mut a), &mut held, Scope::Next, None, &ev_tx);
+        assert_eq!(a.controls.effort.next, None);
+        assert_eq!(held, Override::default());
+        // Nothing held: the agent is left as it is, and nothing is said.
+        hand_held_effort(&mut a, &mut held, &ev_tx);
+        assert_eq!(a.controls.effort.session.as_deref(), Some("high"));
     }
 
     /// A side question stopped while it waited behind other work is not

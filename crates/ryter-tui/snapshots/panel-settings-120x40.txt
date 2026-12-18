@@ -10,7 +10,7 @@
                                                                                   ┃     ┊   grok-4.6
        TURNS                                                                      ┃     ┊   asks when risky
         rounds a turn (0 = off)  ‹ 150 ›                                  default ┃     ┊ ◇ Auto  plans and builds
-        check rounds (0 = off)   ‹ 3 ›                                    default ┃     ┊
+        check rounds (0 = off)   ‹ 3 ›                                    default ┆     ┊
         map chars (0 = off)      ‹ 12000 ›                                default ┆     ┊
                                                                                   ┆     ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
        REASONING EFFORT                                                           ┆     ┊ Context
