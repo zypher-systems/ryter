@@ -43,7 +43,7 @@ Leave out what any developer knows, what the README already explains at length, 
 
 Never write the file without the user's yes in this conversation.
 
-1. Call `ask_user` with the whole draft in the question, in a fenced block, headed by where it would go (`./RYTER.md` or `./AGENTS.md`). Give the options `Write it`, `Change something` and `Don't write it`.
+1. Call `ask_user` with the whole draft in the question, in a fenced block, headed by where it would go (`./RYTER.md` or `./AGENTS.md`). Give the options in this order: `Change something`, `Don't write it`, `Write it`. Writing is never the first option, so an answer made without reading picks nothing that writes.
 2. `Change something`: ask what to change, make the change, and ask again with the whole new draft.
 3. `Don't write it`: write nothing. Say in one line that nothing was written.
 4. `Write it`: if you are in plan mode, call `request_hat` for build with the reason `write the drafted <file>`. Then write the file with `write` (a new file) or `search_replace` (changes to one that exists). Ryter's own permission card shows the change as it would for any edit.

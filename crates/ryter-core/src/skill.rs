@@ -1186,6 +1186,12 @@ mod tests {
         ] {
             assert!(init.body.contains(part), "{part}");
         }
+        // Writing is never the first option: an unread answer writes nothing.
+        assert!(
+            init.body
+                .contains("`Change something`, `Don't write it`, `Write it`"),
+            "option order"
+        );
         assert!(cat.expand("init", "").unwrap().starts_with("# Skill: init"));
     }
 

@@ -4919,6 +4919,17 @@ impl Agent {
         Ok(system)
     }
 
+    /// Change which ignore files are read (`[ignore]`). The tools follow
+    /// from their next call, and the map is remade at the next turn so it
+    /// leaves out what they leave out. Unchanged, the held map stays.
+    pub fn set_ignores(&mut self, ignores: crate::ryterignore::Ignores) {
+        if self.ctx.ignores == ignores {
+            return;
+        }
+        self.ctx.ignores = ignores;
+        self.project_map = None;
+    }
+
     /// Make the project map and the notes of what Ryter has seen here if
     /// this session has none yet: at its first turn, and again after
     /// compaction. `[map] chars = 0` leaves the map out.
@@ -9876,6 +9887,29 @@ mod tests {
         agent.project_map = None;
         agent.ensure_project_map();
         assert!(!agent.system_prompt().unwrap().contains("## Project map"));
+    }
+
+    /// Turning `.ryterignore` on or off mid-session remakes the map at the
+    /// next turn, so it agrees with grep and glob; the same setting again
+    /// keeps the held map.
+    #[tokio::test]
+    async fn changing_the_ignore_files_remakes_the_map() {
+        let (_home, cwd, mut agent) = build_agent(vec![say("ok"), say("ok again")]);
+        std::fs::create_dir_all(cwd.path().join("fixtures")).unwrap();
+        std::fs::write(cwd.path().join("fixtures/f.rs"), "pub fn fixture_fn() {}\n").unwrap();
+        std::fs::write(cwd.path().join(".ryterignore"), "fixtures/\n").unwrap();
+        agent.turn("hello").await.unwrap();
+        assert!(!agent.system_prompt().unwrap().contains("fixture_fn"));
+        agent.set_ignores(crate::ryterignore::Ignores::default());
+        assert!(agent.project_map.is_some(), "unchanged: the map is held");
+        agent.set_ignores(crate::ryterignore::Ignores::NONE);
+        assert_eq!(agent.ctx.ignores, crate::ryterignore::Ignores::NONE);
+        agent.turn("again").await.unwrap();
+        assert!(
+            agent.system_prompt().unwrap().contains("fixture_fn"),
+            "{}",
+            agent.system_prompt().unwrap()
+        );
     }
 
     /// What a session ran and did is noted for the project, and the next

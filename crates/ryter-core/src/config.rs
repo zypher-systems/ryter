@@ -2112,7 +2112,9 @@ struct ConfigFile {
     limits: Option<LimitsConfig>,
     scout: Option<ScoutConfig>,
     map: Option<MapConfig>,
-    ignore: Option<IgnoreConfig>,
+    // Key by key, as settings.toml's: a file that sets one key must not
+    // reset the other to its default over the user's choice.
+    ignore: Option<IgnoreFile>,
     ui: Option<UiFile>,
     update: Option<UpdateConfig>,
     reasoning_effort: BTreeMap<String, String>,
@@ -2325,7 +2327,12 @@ impl ConfigFile {
             cfg.map = m;
         }
         if let Some(i) = self.ignore {
-            cfg.ignore = i;
+            if let Some(v) = i.ryterignore {
+                cfg.ignore.ryterignore = v;
+            }
+            if let Some(v) = i.others {
+                cfg.ignore.others = v;
+            }
         }
         // Rules add up across files; a later file's answer for the same
         // pattern replaces an earlier one's.
@@ -4216,6 +4223,38 @@ mod tests {
         let cfg = load_at(dir.path(), None, false).unwrap();
         assert_eq!(cfg.default_connection, "openrouter");
         assert!(cfg.connections.contains_key("spacexsi"));
+    }
+
+    /// `[ignore]` layers key by key in every file: a trusted project that
+    /// sets one key keeps the user's choice for the other.
+    #[test]
+    fn ignore_keys_layer_one_by_one() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("settings.toml"),
+            "[ignore]\nryterignore = false\n",
+        )
+        .unwrap();
+        let proj = tempfile::tempdir().unwrap();
+        fs::create_dir_all(proj.path().join(".ryter")).unwrap();
+        fs::write(
+            proj.path().join(".ryter/config.toml"),
+            "[ignore]\nothers = true\n",
+        )
+        .unwrap();
+        let cfg = load_at(dir.path(), Some(proj.path()), true).unwrap();
+        assert!(!cfg.ignore.ryterignore, "the user's settings.toml said off");
+        assert!(cfg.ignore.others, "the project's own key");
+        // And in config.toml under settings.toml: the one key each sets.
+        fs::write(dir.path().join("config.toml"), "[ignore]\nothers = true\n").unwrap();
+        let cfg = load_at(dir.path(), None, false).unwrap();
+        assert_eq!(
+            cfg.ignore,
+            IgnoreConfig {
+                ryterignore: false,
+                others: true
+            }
+        );
     }
 
     #[test]

@@ -701,9 +701,10 @@ pub fn run(init: WorkerInit) {
                 if let Some(c) = agent.as_mut().and_then(|a| a.cfg.as_mut()) {
                     saved.apply(c);
                 }
-                // The tools read the ignore files from the next call on.
+                // The tools read the ignore files from the next call on,
+                // and the map is remade at the next turn to match.
                 if let Some(a) = agent.as_mut() {
-                    a.ctx.ignores = saved.ignores();
+                    a.set_ignores(saved.ignores());
                 }
             }
             Ok(Work::ListAllModels) => {
