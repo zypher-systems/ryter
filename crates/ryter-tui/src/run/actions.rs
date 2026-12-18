@@ -193,7 +193,7 @@ pub fn perform(view: &mut View, cx: &mut Ctx, action: Action) {
                 cx.cancel.cancel();
                 // Answer any open prompt, so nothing waits on it.
                 if let Some(tx) = cx.perm_reply.take() {
-                    let _ = tx.send(Permission::Deny);
+                    let _ = tx.send(Permission::Deny(None));
                 }
                 cx.ask_reply = None;
                 // Dropped unanswered, a plan is rejected.
@@ -384,6 +384,28 @@ pub fn perform(view: &mut View, cx: &mut Ctx, action: Action) {
             cx.send(Work::Context);
         }
         Action::Compact => cx.send(Work::Compact),
+        Action::Btw(question) => {
+            // Between turns only: a line typed during a turn steers it.
+            if view.busy {
+                view.warn(ryter_app::wording::BTW_BUSY);
+            } else {
+                let mode = view.mode.as_str();
+                let model = view.hat_model().to_string();
+                view.panels.push(Box::new(crate::panel::btw::Btw::asking(
+                    question.clone(),
+                    mode,
+                    &model,
+                )));
+                cx.send(Work::Btw { question });
+            }
+        }
+        // The side question's card closed while it was out. A turn sent
+        // since waits behind it, and is not the one stopped.
+        Action::BtwStop => {
+            if !view.busy {
+                cx.cancel.cancel();
+            }
+        }
         Action::UseConnection(name) => use_connection(view, cx, &name),
         Action::SetKey { name, key } => set_key(view, cx, &name, &key),
         Action::BeginSetKey(name) => {

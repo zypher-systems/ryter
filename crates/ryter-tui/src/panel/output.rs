@@ -74,7 +74,7 @@ impl SavedOutput {
 /// A line as the terminal can show it: tabs as spaces, and no escape
 /// sequences or other control characters, which would move the cursor or
 /// recolor the screen.
-fn for_screen(line: &str) -> String {
+pub(super) fn for_screen(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
     let mut chars = line.chars().peekable();
     while let Some(c) = chars.next() {
@@ -164,7 +164,7 @@ impl Panel for SavedOutput {
 
 /// A read-only pager's rows: `text` from line `scroll`, wrapped to
 /// `width`, as many as fit in `height`; or why it can't be shown.
-fn pager_body(
+pub(super) fn pager_body(
     text: &Result<Vec<String>, String>,
     scroll: usize,
     width: u16,
@@ -214,7 +214,7 @@ fn pager_body(
 }
 
 /// A pager's scrolling keys, over `lines` lines.
-fn scroll_key(scroll: &mut usize, lines: usize, code: KeyCode) {
+pub(super) fn scroll_key(scroll: &mut usize, lines: usize, code: KeyCode) {
     let last = lines.saturating_sub(1);
     match code {
         KeyCode::Up => *scroll = scroll.saturating_sub(1),

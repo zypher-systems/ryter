@@ -116,6 +116,18 @@ fn compact(cmds: Cmds<'_>) {
     let _ = cmds.send(Cmd::Compact);
 }
 
+/// `/btw <question>`.
+#[tauri::command]
+fn btw(question: String, cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::Btw(question));
+}
+
+/// The side question's popover closed while it was out.
+#[tauri::command]
+fn btw_stop(cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::BtwStop);
+}
+
 /// `/context`.
 #[tauri::command]
 fn context(cmds: Cmds<'_>) {
@@ -436,6 +448,8 @@ fn main() -> ExitCode {
             delete_session,
             redo,
             compact,
+            btw,
+            btw_stop,
             context,
             set_tools,
             stop_product,

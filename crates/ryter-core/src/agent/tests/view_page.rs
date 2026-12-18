@@ -83,7 +83,7 @@ async fn view(
                 } = req
                 {
                     asked.push(format!("{tool}: {summary}"));
-                    let _ = reply.send(answer);
+                    let _ = reply.send(answer.clone());
                 }
             }
             asked
@@ -153,7 +153,7 @@ async fn the_page_is_an_image_and_the_browser_is_approved_once() {
     // Kept outside the project, for this project and this browser.
     assert!(crate::browser::approved(home.path(), cwd.path(), &real));
     // Asked once: the next look runs without a card.
-    let (asked, result, _) = view(&mut agent, json!({}), Permission::Deny, true).await;
+    let (asked, result, _) = view(&mut agent, json!({}), Permission::Deny(None), true).await;
     assert!(asked.is_empty(), "{asked:?}");
     assert_eq!(result.parts.len(), 1, "{}", result.content);
     assert!(result.content.contains(READY), "{}", result.content);
@@ -166,7 +166,7 @@ async fn a_no_runs_nothing_and_is_not_kept() {
     let bin = TempDir::new().unwrap();
     let browser = fake_browser(bin.path());
     let (_home, _cwd, _path, mut agent) = planner(Some(&browser));
-    let (asked, result, _) = view(&mut agent, json!({}), Permission::Deny, true).await;
+    let (asked, result, _) = view(&mut agent, json!({}), Permission::Deny(None), true).await;
     assert_eq!(asked.len(), 1);
     assert!(
         result.content.starts_with("denied by user: view_page"),
@@ -175,7 +175,7 @@ async fn a_no_runs_nothing_and_is_not_kept() {
     );
     assert!(result.parts.is_empty());
     assert_eq!(runs(bin.path()), 0);
-    let (asked, _, _) = view(&mut agent, json!({}), Permission::Deny, true).await;
+    let (asked, _, _) = view(&mut agent, json!({}), Permission::Deny(None), true).await;
     assert_eq!(asked.len(), 1, "a no is not remembered as a yes");
 }
 

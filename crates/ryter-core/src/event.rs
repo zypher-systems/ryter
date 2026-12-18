@@ -241,6 +241,22 @@ pub enum AgentEvent {
         /// Commit id, or `None` when the session has none.
         sha: Option<String>,
     },
+    /// A side question (`/btw`) was answered, or could not be. For the
+    /// screen that asked: it is never in the conversation or its log.
+    Btw {
+        /// What was asked.
+        question: String,
+        /// The mode that asked: its own model answered.
+        mode: Role,
+        /// That model.
+        model: String,
+        /// The answer, when there is one.
+        answer: Option<String>,
+        /// Why there is none, or why it stopped short.
+        error: Option<String>,
+        /// What it cost; `None` when it could not be priced.
+        usd: Option<f64>,
+    },
     /// A drafted commit message for `/commit`.
     CommitDraft {
         /// The message, when drafting worked.

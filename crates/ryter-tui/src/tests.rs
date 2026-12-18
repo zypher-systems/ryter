@@ -4954,10 +4954,17 @@ fn a_permission_card_that_opens_mid_message_takes_none_of_its_letters() {
     // Its own letters answer once the typing has stopped.
     v.now_ms += crate::panel::TYPING_GAP_MS;
     let a = crate::run_keys_handle(&mut v, key(KeyCode::Char('n')));
+    assert!(matches!(a, Action::None), "{a:?}");
+    // `n` is the no; the line for why is skipped with Enter.
+    let a = crate::run_keys_handle(&mut v, key(KeyCode::Enter));
     assert!(
-        matches!(a, Action::PermissionReply(ryter_core::Permission::Deny)),
+        matches!(
+            a,
+            Action::PermissionReply(ryter_core::Permission::Deny(None))
+        ),
         "{a:?}"
     );
+    assert_eq!(v.composer.text(), "then also run the tests");
     // Without typing first, a letter that is no answer still goes to the
     // prompt, and an answer letter answers.
     v.composer.clear();
@@ -4971,6 +4978,49 @@ fn a_permission_card_that_opens_mid_message_takes_none_of_its_letters() {
     assert!(
         matches!(a, Action::PermissionReply(ryter_core::Permission::Allow)),
         "{a:?}"
+    );
+}
+
+#[test]
+fn a_no_carries_the_reason_typed_after_n_and_leaves_the_message_alone() {
+    let mut v = idle();
+    v.now_ms = 10_000;
+    let _ = typed(&mut v, "draft");
+    v.now_ms += crate::panel::TYPING_GAP_MS;
+    v.panels.push(Box::new(PermissionModal::new(
+        "bash".into(),
+        "rm -rf build".into(),
+    )));
+    v.now_ms += crate::panel::TYPING_GAP_MS;
+    assert!(matches!(
+        crate::run_keys_handle(&mut v, key(KeyCode::Char('n'))),
+        Action::None
+    ));
+    // The card asks why; its letters are the reason's now, `y` included.
+    let text = crate::draw::render_to_string(&v, 100, 30);
+    assert!(text.contains("why?"), "{text}");
+    assert!(text.contains("Enter to skip"), "{text}");
+    for c in "keep build, yes it is slow".chars() {
+        let a = crate::run_keys_handle(&mut v, key(KeyCode::Char(c)));
+        assert!(matches!(a, Action::None), "{c}: {a:?}");
+    }
+    let a = crate::run_keys_handle(&mut v, key(KeyCode::Enter));
+    assert_eq!(
+        a,
+        Action::PermissionReply(ryter_core::Permission::Deny(Some(
+            "keep build, yes it is slow".into()
+        )))
+    );
+    assert_eq!(v.composer.text(), "draft");
+    // Esc after `n` is a plain no.
+    v.panels
+        .push(Box::new(PermissionModal::new("bash".into(), "ls".into())));
+    v.now_ms += crate::panel::TYPING_GAP_MS;
+    let _ = crate::run_keys_handle(&mut v, key(KeyCode::Char('n')));
+    let _ = crate::run_keys_handle(&mut v, key(KeyCode::Char('x')));
+    assert_eq!(
+        crate::run_keys_handle(&mut v, key(KeyCode::Esc)),
+        Action::PermissionReply(ryter_core::Permission::Deny(None))
     );
 }
 
@@ -6721,4 +6771,74 @@ fn snapshot_attachments() {
     assert!(screen.contains("[image 2] layout.png · 1 KB"), "{screen}");
     check_snapshot("attachments-100x30", &screen);
     check_snapshot("attachments-80x24", &render_to_string(&v, 80, 24));
+}
+
+/// `/btw` asks between turns only, and needs a question. Its card waits,
+/// then shows the answer with the mode, model and cost under it; Esc
+/// while it is out stops it. The chat is never told.
+#[test]
+fn btw_asks_between_turns_and_its_card_shows_the_answer() {
+    let mut v = idle();
+    assert_eq!(
+        crate::palette::registry::run_command(&mut v, "/btw"),
+        Action::None
+    );
+    assert_eq!(
+        v.messages.last().unwrap().body,
+        ryter_app::wording::BTW_EMPTY
+    );
+    v.busy = true;
+    assert_eq!(
+        crate::palette::registry::run_command(&mut v, "/btw what is this?"),
+        Action::None
+    );
+    assert_eq!(
+        v.messages.last().unwrap().body,
+        ryter_app::wording::BTW_BUSY
+    );
+    v.busy = false;
+    assert_eq!(
+        crate::palette::registry::run_command(&mut v, "/btw  what is this? "),
+        Action::Btw("what is this?".into())
+    );
+    let chat = v.messages.len();
+    let model = v.hat_model().to_string();
+    v.panels.push(Box::new(crate::panel::btw::Btw::asking(
+        "what is this?".into(),
+        v.mode.as_str(),
+        &model,
+    )));
+    let text = crate::draw::render_to_string(&v, 120, 40);
+    assert!(text.contains("reads the conversation"), "{text}");
+    let mode = v.mode;
+    crate::panel::on_event(
+        &mut v,
+        &ryter_core::AgentEvent::Btw {
+            question: "what is this?".into(),
+            mode,
+            model: model.clone(),
+            answer: Some("A side answer.".into()),
+            error: None,
+            usd: Some(0.004),
+        },
+    );
+    let text = crate::draw::render_to_string(&v, 120, 40);
+    assert!(text.contains("A side answer."), "{text}");
+    assert!(text.contains("not in the conversation"), "{text}");
+    assert_eq!(v.messages.len(), chat, "the chat is not told");
+    assert_eq!(
+        crate::run_keys_handle(&mut v, key(KeyCode::Esc)),
+        Action::None
+    );
+    assert!(v.panels.is_empty());
+    // Closed while it is out, it is stopped.
+    v.panels.push(Box::new(crate::panel::btw::Btw::asking(
+        "again?".into(),
+        "build",
+        &model,
+    )));
+    assert_eq!(
+        crate::run_keys_handle(&mut v, key(KeyCode::Esc)),
+        Action::BtwStop
+    );
 }

@@ -32,6 +32,34 @@ pub enum StopReason {
     Stuck,
 }
 
+/// What a side question (`/btw`) came to: its answer, and what it ran on
+/// and cost. It is the user's alone: nothing of it enters the
+/// conversation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BtwAnswer {
+    /// The answer, or what the model had when it stopped.
+    pub answer: String,
+    /// The mode that asked: its own model answered, and its spend has it.
+    pub mode: Role,
+    /// The model that answered: the asking mode's.
+    pub model: String,
+    /// What it cost; `None` when it could not be priced.
+    pub usd: Option<f64>,
+    /// Why it stopped before it answered, when it did.
+    pub stopped: Option<String>,
+}
+
+/// The most rounds a side question may take: each one sends the
+/// conversation again (from the cache, mostly), so it stays short.
+const BTW_ROUNDS: u32 = 4;
+
+/// What goes in front of a side question: it is answered beside the
+/// conversation, not in it.
+const BTW_NOTE: &str = "[side question (/btw): the user asks this beside the conversation. \
+Answer it in a few sentences from what you know and, if you must, by reading: read_file, \
+list_dir, grep and glob run here, nothing else does. Your answer is shown to the user and \
+does not enter the conversation; change nothing and carry on with nothing.]";
+
 /// One user turn (may include many model/tool rounds).
 #[derive(Debug, Clone, PartialEq)]
 pub struct TurnResult {
@@ -261,9 +289,9 @@ async fn scout_rounds(
                 Err(e) => ToolOutput::err(crate::session::bad_arguments(e)),
                 Ok(_) if !crate::tools::SCOUT_TOOLS.contains(&tc.name.as_str()) => {
                     ToolOutput::err(format!(
-                        "{} is not the scout's: it has read_file, list_dir, grep and glob \
-                         only. Answer from what you can read.",
-                        tc.name
+                        "{} is not {}: it has read_file, list_dir, grep and glob only. \
+                         Answer from what you can read.",
+                        tc.name, call.who
                     ))
                 }
                 Ok(a) => {
@@ -328,6 +356,9 @@ const SCOUT_MAX_OUTPUT: u32 = 4_096;
 
 /// What a scout question is sent with: the model it runs on and its brief.
 struct ScoutCall {
+    /// Who reads, for the line that refuses a tool it doesn't have:
+    /// `the scout's`, `a side question's`.
+    who: &'static str,
     provider: Arc<dyn Provider>,
     model: String,
     connection: String,
@@ -2362,9 +2393,10 @@ impl Agent {
             crate::user_io::Permission::TimedOut => Ok(ToolOutput::err(
                 crate::user_io::timed_out_waiting("update_rules", &format!("change {shown}")),
             )),
-            crate::user_io::Permission::Deny => Ok(ToolOutput::err(
+            crate::user_io::Permission::Deny(why) => Ok(ToolOutput::err(crate::user_io::said_no(
                 "the user said no: their rules are unchanged. Ask what they would like instead",
-            )),
+                why.as_deref(),
+            ))),
         }
     }
 
@@ -2441,9 +2473,12 @@ impl Agent {
             crate::user_io::Permission::TimedOut => Ok(ToolOutput::err(
                 crate::user_io::timed_out_waiting("switch mode", &summary),
             )),
-            crate::user_io::Permission::Deny => Ok(ToolOutput::err(format!(
-                "the user said no: stay in {} mode, and ask what they want instead",
-                self.role
+            crate::user_io::Permission::Deny(why) => Ok(ToolOutput::err(crate::user_io::said_no(
+                &format!(
+                    "the user said no: stay in {} mode, and ask what they want instead",
+                    self.role
+                ),
+                why.as_deref(),
             ))),
         }
     }
@@ -3438,10 +3473,13 @@ impl Agent {
                 "view_page",
                 &summary,
             ))),
-            Permission::Deny => Some(ToolOutput::err(format!(
-                "denied by user: view_page may not run {}. Don't ask again: carry on without \
-                 it, or tell the user what you wanted to see.",
-                browser.display()
+            Permission::Deny(why) => Some(ToolOutput::err(crate::user_io::said_no(
+                &format!(
+                    "denied by user: view_page may not run {}. Don't ask again: carry on \
+                     without it, or tell the user what you wanted to see.",
+                    browser.display()
+                ),
+                why.as_deref(),
             ))),
         })
     }
@@ -5254,6 +5292,7 @@ impl Agent {
         let window = self.model_window(&model, &connection);
         let reasoning = crate::config::reasoning_effort(self.cfg.as_ref(), self.role, &model);
         let call = ScoutCall {
+            who: "the scout's",
             provider,
             model,
             connection,
@@ -5333,6 +5372,99 @@ impl Agent {
                 "The scout {why} before it answered. {had}\n\n{footer}"
             )),
             (None, None) => ToolOutput::ok(format!("{answer}\n\n{footer}")),
+        })
+    }
+
+    /// The model the current mode runs on: the one a side question goes to.
+    pub fn mode_model(&self) -> String {
+        self.hat_stack().1
+    }
+
+    /// A side question (`/btw`): one question on the conversation as it
+    /// stands, answered by the asking mode's own model — never another,
+    /// not even `[scout]`'s — with the scout's read tools alone, under the
+    /// plan mode's gate. It goes out with the conversation's own prompt,
+    /// tools and messages, so the provider's cache serves most of it, and
+    /// the tools it may not use are refused when called. Nothing of it
+    /// enters the transcript or the session's log: its spend does, under
+    /// the asking mode, marked as the scout's are (its prompt is not the
+    /// conversation's next size).
+    pub async fn btw(&mut self, question: &str) -> Result<BtwAnswer> {
+        let question = question.trim();
+        if question.is_empty() {
+            return Err(Error::Config(
+                "/btw needs a question: /btw what does the parser do with tabs?".into(),
+            ));
+        }
+        self.ensure_project_map();
+        let (provider, model, connection) = self.hat_stack();
+        let window = self.model_window(&model, &connection);
+        let cfg = crate::config::ScoutConfig {
+            rounds: BTW_ROUNDS,
+            ..crate::config::ScoutConfig::default()
+        };
+        let mut messages = crate::media::for_wire(
+            &self.session.transcript,
+            provider.takes(),
+            if self.session.transcript.iter().any(|m| !m.parts.is_empty()) {
+                crate::media::takes_images(&self.home, &connection, &model)
+            } else {
+                None
+            },
+        );
+        messages.push(Message {
+            role: "user".into(),
+            content: format!("{BTW_NOTE}\n\n{question}"),
+            tool_call_id: None,
+            tool_calls: None,
+            messages_blocks: None,
+            reasoning_details: None,
+            parts: Vec::new(),
+        });
+        let call = ScoutCall {
+            who: "a side question's",
+            provider,
+            model: model.clone(),
+            connection,
+            window,
+            system: self.system_prompt()?,
+            tools: self.offered_specs(),
+            cfg,
+            reasoning: crate::config::reasoning_effort(self.cfg.as_ref(), self.role, &model),
+        };
+        let mut run = ScoutRun {
+            messages,
+            ..ScoutRun::default()
+        };
+        let mut ctx = self.ctx.clone();
+        // Reads only, as the plan mode reads: nothing it does is the turn's.
+        ctx.role = Role::Plan;
+        ctx.live = None;
+        ctx.seen = Default::default();
+        let ended = scout_rounds(&ctx, None, "btw", &call, &mut run).await;
+        let mut usd = Some(0.0);
+        for c in std::mem::take(&mut run.charges) {
+            match self.record_call(
+                &call.connection,
+                &call.model,
+                c.usage,
+                c.reported_cost,
+                c.host,
+                c.saw_usage,
+                c.complete,
+                true,
+            )? {
+                Some(spent) => usd = usd.map(|u| u + spent),
+                None => usd = None,
+            }
+        }
+        ended?;
+        Ok(BtwAnswer {
+            answer: run.answer.trim().to_string(),
+            mode: self.role,
+            model,
+            usd,
+            stopped: run.stopped,
         })
     }
 
@@ -6523,7 +6655,7 @@ mod tests {
                 } = req
                 {
                     asked.push(format!("{tool}: {summary}"));
-                    let _ = reply.send(answer);
+                    let _ = reply.send(answer.clone());
                 }
             }
             asked
@@ -6551,7 +6683,7 @@ mod tests {
         std::fs::write(cwd.path().join("src/a.rs"), "x\n").unwrap();
         agent.role = Role::Build;
         agent.ctx.role = Role::Build;
-        let answerer = answering(&mut agent, crate::user_io::Permission::Deny);
+        let answerer = answering(&mut agent, crate::user_io::Permission::Deny(None));
         let (tx, events) = std::sync::mpsc::channel();
         agent.sink = Some(tx);
         agent.turn("clean up").await.unwrap();
@@ -6590,7 +6722,7 @@ mod tests {
         std::fs::write(cwd.path().join("src/a.rs"), "x\n").unwrap();
         agent.role = Role::Build;
         agent.ctx.role = Role::Build;
-        let answerer = answering(&mut agent, crate::user_io::Permission::Deny);
+        let answerer = answering(&mut agent, crate::user_io::Permission::Deny(None));
         let (tx, events) = std::sync::mpsc::channel();
         agent.sink = Some(tx);
         agent.turn("clean up").await.unwrap();
@@ -6717,7 +6849,7 @@ mod tests {
         let (_home, cwd, mut agent) = repo_setup(p);
         agent.role = Role::Build;
         agent.ctx.role = Role::Build;
-        let answerer = answering(&mut agent, crate::user_io::Permission::Deny);
+        let answerer = answering(&mut agent, crate::user_io::Permission::Deny(None));
         let (tx, events) = std::sync::mpsc::channel();
         agent.sink = Some(tx);
         agent.turn("probe it").await.unwrap();
@@ -6755,7 +6887,7 @@ mod tests {
         let (_home, cwd, mut agent) = repo_setup(p);
         agent.role = Role::Build;
         agent.ctx.role = Role::Build;
-        let answerer = answering(&mut agent, crate::user_io::Permission::Deny);
+        let answerer = answering(&mut agent, crate::user_io::Permission::Deny(None));
         let (tx, events) = std::sync::mpsc::channel();
         agent.sink = Some(tx);
         agent.turn("probe nested").await.unwrap();
@@ -8086,7 +8218,7 @@ mod tests {
                 } = req
                 {
                     asked = format!("{tool}: {summary}");
-                    let _ = reply.send(answer);
+                    let _ = reply.send(answer.clone());
                 }
             }
             asked
@@ -9318,6 +9450,140 @@ mod tests {
         assert!(out.contains("run_project is the build mode's"), "{out}");
     }
 
+    /// `/btw`: the side question goes to the asking mode's own model —
+    /// not the one every mode uses, not `[scout]`'s — with the
+    /// conversation as it stands and the question last. Its spend is the
+    /// asking mode's, and nothing of it enters the transcript.
+    #[tokio::test]
+    async fn a_side_question_goes_to_the_modes_own_model_and_stays_out_of_the_conversation() {
+        let (_home, _cwd, mut agent) = setup(ReplayProvider::new(vec![StreamDelta::Done]));
+        let asked = Arc::new(Asked::default());
+        agent.provider = asked.clone();
+        let mut cfg = agent.cfg.clone().unwrap_or_default();
+        cfg.hats.insert(
+            "plan".into(),
+            crate::config::RoleModel {
+                connection: Some(agent.connection.clone()),
+                model: Some("vendor/planner-model".into()),
+            },
+        );
+        cfg.scout.model = Some("cheap-reader".into());
+        agent.cfg = Some(cfg);
+        agent.role = Role::Plan;
+        agent.ctx.role = Role::Plan;
+        agent.turn("what is in hello.txt?").await.unwrap();
+        let before = agent.session.transcript.clone();
+        let spent_before = agent.session.spend_log().unwrap().len();
+        let got = agent
+            .btw("  and what does the readme say?  ")
+            .await
+            .unwrap();
+        assert_eq!(got.answer, "ok");
+        assert_eq!(got.mode, Role::Plan);
+        assert_eq!(got.model, "vendor/planner-model");
+        // The mode's own model, both times; never the scout's or another.
+        assert_eq!(
+            *asked.models.lock().unwrap(),
+            ["vendor/planner-model", "vendor/planner-model"]
+        );
+        // It read the conversation, then the question.
+        let said = asked.said.lock().unwrap().last().cloned().unwrap();
+        assert!(said[0].contains("what is in hello.txt?"), "{said:?}");
+        assert_eq!(said[said.len() - 2], "ok");
+        let q = said.last().unwrap();
+        assert!(q.starts_with("[side question (/btw)"), "{q}");
+        assert!(q.ends_with("\n\nand what does the readme say?"), "{q}");
+        // The same tools as the conversation, so its cache serves it.
+        let tools = asked.tools.lock().unwrap().clone();
+        assert_eq!(tools[0], tools[1]);
+        // Nothing of it in the conversation.
+        assert_eq!(agent.session.transcript, before);
+        // Its spend is the plan mode's, marked as not the conversation's size.
+        let spend = agent.session.spend_log().unwrap();
+        assert_eq!(spend.len(), spent_before + 1);
+        let row = spend.last().unwrap();
+        assert_eq!(row.role, Role::Plan);
+        assert_eq!(row.model, "vendor/planner-model");
+        assert_eq!(row.input_tokens, 100);
+        assert!(row.scout);
+        // A model no price list has is not priced as free: `$?.??`.
+        assert_eq!(got.usd, None);
+    }
+
+    /// A side question reads, and only reads: a call to any other tool is
+    /// refused, and nothing is written, in either mode.
+    #[tokio::test]
+    async fn a_side_question_only_reads() {
+        let p = ReplayProvider::scripted(vec![
+            write("made.txt", "x"),
+            vec![
+                StreamDelta::ToolCall {
+                    stream_key: None,
+                    id: "r".into(),
+                    name: "read_file".into(),
+                    arguments: serde_json::json!({"path": "hello.txt"}).to_string(),
+                },
+                StreamDelta::Done,
+            ],
+            say("It says hi there."),
+        ]);
+        let (_home, cwd, mut agent) = setup(p);
+        agent.role = Role::Build;
+        agent.ctx.role = Role::Build;
+        let got = agent.btw("what does hello.txt say?").await.unwrap();
+        assert_eq!(got.answer, "It says hi there.");
+        assert_eq!(got.mode, Role::Build);
+        assert!(got.stopped.is_none());
+        assert!(!cwd.path().join("made.txt").exists());
+        assert!(agent.session.transcript.is_empty());
+        assert!(agent.btw("   ").await.is_err());
+    }
+
+    /// A no with a reason: the model reads the reason verbatim, then what
+    /// a plain no tells it. A plain no reads as it always has.
+    #[tokio::test]
+    async fn a_no_with_a_reason_reaches_the_model_verbatim() {
+        for reason in [Some("not on main — use the staging branch, please"), None] {
+            let p = ReplayProvider::scripted(vec![
+                call("bash", serde_json::json!({"command": "rm -rf src"})),
+                say("left it"),
+            ]);
+            let (_home, cwd, mut agent) = repo_setup(p);
+            std::fs::create_dir_all(cwd.path().join("src")).unwrap();
+            std::fs::write(cwd.path().join("src/a.rs"), "x\n").unwrap();
+            agent.role = Role::Build;
+            agent.ctx.role = Role::Build;
+            let answerer = answering(
+                &mut agent,
+                crate::user_io::Permission::Deny(reason.map(String::from)),
+            );
+            agent.turn("clean up").await.unwrap();
+            agent.ctx.user_io = None;
+            assert_eq!(answerer.join().unwrap().len(), 1);
+            assert!(cwd.path().join("src/a.rs").exists());
+            let told = agent
+                .session
+                .transcript
+                .iter()
+                .find(|m| m.role == "tool")
+                .map(|m| m.content.clone())
+                .unwrap();
+            match reason {
+                Some(why) => {
+                    assert!(
+                        told.starts_with(&format!("the user said no: {why}\n")),
+                        "{told}"
+                    );
+                    assert!(told.contains("denied by user: bash"), "{told}");
+                }
+                None => {
+                    assert!(told.starts_with("denied by user: bash"), "{told}");
+                    assert!(!told.contains("the user said no"), "{told}");
+                }
+            }
+        }
+    }
+
     /// A hat with a model of its own is run on it; the others follow the
     /// one every hat uses. The spend log names the model that ran, and the
     /// first call on a different model says what re-reading the
@@ -9943,7 +10209,8 @@ mod tests {
     /// No keeps the plan hat, and the plan hat still can't edit.
     #[tokio::test]
     async fn no_keeps_the_plan_hat() {
-        let (cwd, agent, events, _) = plan_then_offer_build(crate::user_io::Permission::Deny).await;
+        let (cwd, agent, events, _) =
+            plan_then_offer_build(crate::user_io::Permission::Deny(None)).await;
         assert_eq!(agent.role, Role::Plan);
         assert!(
             !events
@@ -11255,7 +11522,7 @@ mod tests {
                         whole,
                         change: *preview.expect("a rules change is shown"),
                     });
-                    let _ = reply.send(answer);
+                    let _ = reply.send(answer.clone());
                 }
             }
             asked
@@ -11291,7 +11558,7 @@ mod tests {
     #[tokio::test]
     async fn the_users_rules_change_only_when_they_say_yes() {
         use crate::user_io::Permission;
-        for (answer, saved) in [(Permission::Allow, true), (Permission::Deny, false)] {
+        for (answer, saved) in [(Permission::Allow, true), (Permission::Deny(None), false)] {
             let (home, _cwd, mut agent) = setup(rules_call("- Use British spelling."));
             // The plan hat changes nothing in the project; rules aren't in it.
             agent.role = Role::Plan;

@@ -14,9 +14,14 @@ const P = {
   ctx: null,         // the last context event
   product: null,
   redrawPalette: null, // the open palette's redraw, for your commands arriving
+  onClose: null,     // run once when the open sheet closes (the side question stops)
+  btw: null,         // the side question out: { question, show(ev), wait(line) }
 };
 
 function closeSheet() {
+  const done = P.onClose;
+  P.onClose = null;
+  if (done) done();
   const o = $("overlay");
   o.hidden = true;
   o.replaceChildren();
@@ -403,6 +408,7 @@ function commands() {
     ["Model", "provider", "Switch or add a connection, set API keys", null, () => openSettings("connections")],
     ["Model", "benchmark", "Tasks solved per dollar on the models you pick", null, () => openSettings("benchmark")],
     ["Context", "context", "Window use and what fills it", null, openContext],
+    ["Context", "btw", (S.wording && S.wording.btw && S.wording.btw.summary) || "Ask a side question on this conversation", null, openBtw],
     ["Context", "compact", (S.wording && S.wording.compact) || "Keep recent turns, extract the rest", null, () => call("compact")],
     ["Config", "tools", "How build mode asks this session: ask, always, yolo", null, () => toolsMenu($("tools-mode"))],
     ["Config", "settings", "Rounds, sandbox, inbound MCP, web, updates", null, () => openSettings("session")],
@@ -452,6 +458,67 @@ function runSlash(text) {
   if (own) { own.run(rest); return true; }
   call("send", { text });
   return true;
+}
+
+// /btw: a side question on the conversation, answered by the mode's own
+// model with read tools only, as the TUI's card. The answer is shown here
+// and never enters the conversation. Between turns only: while one runs, a
+// line steers it. Closing the popover while the question is out stops it.
+function openBtw(rest) {
+  const w = (S.wording && S.wording.btw) || {};
+  if (S.busy) { toast(w.busy || "/btw is asked between turns."); return; }
+  const input = el("input", { type: "text", placeholder: "A side question on this conversation", "aria-label": "Side question" });
+  input.value = rest || "";
+  const out = el("div", { class: "btw-answer" });
+  const foot = el("div", { class: "card-note btw-foot" });
+  const askBtn = el("button", { type: "button", class: "btn btn-yes" }, "Ask");
+  const ask = () => {
+    const q = input.value.trim();
+    if (!q) { toast(w.empty || "/btw needs a question"); return; }
+    if (S.busy) { toast(w.busy || "/btw is asked between turns."); return; }
+    if (P.btw && P.btw.question) return;
+    P.btw.question = q;
+    askBtn.disabled = true;
+    input.disabled = true;
+    out.replaceChildren();
+    foot.textContent = "";
+    call("btw", { question: q });
+  };
+  P.btw = {
+    question: null,
+    wait: (line) => { foot.textContent = line; },
+    show: (ev) => {
+      P.btw.question = null;
+      askBtn.disabled = false;
+      input.disabled = false;
+      out.replaceChildren(ev.answer ? markdown(ev.answer) : el("div", { class: "card-note err" }, "No answer: " + (ev.error || "the model said nothing")));
+      if (ev.answer && ev.error) out.append(el("div", { class: "card-note" }, "(" + ev.error + ")"));
+      foot.textContent = ev.footer || "";
+      input.select();
+    },
+  };
+  P.onClose = () => {
+    if (P.btw && P.btw.question) call("btw_stop");
+    P.btw = null;
+  };
+  askBtn.addEventListener("click", ask);
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !composing(e) && !e.repeat) { e.preventDefault(); ask(); }
+  });
+  showSheet("btw", el("div", { class: "sheet narrow", role: "dialog", "aria-label": "Side question" },
+    sheetHead("btw", "a side question · not in the conversation"),
+    el("div", { class: "dialog-body" },
+      el("div", { class: "btw-ask" }, input, askBtn),
+      out, foot)));
+  input.focus();
+  if (input.value.trim()) ask();
+}
+
+// A side question's events: the line while it is out, then its answer.
+function btwEvent(ev) {
+  if (!P.btw || P.btw.question !== ev.question) return;
+  if (ev.kind === "btw_waiting") P.btw.wait(ev.line || "");
+  else P.btw.show(ev);
 }
 
 function showHelp() {

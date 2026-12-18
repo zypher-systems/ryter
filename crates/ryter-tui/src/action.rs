@@ -90,6 +90,10 @@ pub enum Action {
     Context,
     /// Force a compact pass.
     Compact,
+    /// `/btw <question>`: a side question, between turns.
+    Btw(String),
+    /// Close a side question still out: stop it.
+    BtwStop,
     /// Switch the active connection.
     UseConnection(String),
     /// Persist an API key for `name`.

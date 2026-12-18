@@ -105,6 +105,10 @@ pub enum Cmd {
     Redo { force: bool },
     /// Shrink the transcript now.
     Compact,
+    /// `/btw`: a side question, between turns.
+    Btw(String),
+    /// The side question's popover closed while it was out: stop it.
+    BtwStop,
     /// Ask for the context gauge, with what fills it.
     Context,
     /// `ask`, `always` or `yolo`, for this session.
@@ -637,6 +641,13 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
     if let AgentEvent::Media { id, .. } = &ev {
         v["thumbs"] = json!(media_thumbs(s, id.as_deref()));
     }
+    // A side question's line under its answer, in the TUI's words.
+    if let AgentEvent::Btw {
+        mode, model, usd, ..
+    } = &ev
+    {
+        v["footer"] = json!(ryter_app::wording::btw_footer(mode.as_str(), model, *usd));
+    }
     // A saved output is named in the TUI's words.
     if let AgentEvent::ToolOutputSaved { bytes, .. } = &ev {
         v["line"] = json!(ryter_app::wording::saved_output(*bytes));
@@ -659,7 +670,8 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
     match &ev {
         // A check's answer is for now: a reloaded page doesn't say again
         // that a model chosen an hour ago couldn't be used.
-        AgentEvent::ToolLive { .. } | AgentEvent::ModelChecked { .. } => {}
+        // A side question is the popover's, never the conversation's.
+        AgentEvent::ToolLive { .. } | AgentEvent::ModelChecked { .. } | AgentEvent::Btw { .. } => {}
         // Streamed text is kept as one event per run of it: a reload draws
         // the same reply, without replaying every token.
         AgentEvent::Token { text } | AgentEvent::Reasoning { text } => {
@@ -1010,6 +1022,31 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
         Cmd::Context => {
             let _ = s.engine.work.send(Work::Context);
         }
+        Cmd::Btw(question) => {
+            // Between turns only, as in the TUI: a line now steers the turn.
+            if s.busy {
+                return notice(app, ryter_app::wording::BTW_BUSY);
+            }
+            let question = question.trim().to_string();
+            if question.is_empty() {
+                return notice(app, ryter_app::wording::BTW_EMPTY);
+            }
+            let model = btw_model(s);
+            let _ = app.emit(
+                AGENT_EVENT,
+                &json!({
+                    "kind": "btw_waiting",
+                    "question": question,
+                    "line": ryter_app::wording::btw_waiting(s.mode.as_str(), &model),
+                }),
+            );
+            let _ = s.engine.work.send(Work::Btw { question });
+        }
+        Cmd::BtwStop => {
+            if !s.busy {
+                s.engine.cancel.cancel();
+            }
+        }
         Cmd::SetTools(mode) => match ryter_core::ToolsMode::parse(&mode) {
             Some(m) => {
                 s.tools_mode = m.as_str().to_string();
@@ -1251,6 +1288,24 @@ fn changes_view(cwd: &Path, base: &str) -> Value {
     })
 }
 
+/// A card's answer as the window sends it: `"allow"`, `"always"`, or a
+/// no — `"deny"`, or `{"deny": "<reason>"}` from "No, and say why…".
+/// Anything else is a no too.
+fn permission_answer(answer: &Value) -> Permission {
+    match answer.as_str() {
+        Some("allow") => Permission::Allow,
+        Some("always") => Permission::Always,
+        _ => Permission::Deny(
+            answer
+                .get("deny")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|r| !r.is_empty())
+                .map(String::from),
+        ),
+    }
+}
+
 fn answer_card(s: &mut Session, app: &AppHandle, id: u64, answer: &Value) {
     let Some(pending) = s.pending.remove(&id) else {
         return;
@@ -1258,11 +1313,7 @@ fn answer_card(s: &mut Session, app: &AppHandle, id: u64, answer: &Value) {
     s.open.retain(|(i, _)| *i != id);
     match pending {
         Pending::Permission(tx) => {
-            let _ = tx.send(match answer.as_str() {
-                Some("allow") => Permission::Allow,
-                Some("always") => Permission::Always,
-                _ => Permission::Deny,
-            });
+            let _ = tx.send(permission_answer(answer));
         }
         Pending::Plan(tx) => {
             let a = match answer.as_str() {
@@ -1327,6 +1378,15 @@ fn commands(s: &Session) -> ryter_app::CatalogAt {
 
 /// The model each mode runs on, as the TUI's `View::model_of` has it: the
 /// mode's own where it has one, otherwise the session's (`all`).
+/// The model the mode on runs on: the one a side question goes to.
+fn btw_model(s: &Session) -> String {
+    let seats = mode_models(s);
+    seats[s.mode.as_str()]["model"]
+        .as_str()
+        .unwrap_or(&s.model)
+        .to_string()
+}
+
 fn mode_models(s: &Session) -> Value {
     seats(&s.cfg.hats, &s.connection, &s.model)
 }
@@ -1715,6 +1775,30 @@ fn strip_note(content: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// "No, and say why…" sends `{deny: reason}`; the plain No sends
+    /// `"deny"`, and an empty reason is a plain no.
+    #[test]
+    fn a_no_from_the_window_carries_its_reason() {
+        assert_eq!(permission_answer(&json!("allow")), Permission::Allow);
+        assert_eq!(permission_answer(&json!("always")), Permission::Always);
+        assert_eq!(permission_answer(&json!("deny")), Permission::Deny(None));
+        assert_eq!(
+            permission_answer(&json!({ "deny": " use the staging db " })),
+            Permission::Deny(Some("use the staging db".into()))
+        );
+        assert_eq!(
+            permission_answer(&json!({ "deny": "  " })),
+            Permission::Deny(None)
+        );
+        let js = include_str!("../ui/app.js");
+        assert!(js.contains("{ deny: r }"), "the card sends its reason");
+        assert!(
+            ryter_app::wording::all()["deny_reason"]["button"]
+                .as_str()
+                .is_some_and(|b| b == ryter_app::wording::DENY_REASON_BUTTON)
+        );
+    }
 
     /// The palette's Enter with no matching row still hands the typed line
     /// to the session (through `runSlash`, then as a message), so `review`

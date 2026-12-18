@@ -359,6 +359,17 @@ pub const COMMANDS: &[CommandSpec] = &[
         |_, _| Action::Compact,
     ),
     spec(
+        "btw",
+        &[],
+        Category::Context,
+        ryter_app::wording::BTW_SUMMARY,
+        Some("/btw <question>"),
+        false,
+        None,
+        false,
+        run_btw,
+    ),
+    spec(
         "spend",
         // `/budget` was the spend limits' command until 0.56.2; the habit
         // lands on what is spent.
@@ -683,6 +694,19 @@ pub fn reply_back(view: &View, back: usize) -> Result<String, String> {
         .checked_sub(back.max(1))
         .map(|i| replies[i].to_string())
         .ok_or_else(|| ryter_app::wording::no_reply_to_copy(back, replies.len()))
+}
+
+fn run_btw(view: &mut View, rest: &str) -> Action {
+    let question = rest.trim();
+    if view.busy {
+        view.warn(ryter_app::wording::BTW_BUSY);
+        Action::None
+    } else if question.is_empty() {
+        view.warn(ryter_app::wording::BTW_EMPTY);
+        Action::None
+    } else {
+        Action::Btw(question.to_string())
+    }
 }
 
 fn run_sessions(_view: &mut View, rest: &str) -> Action {

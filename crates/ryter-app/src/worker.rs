@@ -40,6 +40,14 @@ pub enum Work {
         /// Per-request cancellation when this turn came from MCP.
         inbound: Option<Arc<crate::host::InboundTurn>>,
     },
+    /// `/btw`: a side question on the conversation, answered by the
+    /// current mode's own model with read tools only. It comes back as
+    /// [`AgentEvent::Btw`] and never enters the conversation. The screens
+    /// send it between turns only (a message during a turn steers it).
+    Btw {
+        /// The question.
+        question: String,
+    },
     /// Fresh session.
     New,
     /// Tool permission mode.
@@ -671,6 +679,25 @@ pub fn run(init: WorkerInit) {
                     error: result.err().map(|e| e.to_string()),
                 });
             }
+            Ok(Work::Btw { question }) => {
+                let ev = match &mut agent {
+                    Some(a) => {
+                        a.ctx.cancel.reset();
+                        let mode = a.role;
+                        let model = a.mode_model();
+                        btw_event(&question, mode, &model, rt.block_on(a.btw(&question)))
+                    }
+                    None => AgentEvent::Btw {
+                        question,
+                        mode: Role::Plan,
+                        model: String::new(),
+                        answer: None,
+                        error: Some("no model connected: /provider sets one up".into()),
+                        usd: None,
+                    },
+                };
+                let _ = ev_tx.send(ev);
+            }
             Ok(Work::DraftCommit(paths)) => {
                 let (message, error) = match &mut agent {
                     Some(a) => match rt.block_on(a.draft_commit(&paths)) {
@@ -1055,6 +1082,36 @@ fn check_model_with(
         .map_err(|e| e.to_string())?;
     let p = http_provider(conn, key);
     rt.block_on(ryter_core::probe_model(&p, model))
+}
+
+/// What a side question came to, as the screens are told it.
+fn btw_event(
+    question: &str,
+    mode: Role,
+    model: &str,
+    got: ryter_core::Result<ryter_core::BtwAnswer>,
+) -> AgentEvent {
+    match got {
+        Ok(b) => AgentEvent::Btw {
+            question: question.to_string(),
+            mode: b.mode,
+            model: b.model,
+            answer: (!b.answer.is_empty()).then_some(b.answer),
+            error: b.stopped,
+            usd: b.usd,
+        },
+        Err(e) => AgentEvent::Btw {
+            question: question.to_string(),
+            mode,
+            model: model.to_string(),
+            answer: None,
+            error: Some(match e {
+                ryter_core::Error::Cancelled => "stopped".into(),
+                e => e.to_string(),
+            }),
+            usd: None,
+        },
+    }
 }
 
 fn send_err(tx: &mpsc::Sender<AgentEvent>, message: String) {

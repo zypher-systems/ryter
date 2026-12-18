@@ -293,6 +293,8 @@ fn apply_inner(view: &mut View, ev: &AgentEvent) {
         AgentEvent::Planned { .. } => {}
         // The commit panel shows the draft.
         AgentEvent::CommitDraft { .. } => {}
+        // The side question's card shows it; the chat never does.
+        AgentEvent::Btw { .. } => {}
         AgentEvent::Committed { summary, error } => match (summary, error) {
             (Some(s), _) => {
                 view.system(format!("committed {s}"));

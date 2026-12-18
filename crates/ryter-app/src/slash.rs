@@ -43,6 +43,7 @@ pub const BUILT_IN: &[&str] = &[
     "cancel",
     "context",
     "compact",
+    "btw",
     "spend",
     "budget",
     "settings",

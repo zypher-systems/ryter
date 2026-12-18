@@ -745,15 +745,34 @@ function card(c) {
     const risk = c.risk ? c.risk : c.strict
       ? "can't be undone: only Yes runs it"
       : c.no_undo ? "can change things · no checkpoint here, so /undo can't put it back" : "can change things · /undo covers the project's files";
+    // A no with a reason, as the TUI's `n` then a line: the model reads
+    // the reason verbatim. Enter sends it (empty is a plain no); Esc is a
+    // plain no, as on the card.
+    const dw = (S.wording && S.wording.deny_reason) || { label: "why?", hint: "(Enter to skip)", button: "No, and say why…" };
+    const why = el("input", { type: "text", class: "card-why", placeholder: dw.label + " " + dw.hint, "aria-label": dw.label });
+    why.hidden = true;
+    why.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" || composing(e) || e.repeat) return;
+      e.preventDefault();
+      const r = why.value.trim();
+      answer(c.id, r ? { deny: r } : "deny");
+    });
+    const sayWhy = el("button", { type: "button", class: "btn btn-no card-say-why", onclick: () => {
+      if (why.hidden) { why.hidden = false; why.focus(); return; }
+      const r = why.value.trim();
+      answer(c.id, r ? { deny: r } : "deny");
+    } }, dw.button);
     node = el("div", { class: "card" + (c.strict ? " strict" : "") },
       el("div", { class: "card-title" }, el("span", { class: "card-tag" }, "allow?"), el("span", {}, title)),
       c.asks ? el("div", { class: "card-note" }, "This command asks: " + c.asks) : null,
       el("div", { class: "card-cmd" }, c.summary),
       c.preview ? diffView(c.preview) : null,
       el("div", { class: "card-note" }, c.reads_only ? "It changes nothing." : risk),
+      why,
       el("div", { class: "card-actions" },
         btn("Yes", "btn-yes", "allow", "Enter"),
         btn("No", "btn-no", "deny", "N"),
+        sayWhy,
         c.scope && !c.strict
           ? el("button", { type: "button", class: "linkish card-always", onclick: yes("always") },
             "Yes, " + c.scope + " this session", el("span", { class: "kbd" }, "⇧Enter"))
@@ -1067,6 +1086,7 @@ function onAgent(ev) {
       drawSpend();
       break;
     case "context": drawContext(ev.tokens, ev.window, ev.pct, ev.window_assumed); break;
+    case "btw": case "btw_waiting": btwEvent(ev); break;
     case "compacted": sys(`compacted: ${kTokens(ev.before)} → ${kTokens(ev.after)} tokens`); break;
     case "todos": drawTodos(ev.items); break;
     case "hat_set": case "mode_changed":

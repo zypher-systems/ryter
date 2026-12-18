@@ -547,6 +547,11 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .dialog-body { padding: 16px; display: flex; flex-direction: column; gap: 10px; }
 .dialog-body input { background: var(--code); border: 1px solid var(--rule); border-radius: 6px; padding: 8px 10px; outline: none; }
 .dialog-body input:focus { border-color: var(--mode); }
+.btw-ask { display: flex; gap: 8px; }
+.btw-ask input { flex: 1; }
+.btw-answer { max-height: 50vh; overflow-y: auto; }
+.btw-answer:empty { display: none; }
+.btw-answer .err { color: var(--err); }
 .btn-danger { background: var(--err); color: #200b0a; border-color: transparent; }
 .seg-btn.on-plain { background: var(--sel); color: var(--fg); }
 

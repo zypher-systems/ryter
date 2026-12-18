@@ -1274,16 +1274,21 @@ fn gated_execute_inner(name: &str, args: &Value, ctx: &ToolContext) -> Result<To
                     crate::user_io::Permission::Allow | crate::user_io::Permission::Always => {
                         run_with_hooks(name, args, ctx)
                     }
-                    crate::user_io::Permission::Deny if ctx.cancel.is_cancelled() => {
+                    crate::user_io::Permission::Deny(_) if ctx.cancel.is_cancelled() => {
                         Err(crate::error::Error::Cancelled)
                     }
                     crate::user_io::Permission::TimedOut => Ok(ToolOutput::err(
                         crate::user_io::timed_out_waiting(&format!("{name} {OUTSIDE}"), &summary),
                     )),
-                    crate::user_io::Permission::Deny => Ok(ToolOutput::err(format!(
-                        "denied by user: {name} {summary} (outside the project). Work inside \
-                         the project instead, or ask the user where it should go"
-                    ))),
+                    crate::user_io::Permission::Deny(why) => {
+                        Ok(ToolOutput::err(crate::user_io::said_no(
+                            &format!(
+                                "denied by user: {name} {summary} (outside the project). Work \
+                                 inside the project instead, or ask the user where it should go"
+                            ),
+                            why.as_deref(),
+                        )))
+                    }
                 }
             }
             None => Ok(ToolOutput::err(format!(
@@ -1306,16 +1311,21 @@ fn gated_execute_inner(name: &str, args: &Value, ctx: &ToolContext) -> Result<To
                     crate::user_io::Permission::Allow | crate::user_io::Permission::Always => {
                         run_with_hooks(name, args, ctx)
                     }
-                    crate::user_io::Permission::Deny if ctx.cancel.is_cancelled() => {
+                    crate::user_io::Permission::Deny(_) if ctx.cancel.is_cancelled() => {
                         Err(crate::error::Error::Cancelled)
                     }
                     crate::user_io::Permission::TimedOut => Ok(ToolOutput::err(
                         crate::user_io::timed_out_waiting(&format!("{name} {SECRET}"), &summary),
                     )),
-                    crate::user_io::Permission::Deny => Ok(ToolOutput::err(format!(
-                        "denied by user: {name} {summary} (a secret file). Don't retry it: \
-                         tell the user what the file needs and let them write it"
-                    ))),
+                    crate::user_io::Permission::Deny(why) => {
+                        Ok(ToolOutput::err(crate::user_io::said_no(
+                            &format!(
+                                "denied by user: {name} {summary} (a secret file). Don't retry \
+                                 it: tell the user what the file needs and let them write it"
+                            ),
+                            why.as_deref(),
+                        )))
+                    }
                 }
             }
             None => Ok(ToolOutput::err(format!(
@@ -1460,17 +1470,23 @@ fn gated_execute_inner(name: &str, args: &Value, ctx: &ToolContext) -> Result<To
                         }
                         run_with_hooks(name, args, ctx)
                     }
-                    crate::user_io::Permission::Deny if ctx.cancel.is_cancelled() => {
+                    crate::user_io::Permission::Deny(_) if ctx.cancel.is_cancelled() => {
                         Err(crate::error::Error::Cancelled)
                     }
                     crate::user_io::Permission::TimedOut => Ok(ToolOutput::err(
                         crate::user_io::timed_out_waiting(name, &summary),
                     )),
                     // Said so the model doesn't ask again in other words.
-                    crate::user_io::Permission::Deny => Ok(ToolOutput::err(format!(
-                        "denied by user: {name} {summary}. Don't retry it or a variant of it: \
-                         carry on without it, or ask the user what they'd like instead"
-                    ))),
+                    crate::user_io::Permission::Deny(why) => {
+                        Ok(ToolOutput::err(crate::user_io::said_no(
+                            &format!(
+                                "denied by user: {name} {summary}. Don't retry it or a variant \
+                                 of it: carry on without it, or ask the user what they'd like \
+                                 instead"
+                            ),
+                            why.as_deref(),
+                        )))
+                    }
                 }
             }
             None => Ok(ToolOutput::err(format!(
@@ -1512,7 +1528,7 @@ fn run_as_root(name: &str, args: &Value, ctx: &ToolContext) -> Result<ToolOutput
     );
     match answer {
         crate::user_io::Permission::Allow | crate::user_io::Permission::Always => {}
-        crate::user_io::Permission::Deny if ctx.cancel.is_cancelled() => {
+        crate::user_io::Permission::Deny(_) if ctx.cancel.is_cancelled() => {
             return Err(crate::error::Error::Cancelled);
         }
         crate::user_io::Permission::TimedOut => {
@@ -1521,10 +1537,13 @@ fn run_as_root(name: &str, args: &Value, ctx: &ToolContext) -> Result<ToolOutput
                 &summary,
             )));
         }
-        crate::user_io::Permission::Deny => {
-            return Ok(ToolOutput::err(format!(
-                "denied by user: {name} {summary} (as root). Don't retry it: say what it was \
-                 for, and carry on with what doesn't need it"
+        crate::user_io::Permission::Deny(why) => {
+            return Ok(ToolOutput::err(crate::user_io::said_no(
+                &format!(
+                    "denied by user: {name} {summary} (as root). Don't retry it: say what it \
+                     was for, and carry on with what doesn't need it"
+                ),
+                why.as_deref(),
             )));
         }
     }
@@ -2365,7 +2384,7 @@ mod tests {
         c.user_io = Some(io);
         let asked = std::thread::spawn(move || match rx.recv().unwrap() {
             crate::user_io::UserRequest::Permission { tool, reply, .. } => {
-                let _ = reply.send(crate::user_io::Permission::Deny);
+                let _ = reply.send(crate::user_io::Permission::Deny(None));
                 tool
             }
             _ => String::new(),
@@ -2550,7 +2569,7 @@ mod tests {
                     let _ = reply.send(if yes {
                         crate::user_io::Permission::Allow
                     } else {
-                        crate::user_io::Permission::Deny
+                        crate::user_io::Permission::Deny(None)
                     });
                     (tool, strict, scope)
                 }
@@ -2950,7 +2969,7 @@ mod edit_tests {
         let args = json!({"path": "f.txt", "old_string": "old\n", "new_string": long});
         let t = std::thread::spawn(move || match rx.recv().unwrap() {
             crate::user_io::UserRequest::Permission { preview, reply, .. } => {
-                let _ = reply.send(crate::user_io::Permission::Deny);
+                let _ = reply.send(crate::user_io::Permission::Deny(None));
                 preview
             }
             _ => None,
@@ -3030,7 +3049,7 @@ mod allow_tests {
                     let _ = reply.send(if scope.is_some() {
                         crate::user_io::Permission::Always
                     } else {
-                        crate::user_io::Permission::Deny
+                        crate::user_io::Permission::Deny(None)
                     });
                 }
             }

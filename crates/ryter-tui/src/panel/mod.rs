@@ -4,6 +4,7 @@
 //! framework draws the shared chrome, dims what is behind, and drops a shadow.
 
 pub mod benchmark;
+pub mod btw;
 pub mod bug_report;
 pub mod changes;
 pub mod chrome;

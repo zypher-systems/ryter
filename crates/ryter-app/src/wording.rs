@@ -52,6 +52,52 @@ pub fn tools_mode(value: &str) -> &'static ToolsWording {
 /// otherwise, on the card in either screen.
 pub const SUDO_REMEMBER_DEFAULT: bool = true;
 
+/// A no with a reason: the card's field for it, after `n` in the TUI and
+/// behind "No, and say why…" in the window. The model reads the reason
+/// verbatim, as "the user said no: <reason>".
+pub const DENY_REASON_LABEL: &str = "why?";
+
+/// What the empty reason field says.
+pub const DENY_REASON_HINT: &str = " (Enter to skip)";
+
+/// The window's button that opens the reason field.
+pub const DENY_REASON_BUTTON: &str = "No, and say why…";
+
+/// The TUI's keys while the reason is typed.
+pub const DENY_REASON_KEYS: &str = "type why · ⏎ send the no · esc just no";
+
+/// `/btw` in both palettes.
+pub const BTW_SUMMARY: &str = "Ask a side question on this conversation: the mode's own model answers, reading only, and nothing enters the conversation";
+
+/// What both screens say to a `/btw` while a turn runs. A side question
+/// goes out between turns: it reads the conversation as it stands, and a
+/// line typed now is the turn's (it steers it).
+pub const BTW_BUSY: &str =
+    "/btw is asked between turns: ask it again when this one ends. A message now steers the turn.";
+
+/// What both screens say to a `/btw` with nothing after it.
+pub const BTW_EMPTY: &str = "/btw needs a question: /btw what does the parser do with tabs?";
+
+/// The side question's card while it is out: `plan · claude-opus-5.5
+/// reads…`.
+pub fn btw_waiting(mode: &str, model: &str) -> String {
+    format!("{mode} · {} reads the conversation…", short_model(model))
+}
+
+/// The line under a side question's answer: `plan · claude-opus-5.5 ·
+/// $0.004 · not in the conversation`.
+pub fn btw_footer(mode: &str, model: &str, usd: Option<f64>) -> String {
+    let cost = usd.map_or_else(|| "$?.??".to_string(), ryter_core::format_usd_fine);
+    format!(
+        "{mode} · {} · {cost} · not in the conversation",
+        short_model(model)
+    )
+}
+
+fn short_model(model: &str) -> &str {
+    model.rsplit('/').next().unwrap_or(model)
+}
+
 /// `/compact` in both palettes: it keeps the recent turns as they are and
 /// extracts the rest; it writes no summary.
 pub const COMPACT_SUMMARY: &str = "Keep recent turns, extract the rest";
@@ -124,6 +170,16 @@ pub fn all() -> serde_json::Value {
         "tools": TOOLS_MODES,
         "sudo_remember": SUDO_REMEMBER_DEFAULT,
         "compact": COMPACT_SUMMARY,
+        "btw": {
+            "summary": BTW_SUMMARY,
+            "busy": BTW_BUSY,
+            "empty": BTW_EMPTY,
+        },
+        "deny_reason": {
+            "label": DENY_REASON_LABEL,
+            "hint": DENY_REASON_HINT.trim(),
+            "button": DENY_REASON_BUTTON,
+        },
         "saved_output_title": SAVED_OUTPUT_TITLE,
         "prompt_file_title": PROMPT_FILE_TITLE,
         "prompt_file_note": PROMPT_FILE_NOTE,
