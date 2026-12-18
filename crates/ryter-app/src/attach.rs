@@ -108,7 +108,8 @@ impl Attachments {
         Ok(self.push(part))
     }
 
-    /// Bytes the screen already holds, named `name`.
+    /// Bytes the screen already holds, named `name`. Over the limits, they
+    /// are refused before anything is made of them.
     pub fn attach_bytes(&mut self, bytes: &[u8], name: &str) -> Result<&Attachment, String> {
         let part = media::from_bytes(name, bytes)?;
         Ok(self.push(part))
@@ -177,6 +178,9 @@ pub enum ClipboardError {
     NoImage,
     /// The program ran and failed.
     Failed(String),
+    /// Its image is over the most an image is sent at: the bytes read
+    /// before it was stopped.
+    TooBig(u64),
 }
 
 impl std::fmt::Display for ClipboardError {
@@ -185,6 +189,9 @@ impl std::fmt::Display for ClipboardError {
             Self::Missing(what) => f.write_str(what),
             Self::NoImage => f.write_str(NO_IMAGE),
             Self::Failed(why) => write!(f, "couldn't read the clipboard: {why}"),
+            Self::TooBig(read) => {
+                f.write_str(&media::too_big("the clipboard's image", *read, false))
+            }
         }
     }
 }
@@ -278,16 +285,35 @@ impl ClipboardProvider for SystemClipboard {
         else {
             return Err(ClipboardError::Missing(missing_clipboard_tool()));
         };
-        let out = Command::new(&program)
+        let failed =
+            |e: std::io::Error| ClipboardError::Failed(format!("{}: {e}", program.display()));
+        let mut child = Command::new(&program)
             .args(args)
             .stdin(std::process::Stdio::null())
-            .output()
-            .map_err(|e| ClipboardError::Failed(format!("{}: {e}", program.display())))?;
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(failed)?;
+        // Read no more than an image is sent at, and a byte past it to
+        // know it is over: a huge clipboard is never held whole.
+        let mut stdout = Vec::new();
+        let read = child.stdout.take().map_or(Ok(0), |out| {
+            use std::io::Read;
+            out.take(media::IMAGE_MAX_BYTES + 1)
+                .read_to_end(&mut stdout)
+        });
+        if stdout.len() as u64 > media::IMAGE_MAX_BYTES {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(ClipboardError::TooBig(stdout.len() as u64));
+        }
+        let status = child.wait().map_err(failed)?;
+        read.map_err(failed)?;
         // Both programs fail when the clipboard has no PNG to give.
-        if !out.status.success() || out.stdout.is_empty() {
+        if !status.success() || stdout.is_empty() {
             return Err(ClipboardError::NoImage);
         }
-        Ok(out.stdout)
+        Ok(stdout)
     }
 }
 
@@ -421,6 +447,23 @@ mod tests {
             path,
         };
         assert_eq!(x11.image().unwrap_err(), ClipboardError::NoImage);
+        // An image over the limit is stopped once the limit is read past,
+        // not read whole, and said with the limit.
+        let big = dir.path().join("big.png");
+        let mut bytes = PNG.to_vec();
+        bytes.resize(media::IMAGE_MAX_BYTES as usize * 3, 0);
+        std::fs::write(&big, &bytes).unwrap();
+        script("wl-paste", &format!("cat '{}'", big.display()));
+        let err = wayland.image().unwrap_err();
+        assert_eq!(err, ClipboardError::TooBig(media::IMAGE_MAX_BYTES + 1));
+        assert!(err.to_string().contains("an image is sent up to"), "{err}");
+        let mut tray = Attachments::default();
+        assert!(
+            tray.paste(&wayland)
+                .unwrap_err()
+                .contains("the clipboard's image is")
+        );
+        assert!(tray.is_empty());
     }
 
     #[test]

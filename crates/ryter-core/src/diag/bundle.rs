@@ -80,7 +80,8 @@ fn redact_value(v: &mut toml::Value, all: bool, scrub: &Scrubber) {
             *s = if all {
                 REDACTED.to_string()
             } else {
-                scrub.scrub(s)
+                // A string's whole value, as if in its quotes.
+                scrub.scrub_value(s)
             };
         }
         toml::Value::Array(a) => {
@@ -95,6 +96,14 @@ fn redact_value(v: &mut toml::Value, all: bool, scrub: &Scrubber) {
         }
         toml::Value::Table(t) => {
             for (k, x) in t.iter_mut() {
+                // A proxy's address stays, for what it says about the
+                // network; its password goes, however it is written.
+                if !all && k.eq_ignore_ascii_case("proxy") {
+                    if let toml::Value::String(url) = x {
+                        *url = scrub.scrub(&hide_proxy_password(url));
+                        continue;
+                    }
+                }
                 // An MCP server's environment and an HTTP hook's headers
                 // hold tokens under any name.
                 let every = all || secret_key(k) || matches!(k.as_str(), "env" | "headers");
@@ -102,6 +111,14 @@ fn redact_value(v: &mut toml::Value, all: bool, scrub: &Scrubber) {
             }
         }
         _ => {}
+    }
+}
+
+/// `url` with its password, if it has one, as [`REDACTED`].
+fn hide_proxy_password(url: &str) -> String {
+    match crate::net::password_span(url) {
+        Some(r) => format!("{}{REDACTED}{}", &url[..r.start], &url[r.end..]),
+        None => url.to_string(),
     }
 }
 
@@ -204,7 +221,9 @@ pub fn write(input: &Input<'_>) -> io::Result<Saved> {
          written:  {}\n\
          log level: {}\n\
          transcript: {}\n\n\
-         {REDACTED_NOTE}\n",
+         {REDACTED_NOTE}\n\n\
+         Text shaped like an address with a password (`name:word@host`) may show\n\
+         [redacted] where it was no password: more is taken out rather than one left in.\n",
         crate::VERSION,
         input.program,
         super::platform(),
@@ -469,6 +488,267 @@ mod tests {
         // A second report the same second doesn't overwrite the first.
         let again = write(&input(home.path(), out.path(), &scrub, None)).unwrap();
         assert_ne!(again.path, saved.path);
+    }
+
+    /// A proxy's password goes from both config files and the log, however
+    /// it is written: holding `@` or `/`, or with no scheme (#243's
+    /// review). The scrubber knows none of them word for word, as a
+    /// password shorter than a key's least is not known.
+    #[test]
+    fn a_proxy_password_goes_from_the_config_and_the_log() {
+        let cases = [
+            (
+                "http://user:p@ss@proxy:3128",
+                "p@ss",
+                "http://user:[redacted]@proxy:3128",
+            ),
+            (
+                "http://user:pa/ss@proxy:3128",
+                "pa/ss",
+                "http://user:[redacted]@proxy:3128",
+            ),
+            (
+                "user:password@proxy:3128",
+                "password",
+                "user:[redacted]@proxy:3128",
+            ),
+            // A space at either end of the password, in quotes (#243's
+            // third review).
+            (
+                "http://alice: pass@proxy:3128",
+                " pass",
+                "http://alice:[redacted]@proxy:3128",
+            ),
+            (
+                "alice:pass @proxy:3128",
+                "pass ",
+                "alice:[redacted]@proxy:3128",
+            ),
+        ];
+        for (url, password, shown) in cases {
+            // Shapes alone find a password with a space only in quotes.
+            let said = if password.contains(' ') {
+                format!("proxy = \"{url}\" refused the tunnel")
+            } else {
+                format!("proxy {url} refused the tunnel")
+            };
+            let home = tempfile::tempdir().unwrap();
+            fs::write(
+                home.path().join("config.toml"),
+                format!("[network]\nproxy = \"{url}\"\n"),
+            )
+            .unwrap();
+            let logs = home.path().join("logs");
+            let scrub = Scrubber::default();
+            let log = super::super::log::Log::new(
+                &logs,
+                super::super::log::Level::Debug,
+                scrub.clone(),
+                "test",
+            );
+            log.write(super::super::log::Level::Warn, "net", &said)
+                .unwrap();
+            // The log as written, before any report scrubs it again.
+            let written = fs::read_to_string(super::super::log::current_path(&logs)).unwrap();
+            assert!(!written.contains(password), "{url}: the log: {written}");
+            assert!(written.contains(shown), "{url}: the log: {written}");
+            let out = tempfile::tempdir().unwrap();
+            let mut inp = input(home.path(), out.path(), &scrub, None);
+            inp.effective_config = Some(format!(
+                "default_connection = \"mine\"\n[network]\nproxy = \"{url}\"\n"
+            ));
+            let saved = write(&inp).unwrap();
+            let files = unpack(&saved.path);
+            for want in [
+                "config/config.toml",
+                "config/effective.toml",
+                "logs/ryter.log",
+            ] {
+                let (name, text) = files
+                    .iter()
+                    .find(|(n, _)| n.ends_with(want))
+                    .unwrap_or_else(|| panic!("{want}: {files:?}"));
+                assert!(!text.contains(password), "{url}: {name} holds it: {text}");
+                assert!(text.contains(shown), "{url}: {name}: {text}");
+            }
+        }
+    }
+
+    /// The password, any run of four of its characters, or (shorter than
+    /// four) the password standing as a word of its own, in `out` when it
+    /// was not in `plain` (the same text with no address in it).
+    fn leaked(out: &str, pw: &str, plain: &str) -> Option<String> {
+        let chars: Vec<char> = pw.chars().collect();
+        if chars.len() < 4 {
+            // Anywhere it stands as a word of its own, not only where the
+            // log takes it out (in an address): a leak elsewhere counts.
+            let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+            let open = word(chars.first().copied());
+            let close = word(chars.last().copied());
+            let alone = out.match_indices(pw).any(|(i, _)| {
+                let end = i + pw.len();
+                !((open && word(out[..i].chars().next_back()))
+                    || (close && word(out[end..].chars().next())))
+            });
+            return alone.then(|| pw.to_string());
+        }
+        chars
+            .windows(4)
+            .map(|w| w.iter().collect::<String>())
+            .find(|run| out.contains(run.as_str()) && !plain.contains(run.as_str()))
+    }
+
+    /// Every proxy address `check_proxy` reads, and the ones it refuses,
+    /// with passwords made to slip past a pattern: none of the password
+    /// (nor four of its characters in a row) is left in a log line, in an
+    /// error, or in a bug report's `config/config.toml` and
+    /// `config/effective.toml` (#243's review). Twice: with the configured
+    /// password known word for word, as a session has it, and with the
+    /// shapes alone, for an address that isn't the configured one.
+    #[test]
+    fn no_proxy_password_survives_in_any_form() {
+        use super::super::log::{Level, Log};
+        let schemes = ["http://", "https://", "socks5://", "socks5h://", ""];
+        let hosts = ["10.0.0.1", "proxy.corp", "[::1]", "[2001:db8::7]"];
+        let ports = ["", ":3128"];
+        let passwords = [
+            "pa'ss",
+            "p@ss",
+            "pa/ss",
+            "p:ss",
+            "p%40ss",
+            "pa ss",
+            "pa#ss",
+            "p?ss",
+            "x",
+            "pässword",
+            "p;s,s=!",
+            "pa\"ss",
+            "a@b:c/d",
+            // Spaces at either end (#243's third review).
+            " pass",
+            "pass ",
+        ];
+        let plain = "proxy  refused the tunnel; via  (as typed: proxy = \"\")";
+        let mut table = Vec::new();
+        for scheme in schemes {
+            for host in hosts {
+                for port in ports {
+                    for pw in passwords {
+                        let url = format!("{scheme}alice:{pw}@{host}{port}");
+                        let read = crate::net::check_proxy(&url);
+                        table.push(format!(
+                            "{url:45} {}",
+                            if read.is_ok() { "read" } else { "refused" }
+                        ));
+                        // Every form it may be printed in: as typed, and as
+                        // a URL prints it (`pa%20ss`).
+                        let printed = crate::net::check_proxy(&url)
+                            .ok()
+                            .flatten()
+                            .and_then(|u| reqwest::Url::parse(&u).ok())
+                            .map(|u| u.to_string())
+                            .unwrap_or_else(|| url.clone());
+                        let mut forms = crate::net::proxy_passwords(&url);
+                        forms.push(pw.to_string());
+                        let check = |what: &str, out: &str| {
+                            for f in &forms {
+                                if let Some(run) = leaked(out, f, plain) {
+                                    panic!("{url}: {what} leaks {run:?}: {out}");
+                                }
+                            }
+                        };
+                        // The errors: check_proxy's, and the network
+                        // settings' line in the doctor.
+                        if let Err(e) = &read {
+                            check("check_proxy's error", e);
+                        }
+                        let net = crate::net::Net::build(
+                            &crate::config::NetworkConfig {
+                                proxy: Some(url.clone()),
+                                ..Default::default()
+                            },
+                            &crate::net::ProcessEnv::default(),
+                            None,
+                        );
+                        check("the doctor's proxy line", &net.proxy_line().1);
+                        let text = format!(
+                            "proxy {url} refused the tunnel; via {printed} (as typed: proxy = \"{url}\")"
+                        );
+                        let mut known = Scrubber::default();
+                        known.add_exact(crate::net::proxy_passwords(&url));
+                        let spaced = pw.contains(' ');
+                        for (who, scrub) in [("known", &known), ("shapes", &Scrubber::default())] {
+                            let log = Log::new(
+                                Path::new("/nonexistent"),
+                                Level::Debug,
+                                scrub.clone(),
+                                "t",
+                            );
+                            let line = log.line(0, Level::Warn, "net", &text);
+                            // Shapes alone: a password with a space is found
+                            // in quotes only; the configured one everywhere.
+                            if who == "shapes" && spaced {
+                                let quoted =
+                                    log.line(0, Level::Warn, "net", &format!("proxy = \"{url}\""));
+                                check("the log line (shapes, quoted)", &quoted);
+                                continue;
+                            }
+                            check(&format!("the log line ({who})"), &line);
+                        }
+                    }
+                }
+            }
+        }
+        // The bug report: the address in config.toml, as the configured
+        // proxy and hand-written under another key, and in the effective
+        // config, for one of each scheme and host with every password.
+        for scheme in schemes {
+            for host in hosts {
+                for pw in passwords {
+                    let url = format!("{scheme}alice:{pw}@{host}:3128");
+                    let quoted = toml::Value::String(url.clone()).to_string();
+                    let home = tempfile::tempdir().unwrap();
+                    fs::write(
+                        home.path().join("config.toml"),
+                        format!(
+                            "[network]\nproxy = {quoted}\n\n[mcp_servers.up]\ncommand = \"srv\"\nargs = [\"--upstream\", {quoted}]\nnote = {quoted}\n"
+                        ),
+                    )
+                    .unwrap();
+                    let mut known = Scrubber::default();
+                    known.add_exact(crate::net::proxy_passwords(&url));
+                    let mut forms = crate::net::proxy_passwords(&url);
+                    forms.push(pw.to_string());
+                    for (who, scrub) in [("known", known), ("shapes", Scrubber::default())] {
+                        let out = tempfile::tempdir().unwrap();
+                        let mut inp = input(home.path(), out.path(), &scrub, None);
+                        inp.effective_config = Some(format!("[network]\nproxy = {quoted}\n"));
+                        let saved = write(&inp).unwrap();
+                        let files = unpack(&saved.path);
+                        for want in ["config/config.toml", "config/effective.toml"] {
+                            let (name, text) = files
+                                .iter()
+                                .find(|(n, _)| n.ends_with(want))
+                                .unwrap_or_else(|| panic!("{want}: {files:?}"));
+                            for f in &forms {
+                                if let Some(run) = leaked(
+                                    text,
+                                    f,
+                                    "[network]\nproxy = \nargs = srv --upstream note",
+                                ) {
+                                    panic!("{url} ({who}): {name} leaks {run:?}: {text}");
+                                }
+                            }
+                            assert!(text.contains(host), "{url}: the host stays: {text}");
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(table.len(), 5 * 4 * 2 * passwords.len());
+        assert!(table.iter().any(|l| l.ends_with(" read")));
+        assert!(table.iter().any(|l| l.ends_with(" refused")));
     }
 
     #[test]

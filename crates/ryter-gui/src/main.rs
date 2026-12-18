@@ -333,11 +333,29 @@ fn commit(paths: Vec<String>, message: String, receipt: bool, cmds: Cmds<'_>) {
 fn attach_bytes(request: tauri::ipc::Request<'_>, cmds: Cmds<'_>) -> Result<(), String> {
     match request.body() {
         tauri::ipc::InvokeBody::Raw(bytes) => {
+            // Over every limit: refused here, not copied to the session.
+            if let Some(why) = pasted_too_big(bytes) {
+                return Err(why);
+            }
             let _ = cmds.send(Cmd::AttachBytes(bytes.clone()));
             Ok(())
         }
         tauri::ipc::InvokeBody::Json(_) => Err("a pasted file comes as its bytes".into()),
     }
+}
+
+/// Why a pasted file's bytes are refused before the session sees them:
+/// over the most a PDF or an image is sent at, by their kind.
+fn pasted_too_big(bytes: &[u8]) -> Option<String> {
+    use ryter_core::media;
+    let size = bytes.len() as u64;
+    let pdf = media::sniff(bytes) == Some("application/pdf");
+    let cap = if pdf {
+        media::PDF_MAX_BYTES
+    } else {
+        media::IMAGE_MAX_BYTES
+    };
+    (size > cap).then(|| media::too_big("the pasted file", size, pdf))
 }
 
 /// Ctrl+V where the page could read no image: the system clipboard's.
@@ -755,5 +773,27 @@ mod tests {
         assert!(parse(&["--resume", "-c"]).is_err());
         assert!(parse(&["--resume="]).is_err());
         assert!(parse(&["-c", "--resume", "0193"]).is_err());
+    }
+
+    /// A paste over its kind's limit is refused before it is copied to the
+    /// session, said in the session's own words.
+    #[test]
+    fn a_pasted_file_over_its_limit_is_refused_at_once() {
+        use ryter_core::media;
+        assert_eq!(pasted_too_big(media::SAMPLE_PNG), None);
+        let mut png = media::SAMPLE_PNG.to_vec();
+        png.resize(media::IMAGE_MAX_BYTES as usize + 1, 0);
+        let why = pasted_too_big(&png).unwrap();
+        assert!(why.contains("an image is sent up to"), "{why}");
+        // A PDF has its own, larger limit.
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        pdf.resize(media::IMAGE_MAX_BYTES as usize + 1, b' ');
+        assert_eq!(pasted_too_big(&pdf), None);
+        pdf.resize(media::PDF_MAX_BYTES as usize + 1, b' ');
+        assert!(
+            pasted_too_big(&pdf)
+                .unwrap()
+                .contains("a PDF is sent up to")
+        );
     }
 }
