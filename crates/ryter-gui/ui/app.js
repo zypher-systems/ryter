@@ -536,7 +536,9 @@ function sys(text, level) {
 function forceOffer(ev) {
   staleForce();
   const verb = ev.redo ? "redo" : "undo";
-  const btn = el("button", { class: "btn force", title: `${verb} anyway, over your edits; ${ev.redo ? "/undo" : "/redo"} brings your version back` }, ev.redo ? "Force redo" : "Force undo");
+  // A forced undo keeps the user's version for Redo; a forced redo keeps
+  // nothing of it, so its button promises nothing back.
+  const btn = el("button", { class: "btn force", title: ev.redo ? "Redo anyway, over your edits: they aren't kept" : "Undo anyway, over your edits; Redo brings your version back" }, ev.redo ? "Force redo" : "Force undo");
   btn.addEventListener("click", () => {
     if (btn.disabled) return;
     btn.disabled = true;
@@ -549,7 +551,7 @@ function forceOffer(ev) {
   const p = ev.paths || [];
   const files = p.length === 1 ? p[0] : p.length === 2 ? `${p[0]} and ${p[1]}` : `${p[0]}, ${p[1]} and ${p.length - 2} more files`;
   const text = ev.redo
-    ? `not redone: you changed ${files} since the undo. Force redoes it anyway.`
+    ? `not redone: you changed ${files} since the undo. Force redoes it anyway, and your edits to them are lost.`
     : `not undone: you changed ${files} since that turn, and undoing it would lose your edits. Force undoes it anyway (Redo brings your version back); Changes shows the diff.`;
   push(el("div", { class: "sys warn" }, el("span", {}, p.length ? text : ev.message), " ", btn));
 }

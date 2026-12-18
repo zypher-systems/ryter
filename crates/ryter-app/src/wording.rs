@@ -27,7 +27,7 @@ pub const TOOLS_MODES: [ToolsWording; 3] = [
     },
     ToolsWording {
         value: "always",
-        short: "allows edits",
+        short: "yes in the project",
         prose: "a yes to everything inside the project; writes outside it and to the project's .env still ask.",
         warn: true,
     },
@@ -90,7 +90,7 @@ mod tests {
     fn the_window_gets_the_same_words() {
         let v = all();
         assert_eq!(v["tools"][2]["prose"], TOOLS_MODES[2].prose);
-        assert_eq!(v["tools"][1]["short"], "allows edits");
+        assert_eq!(v["tools"][1]["short"], "yes in the project");
         assert_eq!(v["sudo_remember"], true);
         assert_eq!(v["compact"], COMPACT_SUMMARY);
     }

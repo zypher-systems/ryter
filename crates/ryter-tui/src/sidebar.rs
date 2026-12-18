@@ -22,11 +22,12 @@ pub fn hat_name(hat: Role) -> &'static str {
     hat.hat().as_str()
 }
 
-/// What the hat may do, in two or three words.
-pub fn hat_may(hat: Role) -> &'static str {
+/// What the hat may do, in two or three words: build's follows the tools
+/// mode, in the words the window's rail shows.
+pub fn hat_may(hat: Role, tools_mode: &str) -> &'static str {
     match hat {
         Role::Plan | Role::Audit | Role::Scribe => "read only",
-        Role::Build | Role::Crew => "asks when risky",
+        Role::Build | Role::Crew => ryter_app::wording::tools_mode(tools_mode).short,
     }
 }
 

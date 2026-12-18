@@ -391,7 +391,7 @@ fn draw_hat(
         y + 2,
         sidebar::ends(
             vec![Span::styled(
-                format!("   {}", sidebar::hat_may(hat)),
+                format!("   {}", sidebar::hat_may(hat, &view.perm_mode)),
                 sty(may_color, bg),
             )],
             vec![Span::styled(turn_s, sty(theme.dim, bg))],

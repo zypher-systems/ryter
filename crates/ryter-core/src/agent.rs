@@ -3939,7 +3939,8 @@ impl Agent {
         if !clash.is_empty() && !force {
             return Ok(UndoOutcome {
                 message: format!(
-                    "not redone: you changed {} since the undo. `/redo force` redoes it anyway.",
+                    "not redone: you changed {} since the undo. `/redo force` redoes it \
+                     anyway, and your edits to them are lost.",
                     list(&clash)
                 ),
                 clash,
