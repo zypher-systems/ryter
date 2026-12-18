@@ -93,24 +93,59 @@ pub fn attach_paths(tray: &mut Attachments, paths: &[PathBuf]) -> Vec<String> {
 
 /// What went with a message and its words, kept until the worker stores
 /// them.
-pub type Sent = Option<(Attachments, String)>;
+#[derive(Debug, Clone)]
+pub struct Handed {
+    pub tray: Attachments,
+    pub text: String,
+    /// The turn that carries them has started. Until then an error or a
+    /// turn's end is some earlier work's (a failed reconnect, a turn queued
+    /// ahead), not this message's: nothing comes back for it.
+    pub started: bool,
+}
+
+/// The files of the message on its way, if it had any.
+pub type Sent = Option<Handed>;
 
 /// The tray, to go with message `text`: it empties, and a copy is kept in
 /// `sent` until the worker says it stored the files (its media event) or
-/// the turn ends without them ([`take_back`]).
+/// the turn ends without them ([`take_back`]). The tray empties as the
+/// shared [`Attachments::take`] empties it: chips number from 1 again, and
+/// `pasted image N` keeps counting across messages, as in the TUI.
 pub fn hand_over(tray: &mut Attachments, sent: &mut Sent, text: &str) -> Vec<Part> {
-    let parts = tray.parts();
-    if !parts.is_empty() {
-        *sent = Some((std::mem::take(tray), text.to_string()));
+    if tray.is_empty() {
+        return Vec::new();
     }
+    let copy = tray.clone();
+    let parts = tray.take();
+    *sent = Some(Handed {
+        tray: copy,
+        text: text.to_string(),
+        started: false,
+    });
     parts
 }
 
-/// The turn ended and the files never got stored (a model without vision
-/// refused them, at once): they go back in the tray, and the message's
-/// words are returned for the box. A tray filled since is left as it is.
+/// A turn started. The worker runs its work in order, so this is the turn
+/// carrying the files handed over, unless another was queued ahead of it
+/// (an inbound prompt sent in the same instant), which the events can't
+/// tell apart.
+pub fn turn_started(sent: &mut Sent) {
+    if let Some(h) = sent {
+        h.started = true;
+    }
+}
+
+/// The turn that carried the files ended and they never got stored (a
+/// model without vision refused them, at once): they go back in the tray,
+/// and the message's words are returned for the box. Nothing comes back
+/// before that turn started, and a tray filled since is left as it is.
 pub fn take_back(tray: &mut Attachments, sent: &mut Sent) -> Option<String> {
-    let (back, text) = sent.take()?;
+    if !sent.as_ref().is_some_and(|h| h.started) {
+        return None;
+    }
+    let Handed {
+        tray: back, text, ..
+    } = sent.take()?;
     if !tray.is_empty() {
         return None;
     }
@@ -183,8 +218,9 @@ pub fn choose_files(
 #[cfg_attr(target_os = "linux", allow(dead_code))]
 pub const NO_DIALOG: &str = "There's no file dialog here yet: drop the file on the window, paste it, or type /attach <path>.";
 
-/// Said when an image is sent while a turn runs: a steer is words only.
-pub const NOT_WHILE_BUSY: &str = "Images and PDFs go with a new message, not into a running turn: wait for it to end, or stop it (Esc).";
+/// Said when only images are sent while a turn runs: a steer is words
+/// only, and the files wait in the tray for the next message.
+pub const NOT_WHILE_BUSY: &str = "Images and PDFs go with a new message, not into a running turn: they wait beside the box until it ends, or stop it (Esc).";
 
 #[cfg(test)]
 mod tests {
@@ -247,6 +283,7 @@ mod tests {
         let parts = hand_over(&mut tray, &mut sent, "what is wrong?");
         assert_eq!(parts.len(), 1);
         assert!(tray.is_empty());
+        turn_started(&mut sent);
         assert_eq!(
             take_back(&mut tray, &mut sent).as_deref(),
             Some("what is wrong?")
@@ -256,9 +293,39 @@ mod tests {
         // Stored: the media event took the copy, and the turn's end gives
         // nothing back.
         hand_over(&mut tray, &mut sent, "again");
+        turn_started(&mut sent);
         sent.take();
         assert!(take_back(&mut tray, &mut sent).is_none());
         assert!(tray.is_empty());
+    }
+
+    /// An error from work queued before the message (a reconnect that
+    /// failed) gives nothing back: the turn still runs and sends the files.
+    #[test]
+    fn nothing_comes_back_before_the_turn_starts() {
+        let mut tray = Attachments::default();
+        let mut sent: Sent = None;
+        tray.attach_bytes(PNG, "shot.png").unwrap();
+        hand_over(&mut tray, &mut sent, "look");
+        assert!(take_back(&mut tray, &mut sent).is_none());
+        assert!(tray.is_empty(), "the chip stays gone");
+        assert!(sent.is_some(), "the copy is kept for the turn");
+        turn_started(&mut sent);
+        assert_eq!(take_back(&mut tray, &mut sent).as_deref(), Some("look"));
+    }
+
+    /// Sending empties the tray as the shared `take` does: chips number
+    /// from 1 again, pasted images keep counting.
+    #[test]
+    fn pasted_images_keep_counting_across_messages() {
+        let mut tray = Attachments::default();
+        let mut sent: Sent = None;
+        let png = ryter_app::attach::FixedClipboard(Some(PNG.to_vec()));
+        assert_eq!(tray.paste(&png).unwrap().name, "pasted image 1");
+        hand_over(&mut tray, &mut sent, "one");
+        let next = tray.paste(&png).unwrap();
+        assert_eq!(next.name, "pasted image 2");
+        assert_eq!(next.chip(), "[image 1]");
     }
 
     #[test]

@@ -510,7 +510,12 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
     // the page), as the TUI puts them on its row.
     let mut note = None;
     match &ev {
-        AgentEvent::TurnStarted { .. } => s.busy = true,
+        AgentEvent::TurnStarted { .. } => {
+            s.busy = true;
+            // The worker runs work in order: a turn starting after the
+            // files were handed over is theirs.
+            crate::attach::turn_started(&mut s.sent);
+        }
         AgentEvent::TurnFinished { .. } | AgentEvent::Cancelled => {
             s.busy = false;
             give_back(s, app);
@@ -763,11 +768,12 @@ fn emit_tray(s: &Session, app: &AppHandle, restore: Option<&str>) {
     let _ = app.emit(ATTACHMENTS_EVENT, &v);
 }
 
-/// A turn ended before the worker stored what went with its message (a
+/// The turn that carried the files ended before the worker stored them (a
 /// model without vision refused it, before anything was sent): the files
 /// go back beside the box, with the message's words, to send again on
-/// another model. The refusal comes at once, so the tray is still empty
-/// then; one filled since is left as it is.
+/// another model. An error before that turn started (a failed reconnect
+/// queued ahead of it) gives nothing back. The refusal comes at once, so
+/// the tray is still empty then; one filled since is left as it is.
 fn give_back(s: &mut Session, app: &AppHandle) {
     if let Some(text) = crate::attach::take_back(&mut s.tray, &mut s.sent) {
         emit_tray(s, app, Some(&text));
@@ -779,8 +785,8 @@ fn give_back(s: &mut Session, app: &AppHandle) {
 fn media_thumbs(s: &mut Session, id: Option<&str>) -> Vec<Value> {
     match id {
         None => match s.sent.take() {
-            Some((tray, _)) => {
-                let parts = tray.parts();
+            Some(h) => {
+                let parts = h.tray.parts();
                 crate::attach::thumbs(&parts)
             }
             None => Vec::new(),
@@ -823,8 +829,9 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
             if text.is_empty() && s.tray.is_empty() {
                 return;
             }
-            // A steer is words only: the images wait for a new message.
-            if s.busy && !s.tray.is_empty() {
+            // A steer is words only: its words go now, and the images wait
+            // in the tray for a new message.
+            if s.busy && text.is_empty() {
                 return say(app, crate::attach::NOT_WHILE_BUSY, Some("warn"));
             }
             // A slash line is read as the TUI reads it (ryter-app's `slash`);

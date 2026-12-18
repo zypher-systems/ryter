@@ -1175,13 +1175,16 @@ function send() {
   const text = input.value.trim();
   const files = S.attached.length > 0;
   if (!text && !files) return;
-  // A steer is words only: the session says so too.
-  if (files && S.busy) { toast("Images and PDFs go with a new message, not into a running turn: wait for it to end, or stop it (Esc)."); return; }
+  // A steer is words only: with no words there is nothing to send now, and
+  // the files wait beside the box (the session says so too).
+  if (!text && S.busy) { toast("Images and PDFs go with a new message, not into a running turn: they wait beside the box until it ends, or stop it (Esc)."); return; }
   input.value = "";
   grow();
   // A command: the window's own run here; your commands and skills go to
   // the session, which shows the line once it is sent ("sent").
   if (text.startsWith("/") && runSlash(text)) return;
+  // A steer's words go now; the files stay in the tray for the next message.
+  if (files && S.busy) toast("Your words went to the running turn; the images and PDFs wait for your next message.");
   userMsg(text, S.busy);
   call("send", { text });
 }
