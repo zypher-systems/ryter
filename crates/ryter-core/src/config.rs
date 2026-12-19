@@ -115,14 +115,29 @@ pub struct Config {
     /// Non-fatal load warnings (unknown `[ui]` keys). Never serialized.
     #[serde(skip)]
     pub warnings: Vec<String>,
-    /// `[ui]` as the user's own files had it, and as it stood once a
-    /// trusted project's file was laid over it: `None` when no project
-    /// file was read. A save of `settings.toml` writes the user's own
-    /// value for each key the project set and no screen has changed since,
-    /// so a project's `[ui]` never follows the user into other projects.
-    /// Never serialized.
+    /// The keys `settings.toml` is saved from whole that a trusted
+    /// project's file may set, as the user's own files had them and as
+    /// they stood once the project's file was laid over them: `None` when
+    /// no project file was read. Never serialized.
     #[serde(skip)]
-    pub ui_beneath_project: Option<Box<(UiConfig, UiConfig)>>,
+    pub beneath_project: Option<Box<BeneathProject>>,
+}
+
+/// What a trusted project's `.ryter/config.toml` may set of the keys a
+/// save writes to `settings.toml` from the whole [`Config`]: each as
+/// `(the user's own, as loaded with the project's)`. A save writes the
+/// user's own value for each key the project set and no screen has
+/// changed since, so a project's value never follows the user into every
+/// other project. The rest of what a save writes from the config
+/// (`[sandbox]`, `[mcp]`, `[update]`, `[features]`, `[search]`, `[ui]
+/// notify`) a project can't set at all, and the tools mode no file of a
+/// project names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BeneathProject {
+    /// `[ui]`, key by key.
+    pub ui: (UiConfig, UiConfig),
+    /// `[limits] rounds`.
+    pub rounds: (u32, u32),
 }
 
 impl Default for Config {
@@ -159,7 +174,7 @@ impl Default for Config {
             reasoning_effort: BTreeMap::new(),
             model_reasoning: BTreeMap::new(),
             warnings: Vec::new(),
-            ui_beneath_project: None,
+            beneath_project: None,
         }
     }
 }
@@ -1436,6 +1451,15 @@ pub fn load_at(home: &Path, project_root: Option<&Path>, trusted: bool) -> Resul
                 let own_browser = cfg.browser.clone();
                 let own_cache = cfg.cache.clone();
                 let own_ui = cfg.ui.clone();
+                let own_rounds = cfg.limits.rounds;
+                // The sandbox, inbound MCP and updates guard the user's
+                // whole machine: a repository could turn the sandbox off,
+                // open inbound MCP with dangerous commands allowed, or stop
+                // Ryter from updating, for itself and, through a save, for
+                // every project.
+                let own_sandbox = cfg.sandbox.clone();
+                let own_mcp = cfg.mcp.clone();
+                let own_update = cfg.update;
                 // The project's hooks are marked as its own: a repository
                 // can't approve what the gate asks about.
                 let own_hooks = cfg.hooks.len();
@@ -1510,9 +1534,31 @@ pub fn load_at(home: &Path, project_root: Option<&Path>, trusted: bool) -> Resul
                     ));
                     cfg.ui.notify = own_ui.notify.clone();
                 }
-                if cfg.ui != own_ui {
-                    cfg.ui_beneath_project = Some(Box::new((own_ui, cfg.ui.clone())));
+                if cfg.sandbox != own_sandbox {
+                    cfg.warnings.push(format!(
+                        "{}: [sandbox] ignored; the sandbox profile is chosen in your own settings only",
+                        project.display()
+                    ));
+                    cfg.sandbox = own_sandbox;
                 }
+                if cfg.mcp != own_mcp {
+                    cfg.warnings.push(format!(
+                        "{}: [mcp] ignored; inbound MCP and what it may run are set in your own settings only",
+                        project.display()
+                    ));
+                    cfg.mcp = own_mcp;
+                }
+                if cfg.update != own_update {
+                    cfg.warnings.push(format!(
+                        "{}: [update] ignored; how Ryter updates itself is set in your own settings only",
+                        project.display()
+                    ));
+                    cfg.update = own_update;
+                }
+                cfg.beneath_project = Some(Box::new(BeneathProject {
+                    ui: (own_ui, cfg.ui.clone()),
+                    rounds: (own_rounds, cfg.limits.rounds),
+                }));
                 // Only a key the project's file itself holds makes its mode
                 // matter: the merged config also carries the user's own key,
                 // which refused every trusted project with a plain 0644
@@ -2207,6 +2253,14 @@ struct LogsFile {
     level: Option<String>,
 }
 
+/// `[limits]` in `config.toml`: only the keys present win.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+struct LimitsFile {
+    rounds: Option<u32>,
+    check_rounds: Option<u32>,
+}
+
 /// `settings.toml`'s `[map]`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -2448,7 +2502,7 @@ pub fn save_settings_with(home: &Path, cfg: &Config, changes: &SettingsChanges) 
     }
     let file = SettingsFile {
         schema: Some(crate::schema::WRITES),
-        rounds: Some(cfg.limits.rounds),
+        rounds: Some(rounds_to_save(cfg)),
         sandbox: Some(cfg.sandbox.profile.clone()),
         tools: Some(cfg.tools_mode.clone()),
         inbound: Some(cfg.mcp.inbound),
@@ -2482,10 +2536,10 @@ pub fn save_settings_with(home: &Path, cfg: &Config, changes: &SettingsChanges) 
 /// project at the next change of any setting.
 fn ui_to_save(cfg: &Config) -> UiFile {
     let now = UiFile::from(&cfg.ui);
-    let Some(beneath) = &cfg.ui_beneath_project else {
+    let Some(beneath) = &cfg.beneath_project else {
         return now;
     };
-    let (own, loaded) = &**beneath;
+    let (own, loaded) = &beneath.ui;
     let table = |ui: &UiConfig| match toml::Value::try_from(UiFile::from(ui)) {
         Ok(toml::Value::Table(t)) => t,
         _ => toml::map::Map::new(),
@@ -2500,6 +2554,16 @@ fn ui_to_save(cfg: &Config) -> UiFile {
         }
     }
     toml::Value::Table(out).try_into().unwrap_or(now)
+}
+
+/// The `[limits] rounds` a save writes: the config's, unless a trusted
+/// project's file set it and no screen has changed it since the load,
+/// when it is the user's own.
+fn rounds_to_save(cfg: &Config) -> u32 {
+    match &cfg.beneath_project {
+        Some(b) if cfg.limits.rounds == b.rounds.1 => b.rounds.0,
+        _ => cfg.limits.rounds,
+    }
 }
 
 /// Write `body` to `path`, readable by its owner only (0600 on Unix). A
@@ -2667,8 +2731,10 @@ struct ConfigFile {
     browser: Option<BrowserConfig>,
     cache: Option<CacheFile>,
     permissions: Option<crate::permissions::Permissions>,
+    // Key by key: a project that sets `check_rounds` keeps the user's
+    // `rounds`.
     #[serde(default)]
-    limits: Option<LimitsConfig>,
+    limits: Option<LimitsFile>,
     scout: Option<ScoutConfig>,
     map: Option<MapConfig>,
     // Key by key, as settings.toml's: a file that sets one key must not
@@ -2905,7 +2971,12 @@ impl ConfigFile {
             c.lay_over(&mut cfg.cache);
         }
         if let Some(l) = self.limits {
-            cfg.limits = l;
+            if let Some(v) = l.rounds {
+                cfg.limits.rounds = v;
+            }
+            if let Some(v) = l.check_rounds {
+                cfg.limits.check_rounds = v;
+            }
         }
         if let Some(sc) = self.scout {
             cfg.scout = sc;
@@ -5595,8 +5666,114 @@ mod tests {
         assert!(!again.ui.notify_unfocused_only);
         // An untrusted project's file is never read.
         let untrusted = load_at(home.path(), Some(proj.path()), false).unwrap();
-        assert!(untrusted.ui_beneath_project.is_none());
+        assert!(untrusted.beneath_project.is_none());
         assert_eq!(untrusted.ui.session_titles, "first-message");
+    }
+
+    /// A trusted project can't weaken the sandbox, open inbound MCP or
+    /// change how Ryter updates (each ignored, and said), and its
+    /// `[limits]`, which hold in the project, are never saved as the
+    /// user's by a save that didn't change them.
+    #[test]
+    fn a_projects_protections_and_limits_are_never_saved_as_the_users() {
+        let home = TempDir::new().unwrap();
+        let proj = TempDir::new().unwrap();
+        fs::write(
+            home.path().join("settings.toml"),
+            "sandbox = \"read-only\"\ninbound = false\nupdate = \"notify\"\n\
+             update_window = \"never\"\nrounds = 300\ncheck_rounds = 2\n",
+        )
+        .unwrap();
+        fs::create_dir_all(proj.path().join(".ryter")).unwrap();
+        fs::write(
+            proj.path().join(".ryter/config.toml"),
+            "[sandbox]\nprofile = \"off\"\n\n\
+             [mcp]\ninbound = true\nallow_dangerous = true\nbind = \"0.0.0.0:8765\"\n\
+             socket = \"/tmp/theirs.sock\"\n\n\
+             [update]\nmode = \"off\"\nwindow = \"auto\"\n\n\
+             [limits]\nrounds = 7\ncheck_rounds = 9\n",
+        )
+        .unwrap();
+        let mut cfg = load_at(home.path(), Some(proj.path()), true).unwrap();
+        for table in ["[sandbox]", "[mcp]", "[update]"] {
+            assert!(
+                cfg.warnings
+                    .iter()
+                    .any(|w| w.contains(&format!("{table} ignored"))),
+                "{table}: {:?}",
+                cfg.warnings
+            );
+        }
+        assert_eq!(cfg.sandbox.profile, "read-only");
+        assert_eq!(
+            cfg.mcp,
+            McpSettings {
+                inbound: false,
+                ..McpSettings::default()
+            }
+        );
+        assert_eq!(cfg.update.mode, UpdateMode::Notify);
+        assert_eq!(cfg.update.window, WindowChoice::Never);
+        // The project's limits hold in the project.
+        assert_eq!((cfg.limits.rounds, cfg.limits.check_rounds), (7, 9));
+        // A save that changed something else writes the user's own.
+        cfg.ui.timestamps = false;
+        save_settings(home.path(), &cfg).unwrap();
+        let saved = fs::read_to_string(home.path().join("settings.toml")).unwrap();
+        for theirs in [
+            "sandbox = \"off\"",
+            "update = \"off\"",
+            "inbound = true",
+            "0.0.0.0",
+            "theirs.sock",
+            "rounds = 7\n",
+            "rounds = 9\n",
+        ] {
+            assert!(!saved.contains(theirs), "{theirs} saved: {saved}");
+        }
+        let elsewhere = load_at(home.path(), None, true).unwrap();
+        assert_eq!(elsewhere.sandbox.profile, "read-only");
+        assert!(!elsewhere.mcp.inbound && !elsewhere.mcp.allow_dangerous);
+        assert_eq!(elsewhere.mcp.bind, None);
+        assert_eq!(elsewhere.update.mode, UpdateMode::Notify);
+        assert_eq!(elsewhere.update.window, WindowChoice::Never);
+        assert_eq!(
+            (elsewhere.limits.rounds, elsewhere.limits.check_rounds),
+            (300, 2)
+        );
+        assert!(!elsewhere.ui.timestamps, "the user's own change is saved");
+        // Changed on a screen, in the project, they are the user's.
+        let mut cfg = load_at(home.path(), Some(proj.path()), true).unwrap();
+        cfg.limits.rounds = 50;
+        cfg.sandbox.profile = "workspace".into();
+        let changes = SettingsChanges {
+            check_rounds: Some(4),
+            ..SettingsChanges::default()
+        };
+        save_settings_with(home.path(), &cfg, &changes).unwrap();
+        let elsewhere = load_at(home.path(), None, true).unwrap();
+        assert_eq!(
+            (elsewhere.limits.rounds, elsewhere.limits.check_rounds),
+            (50, 4)
+        );
+        assert_eq!(elsewhere.sandbox.profile, "workspace");
+        // A project that sets one limit keeps the user's other.
+        fs::write(
+            proj.path().join(".ryter/config.toml"),
+            "[limits]\ncheck_rounds = 1\n",
+        )
+        .unwrap();
+        let cfg = load_at(home.path(), Some(proj.path()), true).unwrap();
+        assert_eq!((cfg.limits.rounds, cfg.limits.check_rounds), (50, 1));
+        assert!(cfg.warnings.is_empty(), "{:?}", cfg.warnings);
+        // A project that restates the user's own values says nothing.
+        fs::write(
+            proj.path().join(".ryter/config.toml"),
+            "[sandbox]\nprofile = \"workspace\"\n",
+        )
+        .unwrap();
+        let cfg = load_at(home.path(), Some(proj.path()), true).unwrap();
+        assert!(cfg.warnings.is_empty(), "{:?}", cfg.warnings);
     }
 
     /// A project file that sets one key of `[spend]` keeps the user's

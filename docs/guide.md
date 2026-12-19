@@ -863,7 +863,7 @@ Status and spend remain available during a prompt; the CLI reports the last comp
 | Ignore files | `.ryterignore` in the project (gitignore syntax, at the top or in any folder) leaves paths out of the map, `grep`, `glob` and `list_dir`. **Not a security boundary.** See [Ignore files](#ignore-files-ryterignore). |
 | UI | `[ui]` in `~/.ryter/config.toml`: `username`, `theme`, `reasoning`, `mouse`, `panel`, `colors`, `timestamps`, `line_numbers`, `receipts`, `open_pages`. All optional; unknown keys warn once at startup. See `config.example.toml`. Most are rows of `/settings` too; `colors` (`auto`, `truecolor`, `256`, `16`, `mono`) is also in the window's Settings → Appearance. |
 
-Project `.ryter/` overlays apply only after `ryter trust` (cwd is recorded in `~/.ryter/trusted.json`). Untrusted projects still load `RYTER.md` / `AGENTS.md`.
+Project `.ryter/` overlays apply only after `ryter trust` (cwd is recorded in `~/.ryter/trusted.json`). Untrusted projects still load `RYTER.md` / `AGENTS.md`. A trusted project's `.ryter/config.toml` can set, for that project, such things as its models, prices and context windows, routing, hooks (marked `project`), `[limits]`, `[scout]`, `[map]`, `[ignore]`, `[logs]` and most of `[ui]`. It can't set what guards you or reaches past the project: `[permissions]`, `[sandbox]`, `[mcp]` (inbound, `allow_dangerous`, `bind`, `socket`), `[update]`, `[features]`, `[search]`, `[network]`, `[browser]`, `[cache]` and `[ui] notify` are ignored there, each with a warning at startup. And what a project sets stays the project's: saving any setting in `/settings` or the window's Settings writes your own value for each key the project set (its `[limits] rounds` and `check_rounds`, its `[ui]`), unless you changed that key on the screen.
 
 ### Hooks
 
@@ -1026,7 +1026,7 @@ Everything here stays on your machine. Ryter sends nothing anywhere: no telemetr
 
 ### Sandbox profiles
 
-A sandbox limits which files the model's commands can reach. It is enforced by the system (Linux's Landlock), not by Ryter's own rules, so it holds even for a command Ryter would have allowed. Choose a profile with `--sandbox <profile>`, or in `/settings` → *sandbox*, which shows this comparison. A change applies the next time Ryter starts. The default is `off`.
+A sandbox limits which files the model's commands can reach. It is enforced by the system (Linux's Landlock), not by Ryter's own rules, so it holds even for a command Ryter would have allowed. Choose a profile with `--sandbox <profile>`, or in `/settings` → *sandbox*, which shows this comparison. A change applies the next time Ryter starts. The default is `off`. A project's own `.ryter/config.toml` can't choose it: a `[sandbox]` there is ignored, and said.
 
 | | `off` | `workspace` | `read-only` |
 |---|---|---|---|

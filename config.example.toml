@@ -231,6 +231,7 @@ allow_dangerous = false
 # # url = "http://127.0.0.1:9/hook"
 
 # Landlock. Off by default. `workspace` or `read-only` fail closed if the kernel cannot enforce.
+# A project's own .ryter/config.toml can't set [sandbox], [mcp] or [update].
 # [sandbox]
 # profile = "off"               # off | workspace | read-only
 
