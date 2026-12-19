@@ -279,8 +279,12 @@ enum SessionsCmd {
         #[arg(long, default_value = "md")]
         format: String,
         /// Write to this file (readable by you alone) instead of stdout.
+        /// A file already there is refused unless --force.
         #[arg(short = 'o', long = "output")]
         output: Option<std::path::PathBuf>,
+        /// With -o: write over a file already there.
+        #[arg(long, requires = "output")]
+        force: bool,
     },
 }
 
@@ -509,9 +513,15 @@ fn main() -> ExitCode {
             ExitCode::from(1)
         }
         Some(Command::Sessions {
-            cmd: Some(SessionsCmd::Export { id, format, output }),
+            cmd:
+                Some(SessionsCmd::Export {
+                    id,
+                    format,
+                    output,
+                    force,
+                }),
             ..
-        }) => match export_cmd(&id, &format, output.as_deref()) {
+        }) => match export_cmd(&id, &format, output.as_deref(), force) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("{e}");
@@ -700,6 +710,7 @@ async fn run_prompt(
         cli.no_stdin,
         &mut headless::StdinSource::here(),
         headless::PIPE_QUIET,
+        headless::PROMPT_QUIET,
     )
     .map_err(Error::Config)?;
     if input.piped_quiet {
@@ -758,10 +769,13 @@ async fn run_prompt(
         None => prompt,
     };
     // This run's own refusals: they only narrow the rules.
+    // Each is said on stderr as it took effect, before the turn.
     for pattern in &cli.deny {
-        cfg.permissions
+        let took = cfg
+            .permissions
             .deny_for_run(pattern)
             .map_err(Error::Config)?;
+        eprintln!("ryter: {took}");
     }
     // Read before a session is made: a file that can't go must not leave an
     // empty session behind.
@@ -2120,8 +2134,13 @@ fn sessions_cmd(json: bool) -> ryter_core::Result<()> {
 }
 
 /// `ryter sessions export <id>`: to stdout, or to `-o` with the warning on
-/// stderr.
-fn export_cmd(id: &str, format: &str, output: Option<&std::path::Path>) -> ryter_core::Result<()> {
+/// stderr; a file already there only with `--force`.
+fn export_cmd(
+    id: &str,
+    format: &str,
+    output: Option<&std::path::Path>,
+    force: bool,
+) -> ryter_core::Result<()> {
     use ryter_core::rewind::{self, ExportFormat};
     let format: ExportFormat = format.parse()?;
     let cwd = std::env::current_dir().map_err(|e| Error::Io(e.to_string()))?;
@@ -2129,7 +2148,14 @@ fn export_cmd(id: &str, format: &str, output: Option<&std::path::Path>) -> ryter
     let session = Session::find(&home, Some(&cwd), id)?;
     match output {
         Some(path) => {
-            rewind::export_to(&session, format, path)?;
+            let if_there = if force {
+                rewind::IfThere::WriteOver
+            } else {
+                rewind::IfThere::Refuse {
+                    hint: rewind::FORCE_HINT,
+                }
+            };
+            rewind::export_to(&session, format, path, if_there)?;
             eprintln!("exported {} to {}", session.meta.id, path.display());
             eprintln!("{}", rewind::EXPORT_WARNING);
         }

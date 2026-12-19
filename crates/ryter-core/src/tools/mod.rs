@@ -985,10 +985,22 @@ fn spec(name: &str) -> Option<ToolSpec> {
                  own, cols×rows (80×24 by default), waits for the screen to settle, types \
                  `keys`, waits again, and returns the screen as plain text with the cursor's \
                  place, then stops the program. For a terminal (TUI or CLI) product: to \
-                 check a layout, a label, or what a key does. For the plan mode. The program does \
-                 what the keys say and no gate judges them: send only keys that look, never \
-                 ones that save, delete or reach a shell (`:!`, `!`). Not while the product \
-                 Ryter started is running. ",
+                 check a layout, a label, or what a key does. For the plan mode. The user approves it \
+                 once for the project before its first run. The program does what the keys \
+                 say and no gate judges them: send only keys that look, never ones that save \
+                 or delete. It runs in the read-only sandbox (where this machine has none, \
+                 or the project is in /tmp, only on the user's yes that says so): the program can't write into the \
+                 project itself, so a product that must write into the project as it runs \
+                 won't run here. The sandbox doesn't stop it asking a service of the user's \
+                 that is already running (systemd --user, tmux, an ssh or gpg agent, Docker) \
+                 to write: never send keys that reach one. Keys in the obvious shapes of a shell escape are refused (`:!`, a `!` \
+                 at a line's start, `:sh`, `:terminal`, `system(`, Ctrl+Z), and where there is no \
+                 sandbox a broader check refuses any other `!` but `:q!`'s, `:exe`, \
+                 `:call`, `:py`, `:so`, Ex mode, backticks, any `|` (a pager's pipe to a \
+                 command), `@` and Ctrl+R too; neither is \
+                 every way to a shell, so never look for one. The result \
+                 says what held the program. Not while the product Ryter started is \
+                 running. ",
                 "Text is typed as it is. Keys go in braces: {Enter}, {Tab}, \
                  {Shift+Tab}, {Esc}, {Backspace}, {Delete}, {Up}, {Down}, {Left}, {Right}, {Home}, {End}, \
                  {PageUp}, {PageDown}, {F1}…{F12}, {Ctrl+C} (Ctrl and any letter), and {wait 500} to \
@@ -1030,6 +1042,17 @@ fn spec(name: &str) -> Option<ToolSpec> {
         description: description.to_string(),
         parameters,
     })
+}
+
+/// What a yes on a tool's approval card runs, where both screens say it
+/// in the same words: the browser's (`view_page`) and the terminal
+/// viewer's (`view_terminal_app`). `None`: the card says nothing extra.
+pub fn card_note(tool: &str) -> Option<&'static str> {
+    match tool {
+        "view_page" => Some(crate::browser::CARD_NOTE),
+        "view_terminal_app" => Some(crate::termview::CARD_NOTE),
+        _ => None,
+    }
 }
 
 /// Tools this role may be offered at all.

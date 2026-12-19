@@ -3764,23 +3764,82 @@ impl Agent {
         root: &std::path::Path,
         browser: &std::path::Path,
     ) -> Result<Option<crate::tools::ToolOutput>> {
+        let home = self.home.clone();
+        self.ask_once_for_project(
+            "view_page",
+            format!("run the browser {}", browser.display()),
+            &format!(
+                "nobody can approve the browser here (headless), so view_page did not run \
+                 {}. --always-approve lets it run.",
+                browser.display()
+            ),
+            "the browser",
+            &format!(
+                "denied by user: view_page may not run {}. Don't ask again: carry on \
+                 without it, or tell the user what you wanted to see.",
+                browser.display()
+            ),
+            || crate::browser::approve(&home, root, browser),
+        )
+    }
+
+    /// Ask the user, once for this project and its start command, to let
+    /// `view_terminal_app` type keys into it. As [`Self::ask_browser`],
+    /// but where no sandbox holds the program a flag is no yes: headless,
+    /// `--always-approve` and `--yolo` don't cover it, and only a yes a
+    /// person gave for exactly that state lets it run.
+    fn ask_terminal(
+        &mut self,
+        root: &std::path::Path,
+        command: &str,
+        hold: crate::termview::Hold,
+        scratch: bool,
+    ) -> Result<Option<crate::tools::ToolOutput>> {
+        if self.ctx.user_io.is_none() && hold == crate::termview::Hold::Unavailable {
+            let why = crate::termview::no_sandbox_headless(command, scratch);
+            self.emit(AgentEvent::Notice {
+                message: why.clone(),
+            })?;
+            return Ok(Some(crate::tools::ToolOutput::err(why)));
+        }
+        let home = self.home.clone();
+        self.ask_once_for_project(
+            "view_terminal_app",
+            crate::termview::card_summary(command, hold, scratch),
+            &format!(
+                "nobody can approve view_terminal_app here (headless), so it did not run \
+                 `{command}`. --always-approve lets it run."
+            ),
+            "view_terminal_app",
+            "denied by user: view_terminal_app may not type keys into the product. Don't \
+             ask again: carry on without it, or tell the user what you wanted to see.",
+            || crate::termview::approve(&home, root, command, hold),
+        )
+    }
+
+    /// A yes asked once for the project (the browser's, the terminal
+    /// viewer's): `None` is approved, and with a person to ask, `save`
+    /// keeps it. Headless, a flag is not a person having read it: the yes
+    /// is this once and not kept, as for a run file, and without
+    /// `--always-approve` or `--yolo` nothing runs.
+    fn ask_once_for_project(
+        &mut self,
+        tool: &str,
+        summary: String,
+        headless: &str,
+        what: &str,
+        denied: &str,
+        save: impl FnOnce() -> Result<()>,
+    ) -> Result<Option<crate::tools::ToolOutput>> {
         use crate::tools::ToolOutput;
         use crate::user_io::Permission;
-        let summary = format!("run the browser {}", browser.display());
         let Some(io) = self.ctx.user_io.clone() else {
-            // Headless: a flag is not a person having read it, so the yes
-            // is this once and not kept, as for a run file.
-            return Ok((!(self.ctx.always_approve || self.ctx.yolo)).then(|| {
-                ToolOutput::unanswered(format!(
-                    "nobody can approve the browser here (headless), so view_page did not run \
-                     {}. --always-approve lets it run.",
-                    browser.display()
-                ))
-            }));
+            return Ok((!(self.ctx.always_approve || self.ctx.yolo))
+                .then(|| ToolOutput::unanswered(headless.to_string())));
         };
         let answer = io.ask_tool(
             crate::user_io::ToolAsk {
-                tool: "view_page".into(),
+                tool: tool.into(),
                 summary: summary.clone(),
                 no_undo: true,
                 ..Default::default()
@@ -3791,25 +3850,18 @@ impl Agent {
             return Err(Error::Cancelled);
         }
         Ok(match answer {
-            Permission::Allow | Permission::Always => {
-                match crate::browser::approve(&self.home, root, browser) {
-                    Ok(()) => None,
-                    Err(e) => Some(ToolOutput::err(format!(
-                        "the user approved the browser, but it could not be saved ({e}), so \
-                         nothing ran. Tell them."
-                    ))),
-                }
-            }
+            Permission::Allow | Permission::Always => match save() {
+                Ok(()) => None,
+                Err(e) => Some(ToolOutput::err(format!(
+                    "the user approved {what}, but it could not be saved ({e}), so nothing \
+                     ran. Tell them."
+                ))),
+            },
             Permission::TimedOut => Some(ToolOutput::err(crate::user_io::timed_out_waiting(
-                "view_page",
-                &summary,
+                tool, &summary,
             ))),
             Permission::Deny(why) => Some(ToolOutput::err(crate::user_io::said_no(
-                &format!(
-                    "denied by user: view_page may not run {}. Don't ask again: carry on \
-                     without it, or tell the user what you wanted to see.",
-                    browser.display()
-                ),
+                denied,
                 why.as_deref(),
             ))),
         })
@@ -4281,12 +4333,64 @@ impl Agent {
             )));
         };
         let root = self.root();
-        let cancel = self.ctx.cancel.clone();
-        let seen = self
+        let user = self
             .ctx
-            .sandboxed(|| Ok(crate::termview::view(&command, &root, &req, &cancel)))?;
+            .sandbox
+            .as_ref()
+            .map_or(crate::sandbox::SandboxProfile::Off, |s| s.profile);
+        // The sandbox is the wall: the program runs under the read-only
+        // profile whatever the user's own setting, or, where none can be
+        // put on, only on a yes that said so.
+        // A project in scratch space (`/tmp`, `/var/tmp`) is writable under
+        // every profile, so no sandbox holds the program there either.
+        let scratch = crate::termview::scratch_here(&self.ctx.workspace)
+            || crate::termview::scratch_here(&root);
+        let hold = crate::termview::plan_hold(user, crate::termview::landlock_here(), scratch);
+        // Where no sandbox holds the program, a broader key check applies
+        // before anything is asked or run: still not a wall.
+        if let Some(why) = crate::termview::keys_refused(&req.keys, hold) {
+            return Ok(ToolOutput::err(why));
+        }
+        // The keys go to the program unjudged: the user says yes to that
+        // once for the project, its start command and what holds it,
+        // before the first. A change of either asks again.
+        if !crate::termview::approved(&self.home, &root, &command, hold) {
+            if let Some(refused) = self.ask_terminal(&root, &command, hold, scratch)? {
+                return Ok(refused);
+            }
+        }
+        let cancel = self.ctx.cancel.clone();
+        let view = || Ok(crate::termview::view(&command, &root, &req, &cancel));
+        let seen = match hold {
+            crate::termview::Hold::ReadOnly => {
+                // As bash's tools are held (`ToolCtx::sandboxed`), with the
+                // read-only profile in place of the user's: a fresh thread
+                // under Landlock, which the program inherits.
+                let scope = crate::sandbox::Scope::for_profile(
+                    crate::sandbox::SandboxProfile::ReadOnly,
+                    &self.home,
+                )
+                .expect("a profile that is not off has a scope");
+                match scope.run(&self.ctx.workspace, &self.ctx.notes_dir, view) {
+                    Ok(seen) => seen,
+                    Err(Error::Cancelled) => return Err(Error::Cancelled),
+                    Err(e) => {
+                        return Ok(ToolOutput::err(format!(
+                            "the read-only sandbox could not be put on `{command}` ({e}), so it \
+                             did not run: in plan mode the program runs only in it."
+                        )));
+                    }
+                }
+            }
+            crate::termview::Hold::Unavailable => self.ctx.sandboxed(view)?,
+        };
         match seen {
-            Ok(snap) => Ok(ToolOutput::ok(snap.text(&command, &req))),
+            Ok(snap) => Ok(ToolOutput::ok(crate::termview::with_sandbox(
+                snap.text(&command, &req),
+                hold,
+                scratch,
+                &snap.ended,
+            ))),
             Err(crate::termview::Failed::Cancelled) => Err(Error::Cancelled),
             Err(crate::termview::Failed::Why(why)) => Ok(ToolOutput::err(why)),
         }
@@ -9367,6 +9471,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn view_terminal_app_runs_only_the_approved_start_in_plan() {
+        // Tests don't depend on this kernel: no Landlock here; nor on
+        // where this machine keeps its temporary folders.
+        crate::termview::TEST_LANDLOCK.with(|c| c.set(Some(false)));
+        crate::termview::TEST_SCRATCH.with(|c| c.set(Some(false)));
         let (_home, cwd, mut agent) = repo_setup(ReplayProvider::new(vec![]));
         agent.role = Role::Plan;
         agent.ctx.role = Role::Plan;
@@ -9389,6 +9497,83 @@ mod tests {
             .unwrap();
         assert!(shell.is_error && shell.text.contains("takes no command"));
         assert!(!cwd.path().join("pwned").exists());
+        // Headless, with no sandbox to hold the program, a flag is no yes:
+        // neither --always-approve nor --yolo lets it run, and the model
+        // and stderr (a notice) are told why.
+        std::fs::write(
+            cwd.path().join("app.sh"),
+            "touch ran; printf 'Hello from the app\\r\\n'; sleep 30\n",
+        )
+        .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        agent.sink = Some(tx);
+        for (always, yolo) in [(false, false), (true, false), (false, true), (true, true)] {
+            agent.ctx.always_approve = always;
+            agent.ctx.yolo = yolo;
+            let unasked = agent
+                .view_terminal_app(&serde_json::json!({"settle_ms": 100}))
+                .unwrap();
+            assert!(
+                unasked.is_error
+                    && unasked.text.contains("no sandbox is available here")
+                    && unasked.text.contains("--always-approve and --yolo don't"),
+                "{unasked:?}"
+            );
+            assert!(!cwd.path().join("ran").exists());
+        }
+        agent.sink = None;
+        let notices: Vec<String> = rx
+            .try_iter()
+            .filter_map(|ev| match ev {
+                AgentEvent::Notice { message } => Some(message),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notices.len(), 4, "{notices:?}");
+        assert!(notices[0].starts_with("view_terminal_app did not run `sh app.sh`"));
+        // In scratch space the reason is the project's place.
+        crate::termview::TEST_SCRATCH.with(|c| c.set(Some(true)));
+        crate::termview::TEST_LANDLOCK.with(|c| c.set(Some(true)));
+        let tmp = agent
+            .view_terminal_app(&serde_json::json!({"settle_ms": 100}))
+            .unwrap();
+        assert!(
+            tmp.is_error && tmp.text.contains("the project is in /tmp"),
+            "{tmp:?}"
+        );
+        assert!(!cwd.path().join("ran").exists());
+        crate::termview::TEST_SCRATCH.with(|c| c.set(Some(false)));
+        crate::termview::TEST_LANDLOCK.with(|c| c.set(Some(false)));
+        // A yes a person gave for exactly that state lets it run.
+        crate::termview::approve(
+            &agent.home,
+            cwd.path(),
+            "sh app.sh",
+            crate::termview::Hold::Unavailable,
+        )
+        .unwrap();
+        // A shell escape in the keys is refused before anything starts.
+        agent.ctx.always_approve = true;
+        let escape = agent
+            .view_terminal_app(&serde_json::json!({"keys": ":!sh{Enter}"}))
+            .unwrap();
+        assert!(
+            escape.is_error && escape.text.contains("shell escape"),
+            "{escape:?}"
+        );
+        assert!(!cwd.path().join("ran").exists());
+        // With no sandbox, the broader key check refuses what the light
+        // one lets by, before anything starts.
+        for keys in [":%!sort{Enter}", ":silent sh{Enter}", "Q{Enter}sh{Enter}"] {
+            let broad = agent
+                .view_terminal_app(&serde_json::json!({ "keys": keys }))
+                .unwrap();
+            assert!(
+                broad.is_error && broad.text.contains("a broader key check applies"),
+                "{keys}: {broad:?}"
+            );
+        }
+        assert!(!cwd.path().join("ran").exists());
         let out = agent
             .view_terminal_app(
                 &serde_json::json!({"cols": 40, "rows": 10, "settle_ms": 200, "wait_for": "Hello"}),
@@ -9400,10 +9585,46 @@ mod tests {
             "{}",
             out.text
         );
+        assert!(
+            out.text.contains(
+                "Sandbox: no sandbox is available here: the program runs with your full \
+                 access; a broader key check applies, but it isn't a wall."
+            ),
+            "{}",
+            out.text
+        );
         assert_eq!(
             crate::termview::screen_of(&out.text).as_deref(),
             Some("Hello from the app")
         );
+        // Where Landlock is there, plan mode puts the read-only profile on
+        // the program though the user's own setting is off: it runs in it,
+        // or (this test's home is in scratch space, which no profile can
+        // keep apart) not at all.
+        assert!(agent.ctx.sandbox.is_none());
+        crate::termview::TEST_LANDLOCK.with(|c| c.set(Some(true)));
+        let held = agent
+            .view_terminal_app(&serde_json::json!({"settle_ms": 100, "wait_for": "Hello"}))
+            .unwrap();
+        assert!(
+            if held.is_error {
+                held.text
+                    .starts_with("the read-only sandbox could not be put on `sh app.sh`")
+            } else {
+                held.text.contains(
+                    "Sandbox: read-only sandbox: the program can't write into the project itself",
+                )
+            },
+            "{held:?}"
+        );
+        // There the flag's yes is this once, not kept.
+        assert!(!crate::termview::approved(
+            &agent.home,
+            cwd.path(),
+            "sh app.sh",
+            crate::termview::Hold::ReadOnly
+        ));
+        crate::termview::TEST_LANDLOCK.with(|c| c.set(Some(false)));
         // Not the build mode's: refused before anything runs.
         agent.role = Role::Build;
         agent.ctx.role = Role::Build;
@@ -9442,6 +9663,85 @@ mod tests {
             let tools = crate::tools::tools_for(role);
             assert!(tools.contains(&"view_terminal_app") && tools.contains(&"web_fetch"));
         }
+    }
+
+    /// With a person there, the first view asks once for the project,
+    /// naming the command and the sandbox, and the yes is kept; a no runs
+    /// nothing.
+    #[cfg(unix)]
+    #[test]
+    fn view_terminal_app_asks_once_for_the_project() {
+        use crate::termview::Hold;
+        use crate::user_io::{Permission, UserRequest};
+        crate::termview::TEST_LANDLOCK.with(|c| c.set(Some(false)));
+        crate::termview::TEST_SCRATCH.with(|c| c.set(Some(false)));
+        let (_home, cwd, mut agent) = repo_setup(ReplayProvider::new(vec![]));
+        agent.role = Role::Plan;
+        agent.ctx.role = Role::Plan;
+        std::fs::write(cwd.path().join("app.sh"), "printf 'hi\\r\\n'; sleep 30\n").unwrap();
+        let run = crate::run::RunFile {
+            start: Some("sh app.sh".into()),
+            ..Default::default()
+        };
+        crate::run::save_approved(cwd.path(), &agent.home, &run).unwrap();
+        let ask = |agent: &mut Agent, answer: Permission| {
+            let (io, rx) = crate::user_io::UserIo::pair();
+            agent.ctx.user_io = Some(io);
+            let h = std::thread::spawn(move || {
+                let mut asked = Vec::new();
+                while let Ok(req) = rx.recv() {
+                    if let UserRequest::Permission {
+                        tool,
+                        summary,
+                        reply,
+                        ..
+                    } = req
+                    {
+                        asked.push(format!("{tool}: {summary}"));
+                        let _ = reply.send(answer.clone());
+                    }
+                }
+                asked
+            });
+            let out = agent
+                .view_terminal_app(&serde_json::json!({"settle_ms": 100, "wait_for": "hi"}))
+                .unwrap();
+            agent.ctx.user_io = None;
+            (h.join().unwrap(), out)
+        };
+        // A yes given where the read-only sandbox held is no yes where
+        // there is none: the card asks again, and says so plainly.
+        crate::termview::approve(&agent.home, cwd.path(), "sh app.sh", Hold::ReadOnly).unwrap();
+        let (asked, no) = ask(&mut agent, Permission::Deny(None));
+        assert_eq!(
+            asked,
+            [format!(
+                "view_terminal_app: {}",
+                crate::termview::card_summary("sh app.sh", Hold::Unavailable, false)
+            )]
+        );
+        assert!(
+            asked[0]
+                .contains("no sandbox is available here: the program runs with your full access"),
+            "{asked:?}"
+        );
+        assert!(no.is_error && no.text.contains("denied by user"), "{no:?}");
+        let (asked, yes) = ask(&mut agent, Permission::Allow);
+        assert_eq!(asked.len(), 1);
+        assert!(!yes.is_error, "{yes:?}");
+        assert!(crate::termview::approved(
+            &agent.home,
+            cwd.path(),
+            "sh app.sh",
+            Hold::Unavailable
+        ));
+        assert!(
+            yes.text.contains("Sandbox: no sandbox is available here"),
+            "{yes:?}"
+        );
+        let (asked, again) = ask(&mut agent, Permission::Deny(None));
+        assert!(asked.is_empty(), "{asked:?}");
+        assert!(!again.is_error, "{again:?}");
     }
 
     #[cfg(unix)]

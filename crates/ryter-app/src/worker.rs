@@ -780,13 +780,18 @@ pub fn run(init: WorkerInit) {
                         .ok_or_else(|| "no session to export".to_string()),
                 };
                 let written = src.and_then(|s| {
-                    let path = path
-                        .clone()
-                        .unwrap_or_else(|| ryter_core::rewind::export_path(&home, s, format));
+                    use ryter_core::rewind::{self, IfThere};
+                    let Some(path) = path.clone() else {
+                        // A screen's export: a free name each time, never
+                        // over a file already there.
+                        return rewind::export_new(&home, s, format).map_err(|e| e.to_string());
+                    };
                     if let Some(dir) = path.parent() {
                         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
                     }
-                    ryter_core::rewind::export_to(s, format, &path).map_err(|e| e.to_string())?;
+                    // A path given is not written over.
+                    rewind::export_to(s, format, &path, IfThere::Refuse { hint: "" })
+                        .map_err(|e| e.to_string())?;
                     Ok(path)
                 });
                 let _ = ev_tx.send(match written {
@@ -2476,6 +2481,52 @@ mod tests {
         let json: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
         assert_eq!(json["messages"].as_array().unwrap().len(), 2);
+        // The same path again is refused, with no --force the screens lack.
+        work_tx
+            .send(Work::Export {
+                id: None,
+                format: ExportFormat::Json,
+                path: Some(out.clone()),
+            })
+            .unwrap();
+        let AgentEvent::Exported { path, error, .. } =
+            next(|e| matches!(e, AgentEvent::Exported { .. }))
+        else {
+            unreachable!()
+        };
+        assert_eq!(path, None);
+        let why = error.unwrap();
+        assert!(
+            why.ends_with("is already there, so nothing was written.") && !why.contains("--force"),
+            "{why}"
+        );
+        // A screen's export takes a free name each time, beside the others.
+        let mut screens = Vec::new();
+        for _ in 0..2 {
+            work_tx
+                .send(Work::Export {
+                    id: None,
+                    format: ExportFormat::Md,
+                    path: None,
+                })
+                .unwrap();
+            let AgentEvent::Exported { path, error, .. } =
+                next(|e| matches!(e, AgentEvent::Exported { .. }))
+            else {
+                unreachable!()
+            };
+            assert_eq!(error, None);
+            screens.push(std::path::PathBuf::from(path.unwrap()));
+        }
+        assert_ne!(screens[0], screens[1]);
+        for p in &screens {
+            assert!(
+                p.starts_with(home.path().join("exports")),
+                "{}",
+                p.display()
+            );
+            assert!(!std::fs::read_to_string(p).unwrap().is_empty());
+        }
         work_tx
             .send(Work::Fork {
                 id: None,

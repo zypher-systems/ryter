@@ -90,19 +90,73 @@ impl Permissions {
     /// `edit` refuses the build mode's edits of the project's files; any
     /// other pattern refuses the commands it matches, in every mode. Nothing
     /// here can allow what the rules ask about or refuse.
-    pub fn deny_for_run(&mut self, pattern: &str) -> Result<(), String> {
+    ///
+    /// `Ok` is what took effect, for the run to say before its turn:
+    /// `--deny "git push*" (commands)`, `--deny edit (the project's
+    /// files)`. `edit` is read without case or the spaces around it.
+    ///
+    /// A bare name of one of Ryter's own tools is read by what the tool
+    /// is: an editing tool's name (`write`, `search_replace`) refuses edits
+    /// as `edit` does; a name that is also a common command (`grep`,
+    /// `test`, `bash`) stays a command pattern, and `patch`, both, does
+    /// both; any other tool's name (`read_file`, `web_fetch`) is refused,
+    /// since --deny can't refuse that tool and must not seem to.
+    pub fn deny_for_run(&mut self, pattern: &str) -> Result<String, String> {
         let p = pattern.trim();
         if p.is_empty() {
             return Err("--deny needs a pattern".into());
         }
-        if p == "edit" {
-            self.edit = Some(Answer::Deny);
-            self.run_deny_edit = true;
-        } else if !self.run_deny.iter().any(|d| d == p) {
+        if p.eq_ignore_ascii_case("edit") {
+            self.deny_edit_for_run();
+            return Ok("--deny edit (the project's files)".into());
+        }
+        let low = p.to_ascii_lowercase();
+        let tool = is_tool_name(&low);
+        let command = !tool || ALSO_COMMANDS.contains(&low.as_str());
+        let edits = tool && EDIT_TOOLS.contains(&low.as_str());
+        if !command && !edits {
+            return Err(format!(
+                "--deny takes a command pattern or edit; {p} is one of Ryter's tools, which \
+                 --deny doesn't refuse"
+            ));
+        }
+        if edits {
+            self.deny_edit_for_run();
+        }
+        if command && !self.run_deny.iter().any(|d| d == p) {
             self.run_deny.push(p.to_string());
         }
-        Ok(())
+        Ok(match (command, edits) {
+            (true, true) => format!(
+                "--deny \"{p}\" (commands, and the project's files: Ryter's edit tools are \
+                 refused)"
+            ),
+            (false, true) => {
+                format!("--deny \"{p}\" (the project's files: Ryter's edit tools are refused)")
+            }
+            _ => format!("--deny \"{p}\" (commands)"),
+        })
     }
+
+    fn deny_edit_for_run(&mut self) {
+        self.edit = Some(Answer::Deny);
+        self.run_deny_edit = true;
+    }
+}
+
+/// Ryter's tools that edit the project's files: a bare `--deny` of one
+/// refuses edits, as `edit` does.
+const EDIT_TOOLS: &[&str] = &["write", "search_replace", "patch"];
+
+/// Ryter's tools whose names are also common commands: a bare `--deny` of
+/// one stays a command pattern.
+const ALSO_COMMANDS: &[&str] = &[
+    "bash", "grep", "glob", "test", "build", "check", "lint", "format", "patch",
+];
+
+/// Whether `low` (already lowercase) is a built-in tool's name.
+fn is_tool_name(low: &str) -> bool {
+    crate::tools::tools_for(crate::role::Role::Build).contains(&low)
 }
 
 /// `text` with each run of whitespace made one space, and none at the ends.
@@ -188,6 +242,78 @@ mod tests {
         assert_eq!(p.edit, Some(Answer::Deny));
         assert!(p.run_deny_edit);
         assert!(p.deny_for_run("  ").is_err());
+        // `edit` in any case, with spaces round it.
+        let mut q = Permissions::default();
+        assert_eq!(
+            q.deny_for_run("  Edit ").unwrap(),
+            "--deny edit (the project's files)"
+        );
+        assert!(q.run_deny_edit && q.run_deny.is_empty());
+        // A tool's name that is also a command stays a command pattern,
+        // said as any command pattern is: only the editing tools' names
+        // speak of edits.
+        for tool in [
+            "grep", "glob", "test", "format", "check", "lint", "build", "bash",
+        ] {
+            let said = q.deny_for_run(tool).unwrap();
+            assert_eq!(said, format!("--deny \"{tool}\" (commands)"));
+            assert!(!said.contains("edit"), "{said}");
+        }
+        assert!(q.denied_for_run("grep"));
+        // An editing tool's name refuses edits, as `edit` does.
+        for tool in ["write", "Search_Replace"] {
+            let mut q = Permissions::default();
+            assert_eq!(
+                q.deny_for_run(tool).unwrap(),
+                format!("--deny \"{tool}\" (the project's files: Ryter's edit tools are refused)")
+            );
+            assert!(q.run_deny_edit && q.run_deny.is_empty());
+            assert_eq!(q.edit, Some(Answer::Deny));
+        }
+        // `patch` is both: a command pattern and the edit deny.
+        let mut q = Permissions::default();
+        assert_eq!(
+            q.deny_for_run("Patch").unwrap(),
+            "--deny \"Patch\" (commands, and the project's files: Ryter's edit tools are \
+             refused)"
+        );
+        assert!(q.run_deny_edit && q.denied_for_run("Patch"));
+        // Any other of Ryter's tools is refused: --deny can't refuse it.
+        for tool in [
+            "read_file",
+            "list_dir",
+            "view_page",
+            "view_terminal_app",
+            "web_fetch",
+            "web_search",
+            "use_tool",
+            "search_tool",
+            "scout",
+        ] {
+            let mut q = Permissions::default();
+            assert_eq!(
+                q.deny_for_run(tool).unwrap_err(),
+                format!(
+                    "--deny takes a command pattern or edit; {tool} is one of Ryter's tools, \
+                     which --deny doesn't refuse"
+                )
+            );
+            assert!(!q.run_deny_edit && q.run_deny.is_empty());
+        }
+        // Each editing tool and each shared name is a real tool.
+        for name in EDIT_TOOLS.iter().chain(ALSO_COMMANDS) {
+            assert!(is_tool_name(name), "{name}");
+        }
+        let mut q = Permissions::default();
+        // `bash` is a command too, and a pattern says what took effect.
+        assert_eq!(
+            q.deny_for_run("bash").unwrap(),
+            "--deny \"bash\" (commands)"
+        );
+        assert_eq!(
+            q.deny_for_run(" git push* ").unwrap(),
+            "--deny \"git push*\" (commands)"
+        );
         // Spaces count as one, in the command and in the pattern.
         assert!(p.denied_for_run("git   push\torigin"));
         p.deny_for_run("curl  -X *").unwrap();
