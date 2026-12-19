@@ -975,16 +975,12 @@ fn spec(name: &str) -> Option<ToolSpec> {
                  check a layout, a label, or what a key does. For the plan mode. The user approves it \
                  once for the project before its first run. The program does what the keys \
                  say and no gate judges them: send only keys that look, never ones that save \
-                 or delete. Keys in the usual shapes of a shell escape are refused: any `!` but the \
-                 force of `:q!` (it is a shell escape in pagers and REPLs), a `|` outside a `:` \
-                 line (less's pipe), `:sh`, `:term`, `:so`, `:make`, `:exe`, `:call`, `:let`, \
-                 `:map`, `:au`, `:set` with a value (also after a range or `|`, or inside \
-                 `:norm`, `:g`), `@`, `q:`, `\"=`, Ctrl+R, a backtick, `system(` and its kin, \
-                 Ctrl+Z; a `:` anywhere opens a command line. Type a command line out whole, \
-                 since history and completion keys there can't be checked. That is not every \
-                 way to a shell, so \
-                 never look for one. The result names the sandbox profile the program \
-                 ran under, and says when it is off. Not while the product Ryter started is \
+                 or delete. It runs in the read-only sandbox (where this machine has none, \
+                 only on the user's yes that says so): the program can't change the project, \
+                 so a product that must write into the project as it runs won't run here. Keys in the obvious shapes of a shell escape are refused (`:!`, a `!` \
+                 at a line's start, `:sh`, `:terminal`, `system(`, Ctrl+Z); that check is a \
+                 speed bump, not every way to a shell, so never look for one. The result \
+                 says what held the program. Not while the product Ryter started is \
                  running. ",
                 "Text is typed as it is. Keys go in braces: {Enter}, {Tab}, \
                  {Shift+Tab}, {Esc}, {Backspace}, {Delete}, {Up}, {Down}, {Left}, {Right}, {Home}, {End}, \
