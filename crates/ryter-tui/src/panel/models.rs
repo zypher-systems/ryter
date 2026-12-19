@@ -1356,6 +1356,53 @@ mod tests {
         assert!(!text(&p, &v).contains("use model id"));
     }
 
+    /// #250: an id with spaces in it is a model like any other: a listed
+    /// one is found by a filter with spaces and chosen whole, and one the
+    /// list lacks is offered as typed, the spaces kept, on any seat.
+    #[test]
+    fn an_id_with_spaces_is_found_typed_and_chosen() {
+        let mut v = hats_view();
+        let mut rows = catalog();
+        rows.push(row("Qwen 3 8B Instruct", "openrouter", None));
+        let mut p = Models::new(&mut v, None);
+        p.set_models(&v, &rows, &[], &[]);
+        key(&mut p, &mut v, KeyCode::Right);
+        for c in "Qwen 3 8B Instruct".chars() {
+            key(&mut p, &mut v, KeyCode::Char(c));
+        }
+        let t = text(&p, &v);
+        assert!(t.contains("Qwen 3 8B Instruct"), "{t}");
+        assert!(
+            !t.contains("use model id"),
+            "a listed id isn't offered twice:\n{t}"
+        );
+        assert!(matches!(
+            key(&mut p, &mut v, KeyCode::Enter),
+            Outcome::Act(Action::SetModel { model, connection })
+                if model == "Qwen 3 8B Instruct" && connection.as_deref() == Some("openrouter")
+        ));
+
+        // Typed, on the build seat: the typed row is the one Enter takes
+        // when nothing is listed.
+        let mut p = Models::new(&mut v, Some("build".into()));
+        p.set_models(&v, &rows, &[], &[]);
+        for c in "lmstudio-community/Meta Llama 3.1 8B".chars() {
+            key(&mut p, &mut v, KeyCode::Char(c));
+        }
+        let t = text(&p, &v);
+        assert!(
+            t.contains("use model id lmstudio-community/Meta Llama 3.1 8B"),
+            "{t}"
+        );
+        assert!(matches!(
+            key(&mut p, &mut v, KeyCode::Enter),
+            Outcome::Act(Action::SetHatModel { role, model, connection })
+                if role == "build"
+                    && model == "lmstudio-community/Meta Llama 3.1 8B"
+                    && connection == "openrouter"
+        ));
+    }
+
     /// Every seat is set in one visit: the seats beside the list, and
     /// enter sets the seat's model and goes back to the seats, on the next
     /// one. It used to close after every seat, so four seats took four

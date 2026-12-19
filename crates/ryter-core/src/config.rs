@@ -5141,6 +5141,63 @@ mod tests {
         assert_eq!(conn, "openai");
     }
 
+    /// #250: a model id with spaces in it (a local runtime's "Qwen 3 8B
+    /// Instruct") is a key and a value in every file it is saved to, and
+    /// reads back whole: the modes', the reasoning levels', the windows'
+    /// and prices', the last route, and `config.toml`'s own `[hats.*]`.
+    #[test]
+    fn a_model_id_with_spaces_round_trips_through_every_file() {
+        let id = "lmstudio-community/Meta Llama 3.1  8B";
+        let dir = TempDir::new().unwrap();
+        fs::write(
+            dir.path().join("config.toml"),
+            "[hats.plan]\nmodel = \"Qwen 3 8B Instruct\"\n",
+        )
+        .unwrap();
+        let cfg = load_at(dir.path(), None, false).unwrap();
+        assert_eq!(
+            cfg.hats["plan"].model.as_deref(),
+            Some("Qwen 3 8B Instruct")
+        );
+
+        let mut hats = BTreeMap::new();
+        hats.insert(
+            "build".to_string(),
+            RoleModel {
+                connection: Some("openrouter".into()),
+                model: Some(id.into()),
+            },
+        );
+        save_hats(dir.path(), &hats).unwrap();
+        let mut levels = BTreeMap::new();
+        levels.insert(id.to_string(), "high".to_string());
+        save_model_reasoning(dir.path(), &levels).unwrap();
+        let mut file = ModelsFile::default();
+        file.context_windows.insert(id.into(), 32_768);
+        file.pricing.insert(
+            id.into(),
+            PriceOverride {
+                input_per_million: Some(0.5),
+                output_per_million: Some(1.5),
+                ..PriceOverride::default()
+            },
+        );
+        save_models_file(dir.path(), &file).unwrap();
+        save_route(dir.path(), &LastRoute::new("openrouter", id)).unwrap();
+
+        let cfg = load_at(dir.path(), None, false).unwrap();
+        assert_eq!(cfg.hats["build"].model.as_deref(), Some(id));
+        assert_eq!(cfg.model_reasoning[id], "high");
+        assert_eq!(cfg.context_windows[id], 32_768);
+        assert_eq!(cfg.pricing[id].output_per_million, Some(1.5));
+        assert_eq!(load_models_file(dir.path()), {
+            let mut f = file.clone();
+            f.schema = Some(crate::schema::WRITES);
+            f
+        });
+        assert_eq!(load_last_route(dir.path()).unwrap().model, id);
+    }
+
     #[test]
     fn write_default_connection_round_trip() {
         let dir = TempDir::new().unwrap();
