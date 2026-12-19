@@ -586,6 +586,18 @@ pub fn parse_inline(text: &str) -> Vec<Run> {
                 continue;
             }
         }
+        // A run of underscores inside a word (`snake__case`,
+        // `/mcp__server__prompt`) is text, as in CommonMark: judged one
+        // underscore at a time, a `__` that couldn't be bold had its first
+        // `_` open an italic, eating both and slanting the rest.
+        if c == '_' {
+            let n = chars[i..].iter().take_while(|c| **c == '_').count();
+            if !boundary(&chars, i, n) {
+                buf.extend(std::iter::repeat_n('_', n));
+                i += n;
+                continue;
+            }
+        }
         // Bold.
         if (c == '*' || c == '_') && i + 1 < chars.len() && chars[i + 1] == c {
             let closes = bold || find_run(&chars, i + 2, c, 2).is_some();
@@ -1311,5 +1323,20 @@ mod tests {
             text.contains("item one") && text.contains("item two"),
             "{text}"
         );
+    }
+
+    /// Underscores inside a word stay text: an MCP prompt's command line,
+    /// as the chat shows what you sent, lost its `__` and slanted the rest.
+    #[test]
+    fn underscores_inside_a_word_are_text() {
+        for s in ["/mcp__fake__review 42", "snake_case and a__b__c", "x_y_z"] {
+            let runs = parse_inline(s);
+            let all: String = runs.iter().map(|r| r.text.as_str()).collect();
+            assert_eq!(all, s);
+            assert!(runs.iter().all(|r| !r.italic && !r.bold), "{s}: {runs:?}");
+        }
+        // Emphasis at a word's edge still works.
+        assert!(parse_inline("an _important_ word").iter().any(|r| r.italic));
+        assert!(parse_inline("a __bold__ word").iter().any(|r| r.bold));
     }
 }

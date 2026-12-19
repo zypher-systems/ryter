@@ -248,6 +248,42 @@ fn a_session_used_since_the_preview_is_left() {
     );
 }
 
+/// A pinned session is never offered, however old, and the preview says
+/// it stays; one pinned after the preview is left too.
+#[test]
+fn the_cleanup_skips_pinned_sessions() {
+    let f = fixture();
+    let mut pinned = f.session();
+    let loose = f.session();
+    pinned.set_pinned(true).unwrap();
+    age(&pinned, 400);
+    age(&loose, 400);
+    let p = plan(&f.report(), Cleanup::OlderThan(30), None);
+    assert_eq!(
+        p.sessions.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+        [loose.meta.id.as_str()]
+    );
+    assert_eq!(p.pinned, 1);
+    let said = p.explain().join("\n");
+    assert!(said.contains("1 pinned session that old"), "{said}");
+
+    // Pinned between the preview and the cleanup: left.
+    Session::mark_at(&loose.dir, None, Some(true), None).unwrap();
+    let done = apply(&f.home, &p, now_ms()).unwrap();
+    assert_eq!(done.sessions, 0, "{done:?}");
+    assert!(loose.dir.exists() && pinned.dir.exists());
+    assert!(
+        done.summary().contains("pinned since the preview"),
+        "{done:?}"
+    );
+
+    // With every old session pinned, nothing is offered, and it says why.
+    let p = plan(&f.report(), Cleanup::OlderThan(30), None);
+    assert!(p.is_empty());
+    let said = p.explain().join("\n");
+    assert!(said.contains("2 pinned sessions stay"), "{said}");
+}
+
 #[test]
 fn a_checkpoint_a_session_came_to_name_after_the_preview_is_left() {
     let f = fixture();

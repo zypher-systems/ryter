@@ -72,7 +72,7 @@ pub(crate) fn today_utc() -> String {
 }
 
 /// Days since 1970-01-01 to a proleptic Gregorian date (Hinnant's algorithm).
-pub(crate) fn civil_date(days: u64) -> String {
+pub fn civil_date(days: u64) -> String {
     let z = days as i64 + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;
@@ -104,7 +104,7 @@ pub struct PromptPart {
 
 /// The parts' names, in the order the prompt holds them. Both screens
 /// show these words.
-pub const PART_NAMES: [&str; 10] = [
+pub const PART_NAMES: [&str; 11] = [
     "prompt",
     "rules",
     "instructions",
@@ -114,8 +114,23 @@ pub const PART_NAMES: [&str; 10] = [
     "machine",
     "map",
     "notes",
+    "mcp",
     "tools",
 ];
+
+/// The part naming the MCP servers' tools ([`crate::mcp::McpHub::prompt_section`]),
+/// last in the prompt: it changes only when a server or a tool comes or
+/// goes, and what comes before it keeps its cache when it does.
+pub fn mcp_part(section: Option<String>, servers: usize) -> Option<PromptPart> {
+    let text = section?;
+    Some(PromptPart {
+        path: Some(format!(
+            "{servers} MCP server{}",
+            if servers == 1 { "" } else { "s" }
+        )),
+        ..PromptPart::made("mcp", text)
+    })
+}
 
 impl PromptPart {
     fn made(name: &'static str, text: String) -> Self {

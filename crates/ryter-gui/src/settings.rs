@@ -226,6 +226,21 @@ pub fn snapshot(s: &Session) -> Value {
         "ignore_about": ryter_core::ryterignore::ABOUT,
         "efforts": ryter_app::sidecar_settings::EFFORTS,
         "colors": ryter_app::sidecar_settings::COLORS,
+        // What names a session ([ui] session_titles, 0.76.0): the choices,
+        // the row's name and each one's note, as /settings words them.
+        "session_titles": {
+            "row": ryter_app::sidecar_settings::SESSION_TITLES_ROW,
+            "options": ryter_app::sidecar_settings::SESSION_TITLES
+                .iter()
+                .map(|v| json!({ "value": v, "note": ryter_app::sidecar_settings::session_titles_note(v) }))
+                .collect::<Vec<_>>(),
+        },
+        // The prompt cache's rows (0.77.0): the TTL's choices and each
+        // row's note, as /settings words them.
+        "cache": ryter_app::wording::all()["cache"].clone(),
+        // Desktop notifications' rows (0.78.0): the levels and each row's
+        // note, as /settings words them.
+        "notify": ryter_app::wording::all()["notify"].clone(),
         // The log level and the bug report (Settings > Doctor), in the
         // words /settings and /doctor use.
         "diag": {
@@ -240,6 +255,17 @@ pub fn snapshot(s: &Session) -> Value {
         },
         "permissions": s.cfg.permissions,
         "hooks": s.cfg.hooks,
+        // Every event a hook can listen for, described as /hooks
+        // describes it, and what the timeout field takes.
+        "hook_events": ryter_core::HookEvent::all()
+            .iter()
+            .map(|e| [e.as_str(), e.describe()])
+            .collect::<Vec<_>>(),
+        "hook_timeout": {
+            "default": ryter_core::hooks::DEFAULT_TIMEOUT_SECS,
+            "max": ryter_core::hooks::MAX_TIMEOUT_SECS,
+            "fault": ryter_core::hooks::timeout_fault(),
+        },
         "mcp": {
             // Env values stay here: the page gets their names only.
             "servers": overrides::masked_all(&s.cfg.mcp_servers),
@@ -476,6 +502,10 @@ pub fn act(s: &mut Session, app: &AppHandle, v: &Value) {
             if let Err(why) = ryter_core::hooks::check_new_hooks(&s.cfg.hooks, &h) {
                 return notice(app, &format!("That hook wasn't saved: {why}."));
             }
+            // The user's hooks as the page left them, the trusted
+            // project's as they were loaded (#237): the page lists both,
+            // but a project's hook is never saved, and never dropped here.
+            let h = config::with_project_hooks(&s.cfg.hooks, h);
             if let Err(e) = config::save_hooks(&s.home, &h) {
                 return notice(app, &e.to_string());
             }
@@ -1150,9 +1180,9 @@ fn save_settings(s: &mut Session, app: &AppHandle, v: &Value) {
         claude: s.cfg.features.claude,
         open_pages: s.cfg.ui.open_pages,
     }));
-    let _ = s.engine.work.send(Work::SetSidecarSettings(
+    let _ = s.engine.work.send(Work::SetSidecarSettings(Box::new(
         ryter_app::SidecarSettings::from_config(&s.cfg),
-    ));
+    )));
     // A row of Models or Appearance sends its one value alone.
     let only_sidecar = v
         .as_object()
@@ -1208,6 +1238,23 @@ fn read_sidecar(cfg: &config::Config, v: &Value) -> ryter_app::SidecarSettings {
     }
     if let Some(l) = opt_str(x, "log_level") {
         out.log_level = l;
+    }
+    if let Some(t) = opt_str(x, "session_titles") {
+        out.session_titles = t;
+    }
+    // The prompt cache's rows (0.77.0): the save checks the TTL's word.
+    if let Some(t) = opt_str(x, "cache_ttl") {
+        out.cache_ttl = t;
+    }
+    if let Some(b) = x.get("keep_warm").and_then(Value::as_bool) {
+        out.keep_warm = b;
+    }
+    // Desktop notifications (0.78.0): the save checks the level's word.
+    if let Some(n) = opt_str(x, "notify") {
+        out.notify = n;
+    }
+    if let Some(b) = x.get("notify_unfocused_only").and_then(Value::as_bool) {
+        out.notify_unfocused_only = b;
     }
     // The network rows: an empty one (or null) is none set; the save
     // checks and tidies them.
@@ -1619,6 +1666,11 @@ mod tests {
                 "ryterignore": false,
                 "other_ignores": true,
                 "log_level": "info",
+                "session_titles": "plan",
+                "cache_ttl": "1h",
+                "keep_warm": true,
+                "notify": "question",
+                "notify_unfocused_only": false,
             } }),
         );
         assert_eq!(sent.effort("plan"), "auto", "not sent, kept");
@@ -1640,6 +1692,29 @@ mod tests {
         assert_eq!((back.ryterignore, back.other_ignores), (false, true));
         assert_eq!(back.log_level, "info", "Settings > Doctor's log level");
         assert_eq!(
+            back.session_titles, "plan",
+            "Settings > Session's titles row"
+        );
+        assert_eq!(
+            (back.cache_ttl.as_str(), back.keep_warm),
+            ("1h", true),
+            "Settings > Session's cache rows"
+        );
+        assert_eq!(
+            (back.notify.as_str(), back.notify_unfocused_only),
+            ("question", false),
+            "Settings > Session's notification rows"
+        );
+        let file = std::fs::read_to_string(home.path().join("settings.toml")).unwrap();
+        assert!(
+            file.contains("session_titles = \"plan\"")
+                && file.contains("[cache]")
+                && file.contains("keep_warm = true")
+                && file.contains("notify = \"question\"")
+                && file.contains("notify_unfocused_only = false"),
+            "saved to settings.toml: {file}"
+        );
+        assert_eq!(
             std::fs::read_to_string(home.path().join("config.toml")).unwrap(),
             original
         );
@@ -1652,6 +1727,23 @@ mod tests {
             (cleared.scout_connection, cleared.scout_model),
             (None, None)
         );
+        // Keeping the cache warm is off until it is turned on, and the
+        // sheet's rows are the shared ones.
+        assert!(!ryter_app::SidecarSettings::from_config(&config::Config::default()).keep_warm);
+        let js = include_str!("../ui/settings.js");
+        let rows = &js[js.find("function cacheRows(s, sc)").unwrap()..];
+        let rows = &rows[..rows.find("\n}\n").unwrap()];
+        for want in [
+            "c.ttl_row",
+            "c.keep_warm_row",
+            "c.keep_warm_on",
+            "c.keep_warm_off",
+            "sc.cache_ttl = v",
+            "sc.keep_warm = b",
+        ] {
+            assert!(rows.contains(want), "{want}: {rows}");
+        }
+        assert!(js.contains("cacheRows(s, sc)),"));
     }
 
     /// Settings > Doctor saves a bug report through the session, with the
@@ -1680,6 +1772,30 @@ mod tests {
 
     /// Settings > Models' price fields read as the TUI's line does: all
     /// empty clears, input and output both are needed.
+    /// The hooks form lists the events the engine sends it, no longer three
+    /// of its own, and has a timeout field read as the TUI reads it.
+    #[test]
+    fn the_hooks_form_lists_every_event_and_a_timeout() {
+        let js = include_str!("../ui/settings.js");
+        let form = &js[js.find("  hooks(s) {").unwrap()..js.find("  mcp(s) {").unwrap()];
+        assert!(form.contains("s.hook_events"), "{form}");
+        assert!(!form.contains("\"A session starts\""), "{form}");
+        assert!(form.contains("field(\"Timeout\""), "{form}");
+        assert!(form.contains("hook.timeout_secs = time.secs"), "{form}");
+        assert!(form.contains("x.project"), "{form}");
+        // A project's hook (#237) is tagged in the TUI's words, and its
+        // Remove refuses it, as the TUI's /hooks refuses `d` on one.
+        assert!(form.contains("S.wording.project_hook"), "{form}");
+        assert!(
+            form.contains("if (x.project) { toast(pw.kept); return; }"),
+            "{form}"
+        );
+        let snapshot = include_str!("settings.rs");
+        assert!(snapshot.contains("let h = config::with_project_hooks(&s.cfg.hooks, h);"));
+        assert!(snapshot.contains("ryter_core::HookEvent::all()"));
+        assert!(snapshot.contains("ryter_core::hooks::timeout_fault()"));
+    }
+
     #[test]
     fn the_price_fields_are_read() {
         assert_eq!(price_of(&json!({})), Ok(None));
@@ -1705,6 +1821,7 @@ mod tests {
                 enabled: true,
                 env: [("TOKEN".to_string(), "s3cret".to_string())].into(),
                 timeout_secs: None,
+                project: false,
             },
         );
         let page = serde_json::to_value(overrides::masked_all(&servers)).unwrap();
@@ -1735,6 +1852,88 @@ mod tests {
                 .is_err()
         );
         assert!(server_edit_of(&json!({ "server": 5 })).is_err());
+    }
+
+    /// Settings > MCP: a trusted project's server is tagged in the TUI's
+    /// words; its toggle, Edit and Remove refuse it with /mcp's line while
+    /// Reconnect works; and whatever the page sends for it, the session's
+    /// save keeps it as loaded and never writes it to mcp.toml.
+    #[test]
+    fn a_projects_mcp_server_is_kept_in_settings() {
+        let js = include_str!("../ui/settings.js");
+        let form = &js[js.find("  mcp(s) {").unwrap()..];
+        let form = &form[..form.find("h(ed.was ?").unwrap()];
+        assert!(form.contains("S.wording.project_server"), "{form}");
+        assert!(
+            form.contains("c.project ? el(\"span\", { class: \"tag\", title: pj.about }, pj.tag)")
+        );
+        assert_eq!(
+            form.matches("if (c.project) { kept(); return; }").count(),
+            3,
+            "the toggle, Edit and Remove: {form}"
+        );
+        assert!(form.contains("const kept = () => { toast(pj.kept); redraw(); };"));
+        assert!(form.contains("act({ do: \"mcp_reconnect\", name })"));
+        let words = ryter_app::wording::all();
+        assert_eq!(
+            words["project_server"]["kept"],
+            ryter_app::wording::PROJECT_SERVER_KEPT
+        );
+        let server = |command: &str, project: bool| ryter_core::McpServerConfig {
+            command: command.into(),
+            args: vec![],
+            enabled: true,
+            env: Default::default(),
+            timeout_secs: None,
+            project,
+        };
+        let mut loaded = BTreeMap::new();
+        loaded.insert("mine".to_string(), server("my-mcp", false));
+        loaded.insert("theirs".to_string(), server("their-mcp", true));
+        let page = serde_json::to_value(overrides::masked_all(&loaded)).unwrap();
+        assert_eq!(page["theirs"]["project"], json!(true));
+        assert_eq!(page["mine"]["project"], json!(false));
+        // The page turns the project's off and claims mine is the
+        // project's: neither is taken.
+        let mut sent = page.clone();
+        sent["theirs"]["enabled"] = json!(false);
+        sent["theirs"]["command"] = json!("swapped");
+        sent["mine"]["project"] = json!(true);
+        let edits: BTreeMap<String, overrides::ServerEdit> = serde_json::from_value(sent).unwrap();
+        let merged = overrides::merge_servers(&loaded, &edits).unwrap();
+        assert_eq!(merged, loaded);
+        // The page removes the project's server: it stays.
+        let mut sent = page.clone();
+        sent.as_object_mut().unwrap().remove("theirs");
+        let edits: BTreeMap<String, overrides::ServerEdit> = serde_json::from_value(sent).unwrap();
+        assert_eq!(overrides::merge_servers(&loaded, &edits).unwrap(), loaded);
+        // Edit is refused, as mcp_edit sends it.
+        let (was, edit) =
+            server_edit_of(&json!({ "was": "theirs", "server": page["theirs"].clone() })).unwrap();
+        let mut servers = loaded.clone();
+        assert_eq!(
+            overrides::edit_server(&mut servers, was.as_deref(), &edit),
+            Err(ryter_app::wording::PROJECT_SERVER_KEPT.to_string())
+        );
+        // A save after adding a server of the user's: the project's isn't in it.
+        let home = tempfile::TempDir::new().unwrap();
+        let (_, add) =
+            server_edit_of(&json!({ "server": { "name": "added", "command": "added-mcp" } }))
+                .unwrap();
+        overrides::edit_server(&mut servers, None, &add).unwrap();
+        let cfg = ryter_core::Config {
+            mcp_servers: servers,
+            ..Default::default()
+        };
+        config::save_mcp(home.path(), &cfg).unwrap();
+        let saved = std::fs::read_to_string(home.path().join("mcp.toml")).unwrap();
+        assert!(
+            saved.contains("added-mcp") && saved.contains("my-mcp") && !saved.contains("their"),
+            "{saved}"
+        );
+        let snapshot = include_str!("settings.rs");
+        assert!(snapshot.contains("overrides::merge_servers(&s.cfg.mcp_servers, &edits)"));
+        assert!(snapshot.contains("overrides::edit_server(&mut servers, was.as_deref(), &edit)"));
     }
 
     /// The window's editor opens and writes your own skills and commands,

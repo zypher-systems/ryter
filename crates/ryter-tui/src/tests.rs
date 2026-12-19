@@ -1140,6 +1140,7 @@ fn spent(role: Role, usd: Option<f64>) -> AgentEvent {
         incomplete: false,
         scout: false,
         host: None,
+        detail: Default::default(),
     }
 }
 
@@ -1536,6 +1537,7 @@ fn the_opening_screen_is_priced_from_the_agents_book() {
             tools: None,
             images: None,
             runtime: None,
+            reasoning: None,
         }],
     );
     let mut v = View::new("c".into(), "vendor/m".into(), "~/p".into());
@@ -1976,6 +1978,55 @@ fn snapshot_spend_drawer() {
     assert_ne!(a, Action::OpenPanel(PanelId::SpendDrawer));
 }
 
+/// The spend review (0.75.0) in the TUI: `/spend` with its speed and
+/// hit-rate columns and sub-rows, the by-day view, the `$` drawer's speed
+/// line, and `/context`'s one line on the last cache miss.
+#[test]
+fn snapshot_spend_review() {
+    let records = crate::panel::spend::review::session().spend_records;
+    let with = |v: &mut View| {
+        v.spend = Some(0.15);
+        v.spend_records = records.clone();
+        v.refresh_spend();
+    };
+    let mut v = idle();
+    with(&mut v);
+    let _ = panel::open(&mut v, PanelId::Spend, &env());
+    all_sizes("panel-spend-review", &v);
+    let text = render_to_string(&v, 160, 50);
+    assert!(
+        text.contains("cache hit 33% · median TTFT 800 ms") && text.contains("└ scout"),
+        "{text}"
+    );
+    // `g` to the day view.
+    for _ in 0..7 {
+        let _ = panel::handle_key(
+            &mut v,
+            KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE),
+        );
+    }
+    let text = render_to_string(&v, 120, 40);
+    check_snapshot("panel-spend-review-day-120x40", &text);
+    assert!(text.contains("2026-12-19"), "{text}");
+
+    let mut v = conversation();
+    with(&mut v);
+    let _ = panel::open(&mut v, PanelId::SpendDrawer, &env());
+    let text = render_to_string(&v, 120, 40);
+    check_snapshot("spend-drawer-review-120x40", &text);
+    assert!(text.contains("cache hit 33%"), "{text}");
+
+    let mut v = idle();
+    with(&mut v);
+    let _ = panel::open(&mut v, PanelId::Context, &env());
+    let text = render_to_string(&v, 120, 40);
+    check_snapshot("panel-context-miss-120x40", &text);
+    assert!(
+        text.contains("last cache miss: rewind (turn 2, opus)"),
+        "{text}"
+    );
+}
+
 /// The whole conversation: the welcome note, the first turn folded to one
 /// line, the edit turn on the timeline and its closing line.
 #[test]
@@ -2179,6 +2230,7 @@ fn render_theme_preview() {
                     tools: Some(true),
                     images: None,
                     runtime: None,
+                    reasoning: None,
                 };
                 let mut p = crate::panel::models::Models::new(&mut v, None);
                 p.set_models(
@@ -3546,6 +3598,7 @@ fn removing_a_hook_is_a_plain_question() {
         command: Some("echo hi".into()),
         url: None,
         matcher: None,
+        ..Default::default()
     }];
     let _ = panel::open(&mut v, PanelId::Hooks, &env());
     let legend = |v: &View| v.panels.top().map(|p| p.legend(v)).unwrap_or_default();
@@ -3560,6 +3613,100 @@ fn removing_a_hook_is_a_plain_question() {
     press(&mut v, KeyCode::Char('d'));
     assert_eq!(press(&mut v, KeyCode::Enter), Action::SaveHooks);
     assert!(v.hooks.is_empty(), "Enter removes it");
+}
+
+/// #237: `/hooks` lists the user's hooks and the trusted project's side
+/// by side; a project's is tagged, says what it is on Enter, and `d` on it
+/// is refused in the window's words, nothing removed or saved.
+#[test]
+fn a_projects_hook_is_listed_and_kept() {
+    let mut v = idle();
+    v.hooks = vec![
+        ryter_core::HookConfig {
+            event: "PreToolUse".into(),
+            command: Some("mine.sh".into()),
+            ..Default::default()
+        },
+        ryter_core::HookConfig {
+            event: "Stop".into(),
+            command: Some("theirs.sh".into()),
+            project: true,
+            ..Default::default()
+        },
+    ];
+    let _ = panel::open(&mut v, PanelId::Hooks, &env());
+    let press = |v: &mut View, code: KeyCode| {
+        crate::run_keys_handle(v, KeyEvent::new(code, KeyModifiers::NONE))
+    };
+    let shown = render_to_string(&v, 140, 40);
+    assert!(
+        shown.contains("mine.sh") && shown.contains("theirs.sh"),
+        "{shown}"
+    );
+    assert!(shown.contains("command · project"), "{shown}");
+    press(&mut v, KeyCode::Down);
+    assert_eq!(press(&mut v, KeyCode::Char('d')), Action::None);
+    assert_eq!(v.hooks.len(), 2, "the project's hook stays");
+    let shown = render_to_string(&v, 140, 40);
+    assert!(shown.contains("That hook is the project's"), "{shown}");
+    // The user's own can still be removed.
+    press(&mut v, KeyCode::Up);
+    press(&mut v, KeyCode::Char('d'));
+    assert_eq!(press(&mut v, KeyCode::Enter), Action::SaveHooks);
+    assert_eq!(v.hooks.len(), 1);
+    assert!(v.hooks[0].project);
+}
+
+/// `/hooks` offers every event the engine listens for, and a timeout:
+/// a bad one is refused in the window's words, a good one saved.
+#[test]
+fn the_hooks_wizard_offers_every_event_and_a_timeout() {
+    let mut v = idle();
+    let _ = panel::open(&mut v, PanelId::Hooks, &env());
+    let press = |v: &mut View, code: KeyCode| {
+        crate::run_keys_handle(v, KeyEvent::new(code, KeyModifiers::NONE))
+    };
+    press(&mut v, KeyCode::Char('a'));
+    let screen = render_to_string(&v, 140, 40);
+    for e in ryter_core::HookEvent::all() {
+        assert!(
+            screen.contains(e.as_str()),
+            "{} missing:\n{screen}",
+            e.as_str()
+        );
+    }
+    assert!(screen.contains("step 1 of 5"), "{screen}");
+    let stop = ryter_core::HookEvent::all()
+        .iter()
+        .position(|e| *e == ryter_core::HookEvent::Stop)
+        .unwrap();
+    for _ in 0..stop {
+        press(&mut v, KeyCode::Down);
+    }
+    press(&mut v, KeyCode::Enter);
+    type_text(&mut v, "notify-send done");
+    press(&mut v, KeyCode::Enter);
+    press(&mut v, KeyCode::Enter); // no matcher
+    assert!(render_to_string(&v, 140, 40).contains("step 4 of 5"));
+    type_text(&mut v, "soon");
+    press(&mut v, KeyCode::Enter);
+    let screen = render_to_string(&v, 140, 40);
+    assert!(
+        screen.contains(&ryter_core::hooks::timeout_fault()),
+        "{screen}"
+    );
+    for _ in 0..4 {
+        press(&mut v, KeyCode::Backspace);
+    }
+    type_text(&mut v, "30");
+    press(&mut v, KeyCode::Enter);
+    assert!(render_to_string(&v, 140, 40).contains("timeout_secs = 30"));
+    assert_eq!(press(&mut v, KeyCode::Enter), Action::SaveHooks);
+    assert_eq!(v.hooks.len(), 1);
+    assert_eq!(v.hooks[0].event, "Stop");
+    assert_eq!(v.hooks[0].command.as_deref(), Some("notify-send done"));
+    assert_eq!(v.hooks[0].timeout_secs, Some(30));
+    assert!(render_to_string(&v, 140, 40).contains("30s"));
 }
 
 /// A first run with no key on any connection opens `/provider` by itself
@@ -3818,6 +3965,9 @@ fn the_benchmark_panel_starts_a_run_and_follows_it() {
             .is_none()
             .then(|| "needs `cargo --version`".to_string()),
         guard_lost: false,
+        ttft_ms: Vec::new(),
+        generated_tokens: 0,
+        generating_ms: 0,
     };
     let finished = |r: TaskResult| Notice::Bench(Progress::Finished(r));
     panel::on_notice(
@@ -3999,6 +4149,7 @@ fn removing_a_connection_a_server_or_a_skill_is_a_plain_question() {
             enabled: true,
             env: Default::default(),
             timeout_secs: None,
+            project: false,
         },
     );
     let _ = panel::open(&mut v, PanelId::Mcp, &env());
@@ -4033,6 +4184,60 @@ fn removing_a_connection_a_server_or_a_skill_is_a_plain_question() {
         matches!(press(&mut v, KeyCode::Enter), Action::RemoveCatalog(p) if p.ends_with("SKILL.md")),
         "Enter removes it"
     );
+}
+
+/// `/mcp` lists a trusted project's servers beside the user's, tagged;
+/// toggling, editing or removing one is refused in the window's words,
+/// nothing changed or saved; `r` still reconnects it.
+#[test]
+fn a_projects_mcp_server_is_listed_and_kept() {
+    let server = |command: &str, project: bool| ryter_core::McpServerConfig {
+        command: command.into(),
+        args: vec![],
+        enabled: true,
+        env: Default::default(),
+        timeout_secs: None,
+        project,
+    };
+    let mut v = idle();
+    v.mcp_servers.insert("mine".into(), server("my-mcp", false));
+    v.mcp_servers
+        .insert("theirs".into(), server("their-mcp", true));
+    let _ = panel::open(&mut v, PanelId::Mcp, &env());
+    let press = |v: &mut View, code: KeyCode| {
+        crate::run_keys_handle(v, KeyEvent::new(code, KeyModifiers::NONE))
+    };
+    let kept = ryter_app::wording::PROJECT_SERVER_KEPT;
+    let shown = render_to_string(&v, 140, 40);
+    assert!(shown.contains("my-mcp"), "{shown}");
+    assert!(shown.contains("project · their-mcp"), "{shown}");
+    // To the project's row: inbound, mine, theirs.
+    press(&mut v, KeyCode::Down);
+    press(&mut v, KeyCode::Down);
+    let shown = render_to_string(&v, 140, 40);
+    assert!(shown.contains("theirs: From this project's"), "{shown}");
+    for key in [KeyCode::Enter, KeyCode::Char('e'), KeyCode::Char('d')] {
+        let said = v.messages.len();
+        assert_eq!(press(&mut v, key), Action::None, "{key:?}");
+        assert_eq!(v.messages.len(), said + 1, "{key:?}");
+        assert_eq!(v.messages.last().unwrap().body, kept, "{key:?}");
+        assert_eq!(v.mcp_servers["theirs"], server("their-mcp", true));
+        assert_eq!(v.mcp_servers.len(), 2);
+    }
+    assert!(!render_to_string(&v, 140, 40).contains("remove server"));
+    assert_eq!(
+        press(&mut v, KeyCode::Char('r')),
+        Action::ReconnectMcp("theirs".into())
+    );
+    // The user's own is the user's to change.
+    press(&mut v, KeyCode::Up);
+    assert_eq!(press(&mut v, KeyCode::Enter), Action::SaveMcp);
+    assert!(!v.mcp_servers["mine"].enabled);
+    // The shared edit refuses a project's server, whichever screen asks.
+    let edit = ryter_app::overrides::masked(&v.mcp_servers["theirs"]);
+    let e =
+        ryter_app::overrides::edit_server(&mut v.mcp_servers, Some("theirs"), &edit).unwrap_err();
+    assert_eq!(e, kept);
 }
 
 /// The delete question stays on screen however long the list: the list
@@ -5806,6 +6011,7 @@ fn mcp_servers_show_their_state_and_reconnect_one_at_a_time() {
         enabled: true,
         env: Default::default(),
         timeout_secs: None,
+        project: false,
     };
     let mut v = idle();
     v.mcp_servers.insert("docs".into(), server("docs-mcp"));
@@ -5906,6 +6112,7 @@ fn snapshot_model_override_panel() {
                 tools: Some(true),
                 images: None,
                 runtime: None,
+                reasoning: None,
             },
         )));
     all_sizes("panel-model-override", &v);
@@ -6073,6 +6280,7 @@ fn mcp_edit_keeps_a_dotted_name_and_spaced_arguments() {
             enabled: true,
             env: [("KEY".to_string(), "s3cret".to_string())].into(),
             timeout_secs: None,
+            project: false,
         },
     );
     let _ = panel::open(&mut v, PanelId::Mcp, &env());
@@ -7023,4 +7231,275 @@ fn btw_asks_between_turns_and_its_card_shows_the_answer() {
         crate::run_keys_handle(&mut v, key(KeyCode::Esc)),
         Action::BtwStop
     );
+}
+
+/// `/effort` (0.77.0): a level for the next message, or with `session`
+/// for the rest of the session; a word it doesn't know is said with how
+/// to use it. What the worker holds is on the status beside the title, in
+/// the window's words, until the next message uses it up.
+#[test]
+fn effort_sets_the_next_message_or_the_session_and_the_status_says_it() {
+    use ryter_core::llm::effort::Scope;
+    let mut v = idle();
+    assert_eq!(
+        crate::palette::registry::run_command(&mut v, "/effort high"),
+        Action::SetEffort {
+            scope: Scope::Next,
+            choice: Some("high".into())
+        }
+    );
+    assert_eq!(
+        crate::palette::registry::run_command(&mut v, "/effort low session"),
+        Action::SetEffort {
+            scope: Scope::Session,
+            choice: Some("low".into())
+        }
+    );
+    assert_eq!(
+        crate::palette::registry::run_command(&mut v, "/effort auto session"),
+        Action::SetEffort {
+            scope: Scope::Session,
+            choice: None
+        }
+    );
+    assert_eq!(
+        crate::palette::registry::run_command(&mut v, "/effort hard"),
+        Action::None
+    );
+    let said = &v.messages.last().unwrap().body;
+    assert!(said.contains("No effort called hard"), "{said}");
+    assert_eq!(
+        crate::palette::registry::run_command(&mut v, "/effort"),
+        Action::None
+    );
+    let said = &v.messages.last().unwrap().body;
+    assert!(said.starts_with("Usage: /effort"), "{said}");
+    assert_eq!(
+        v.messages[v.messages.len() - 2].body,
+        ryter_app::effort::NONE_CHOSEN
+    );
+    // The worker's word is what the status shows.
+    let shown = crate::draw::render_to_string(&v, 160, 30);
+    assert!(!shown.contains("effort high"), "{shown}");
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::Effort {
+            next: Some("high".into()),
+            session: Some("low".into()),
+        },
+    );
+    let shown = crate::draw::render_to_string(&v, 160, 30);
+    assert!(shown.contains("effort high · next message"), "{shown}");
+    // Used up when the message is sent: the session's is what is left.
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::Effort {
+            next: None,
+            session: Some("low".into()),
+        },
+    );
+    let shown = crate::draw::render_to_string(&v, 160, 30);
+    assert!(shown.contains("effort low · session"), "{shown}");
+    assert!(!shown.contains("effort high · next message"), "{shown}");
+    crate::palette::registry::run_command(&mut v, "/effort");
+    assert_eq!(
+        v.messages[v.messages.len() - 2].body,
+        "effort low · session"
+    );
+    // A new session clears both.
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::Effort {
+            next: None,
+            session: None,
+        },
+    );
+    let shown = crate::draw::render_to_string(&v, 160, 30);
+    assert!(!shown.contains("· effort "), "{shown}");
+}
+
+// -- MCP client v2 (0.79.0): the form card, prompts, resources --------------------
+
+/// Two MCP servers as the engine tells them: `github` up with a prompt and
+/// two resources, `docs` up with one resource.
+fn mcp_up(v: &mut View) {
+    use ryter_core::mcp::{McpPrompt, McpPromptArg, McpResource, McpServerState, McpServerStatus};
+    let resource = |server: &str, uri: &str, name: &str| McpResource {
+        server: server.into(),
+        uri: uri.into(),
+        name: name.into(),
+        description: String::new(),
+        mime_type: None,
+    };
+    let mut github = McpServerStatus::new("github", McpServerState::Up { tools: 3 });
+    github.prompts = vec![McpPrompt {
+        server: "github".into(),
+        name: "review".into(),
+        description: "Review a pull request".into(),
+        arguments: vec![
+            McpPromptArg {
+                name: "pr".into(),
+                description: String::new(),
+                required: true,
+            },
+            McpPromptArg {
+                name: "focus".into(),
+                description: String::new(),
+                required: false,
+            },
+        ],
+    }];
+    github.resources = vec![
+        resource("github", "repo://issues/12", "Issue 12"),
+        resource("github", "repo://readme", "repo://readme"),
+    ];
+    let mut docs = McpServerStatus::new("docs", McpServerState::Up { tools: 1 });
+    docs.resources = vec![resource("docs", "file:///guide.md", "guide")];
+    crate::run::events::apply(
+        v,
+        AgentEvent::McpStatus {
+            servers: vec![docs, github],
+        },
+    );
+}
+
+/// What an elicitation looks like mid-turn: the server's question, its
+/// enum as a choice list, a bounded number, a yes/no, and what it needs.
+fn eliciting() -> View {
+    let mut v = mid_stream(ActivityMode::Collapsed);
+    let form = ryter_app::form::Form::from_fields(&serde_json::json!([
+        {"name": "env", "type": "choice", "options": ["staging", "production"],
+         "title": "Environment", "required": true},
+        {"name": "replicas", "type": "integer", "minimum": 1, "maximum": 5},
+        {"name": "notify", "type": "boolean", "title": "Notify the team"},
+        {"name": "reason", "type": "text", "required": true}
+    ]))
+    .unwrap();
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let state = ryter_app::form::FormState::new(
+        Some(ryter_core::mcp::elicit_title("github")),
+        "Where should this deploy go?".into(),
+        form,
+    );
+    v.panels
+        .push(Box::new(crate::panel::modal::FormModal::new(state, tx, 0)));
+    v.activity.note_ask("question");
+    v
+}
+
+#[test]
+fn snapshot_form_card() {
+    all_sizes("form", &eliciting());
+}
+
+/// The card is the same on every size: who asks, the enum's options, and
+/// each field's words.
+#[test]
+fn the_form_card_shows_its_fields() {
+    let v = eliciting();
+    for (w, h) in SIZES {
+        let s = render_to_string(&v, w, h);
+        assert!(s.contains("github asks"), "{w}x{h}\n{s}");
+        assert!(s.contains("Where should this deploy go?"), "{w}x{h}\n{s}");
+        assert!(s.contains("2 ○ production"), "{w}x{h}\n{s}");
+        assert!(s.contains("Notify the team"), "{w}x{h}\n{s}");
+    }
+}
+
+/// The running servers' prompts are palette commands, with the arguments
+/// they take; one sent runs through the worker, the line as typed shown.
+#[test]
+fn an_mcp_prompt_is_a_palette_command() {
+    let mut v = idle();
+    mcp_up(&mut v);
+    v.composer.set_text("/review");
+    crate::palette::refresh(&mut v);
+    let m = crate::palette::current(&v).expect("a row");
+    assert_eq!(m.entry.name, "mcp__github__review");
+    assert_eq!(m.entry.source, crate::palette::Source::McpPrompt);
+    assert_eq!(m.entry.description, "Review a pull request · <pr> [focus]");
+    let s = render_to_string(&v, 120, 40);
+    assert!(s.contains("/mcp__github__review"), "{s}");
+    // Tab completes it; what is typed after binds to its arguments.
+    crate::palette::complete(&mut v);
+    assert_eq!(v.composer.text(), "/mcp__github__review ");
+    let a = crate::palette::registry::run_command(&mut v, "/mcp__github__review 42 the tests");
+    let Action::McpPrompt(call) = a else {
+        panic!("{a:?}")
+    };
+    assert_eq!(
+        (call.server.as_str(), call.prompt.as_str()),
+        ("github", "review")
+    );
+    assert_eq!(call.args, "42 the tests");
+    assert!(v.busy);
+    assert_eq!(
+        v.messages.last().map(|m| m.body.as_str()),
+        Some("/mcp__github__review 42 the tests")
+    );
+}
+
+/// An MCP prompt that can't go now says why, and its line goes back on the
+/// prompt: one missing an argument it needs, one sent mid-turn.
+#[test]
+fn an_mcp_prompt_that_cant_go_comes_back() {
+    let mut v = idle();
+    mcp_up(&mut v);
+    let a = crate::palette::registry::run_command(&mut v, "/mcp__github__review");
+    assert_eq!(a, Action::None);
+    assert!(!v.busy);
+    assert_eq!(v.composer.text(), "/mcp__github__review ");
+    assert!(
+        v.messages
+            .iter()
+            .any(|m| m.body == "/mcp__github__review: no value for <pr>"),
+        "{:?}",
+        v.messages.iter().map(|m| &m.body).collect::<Vec<_>>()
+    );
+    v.composer.clear();
+    v.busy = true;
+    let a = crate::palette::registry::run_command(&mut v, "/mcp__github__review 7");
+    assert_eq!(a, Action::None);
+    assert_eq!(v.composer.text(), "/mcp__github__review 7");
+    assert!(
+        v.messages
+            .iter()
+            .any(|m| m.body == ryter_app::slash::mcp_prompt_waits("mcp__github__review"))
+    );
+}
+
+/// `@` offers the running servers' resources as `@server:uri`, once the
+/// query names a server; completing one puts its mention in the message.
+#[test]
+fn the_at_list_offers_mcp_resources() {
+    let mut v = idle();
+    v.workspace = None;
+    mcp_up(&mut v);
+    let typed = |v: &mut View, s: &str| {
+        for c in s.chars() {
+            crate::run_keys_handle(v, KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+    };
+    // A bare `@` is a file being typed: no resource is offered for it.
+    typed(&mut v, "see @");
+    assert!(v.mention.is_none());
+    typed(&mut v, "gi");
+    let p = v.mention.as_ref().expect("the list is open");
+    assert_eq!(
+        p.matches,
+        ["github:repo://readme", "github:repo://issues/12"]
+    );
+    assert_eq!(p.resources, 2);
+    let s = render_to_string(&v, 100, 30);
+    assert!(s.contains("MCP resources"), "{s}");
+    assert!(s.contains("@github:repo://issues/12  Issue 12"), "{s}");
+    assert!(s.contains(ryter_core::mention::RESOURCE_HINT), "{s}");
+    typed(&mut v, "thub:iss");
+    assert_eq!(
+        v.mention.as_ref().unwrap().matches,
+        ["github:repo://issues/12"]
+    );
+    crate::run_keys_handle(&mut v, KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    assert_eq!(v.composer.text(), "see @github:repo://issues/12 ");
+    assert!(v.mention.is_none());
 }

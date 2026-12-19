@@ -112,6 +112,19 @@ pub enum UserRequest {
         /// Reply channel.
         reply: mpsc::Sender<String>,
     },
+    /// A form to fill in: an MCP server's elicitation, or the model's
+    /// `ask_user` with fields. Its fields are [`crate::form::Form`]'s; the
+    /// screens share their editing state in `ryter_app::form::FormState`.
+    Form {
+        /// Who asks: `github asks` for a server; `None` is the model.
+        title: Option<String>,
+        /// What it asks, in its words.
+        message: String,
+        /// The fields.
+        form: crate::form::Form,
+        /// Reply channel: accept with the values, decline, or cancel.
+        reply: mpsc::Sender<crate::form::FormReply>,
+    },
     /// sudo wants the user's password, for a command they approved to run
     /// as root. What is typed goes to sudo and nowhere else.
     Password {
@@ -162,7 +175,13 @@ pub struct UserIo {
     /// the user approves. `Err` inside: why it could not be set up.
     #[cfg(unix)]
     askpass: Arc<std::sync::OnceLock<Result<Arc<crate::sudo::Askpass>, String>>>,
+    /// Told of each card as it goes to the screen: the AwaitingUser hooks.
+    waiting: Arc<Mutex<Option<WaitHook>>>,
 }
+
+/// Told that a card is waiting for the user: its kind (`permission`,
+/// `question`, `plan`, `run`) and title.
+pub type WaitHook = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
 /// The TUI's password panel, as sudo's askpass reaches it.
 #[cfg(unix)]
@@ -225,9 +244,17 @@ impl UserIo {
                 asked: Arc::default(),
                 #[cfg(unix)]
                 askpass: Arc::default(),
+                waiting: Arc::default(),
             },
             rx,
         )
+    }
+
+    /// Who is told of each card from now on (`None`: nobody).
+    pub fn set_waiting(&self, hook: Option<WaitHook>) {
+        if let Ok(mut w) = self.waiting.lock() {
+            *w = hook;
+        }
     }
 
     /// Where sudo gets its password for a root command the user approved:
@@ -394,6 +421,33 @@ impl UserIo {
         }
     }
 
+    /// Ask the user to fill in `form`. Nobody there, the wait over, or the
+    /// turn stopped is a cancel.
+    pub fn form(
+        &self,
+        title: Option<&str>,
+        message: &str,
+        form: crate::form::Form,
+        cancel: &Cancel,
+    ) -> crate::form::FormReply {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        let req = UserRequest::Form {
+            title: title.map(str::to_string),
+            message: message.to_string(),
+            form,
+            reply: reply_tx,
+        };
+        if self.send(req).is_err() {
+            return crate::form::FormReply::Cancel;
+        }
+        match wait(&reply_rx, cancel) {
+            WaitOutcome::Ready(v) => v,
+            WaitOutcome::TimedOut | WaitOutcome::Cancelled | WaitOutcome::Gone => {
+                crate::form::FormReply::Cancel
+            }
+        }
+    }
+
     /// Show the user a plan and wait for their answer. A plan takes reading,
     /// so this waits as long as they take: a prompt's five-minute limit
     /// would reject a plan the user was still on. No answer (the turn was
@@ -452,7 +506,29 @@ impl UserIo {
 
     fn send(&self, req: UserRequest) -> Result<(), ()> {
         let tx = self.tx.lock().map_err(|_| ())?;
-        tx.send(req).map_err(|_| ())
+        let card = match &req {
+            UserRequest::Permission { tool, .. } => Some(("permission", tool.clone())),
+            UserRequest::Question {
+                title, question, ..
+            } => Some((
+                "question",
+                title.clone().unwrap_or_else(|| question.clone()),
+            )),
+            UserRequest::Plan { title, .. } => Some(("plan", title.clone())),
+            UserRequest::Form { title, message, .. } => {
+                Some(("question", title.clone().unwrap_or_else(|| message.clone())))
+            }
+            UserRequest::Run { .. } => Some(("run", "how the project runs".to_string())),
+            _ => None,
+        };
+        tx.send(req).map_err(|_| ())?;
+        // Beside the card, never in its way: a slow hook doesn't hold the
+        // question back, and what it says is not read.
+        let hook = self.waiting.lock().ok().and_then(|w| w.clone());
+        if let (Some(hook), Some((kind, title))) = (hook, card) {
+            std::thread::spawn(move || hook(kind, &title));
+        }
+        Ok(())
     }
 }
 

@@ -6,13 +6,16 @@
 // ── an overlay: one sheet at a time ───────────────────────────────────────
 
 const P = {
-  open: null,        // "palette" | "changes" | "commit" | "context" | "saved" | "prompt_file" | "file_view" | "rewind" | "dialog"
+  open: null,        // "palette" | "changes" | "commit" | "context" | "spend" | "saved" | "prompt_file" | "file_view" | "rewind" | "dialog"
   changes: null,     // the last changes_view payload
   pick: 0,           // the file shown in Changes
   scope: "turn",      // "turn" | "uncommitted" | "since:<N>" | "checkpoint:<sha>"
   histOpen: false,   // the Changes sheet's undo history is unfolded
   commit: null,      // { files, chosen:Set, receipts, receipt, drafting, committing }
   ctx: null,         // the last context event
+  spend: null,       // the last spend_view payload
+  spendKey: "mode",  // the Spend sheet's grouping
+  spendExported: null, // { path } or { error } from its CSV export
   product: null,
   redrawPalette: null, // the open palette's redraw, for your commands arriving
   onClose: null,     // run once when the open sheet closes (the side question stops)
@@ -85,18 +88,27 @@ function popMenu(anchor, items) {
   pop.style.top = (r.bottom + 4) + "px";
   pop.style.position = "fixed";
   document.body.append(pop);
+  // Near the window's foot (the composer's chips), it opens upwards.
+  const h = pop.getBoundingClientRect().height;
+  if (r.bottom + 4 + h > window.innerHeight && r.top - 4 - h >= 0) pop.style.top = (r.top - 4 - h) + "px";
   setTimeout(() => document.addEventListener("mousedown", function off(e) {
     if (!pop.contains(e.target)) { pop.remove(); document.removeEventListener("mousedown", off); }
   }), 0);
 }
 
-// ── sessions: rename, fork, export and delete ─────────────────────────────
+// ── sessions: rename, pin, archive, fork, export and delete ───────────────
 
+// Any row's menu (0.76.0: rename, pin and archive on every row, not only
+// the session on now). Pin keeps a session out of every /storage cleanup;
+// archive moves it under Archived, still searched, nothing deleted.
+// Neither counts as a use, so the row keeps its place by age.
 function sessionMenu(row, anchor) {
   const current = row.id === S.sessionId;
   const items = [];
-  if (current) items.push({ label: "Rename…", run: renameSession });
-  else items.push({ label: "Open", run: () => resume(row.id) });
+  if (!current) items.push({ label: "Open", run: () => resume(row.id) });
+  items.push({ label: "Rename…", run: () => current ? renameSession() : renameRow(row) });
+  items.push({ label: row.pinned ? "Unpin" : "Pin", run: () => call("mark_session", { id: row.id, pinned: !row.pinned }) });
+  items.push({ label: row.archived ? "Unarchive" : "Archive", run: () => call("mark_session", { id: row.id, archived: !row.archived }) });
   items.push({ label: "Fork", run: () => forkSession(row.id) });
   items.push({ label: "Export…", run: () => exportSession(row.id) });
   items.push({ label: "Delete…", danger: true, run: () => confirmDialog(
@@ -213,6 +225,13 @@ function drawRewindPicker() {
     sheetHead("Rewind", "to before one of your messages"),
     body,
     el("div", { class: "sheet-foot" }, el("span", { class: "sheet-sub" }, w.cache), el("span", { class: "sheet-fill" }))));
+}
+
+// A row that isn't the session on now: the session changes it in its
+// folder, and the list shows it.
+function renameRow(row) {
+  promptDialog("Rename the session", "Its title, in the list", row.title, "Rename",
+    (title) => call("mark_session", { id: row.id, title }));
 }
 
 function renameSession() {
@@ -479,13 +498,108 @@ function drawContextSheet(ev) {
         rows.flatMap(([k, v]) => [el("span", {}, k), el("span", { class: "v" }, "~" + kTokens(v))])),
       partRows,
       // How many paths .ryterignore leaves out, as the TUI's /context says it.
-      ev.ignored ? el("div", { class: "muted small" }, ev.ignored) : null),
+      ev.ignored ? el("div", { class: "muted small" }, ev.ignored) : null,
+      // The session's last cache miss and why (0.75.0), in the words of
+      // the TUI's /context and `ryter spend`.
+      ev.cache_miss ? el("div", { class: "muted small ctx-miss" }, ev.cache_miss) : null),
     el("div", { class: "sheet-foot" },
       el("span", { class: "sheet-sub" }, "Compacting keeps what was said and drops the bulk of old tool output."),
       el("span", { class: "sheet-fill" }),
       // The TUI's /context points to /models for the same thing.
       ev.window_assumed ? el("button", { type: "button", class: "btn", title: "Set this model's window in Settings > Models", onclick: () => { closeSheet(); openSettings("models"); } }, "Set the window") : null,
       el("button", { type: "button", class: "btn", disabled: S.busy || null, onclick: () => { closeSheet(); call("compact"); } }, "Compact now"))));
+}
+
+// ── Spend ─────────────────────────────────────────────────────────────────
+
+// The Spend sheet (0.75.0): what this session spent, grouped the ways the
+// TUI's /spend and `ryter spend --json` group it, from the same shared view
+// and in the same words. A review only: it says what was spent, how fast
+// and how well the cache held, and nothing else.
+function openSpend() {
+  P.wantSpend = true;
+  P.spendExported = null;
+  call("spend");
+}
+
+function spendTable(cols, g) {
+  const head = el("tr", {}, el("th", {}, ""), cols.map((c) => el("th", {}, c)));
+  const line = (r, sub) => el("tr", { class: sub ? "sub" : null },
+    el("td", { class: "name", title: r.name }, sub ? "└ " + r.name : r.name),
+    r.cells.map((c) => el("td", {}, c)));
+  const body = [];
+  for (const r of g.rows) {
+    body.push(line(r, false));
+    for (const s of r.sub || []) body.push(line(s, true));
+  }
+  return el("table", { class: "spend-table" }, el("thead", {}, head), el("tbody", {}, body));
+}
+
+// Where an open Spend sheet is: how far its body is scrolled and which of
+// its controls has focus. A call's spend redraws the sheet while a turn
+// runs, and the redraw puts both back, so a long table read mid-turn
+// stays where it was.
+function spendPlace() {
+  if (P.open !== "spend") return null;
+  const o = $("overlay");
+  const body = o.querySelector(".spend-body");
+  const f = document.activeElement;
+  return {
+    top: body ? body.scrollTop : 0,
+    left: body ? body.scrollLeft : 0,
+    focus: f && o.contains(f) && f.dataset ? f.dataset.place || null : null,
+  };
+}
+
+function restoreSpendPlace(place) {
+  if (!place) return;
+  const o = $("overlay");
+  const body = o.querySelector(".spend-body");
+  if (body) { body.scrollTop = place.top; body.scrollLeft = place.left; }
+  if (place.focus) {
+    const f = [...o.querySelectorAll("[data-place]")].find((x) => x.dataset.place === place.focus);
+    if (f) f.focus({ preventScroll: true });
+  }
+}
+
+function drawSpendSheet(v, newTab) {
+  if (v.error) {
+    showSheet("spend", el("div", { class: "sheet narrow", role: "dialog", "aria-label": "Spend" },
+      sheetHead("Spend"),
+      el("div", { class: "dialog-body muted" }, "Can't read this session's spend: " + v.error)));
+    return;
+  }
+  const groupings = v.groupings || [];
+  if (!groupings.some((g) => g.key === P.spendKey)) P.spendKey = "mode";
+  const g = groupings.find((x) => x.key === P.spendKey) || { rows: [] };
+  const tabs = el("div", { class: "seg spend-tabs", role: "tablist", "aria-label": "Group by" },
+    groupings.map((x) => el("button", {
+      type: "button", role: "tab", class: "seg-btn" + (x.key === P.spendKey ? " on-plain" : ""), "data-place": "tab:" + x.key,
+      "aria-selected": x.key === P.spendKey ? "true" : "false",
+      onclick: () => { P.spendKey = x.key; drawSpendSheet(v, true); },
+    }, x.title.replace(/^by /, ""))));
+  const body = el("div", { class: "sheet-body pad-body spend-body" },
+    v.line ? el("div", { class: "spend-line" }, v.line) : null,
+    v.miss ? el("div", { class: "muted small" }, v.miss) : null,
+    v.unpriced ? el("div", { class: "muted small" }, v.unpriced) : null,
+    tabs,
+    g.rows.length ? spendTable(v.columns || [], g) : el("div", { class: "muted spend-none" }, v.nothing),
+    v.estimated ? el("div", { class: "muted small" }, v.estimate_note) : null);
+  const ex = P.spendExported;
+  const where = ex && ex.path
+    ? [el("span", { class: "sheet-sub spend-where", title: ex.path }, "wrote " + ex.path),
+      el("button", { type: "button", class: "btn btn-sm", "data-place": "copy", onclick: () => copyText(ex.path) }, "Copy")]
+    : ex && ex.error ? [el("span", { class: "sheet-sub" }, ex.error)]
+    : [el("span", { class: "sheet-sub" }, "CSV of every grouping, to ~/.ryter/exports")];
+  // A tab picked starts its table at the top; a call's redraw keeps it.
+  const place = spendPlace();
+  if (place && newTab) { place.top = 0; place.left = 0; }
+  showSheet("spend", el("div", { class: "sheet", role: "dialog", "aria-label": "Spend" },
+    sheetHead("Spend", `${v.total} · ${v.calls} call${v.calls === 1 ? "" : "s"}`),
+    body,
+    el("div", { class: "sheet-foot" }, ...where, el("span", { class: "sheet-fill" }),
+      el("button", { type: "button", class: "btn", "data-place": "export", disabled: v.calls ? null : true, onclick: () => call("spend_export") }, "Export CSV"))));
+  restoreSpendPlace(place);
 }
 
 // A file the prompt holds, opened from the Context sheet: read only, as the
@@ -580,8 +694,12 @@ function commands() {
     ["Modes", "auto", "Auto mode: plan and build on its own", "Tab", () => setMode("plan", true)],
     ["Model", "models", "One model for every mode, or one each; reasoning", null, () => openSettings("models")],
     ["Model", "provider", "Switch or add a connection, set API keys", null, () => openSettings("connections")],
+    // `/effort <level> [session]` sets it as typed; `/effort` alone opens
+    // the effort chip's menu (0.77.0).
+    ["Model", "effort", "Reasoning effort for the next message, or the session", null, (rest) => (rest ? call("effort", { args: rest }) : $("effort-chip").click())],
     ["Model", "benchmark", "Tasks solved per dollar on the models you pick", null, () => openSettings("benchmark")],
     ["Context", "context", "Window use and what fills it", null, openContext],
+    ["Context", "spend", "Spend by mode, connection, model, tool, turn and day; speed and cache hits", null, openSpend],
     ["Context", "btw", (S.wording && S.wording.btw && S.wording.btw.summary) || "Ask a side question on this conversation", null, openBtw],
     ["Context", "compact", (S.wording && S.wording.compact) || "Keep recent turns, extract the rest", null, () => call("compact")],
     ["Config", "tools", "How build mode asks this session: ask, always, yolo", null, () => toolsMenu($("tools-mode"))],
@@ -601,14 +719,16 @@ function commands() {
 }
 
 // The TUI's aliases for the commands the window has.
-const ALIASES = { "?": "help", resume: "sessions", cleanup: "storage", model: "models", providers: "provider", connections: "provider", bench: "benchmark", diff: "changes" };
+const ALIASES = { "?": "help", budget: "spend", resume: "sessions", cleanup: "storage", model: "models", providers: "provider", connections: "provider", bench: "benchmark", diff: "changes" };
 
 // Your commands and user-invocable skills, as the palette lists them: the
 // rows the TUI's palette has (ryter-app's slash::entries), each sent to the
-// session as "/name args".
+// session as "/name args". Then the prompts of the MCP servers that are up
+// (slash::mcp_entries, 0.79.0): `/mcp__github__review 12` is sent the same
+// way, and the session gets its text from the server.
 function userCommands() {
   return (S.slash || []).map((e) => ({
-    group: e.kind === "skill" ? "Skills" : "Your commands",
+    group: e.kind === "skill" ? "Skills" : e.kind === "mcp prompt" ? "MCP prompts" : "Your commands",
     name: e.name,
     desc: (e.description || "") + (e.arguments ? (e.description ? " · " : "") + e.arguments : "") + (e.shadowed ? " (shadowed)" : ""),
     key: null,
@@ -721,7 +841,7 @@ function openPalette() {
   };
   const draw = () => {
     const { q, args } = typed();
-    shown = all.filter((c) => !q || c.name.includes(q) || (!args && c.desc.toLowerCase().includes(q)));
+    shown = all.filter((c) => !q || c.name.toLowerCase().includes(q) || (!args && c.desc.toLowerCase().includes(q)));
     if (pick >= shown.length) pick = Math.max(0, shown.length - 1);
     list.replaceChildren();
     let group = null;
@@ -768,6 +888,7 @@ $("changes-btn").addEventListener("click", () => openChanges());
 $("rail-review").addEventListener("click", () => openChanges());
 $("rail-commit").addEventListener("click", openCommit);
 $("rail-context").addEventListener("click", openContext);
+$("spend").addEventListener("click", openSpend);
 $("tools-mode").addEventListener("click", (e) => toolsMenu(e.currentTarget));
 $("product-stop").addEventListener("click", () => call("stop_product"));
 
@@ -796,6 +917,14 @@ listen("confirm_close", () => {
 listen("changes_view", (e) => drawChangesView(e.payload));
 listen("saved_output", (e) => drawSavedOutput(e.payload));
 listen("prompt_file", (e) => drawPromptFile(e.payload));
+listen("spend_view", (e) => {
+  P.spend = e.payload;
+  if (P.wantSpend || P.open === "spend") { P.wantSpend = false; drawSpendSheet(e.payload); }
+});
+listen("spend_exported", (e) => {
+  P.spendExported = e.payload;
+  if (P.open === "spend" && P.spend) drawSpendSheet(P.spend);
+});
 listen("file_view", (e) => {
   if (e.payload.target !== fileViewWanted) return;
   drawFileView(e.payload);
@@ -844,6 +973,10 @@ listen("agent", (e) => {
     case "checkpoints":
       S.checkpoints = ev.items || [];
       if (P.open === "changes" && P.changes) drawChangesView(P.changes);
+      break;
+    // A call's spend while the Spend sheet is open: its rows again.
+    case "spend":
+      if (P.open === "spend") call("spend");
       break;
     case "context":
       P.ctx = ev;

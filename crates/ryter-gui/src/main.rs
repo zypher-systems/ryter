@@ -6,6 +6,7 @@
 
 mod attach;
 mod bridge;
+mod notify;
 mod projects;
 
 use std::process::ExitCode;
@@ -122,6 +123,29 @@ fn delete_session(id: String, cmds: Cmds<'_>) {
     let _ = cmds.send(Cmd::DeleteSession(id));
 }
 
+/// Look for words in what was said in this project's sessions.
+#[tauri::command]
+fn search_sessions(query: String, cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::SearchSessions(query));
+}
+
+/// Rename, pin or archive any session in the list.
+#[tauri::command]
+fn mark_session(
+    id: String,
+    title: Option<String>,
+    pinned: Option<bool>,
+    archived: Option<bool>,
+    cmds: Cmds<'_>,
+) {
+    let _ = cmds.send(Cmd::MarkSession {
+        id,
+        title,
+        pinned,
+        archived,
+    });
+}
+
 /// `/redo`, or `/redo force`.
 #[tauri::command]
 fn redo(force: Option<bool>, cmds: Cmds<'_>) {
@@ -184,10 +208,34 @@ fn context(cmds: Cmds<'_>) {
     let _ = cmds.send(Cmd::Context);
 }
 
+/// `/spend`, or the spend chip: the Spend sheet.
+#[tauri::command]
+fn spend(cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::Spend);
+}
+
+/// The Spend sheet's Export CSV, to `~/.ryter/exports`.
+#[tauri::command]
+fn spend_export(cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::SpendExport);
+}
+
 /// `/tools`: ask, always or yolo.
 #[tauri::command]
 fn set_tools(mode: String, cmds: Cmds<'_>) {
     let _ = cmds.send(Cmd::SetTools(mode));
+}
+
+/// The effort chip (0.77.0): its menu, for the mode's model.
+#[tauri::command]
+fn effort_menu(cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::EffortMenu);
+}
+
+/// `/effort <level> [session]`, typed or picked from the effort chip.
+#[tauri::command]
+fn effort(args: String, cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::Effort(args));
 }
 
 /// `/stop`: stop the product Ryter started.
@@ -583,6 +631,8 @@ fn main() -> ExitCode {
             trust,
             rename,
             delete_session,
+            search_sessions,
+            mark_session,
             redo,
             rewind,
             fork,
@@ -592,7 +642,11 @@ fn main() -> ExitCode {
             btw,
             btw_stop,
             context,
+            spend,
+            spend_export,
             set_tools,
+            effort_menu,
+            effort,
             stop_product,
             changes_view,
             saved_output,
@@ -637,6 +691,11 @@ fn main() -> ExitCode {
                     _ => false,
                 };
                 let _ = window.emit(bridge::DROP_HOVER_EVENT, hover);
+            }
+            // Back in front: the attention a notification asked for is
+            // moot (`[ui] notify`).
+            if let tauri::WindowEvent::Focused(true) = event {
+                let _ = window.request_user_attention(None);
             }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if bridge::PRODUCT_RUNNING.load(std::sync::atomic::Ordering::SeqCst) {

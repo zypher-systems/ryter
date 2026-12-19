@@ -72,6 +72,45 @@ function toggle(checked, onchange) {
 function text(value, placeholder, extra) {
   return el("input", { type: "text", value: value || "", placeholder: placeholder || "", ...(extra || {}) });
 }
+// [ui] session_titles (0.76.0): the row's name, its choices and each
+// one's note are ryter-app's, the words the TUI's /settings row shows.
+function titlesRow(s, sc) {
+  const t = s.session_titles || { row: "session titles", options: [] };
+  const noteOf = (v) => (t.options.find((o) => o.value === v) || {}).note || "";
+  const note = el("span", { class: "field-note" }, noteOf(sc.session_titles));
+  const pick = select(t.options.map((o) => [o.value, o.value]), sc.session_titles, (v) => { sc.session_titles = v; note.textContent = noteOf(v); });
+  return el("label", { class: "field" }, el("span", { class: "field-label" }, t.row[0].toUpperCase() + t.row.slice(1)), pick, note);
+}
+// The prompt cache's rows (0.77.0), as /settings has them: the TTL, and
+// keeping it warm, off until it is turned on. Each note is the shared one
+// (ryter-app's sidecar_settings), and follows the choice.
+function cacheRows(s, sc) {
+  const c = s.cache || {};
+  const cap = (w) => (w ? w[0].toUpperCase() + w.slice(1) : "");
+  const ttlNote = el("span", { class: "field-note" }, (c.ttl_notes || {})[sc.cache_ttl] || "");
+  const ttl = select((c.ttls || ["5m", "1h"]).map((t) => [t, t]), sc.cache_ttl || "5m", (v) => { sc.cache_ttl = v; ttlNote.textContent = (c.ttl_notes || {})[v] || ""; });
+  const warmNote = el("span", { class: "field-note" }, sc.keep_warm ? c.keep_warm_on : c.keep_warm_off);
+  const warm = toggle(sc.keep_warm, (b) => { sc.keep_warm = b; warmNote.textContent = b ? c.keep_warm_on : c.keep_warm_off; });
+  return [
+    el("label", { class: "field" }, el("span", { class: "field-label" }, cap(c.ttl_row || "cache TTL")), ttl, ttlNote),
+    el("label", { class: "field" }, el("span", { class: "field-label" }, cap(c.keep_warm_row || "keep cache warm")), warm, warmNote),
+  ];
+}
+// Desktop notifications (0.78.0), as /settings has them: off until they
+// are turned on, and only while the window isn't in front unless that is
+// off. The rows' names and notes are ryter-app's (notify), the TUI's words.
+function notifyRows(s, sc) {
+  const n = s.notify || { row: "notify", levels: ["off", "question", "question+done"], level_notes: {}, unfocused_row: "only when unfocused" };
+  const cap = (w) => (w ? w[0].toUpperCase() + w.slice(1) : "");
+  const levelNote = el("span", { class: "field-note" }, (n.level_notes || {})[sc.notify] || "");
+  const level = select(n.levels.map((l) => [l, l]), sc.notify || "off", (v) => { sc.notify = v; levelNote.textContent = (n.level_notes || {})[v] || ""; });
+  const onlyNote = el("span", { class: "field-note" }, sc.notify_unfocused_only ? n.unfocused_on : n.unfocused_off);
+  const only = toggle(sc.notify_unfocused_only, (b) => { sc.notify_unfocused_only = b; onlyNote.textContent = b ? n.unfocused_on : n.unfocused_off; });
+  return [
+    el("label", { class: "field" }, el("span", { class: "field-label" }, cap(n.row)), level, levelNote),
+    el("label", { class: "field" }, el("span", { class: "field-label" }, cap(n.unfocused_row)), only, onlyNote),
+  ];
+}
 function h(title, sub) { return el("div", { class: "set-h" }, el("h3", {}, title), sub ? el("p", { class: "muted" }, sub) : null); }
 
 function drawSettings() {
@@ -331,7 +370,12 @@ const DRAW = {
         field("Start in", select([["auto", "Auto"], ["plan", "Plan"], ["build", "Build"], ["last", "The mode last used"]], v.start_mode, (x) => { v.start_mode = x; })),
         field("Sandbox", select([["off", "Off"], ["workspace", "Workspace"], ["read-only", "Read-only"]], v.sandbox, (x) => { v.sandbox = x; }), "Linux's Landlock; takes effect at the next start"),
         field("Check rounds", text(String(sc.check_rounds), "", { type: "number", min: "0", onchange: (e) => { sc.check_rounds = Math.max(0, parseInt(e.target.value || "0", 10)); } }), "Rounds a build turn goes on while the project's check fails; 0 ends it on the model's word"),
-        field("Project map", text(String(sc.map_chars), "", { type: "number", min: "0", step: "1000", onchange: (e) => { sc.map_chars = Math.max(0, parseInt(e.target.value || "0", 10)); } }), "Characters at most, put before the model at a session's start; 0 leaves it out")),
+        field("Project map", text(String(sc.map_chars), "", { type: "number", min: "0", step: "1000", onchange: (e) => { sc.map_chars = Math.max(0, parseInt(e.target.value || "0", 10)); } }), "Characters at most, put before the model at a session's start; 0 leaves it out"),
+        titlesRow(s, sc)),
+      h("Prompt cache", "Saved to ~/.ryter/settings.toml."),
+      el("div", { class: "grid2" }, ...cacheRows(s, sc)),
+      h("Notifications", "Saved to ~/.ryter/settings.toml, the same rows as /settings in the terminal."),
+      el("div", { class: "grid2" }, ...notifyRows(s, sc)),
       h("Scout", "The reader plan mode sends questions to, with the read tools alone. A cheap model does."),
       el("div", { class: "grid2" },
         field("Model", select([["", "The calling mode's model"], ...scoutOpts], scoutNow, pickScout)),
@@ -388,44 +432,72 @@ const DRAW = {
 
   hooks(s) {
     const hooks = s.hooks.map((x) => ({ ...x }));
+    // A trusted project's hooks, in the TUI's words (ryter-app).
+    const pw = (S.wording && S.wording.project_hook) || { tag: "project", about: "", kept: "That hook is the project's: change or remove it in the project's .ryter/config.toml." };
     const save = () => act({ do: "hooks", hooks });
-    const add = { event: "PreToolUse", kind: "command", target: "", matcher: "" };
+    // Every event the engine listens for, in the words /hooks uses: the
+    // list comes from the bridge, not from here.
+    const events = (s.hook_events || []).map(([name, about]) => [name, name + " · " + about]);
+    const limit = s.hook_timeout || { default: 5, max: 600, fault: "" };
+    const add = { event: events.length ? events[0][0] : "PreToolUse", kind: "command", target: "", matcher: "", timeout: "" };
     // A hook runs a command or POSTs to a URL, as the TUI's /hooks offers;
     // the bridge checks it as the TUI does before it's saved.
     const target = text("", "./scripts/check.sh", { oninput: (e) => { add.target = e.target.value; err.textContent = ""; } });
     const label = el("span", { class: "field-label" }, "Command");
-    const note = el("span", { class: "field-note" }, "Gets the call as JSON on stdin; exit 2 refuses it.");
+    const note = el("span", { class: "field-note" }, "Gets the event as JSON on stdin; exit 2 refuses it.");
     const err = el("span", { class: "field-note bad" }, "");
     const kind = (k) => {
       add.kind = k;
       label.textContent = k === "url" ? "URL" : "Command";
       target.placeholder = k === "url" ? "https://hooks.example/ryter" : "./scripts/check.sh";
-      note.textContent = k === "url" ? "Gets the call as JSON in a POST; 401, 403 or 409 refuses it." : "Gets the call as JSON on stdin; exit 2 refuses it.";
+      note.textContent = k === "url" ? "Gets the event as JSON in a POST; 401, 403 or 409 refuses it." : "Gets the event as JSON on stdin; exit 2 refuses it.";
       err.textContent = "";
+    };
+    // Read as ryter_core::hooks::parse_timeout reads the TUI's field:
+    // empty is the default, otherwise whole seconds from 1 to the most.
+    const timeoutOf = (typed) => {
+      const t = typed.trim().replace(/s$/, "").trim();
+      if (!t) return { ok: true, secs: null };
+      if (!/^\d+$/.test(t)) return { ok: false };
+      const n = Number(t);
+      return n >= 1 && n <= limit.max ? { ok: true, secs: n } : { ok: false };
     };
     const addHook = () => {
       const t = add.target.trim();
       if (!t) { err.textContent = add.kind === "url" ? "A URL is needed." : "A command is needed."; return; }
       if (add.kind === "url" && !/^https?:\/\/\S+$/.test(t)) { err.textContent = "A URL hook needs an http:// or https:// address."; return; }
+      const time = timeoutOf(add.timeout);
+      if (!time.ok) { err.textContent = limit.fault.charAt(0).toUpperCase() + limit.fault.slice(1) + "."; return; }
       // An http(s):// address is a URL hook whichever is chosen, as the
       // TUI's /hooks reads one (ryter_core::hooks::hook_from_target).
-      hooks.push(add.kind === "url" || /^https?:\/\//.test(t)
+      const hook = add.kind === "url" || /^https?:\/\//.test(t)
         ? { event: add.event, url: t, command: null, matcher: add.matcher.trim() || null }
-        : { event: add.event, command: t, url: null, matcher: add.matcher.trim() || null });
+        : { event: add.event, command: t, url: null, matcher: add.matcher.trim() || null };
+      if (time.secs !== null) hook.timeout_secs = time.secs;
+      hooks.push(hook);
       save();
     };
     return [
-      h("Hooks", "Commands or URLs Ryter calls around tool calls and at a session's start. A PreToolUse hook that exits 2, or whose URL answers 401, 403 or 409, refuses the call."),
+      h("Hooks", "Commands or URLs Ryter calls around tool calls, each message, a turn's end, a card waiting for you, compaction, and a session's start and end. A PreToolUse hook that exits 2, or whose URL answers 401, 403 or 409, refuses the call. A project's hooks can't approve what the gate asks."),
       el("div", { class: "table" }, hooks.map((x, i) => el("div", { class: "tr" },
-        el("span", { class: "tag" }, x.event), x.url ? el("span", { class: "tag" }, "url") : null, el("span", { class: "mono grow" }, x.command || x.url || ""),
+        el("span", { class: "tag" }, x.event), x.url ? el("span", { class: "tag" }, "url") : null,
+        x.project ? el("span", { class: "tag", title: pw.about }, pw.tag) : null,
+        el("span", { class: "mono grow" }, x.command || x.url || ""),
         x.matcher ? el("span", { class: "muted" }, "on " + x.matcher) : null,
-        el("button", { type: "button", class: "btn btn-sm btn-no", onclick: () => { hooks.splice(i, 1); save(); } }, "Remove"))),
+        el("span", { class: "muted" }, (x.timeout_secs || limit.default) + "s"),
+        // A project's hook is its .ryter/config.toml's: Remove refuses it
+        // in the TUI's words, as /hooks refuses `d` on one (#237).
+        el("button", { type: "button", class: "btn btn-sm btn-no", onclick: () => {
+          if (x.project) { toast(pw.kept); return; }
+          hooks.splice(i, 1); save();
+        } }, "Remove"))),
         hooks.length ? null : el("div", { class: "muted" }, "No hooks.")),
       el("div", { class: "grid2" },
-        field("Event", select([["PreToolUse", "Before a tool runs"], ["PostToolUse", "After a tool runs"], ["SessionStart", "A session starts"]], add.event, (v) => { add.event = v; })),
+        field("Event", select(events, add.event, (v) => { add.event = v; })),
         field("Calls", select([["command", "A command"], ["url", "A URL"]], add.kind, kind)),
         el("label", { class: "field" }, label, target, note, err),
-        field("Only for tools", text("", "bash, write", { oninput: (e) => { add.matcher = e.target.value; } }), "Optional")),
+        field("Only for tools", text("", "bash, write", { oninput: (e) => { add.matcher = e.target.value; } }), "Optional; PreToolUse and PostToolUse"),
+        field("Timeout", text("", String(limit.default), { oninput: (e) => { add.timeout = e.target.value; err.textContent = ""; } }), "Seconds it may take before it is stopped; empty is " + limit.default)),
       el("div", { class: "row" }, el("button", { type: "button", class: "btn btn-sm", onclick: addHook }, "Add hook")),
     ];
   },
@@ -434,6 +506,8 @@ const DRAW = {
     const m = s.mcp;
     const servers = JSON.parse(JSON.stringify(m.servers || {}));
     const save = (inbound) => act({ do: "mcp", servers, inbound });
+    // A trusted project's servers, in the TUI's words (ryter-app).
+    const pj = (S.wording && S.wording.project_server) || { tag: "project", about: "", kept: "That server is the project's: change or remove it in the project's .ryter/config.toml." };
     // The add and edit form. Env values never come back from the session:
     // a saved one shows as dots and is kept (sent as null) unless retyped.
     const ed = ST.mcpEdit || { was: null, name: "", command: "", args: "", env: [], timeout: "" };
@@ -462,13 +536,19 @@ const DRAW = {
       h("MCP servers", "Tools from other programs, offered to the model." + (summary ? " " + summary + "." : "")),
       el("div", { class: "table" }, Object.entries(servers).map(([name, c]) => {
         const st = c.enabled === false ? { state: "disabled", text: "disabled" } : states[name];
+        // A trusted project's server is its .ryter/config.toml's: tagged,
+        // and its toggle, Edit and Remove refuse it in the TUI's words, as
+        // /mcp does. Reconnect still works.
+        const kept = () => { toast(pj.kept); redraw(); };
         return el("div", { class: "tr" },
-          toggle(c.enabled !== false, (b) => { c.enabled = b; save(); }),
-          el("span", { class: "conn-name" }, name), el("span", { class: "mono grow" }, [c.command, ...(c.args || [])].join(" ")),
+          toggle(c.enabled !== false, (b) => { if (c.project) { kept(); return; } c.enabled = b; save(); }),
+          el("span", { class: "conn-name" }, name),
+          c.project ? el("span", { class: "tag", title: pj.about }, pj.tag) : null,
+          el("span", { class: "mono grow" }, [c.command, ...(c.args || [])].join(" ")),
           mcpChip(st),
           el("button", { type: "button", class: "btn btn-sm", disabled: c.enabled === false || null, title: "Stop it and start it again, listing its tools afresh", onclick: () => act({ do: "mcp_reconnect", name }) }, "Reconnect"),
-          el("button", { type: "button", class: "btn btn-sm", title: "Change its command, arguments, env or timeout; saving reconnects it", onclick: () => startEdit(name, c) }, "Edit"),
-          el("button", { type: "button", class: "btn btn-sm btn-no", onclick: () => { delete servers[name]; save(); } }, "Remove"));
+          el("button", { type: "button", class: "btn btn-sm", title: "Change its command, arguments, env or timeout; saving reconnects it", onclick: () => { if (c.project) { kept(); return; } startEdit(name, c); } }, "Edit"),
+          el("button", { type: "button", class: "btn btn-sm btn-no", onclick: () => { if (c.project) { kept(); return; } delete servers[name]; save(); } }, "Remove"));
       }),
         Object.keys(servers).length ? null : el("div", { class: "muted" }, "No servers.")),
       ...Object.entries(servers).filter(([name, c]) => c.enabled !== false && states[name] && states[name].state === "down")

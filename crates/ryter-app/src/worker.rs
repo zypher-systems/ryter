@@ -71,6 +71,16 @@ pub enum Work {
         /// Per-request cancellation when this turn came from MCP.
         inbound: Option<Arc<crate::host::InboundTurn>>,
     },
+    /// `/mcp__server__prompt`: get the prompt from its MCP server
+    /// (`prompts/get`, its words bound to the prompt's arguments) and send
+    /// its text as the message. A prompt that can't be had is the message's
+    /// own failure: an `Error` event, and no turn.
+    McpPrompt {
+        /// The prompt, and the words after it.
+        call: crate::slash::McpPromptCall,
+        /// Images and PDFs sent with it.
+        attachments: Vec<ryter_core::media::Part>,
+    },
     /// `/btw`: a side question on the conversation, answered by the
     /// current mode's own model with read tools only. It comes back as
     /// [`AgentEvent::Btw`] and never enters the conversation. The screens
@@ -145,6 +155,17 @@ pub enum Work {
     SetRole(ryter_core::Role, bool),
     /// The user's reasoning levels per model changed.
     SetModelReasoning(std::collections::BTreeMap<String, String>),
+    /// `/effort` or the window's effort chip (0.77.0): the effort for the
+    /// next message or the session, over the mode's and the model's.
+    /// `choice` is a level's word or `default` (the model's own); `None`
+    /// clears it (`auto`). Answered with [`AgentEvent::Effort`]; check the
+    /// word first with [`crate::effort::choice`].
+    SetEffort {
+        /// The next message's, or the session's.
+        scope: ryter_core::llm::effort::Scope,
+        /// The choice.
+        choice: Option<String>,
+    },
     /// `/undo [force]`.
     Undo {
         /// Even over the user's later edits.
@@ -185,7 +206,7 @@ pub enum Work {
     /// The scout, check rounds, the map's size and each mode's reasoning
     /// effort, as saved (`crate::sidecar_settings`): the next question,
     /// check and request use them; the map, the next session's start.
-    SetSidecarSettings(crate::SidecarSettings),
+    SetSidecarSettings(Box<crate::SidecarSettings>),
     /// A search provider's key was saved: read `[search]` and its key again.
     ReloadSearch,
     /// `[search]` was chosen in the TUI: the worker's copy, and the
@@ -232,8 +253,24 @@ pub enum Work {
     /// This session's checkpoints: answered with
     /// [`AgentEvent::Checkpoints`].
     ListCheckpoints,
-    /// Set the session title.
+    /// Set the session title: the user's name for it, kept over any
+    /// automatic title ([`ryter_core::session::Session::rename`]).
     Rename(String),
+    /// The user's marks on a saved session, by its folder (0.76.0): its
+    /// name, pin and archive, `None` leaving one as it is. The open
+    /// session is changed through its own copy, so the next save of its
+    /// index keeps them; any other is changed on disk. Answered with
+    /// [`AgentEvent::Session`] when the open session's title changed.
+    MarkSession {
+        /// The session's folder ([`ryter_core::session::SessionInfo::dir`]).
+        dir: PathBuf,
+        /// A new name; empty gives the naming back to Ryter.
+        title: Option<String>,
+        /// Pin or unpin.
+        pinned: Option<bool>,
+        /// Archive or bring back.
+        archived: Option<bool>,
+    },
     /// Switch provider / model.
     Reconnect {
         /// Connection name.
@@ -438,6 +475,10 @@ pub fn run(init: WorkerInit) {
     };
     let mut session_hold = Some(session);
     let mut agent: Option<Agent> = None;
+    // `/effort` chosen while the session is held with no agent (no key
+    // yet): kept here and handed to the agent a later connection builds,
+    // so the screen's confirmation holds.
+    let mut held_effort = ryter_core::llm::effort::Override::default();
     // The key the live provider was built with, kept so that a change of
     // routing rules rebuilds it without resolving the key again.
     let mut live_key = String::new();
@@ -448,7 +489,7 @@ pub fn run(init: WorkerInit) {
     let start = key.and_then(|key| Some((key, session_hold.take()?)));
     if let Some((key, s)) = start {
         live_key = key.clone();
-        let a = build_agent(BuildAgent {
+        let mut a = build_agent(BuildAgent {
             cfg: &cfg,
             profile,
             conn,
@@ -472,7 +513,6 @@ pub fn run(init: WorkerInit) {
         refresh_live(&a, &live_status, &live_spend, &live_transcript);
         let _ = ev_tx.send(a.checkpoint_event());
         let _ = ev_tx.send(a.todos_event());
-        let mut a = a;
         // A product an earlier session left running is still Ryter's to stop.
         let _ = a.announce_product();
         agent = Some(a);
@@ -508,7 +548,19 @@ pub fn run(init: WorkerInit) {
         }
         match work_rx.recv_timeout(Duration::from_millis(200)) {
             Ok(Work::Shutdown) | Err(RecvTimeoutError::Disconnected) => break,
-            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Timeout) => {
+                // Idle: keep the cache warm, when the user turned it on and
+                // a ping is due (0.77.0).
+                if let Some(a) = agent.as_mut().filter(|a| a.warm_due()) {
+                    if let Err(e) = rt.block_on(a.keep_warm()) {
+                        send_err(&ev_tx, e.to_string());
+                    }
+                    refresh_live(a, &live_status, &live_spend, &live_transcript);
+                }
+            }
+            Ok(Work::SetEffort { scope, choice }) => {
+                choose_effort(agent.as_mut(), &mut held_effort, scope, choice, &ev_tx);
+            }
             Ok(Work::Turn {
                 text,
                 attachments,
@@ -543,6 +595,30 @@ pub fn run(init: WorkerInit) {
                     });
                     if let Some(reply) = reply {
                         let _ = reply.send(String::new());
+                    }
+                }
+            }
+            Ok(Work::McpPrompt { call, attachments }) => {
+                let Some(a) = &mut agent else {
+                    let _ = ev_tx.send(AgentEvent::Error {
+                        message: "no API key — /provider set-key".into(),
+                        turn: true,
+                    });
+                    continue;
+                };
+                a.ctx.cancel.reset();
+                match mcp_prompt_text(a.ctx.mcp.as_ref(), &call, &a.ctx.cancel) {
+                    Ok((text, parts)) => {
+                        let mut all = attachments;
+                        all.extend(parts);
+                        let _ = rt.block_on(a.turn_with_server_text(&text, all));
+                        refresh_live(a, &live_status, &live_spend, &live_transcript);
+                    }
+                    Err(message) => {
+                        let _ = ev_tx.send(AgentEvent::Error {
+                            message,
+                            turn: true,
+                        });
                     }
                 }
             }
@@ -679,6 +755,11 @@ pub fn run(init: WorkerInit) {
                                     title: f.meta.title.clone(),
                                 });
                                 session_hold = Some(f);
+                                // As a live agent's swap does: the effort
+                                // chosen for the old session is not this
+                                // one's.
+                                held_effort = Default::default();
+                                let _ = ev_tx.send(effort_event(&held_effort));
                             }
                         }
                         let _ = ev_tx.send(AgentEvent::Notice {
@@ -745,9 +826,40 @@ pub fn run(init: WorkerInit) {
             }
             Ok(Work::Rename(title)) => {
                 if let Some(a) = &mut agent {
-                    let _ = a.session.set_title(&title);
+                    let _ = a.session.rename(&title);
                 } else if let Some(s) = &mut session_hold {
-                    let _ = s.set_title(&title);
+                    let _ = s.rename(&title);
+                }
+            }
+            Ok(Work::MarkSession {
+                dir,
+                title,
+                pinned,
+                archived,
+            }) => {
+                let open = match (&mut agent, &mut session_hold) {
+                    (Some(a), _) => Some(&mut a.session),
+                    (None, Some(s)) => Some(s),
+                    (None, None) => None,
+                };
+                let result = match open.filter(|s| same_dir(&s.dir, &dir)) {
+                    Some(s) => mark_open(s, title.as_deref(), pinned, archived).map(|renamed| {
+                        if renamed {
+                            let _ = ev_tx.send(AgentEvent::Session {
+                                id: s.meta.id.to_string(),
+                                title: s.meta.title.clone(),
+                            });
+                        }
+                    }),
+                    None => ryter_core::session::Session::mark_at(
+                        &dir,
+                        title.as_deref(),
+                        pinned,
+                        archived,
+                    ),
+                };
+                if let Err(e) = result {
+                    send_err(&ev_tx, format!("The session wasn't changed: {e}"));
                 }
             }
             Ok(Work::Context) => {
@@ -1096,7 +1208,7 @@ pub fn run(init: WorkerInit) {
                     refresh_live(a, &live_status, &live_spend, &live_transcript);
                 } else if let Some(mut s) = session_hold.take() {
                     let _ = s.set_route(name.clone(), new_model.clone());
-                    let a = build_agent(BuildAgent {
+                    let mut a = build_agent(BuildAgent {
                         cfg: &cfg,
                         profile,
                         conn: c,
@@ -1119,10 +1231,10 @@ pub fn run(init: WorkerInit) {
                     }
                     refresh_live(&a, &live_status, &live_spend, &live_transcript);
                     let _ = ev_tx.send(a.checkpoint_event());
-                    let mut a = a;
                     // As at startup: a product an earlier session left
                     // running is still this one's to stop.
                     let _ = a.announce_product();
+                    hand_held_effort(&mut a, &mut held_effort, &ev_tx);
                     agent = Some(a);
                 }
             }
@@ -1216,6 +1328,10 @@ pub fn run(init: WorkerInit) {
                 let _ = ev_tx.send(AgentEvent::ModelsNote { note });
             }
         }
+    }
+    // Ryter is closing: the session ends here.
+    if let Some(a) = &agent {
+        a.fire_session_end("exit");
     }
 }
 
@@ -1335,6 +1451,36 @@ fn btw_event(
             usd: None,
         },
     }
+}
+
+/// Whether two session folders are the same one, however they were spelled.
+fn same_dir(a: &Path, b: &Path) -> bool {
+    a == b
+        || matches!(
+            (a.canonicalize(), b.canonicalize()),
+            (Ok(x), Ok(y)) if x == y
+        )
+}
+
+/// [`Work::MarkSession`] on the open session. Returns whether its title
+/// changed.
+fn mark_open(
+    s: &mut ryter_core::session::Session,
+    title: Option<&str>,
+    pinned: Option<bool>,
+    archived: Option<bool>,
+) -> ryter_core::Result<bool> {
+    let was = s.meta.title.clone();
+    if let Some(t) = title {
+        s.rename(t)?;
+    }
+    if let Some(p) = pinned {
+        s.set_pinned(p)?;
+    }
+    if let Some(a) = archived {
+        s.set_archived(a)?;
+    }
+    Ok(s.meta.title != was)
 }
 
 fn send_err(tx: &mpsc::Sender<AgentEvent>, message: String) {
@@ -1463,6 +1609,48 @@ fn go_on_in(
 
 /// The session the worker is on: the agent's, or the one held until a
 /// connection is set up.
+/// `/effort`: the live agent takes the choice and says so; with none (the
+/// session held without a key), the worker keeps it for the agent a later
+/// connection builds, and says so itself, so the screens show it either
+/// way.
+fn choose_effort(
+    agent: Option<&mut Agent>,
+    held: &mut ryter_core::llm::effort::Override,
+    scope: ryter_core::llm::effort::Scope,
+    choice: Option<String>,
+    ev_tx: &mpsc::Sender<AgentEvent>,
+) {
+    match agent {
+        Some(a) => a.set_effort(scope, choice),
+        None => {
+            held.set(scope, choice);
+            let _ = ev_tx.send(effort_event(held));
+        }
+    }
+}
+
+/// An agent built from the held session takes the effort chosen while it
+/// was held.
+fn hand_held_effort(
+    a: &mut Agent,
+    held: &mut ryter_core::llm::effort::Override,
+    ev_tx: &mpsc::Sender<AgentEvent>,
+) {
+    let held = std::mem::take(held);
+    if held != Default::default() {
+        a.controls.effort = held;
+        let _ = ev_tx.send(effort_event(&a.controls.effort));
+    }
+}
+
+/// The effort as the screens are told it.
+fn effort_event(o: &ryter_core::llm::effort::Override) -> AgentEvent {
+    AgentEvent::Effort {
+        next: o.next.clone(),
+        session: o.session.clone(),
+    }
+}
+
 fn current<'a>(agent: &'a Option<Agent>, hold: &'a Option<Session>) -> Option<&'a Session> {
     agent.as_ref().map(|a| &a.session).or(hold.as_ref())
 }
@@ -1477,6 +1665,40 @@ fn enrich(m: &mut ryter_core::ModelInfo, book: &PriceBook) {
     if m.context_length.is_none() {
         m.context_length = Some(ryter_core::window_for(&m.id));
     }
+}
+
+/// The text of the MCP prompt `call` names, from its server, with its
+/// words bound to the prompt's arguments; or what to say instead.
+pub fn mcp_prompt_text(
+    hub: Option<&Arc<Mutex<ryter_core::McpHub>>>,
+    call: &crate::slash::McpPromptCall,
+    cancel: &Cancel,
+) -> std::result::Result<(String, Vec<ryter_core::media::Part>), String> {
+    let name = ryter_core::mcp::prompt_command(&call.server, &call.prompt);
+    let hub = hub.ok_or_else(|| format!("/{name}: no MCP servers are connected"))?;
+    let (declared, live) = {
+        let h = hub
+            .lock()
+            .map_err(|_| "the session's MCP hub failed".to_string())?;
+        let declared = h
+            .prompts()
+            .into_iter()
+            .find(|p| p.server == call.server && p.name == call.prompt)
+            .map(|p| p.arguments)
+            .ok_or_else(|| {
+                if h.knows(&call.server) {
+                    format!(
+                        "MCP server {} offers no prompt {}",
+                        call.server, call.prompt
+                    )
+                } else {
+                    format!("no MCP server is called {}", call.server)
+                }
+            })?;
+        (declared, h.need(&call.server).map_err(|e| e.to_string())?)
+    };
+    let args = crate::slash::bind_prompt_args(call, &declared)?;
+    ryter_core::mcp::get_prompt(&live, &call.prompt, &args, Some(cancel)).map_err(|e| e.to_string())
 }
 
 /// Start the outbound servers, each state told as an `McpStatus` event as
@@ -1614,6 +1836,8 @@ fn build_agent(b: BuildAgent<'_>) -> Agent {
         role,
         max_turns: ryter_core::config::rounds_cap(b.cfg.limits.rounds),
         told_dearer: Vec::new(),
+        prompt_cache: Default::default(),
+        controls: Default::default(),
         sink: Some(b.ev_tx),
         steer: b.steer,
         home: b.home.to_path_buf(),
@@ -1658,6 +1882,25 @@ fn undo_event(redo: bool, out: ryter_core::UndoOutcome) -> AgentEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An MCP prompt that can't be had says why, and starts no turn.
+    #[test]
+    fn an_mcp_prompt_that_cant_be_had_says_why() {
+        let call = |line: &str| match crate::slash::resolve(&Default::default(), line) {
+            crate::slash::Slash::McpPrompt(c) => c,
+            other => panic!("{other:?}"),
+        };
+        let cancel = Cancel::new();
+        assert_eq!(
+            mcp_prompt_text(None, &call("/mcp__gh__review 1"), &cancel).unwrap_err(),
+            "/mcp__gh__review: no MCP servers are connected"
+        );
+        let hub = Arc::new(Mutex::new(ryter_core::McpHub::new()));
+        assert_eq!(
+            mcp_prompt_text(Some(&hub), &call("/mcp__gh__review"), &cancel).unwrap_err(),
+            "no MCP server is called gh"
+        );
+    }
 
     /// A routing change reaches the live provider whole, without the key
     /// being resolved again: with no key resolvable anywhere, the live
@@ -1748,6 +1991,77 @@ mod tests {
         ));
         assert_eq!(cfg.connections["ghost"].routing, None);
         assert_eq!(a.cfg.as_ref().unwrap().connections["ghost"].routing, None);
+    }
+
+    /// `/effort` while the session is held with no agent (no key yet) is
+    /// kept, said to the screens, and handed to the agent a later
+    /// connection builds: the screen's confirmation holds. It used to be
+    /// dropped, and the agent started with nothing chosen.
+    #[test]
+    fn effort_chosen_with_no_agent_is_kept_for_the_one_built_later() {
+        use ryter_core::llm::effort::{Override, Scope};
+        let home = tempfile::TempDir::new().unwrap();
+        let cwd = tempfile::TempDir::new().unwrap();
+        let mut cfg = Config::default();
+        let mut ghost = cfg.connections["openrouter"].clone();
+        ghost.env_key = Some("RYTER_TEST_KEY_THAT_IS_NOT_SET".into());
+        ghost.api_key = None;
+        cfg.connections.insert("ghost".into(), ghost.clone());
+        let (ev_tx, ev_rx) = mpsc::channel();
+        let mut held = Override::default();
+        choose_effort(None, &mut held, Scope::Session, Some("high".into()), &ev_tx);
+        choose_effort(None, &mut held, Scope::Next, Some("low".into()), &ev_tx);
+        let told: Vec<_> = ev_rx
+            .try_iter()
+            .map(|e| match e {
+                AgentEvent::Effort { next, session } => (next, session),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            told,
+            vec![
+                (None, Some("high".into())),
+                (Some("low".into()), Some("high".into()))
+            ]
+        );
+        // The agent a later connection builds takes it.
+        let session = Session::create(home.path(), cwd.path(), "ghost".into(), "m".into()).unwrap();
+        let (user_io, _asks) = UserIo::pair();
+        let mut a = build_agent(BuildAgent {
+            cfg: &cfg,
+            profile: SandboxProfile::Off,
+            conn: ghost,
+            key: "k".into(),
+            session,
+            cwd: cwd.path(),
+            home: home.path(),
+            trusted: false,
+            conn_name: "ghost".into(),
+            model: "m".into(),
+            always_approve: false,
+            yolo: false,
+            ev_tx: ev_tx.clone(),
+            cancel: Cancel::new(),
+            steer: Default::default(),
+            user_io,
+        });
+        assert_eq!(a.controls.effort, Override::default());
+        hand_held_effort(&mut a, &mut held, &ev_tx);
+        assert_eq!(a.controls.effort.session.as_deref(), Some("high"));
+        assert_eq!(a.controls.effort.next.as_deref(), Some("low"));
+        assert_eq!(held, Override::default(), "handed over, not kept twice");
+        assert!(ev_rx.try_iter().any(|e| matches!(
+            e,
+            AgentEvent::Effort { next: Some(n), session: Some(s) } if n == "low" && s == "high"
+        )));
+        // With a live agent, the agent takes the choice itself.
+        choose_effort(Some(&mut a), &mut held, Scope::Next, None, &ev_tx);
+        assert_eq!(a.controls.effort.next, None);
+        assert_eq!(held, Override::default());
+        // Nothing held: the agent is left as it is, and nothing is said.
+        hand_held_effort(&mut a, &mut held, &ev_tx);
+        assert_eq!(a.controls.effort.session.as_deref(), Some("high"));
     }
 
     /// A side question stopped while it waited behind other work is not
@@ -1889,6 +2203,7 @@ mod tests {
             enabled: true,
             env: BTreeMap::new(),
             timeout_secs: None,
+            project: false,
         }
     }
 
@@ -2245,10 +2560,163 @@ mod tests {
         worker.join().unwrap();
     }
 
+    /// `/effort` before there is a key: the worker says it back, and the
+    /// agent a key later builds runs on it, as the screens' confirmation
+    /// said (0.77.0).
+    #[test]
+    fn effort_chosen_without_an_agent_reaches_the_agent_built_later() {
+        use ryter_core::llm::effort::Scope;
+        let home = tempfile::TempDir::new().unwrap();
+        let cwd = tempfile::TempDir::new().unwrap();
+        let cfg = Config::default();
+        let conn = cfg.connections["openrouter"].clone();
+        let session =
+            Session::create(home.path(), cwd.path(), "openrouter".into(), "m".into()).unwrap();
+        let (work_tx, work_rx) = mpsc::channel();
+        let (ev_tx, events) = mpsc::channel();
+        let (user_io, _asks) = UserIo::pair();
+        let worker = std::thread::spawn({
+            let home = home.path().to_path_buf();
+            let cwd = cwd.path().to_path_buf();
+            move || {
+                run(WorkerInit {
+                    cfg,
+                    conn,
+                    key: None,
+                    session,
+                    cwd,
+                    home,
+                    trusted: false,
+                    conn_name: "openrouter".into(),
+                    model: "m".into(),
+                    always_approve: false,
+                    yolo: false,
+                    profile: SandboxProfile::Off,
+                    work_rx,
+                    ev_tx,
+                    cancel: Cancel::new(),
+                    steer: Default::default(),
+                    live_status: Default::default(),
+                    live_spend: Default::default(),
+                    live_transcript: Default::default(),
+                    user_io,
+                })
+            }
+        });
+        let effort = || loop {
+            let ev = events.recv_timeout(Duration::from_secs(10)).unwrap();
+            if let AgentEvent::Effort { next, session } = ev {
+                return (next, session);
+            }
+        };
+        work_tx
+            .send(Work::SetEffort {
+                scope: Scope::Session,
+                choice: Some("high".into()),
+            })
+            .unwrap();
+        assert_eq!(effort(), (None, Some("high".into())));
+        work_tx
+            .send(Work::Reconnect {
+                name: "openrouter".into(),
+                model: "m".into(),
+                key: "k".into(),
+            })
+            .unwrap();
+        // The new agent says what it took over: the session's choice.
+        assert_eq!(effort(), (None, Some("high".into())));
+        // Its own answer to the next choice keeps the session's.
+        work_tx
+            .send(Work::SetEffort {
+                scope: Scope::Next,
+                choice: Some("low".into()),
+            })
+            .unwrap();
+        assert_eq!(effort(), (Some("low".into()), Some("high".into())));
+        work_tx.send(Work::Shutdown).unwrap();
+        worker.join().unwrap();
+    }
+
     /// A note about a connection that didn't answer stands until that
     /// connection answers again: a batch that did not include it leaves it,
     /// and the note is cleared only when nothing stands and nothing is in
     /// flight.
+    /// Marks on the open session go through its own copy (a later save
+    /// keeps them, and the screens hear the new name); another session's
+    /// are written on disk.
+    #[test]
+    fn marks_reach_the_open_session_and_any_other() {
+        let home = tempfile::TempDir::new().unwrap();
+        let cwd = tempfile::TempDir::new().unwrap();
+        let cfg = Config::default();
+        let conn = cfg.connections["openrouter"].clone();
+        let other =
+            Session::create(home.path(), cwd.path(), "openrouter".into(), "m".into()).unwrap();
+        let session =
+            Session::create(home.path(), cwd.path(), "openrouter".into(), "m".into()).unwrap();
+        let open_dir = session.dir.clone();
+        let (work_tx, work_rx) = mpsc::channel();
+        let (ev_tx, events) = mpsc::channel();
+        let (user_io, _asks) = UserIo::pair();
+        let worker = std::thread::spawn({
+            let home = home.path().to_path_buf();
+            let cwd = cwd.path().to_path_buf();
+            move || {
+                run(WorkerInit {
+                    cfg,
+                    conn,
+                    key: None,
+                    session,
+                    cwd,
+                    home,
+                    trusted: false,
+                    conn_name: "openrouter".into(),
+                    model: "m".into(),
+                    always_approve: false,
+                    yolo: false,
+                    profile: SandboxProfile::Off,
+                    work_rx,
+                    ev_tx,
+                    cancel: Cancel::new(),
+                    steer: Default::default(),
+                    live_status: Default::default(),
+                    live_spend: Default::default(),
+                    live_transcript: Default::default(),
+                    user_io,
+                })
+            }
+        });
+        work_tx
+            .send(Work::MarkSession {
+                dir: open_dir.clone(),
+                title: Some("mine".into()),
+                pinned: Some(true),
+                archived: None,
+            })
+            .unwrap();
+        work_tx
+            .send(Work::MarkSession {
+                dir: other.dir.clone(),
+                title: None,
+                pinned: None,
+                archived: Some(true),
+            })
+            .unwrap();
+        // The open session saves its index again: the marks stay.
+        work_tx.send(Work::Rename("mine again".into())).unwrap();
+        work_tx.send(Work::Shutdown).unwrap();
+        worker.join().unwrap();
+        let renamed = events
+            .try_iter()
+            .any(|e| matches!(e, AgentEvent::Session { title, .. } if title == "mine"));
+        assert!(renamed, "the screens hear the open session's new name");
+        let open = Session::open(&open_dir).unwrap().meta;
+        assert_eq!(open.title, "mine again");
+        assert!(open.pinned && open.renamed && !open.archived);
+        let other = Session::open(&other.dir).unwrap().meta;
+        assert!(other.archived && !other.pinned);
+    }
+
     #[test]
     fn a_failure_note_outlives_another_connections_batch() {
         let mut standing = BTreeMap::new();

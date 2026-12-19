@@ -46,6 +46,10 @@ pub struct Row {
     /// Whether the model takes images: models.dev's `modalities.input`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub images: Option<bool>,
+    /// Whether the model reasons: models.dev's `reasoning` (0.77.0), which
+    /// effort levels it is offered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<bool>,
     /// Higher rates for a prompt over `size` tokens.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tiers: Vec<Tier>,
@@ -94,6 +98,16 @@ impl Row {
 }
 
 impl Catalog {
+    /// Whether `model` reasons, by the first row that says: the id as
+    /// listed, or its last part.
+    pub fn reasons(&self, model: &str) -> Option<bool> {
+        let short = model.rsplit('/').next().unwrap_or(model);
+        self.providers
+            .values()
+            .filter_map(|rows| rows.get(model).or_else(|| rows.get(short)))
+            .find_map(|row| row.reasoning)
+    }
+
     /// Whether `model` takes images, by the first row that says: the id as
     /// listed, or its last part (`anthropic/claude-x` is `claude-x`).
     pub fn takes_images(&self, model: &str) -> Option<bool> {
@@ -184,6 +198,7 @@ pub fn trim(raw: &str, fetched: u64) -> Result<Catalog> {
                         .and_then(|x| x.get("input"))
                         .and_then(serde_json::Value::as_array)
                         .map(|i| i.iter().any(|x| x.as_str() == Some("image"))),
+                    reasoning: m.get("reasoning").and_then(serde_json::Value::as_bool),
                     tiers,
                 },
             );

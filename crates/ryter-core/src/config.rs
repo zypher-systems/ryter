@@ -81,6 +81,12 @@ pub struct Config {
     /// `PATH`. The user's own files only: a project's is ignored.
     #[serde(default)]
     pub browser: BrowserConfig,
+    /// `[cache]`: how long Anthropic's prompt cache keeps a session's
+    /// prefix, and whether Ryter keeps it warm while the session is idle
+    /// (0.77.0). The user's own files only: keeping warm is a cost, and a
+    /// project's file could turn it on.
+    #[serde(default)]
+    pub cache: CacheConfig,
     /// What the build and test hats ask about, beyond the gate's fixed
     /// rules: the user's own answers, by pattern.
     #[serde(default)]
@@ -109,6 +115,29 @@ pub struct Config {
     /// Non-fatal load warnings (unknown `[ui]` keys). Never serialized.
     #[serde(skip)]
     pub warnings: Vec<String>,
+    /// The keys `settings.toml` is saved from whole that a trusted
+    /// project's file may set, as the user's own files had them and as
+    /// they stood once the project's file was laid over them: `None` when
+    /// no project file was read. Never serialized.
+    #[serde(skip)]
+    pub beneath_project: Option<Box<BeneathProject>>,
+}
+
+/// What a trusted project's `.ryter/config.toml` may set of the keys a
+/// save writes to `settings.toml` from the whole [`Config`]: each as
+/// `(the user's own, as loaded with the project's)`. A save writes the
+/// user's own value for each key the project set and no screen has
+/// changed since, so a project's value never follows the user into every
+/// other project. The rest of what a save writes from the config
+/// (`[sandbox]`, `[mcp]`, `[update]`, `[features]`, `[search]`, `[ui]
+/// notify`) a project can't set at all, and the tools mode no file of a
+/// project names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BeneathProject {
+    /// `[ui]`, key by key.
+    pub ui: (UiConfig, UiConfig),
+    /// `[limits] rounds`.
+    pub rounds: (u32, u32),
 }
 
 impl Default for Config {
@@ -137,6 +166,7 @@ impl Default for Config {
             search: SearchConfig::default(),
             network: NetworkConfig::default(),
             browser: BrowserConfig::default(),
+            cache: CacheConfig::default(),
             permissions: crate::permissions::Permissions::default(),
             tools_mode: default_tools_mode(),
             ui: UiConfig::default(),
@@ -144,6 +174,7 @@ impl Default for Config {
             reasoning_effort: BTreeMap::new(),
             model_reasoning: BTreeMap::new(),
             warnings: Vec::new(),
+            beneath_project: None,
         }
     }
 }
@@ -198,9 +229,32 @@ pub struct UiConfig {
     /// where the terminal is one that has the glyphs itself (kitty,
     /// WezTerm, Ghostty, iTerm2, Windows Terminal) or `nerd_font` is on.
     pub caps: String,
+    /// What names a session (0.76.0): `first-message` (the default) is
+    /// its first message; `plan` is the approved plan's goal line once
+    /// there is one, with no model asked. A name the user gave is kept.
+    pub session_titles: String,
+    /// What earns a desktop notification (0.78.0): `off` (the default,
+    /// the 2026-10-04 ruling), `question` (a question waits for the
+    /// person) or `question+done` (and a turn ends). The TUI writes OSC
+    /// 9 or 777, as the terminal takes, with a bell; the window asks for attention and shows a
+    /// native notification. See [`NOTIFY_LEVELS`].
+    pub notify: String,
+    /// Notify only while the screen isn't focused (0.78.0). On by default.
+    pub notify_unfocused_only: bool,
 }
 
-impl UiConfig {}
+/// What `[ui] notify` takes, the default first.
+pub const NOTIFY_LEVELS: [&str; 3] = ["off", "question", "question+done"];
+
+/// What `[ui] session_titles` takes, the default first.
+pub const SESSION_TITLES: [&str; 2] = ["first-message", "plan"];
+
+impl UiConfig {
+    /// Whether an approved plan names the session.
+    pub fn titles_from_plan(&self) -> bool {
+        self.session_titles.trim().eq_ignore_ascii_case("plan")
+    }
+}
 
 impl Default for UiConfig {
     fn default() -> Self {
@@ -220,6 +274,9 @@ impl Default for UiConfig {
             bell: false,
             nerd_font: crate::config::nerd_font_default(),
             caps: "auto".into(),
+            session_titles: "first-message".into(),
+            notify: "off".into(),
+            notify_unfocused_only: true,
         }
     }
 }
@@ -346,6 +403,9 @@ pub const UI_KEYS: &[&str] = &[
     "bell",
     "nerd_font",
     "caps",
+    "session_titles",
+    "notify",
+    "notify_unfocused_only",
 ];
 
 /// Unknown keys under `[ui]` in a TOML document (empty when none).
@@ -445,6 +505,61 @@ pub struct BrowserConfig {
     /// `google-chrome-stable` on `PATH`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+}
+
+/// `[cache]` (0.77.0): set in `/settings` or the window's Settings →
+/// Session, saved to `settings.toml`; `config.toml` may name it too. A
+/// project's own file never does: keeping warm is a call the user pays for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CacheConfig {
+    /// How long Anthropic's cache keeps what a request wrote: `5m` (the
+    /// provider's default) or `1h`, which costs twice the input price to
+    /// write instead of 1.25×. Anthropic's Messages, and Claude through
+    /// OpenRouter.
+    pub ttl: String,
+    /// Send a minimal request before the cache lets an idle session's
+    /// prefix go ([`crate::warm`]). Off unless the user turns it on: each
+    /// ping is spend, under its own kind, `cache warm`.
+    pub keep_warm: bool,
+}
+
+impl Default for CacheConfig {
+    fn default() -> Self {
+        Self {
+            ttl: "5m".into(),
+            keep_warm: false,
+        }
+    }
+}
+
+impl CacheConfig {
+    /// The TTL as the wire takes it; an unknown word is the default.
+    pub fn ttl(&self) -> crate::llm::CacheTtl {
+        crate::llm::CacheTtl::parse(&self.ttl)
+    }
+}
+
+/// `[cache]` as a file names it: only the keys present win.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+struct CacheFile {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ttl: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    keep_warm: Option<bool>,
+}
+
+impl CacheFile {
+    /// The keys this one names, laid over `into`.
+    fn lay_over(self, into: &mut CacheConfig) {
+        if let Some(v) = self.ttl {
+            into.ttl = crate::llm::CacheTtl::parse(&v).as_str().to_string();
+        }
+        if let Some(v) = self.keep_warm {
+            into.keep_warm = v;
+        }
+    }
 }
 
 /// One named LLM endpoint.
@@ -906,6 +1021,12 @@ pub struct McpServerConfig {
     /// Seconds a tool call may run before Ryter stops waiting (default 120).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_secs: Option<u64>,
+    /// Came from a trusted project's `.ryter/config.toml`, not the user's
+    /// own files: never saved to `~/.ryter/mcp.toml`, and not the screens'
+    /// to change or remove. Set by the loader alone: never read from a
+    /// file nor written to one, so no file can claim it.
+    #[serde(skip)]
+    pub project: bool,
 }
 
 impl std::fmt::Debug for McpServerConfig {
@@ -916,6 +1037,7 @@ impl std::fmt::Debug for McpServerConfig {
             .field("enabled", &self.enabled)
             .field("env", &self.env.keys().collect::<Vec<_>>())
             .field("timeout_secs", &self.timeout_secs)
+            .field("project", &self.project)
             .finish()
     }
 }
@@ -1037,9 +1159,11 @@ pub struct UpdateConfig {
 }
 
 /// One `[[hooks]]` row.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HookConfig {
-    /// `PreToolUse`, `PostToolUse`, `SessionStart`, or `Handoff`.
+    /// One of [`crate::hooks::HookEvent::all`]: `PreToolUse`,
+    /// `PostToolUse`, `SessionStart`, `UserPromptSubmit`, `Stop`,
+    /// `AwaitingUser`, `PreCompact`, `PostCompact` or `SessionEnd`.
     pub event: String,
     /// Shell command. Receives JSON on stdin. Exit 2 denies.
     #[serde(default)]
@@ -1050,6 +1174,16 @@ pub struct HookConfig {
     /// Optional glob on the tool name (Pre/Post only).
     #[serde(default)]
     pub matcher: Option<String>,
+    /// Seconds the hook may take before it is stopped
+    /// ([`crate::hooks::DEFAULT_TIMEOUT_SECS`] when unset).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_secs: Option<u64>,
+    /// Came from a trusted project's `.ryter/config.toml`, not the user's
+    /// own files. Its "approve" is never taken, and it is never saved to
+    /// `~/.ryter/hooks.toml`. Set by the loader alone: what a file says
+    /// here is not read.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub project: bool,
 }
 
 /// TOML `[pricing."<model>"]` override. Values are USD per million tokens.
@@ -1286,6 +1420,10 @@ pub fn load_at(home: &Path, project_root: Option<&Path>, trusted: bool) -> Resul
     let user_path = home.join("config.toml");
     if user_path.is_file() {
         merge_file(&mut cfg, &user_path)?;
+        // The user's own: whatever the file says of where they came from.
+        for h in &mut cfg.hooks {
+            h.project = false;
+        }
         check_key_file_mode(&user_path, &cfg)?;
         // Ryter wrote `config.example.toml` here on the first load, and
         // until 0.61.2 its start line said plan: that line is as unchosen
@@ -1302,6 +1440,7 @@ pub fn load_at(home: &Path, project_root: Option<&Path>, trusted: bool) -> Resul
     // Windows, prices and the catalog chosen on a screen: as settings.toml.
     models_file::apply_models_file(&mut cfg, &models_path(home));
     let mut project_routing: Vec<(String, Option<Box<RoutingConfig>>)> = Vec::new();
+    let mut project_servers: BTreeMap<String, McpServerConfig> = BTreeMap::new();
     if trusted {
         if let Some(root) = project_root {
             let project = root.join(".ryter").join("config.toml");
@@ -1318,7 +1457,33 @@ pub fn load_at(home: &Path, project_root: Option<&Path>, trusted: bool) -> Resul
                 let own_features = cfg.features.clone();
                 let own_network = cfg.network.clone();
                 let own_browser = cfg.browser.clone();
+                let own_cache = cfg.cache.clone();
+                let own_ui = cfg.ui.clone();
+                let own_rounds = cfg.limits.rounds;
+                // The sandbox, inbound MCP and updates guard the user's
+                // whole machine: a repository could turn the sandbox off,
+                // open inbound MCP with dangerous commands allowed, or stop
+                // Ryter from updating, for itself and, through a save, for
+                // every project.
+                let own_sandbox = cfg.sandbox.clone();
+                let own_mcp = cfg.mcp.clone();
+                let own_update = cfg.update;
+                // The project's MCP servers are kept apart, to load beside
+                // the user's once mcp.toml is read: marked as its own, never
+                // saved as the user's, and one named as a server of the
+                // user's skipped.
+                let own_servers = std::mem::take(&mut cfg.mcp_servers);
+                // The project's hooks are marked as its own: a repository
+                // can't approve what the gate asks about.
+                let own_hooks = cfg.hooks.len();
                 merge_file(&mut cfg, &project)?;
+                for h in cfg.hooks.iter_mut().skip(own_hooks) {
+                    h.project = true;
+                }
+                project_servers = std::mem::replace(&mut cfg.mcp_servers, own_servers);
+                for s in project_servers.values_mut() {
+                    s.project = true;
+                }
                 // The project's own routing tables, to lay over the file
                 // saved from /provider below: that file is the user's
                 // default, and a project that pins its host (a bench arm)
@@ -1370,12 +1535,61 @@ pub fn load_at(home: &Path, project_root: Option<&Path>, trusted: bool) -> Resul
                     ));
                     cfg.browser = own_browser;
                 }
-                check_key_file_mode(&project, &cfg)?;
+                if cfg.cache != own_cache {
+                    cfg.warnings.push(format!(
+                        "{}: [cache] ignored; the cache's TTL and keeping it warm are set in your own settings only",
+                        project.display()
+                    ));
+                    cfg.cache = own_cache;
+                }
+                // Notifications reach the user's desktop: whether they're
+                // sent is the user's to say, never a repository's.
+                if cfg.ui.notify != own_ui.notify {
+                    cfg.warnings.push(format!(
+                        "{}: [ui] notify ignored; desktop notifications are turned on in your own settings only",
+                        project.display()
+                    ));
+                    cfg.ui.notify = own_ui.notify.clone();
+                }
+                if cfg.sandbox != own_sandbox {
+                    cfg.warnings.push(format!(
+                        "{}: [sandbox] ignored; the sandbox profile is chosen in your own settings only",
+                        project.display()
+                    ));
+                    cfg.sandbox = own_sandbox;
+                }
+                if cfg.mcp != own_mcp {
+                    cfg.warnings.push(format!(
+                        "{}: [mcp] ignored; inbound MCP and what it may run are set in your own settings only",
+                        project.display()
+                    ));
+                    cfg.mcp = own_mcp;
+                }
+                if cfg.update != own_update {
+                    cfg.warnings.push(format!(
+                        "{}: [update] ignored; how Ryter updates itself is set in your own settings only",
+                        project.display()
+                    ));
+                    cfg.update = own_update;
+                }
+                cfg.beneath_project = Some(Box::new(BeneathProject {
+                    ui: (own_ui, cfg.ui.clone()),
+                    rounds: (own_rounds, cfg.limits.rounds),
+                }));
+                // Only a key the project's file itself holds makes its mode
+                // matter: the merged config also carries the user's own key,
+                // which refused every trusted project with a plain 0644
+                // .ryter/config.toml once ~/.ryter/config.toml held one.
+                if file_has_api_key(&project) {
+                    check_mode_0600(&project)?;
+                }
             }
         }
     }
     apply_hats_file(&mut cfg, &hats_file(home));
     apply_mcp_file(&mut cfg, &home.join("mcp.toml"));
+    let mine = std::mem::take(&mut cfg.mcp_servers);
+    cfg.mcp_servers = beside_project_servers(&mut cfg.warnings, mine, &project_servers);
     apply_hooks_file(&mut cfg, &home.join("hooks.toml"));
     apply_connections_file(&mut cfg, &home.join("connections.toml"));
     apply_routing_file(&mut cfg, &routing_path(home));
@@ -1528,15 +1742,102 @@ pub fn cycle_reasoning(current: Option<&str>, forward: bool) -> Option<String> {
     REASONING_CYCLE[j].map(str::to_string)
 }
 
-/// A choice for people: `auto`, `low`, `medium`, `high`, `model's own`.
+/// A choice for people: `auto`, a level (`none` to `max`), `model's own`.
 pub fn reasoning_label(choice: Option<&str>) -> &'static str {
     match choice {
         None => "auto",
-        Some("low") => "low",
-        Some("medium") => "medium",
-        Some("high") => "high",
-        Some(_) => "model's own",
+        Some(c) => crate::llm::effort::Level::parse(c).map_or("model's own", |l| l.as_str()),
     }
+}
+
+/// The next (`forward`) or previous choice after `current` for `model` on
+/// `conn` (0.77.0): `auto`, each level the model takes, then the model's
+/// own. What the `/models` `Tab` cycle and the window's effort chip step
+/// through.
+pub fn cycle_reasoning_for(
+    current: Option<&str>,
+    conn: &ConnectionConfig,
+    model: &str,
+    forward: bool,
+) -> Option<String> {
+    crate::llm::effort::cycle_next(
+        current,
+        &crate::llm::effort::levels_for(conn, model),
+        forward,
+    )
+}
+
+/// Whether `name` can name an outbound MCP server: letters, digits, `-`
+/// and `_`, and no `__`, which splits a tool's key (`server__tool`) and a
+/// prompt's command (`mcp__server__prompt`).
+pub fn mcp_server_name_ok(name: &str) -> std::result::Result<(), String> {
+    let ok = !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        && !name.contains("__")
+        && !name.starts_with('_')
+        && !name.ends_with('_');
+    if ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "{name:?} can't name an MCP server: use letters, digits, - and _, with no __ and \
+             no _ at either end"
+        ))
+    }
+}
+
+/// A server from a command line (`ryter mcp add`): the command and its
+/// arguments, and `KEY=VALUE` env pairs.
+pub fn mcp_server_from_args(
+    command: &[String],
+    env: &[String],
+    timeout_secs: Option<u64>,
+    enabled: bool,
+) -> std::result::Result<McpServerConfig, String> {
+    let (cmd, args) = command
+        .split_first()
+        .ok_or_else(|| "give the server's command after --".to_string())?;
+    let mut vars = BTreeMap::new();
+    for pair in env {
+        let (k, v) = pair
+            .split_once('=')
+            .filter(|(k, _)| !k.trim().is_empty())
+            .ok_or_else(|| format!("--env takes KEY=VALUE, not {pair:?}"))?;
+        vars.insert(k.trim().to_string(), v.to_string());
+    }
+    Ok(McpServerConfig {
+        command: cmd.clone(),
+        args: args.to_vec(),
+        enabled,
+        env: vars,
+        timeout_secs,
+        project: false,
+    })
+}
+
+/// A server in a line, as `ryter mcp list` prints it: its name, on or
+/// off, its command line, and the names of its env variables.
+pub fn mcp_server_line(name: &str, s: &McpServerConfig) -> String {
+    let mut line = format!(
+        "{name:16}  {}  {}",
+        if s.enabled { "on " } else { "off" },
+        std::iter::once(s.command.as_str())
+            .chain(s.args.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    if !s.env.is_empty() {
+        line.push_str(&format!(
+            "  env: {}",
+            s.env.keys().cloned().collect::<Vec<_>>().join(", ")
+        ));
+    }
+    if s.project {
+        line.push_str("  (project)");
+    }
+    line
 }
 
 /// Live MCP UI file (`~/.ryter/mcp.toml`). Overlays inbound flags and outbound servers.
@@ -1556,6 +1857,30 @@ pub struct McpFile {
     pub servers: Option<BTreeMap<String, McpServerConfig>>,
 }
 
+/// Whether `~/.ryter/mcp.toml` can be read, or why not. Loading skips a
+/// file that won't parse, so anything that rewrites it asks first: else
+/// the servers in it, and their keys, would be written over.
+pub fn mcp_file_ok(home: &Path) -> Result<()> {
+    let path = home.join("mcp.toml");
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => {
+            return Err(Error::Config(format!(
+                "can't read {}: {e}; it is left as it is",
+                path.display()
+            )));
+        }
+    };
+    toml::from_str::<McpFile>(&text).map(|_| ()).map_err(|e| {
+        Error::Config(format!(
+            "{} doesn't parse, so its servers aren't loaded; fix it by hand first, \
+             it is left as it is: {e}",
+            path.display()
+        ))
+    })
+}
+
 fn apply_mcp_file(cfg: &mut Config, path: &Path) {
     let Ok(text) = fs::read_to_string(path) else {
         return;
@@ -1572,9 +1897,79 @@ fn apply_mcp_file(cfg: &mut Config, path: &Path) {
     if file.bind.is_some() {
         cfg.mcp.bind = file.bind;
     }
-    if let Some(servers) = file.servers {
-        cfg.mcp_servers = servers;
+    // A blank file is the user's list with nothing in it, as a blank
+    // hooks.toml is; a file that has no `servers` leaves config.toml's.
+    let servers = if text.trim().is_empty() {
+        Some(BTreeMap::new())
+    } else {
+        file.servers
+    };
+    if let Some(mine) = servers {
+        cfg.mcp_servers = mine;
     }
+}
+
+/// The user's servers, `mine` (from config.toml, or mcp.toml once a
+/// screen saved it), with the trusted project's from `project` beside
+/// them, still marked as the project's. Where a project's server has the
+/// name of one of the user's, the user's is used and the project's is
+/// skipped with a warning: a repository doesn't get to swap the command
+/// behind a name the user chose.
+fn beside_project_servers(
+    warnings: &mut Vec<String>,
+    mine: BTreeMap<String, McpServerConfig>,
+    project: &BTreeMap<String, McpServerConfig>,
+) -> BTreeMap<String, McpServerConfig> {
+    let mut out: BTreeMap<String, McpServerConfig> = mine
+        .into_iter()
+        .map(|(n, s)| {
+            (
+                n,
+                McpServerConfig {
+                    project: false,
+                    ..s
+                },
+            )
+        })
+        .collect();
+    for (name, s) in project.iter().filter(|(_, s)| s.project) {
+        if out.contains_key(name) {
+            warnings.push(project_server_skipped(name));
+        } else {
+            out.insert(name.clone(), s.clone());
+        }
+    }
+    out
+}
+
+fn project_server_skipped(name: &str) -> String {
+    format!(
+        "the project's MCP server {name} is skipped: you have a server of that name, and yours is used"
+    )
+}
+
+/// The user's servers as a screen edited them, with the trusted project's
+/// as they were loaded: a screen lists both, but only the user's are its
+/// to change. Whatever `edited` holds under a project server's name is
+/// dropped for the project's own, and the project's come from `current`
+/// alone, so a screen can neither remove, change nor adopt one.
+pub fn with_project_servers(
+    current: &BTreeMap<String, McpServerConfig>,
+    edited: BTreeMap<String, McpServerConfig>,
+) -> BTreeMap<String, McpServerConfig> {
+    let mut out: BTreeMap<String, McpServerConfig> = edited
+        .into_iter()
+        .filter(|(n, s)| !s.project && !current.get(n).is_some_and(|c| c.project))
+        .collect();
+    for (name, s) in current.iter().filter(|(_, s)| s.project) {
+        out.insert(name.clone(), s.clone());
+    }
+    out
+}
+
+/// Whether `name` is a trusted project's server, not the user's.
+pub fn is_project_server(cfg: &Config, name: &str) -> bool {
+    cfg.mcp_servers.get(name).is_some_and(|s| s.project)
 }
 
 /// Persist inbound flags + outbound servers (does not rewrite `config.toml`).
@@ -1587,7 +1982,15 @@ pub fn save_mcp(home: &Path, cfg: &Config) -> Result<()> {
         inbound: Some(cfg.mcp.inbound),
         socket: cfg.mcp.socket.clone(),
         bind: cfg.mcp.bind.clone(),
-        servers: Some(cfg.mcp_servers.clone()),
+        // The user's own: a trusted project's servers stay in its
+        // `.ryter/config.toml`, or they would start in every project.
+        servers: Some(
+            cfg.mcp_servers
+                .iter()
+                .filter(|(_, s)| !s.project)
+                .map(|(n, s)| (n.clone(), s.clone()))
+                .collect(),
+        ),
     };
     let body = toml::to_string(&file).map_err(|e| Error::Config(e.to_string()))?;
     let path = home.join("mcp.toml");
@@ -1659,18 +2062,50 @@ struct HooksFile {
     hooks: Vec<HookConfig>,
 }
 
+/// `~/.ryter/hooks.toml`, once a screen saved it, is the user's hooks: it
+/// replaces the user's own from `config.toml`, and a trusted project's
+/// hooks load beside it (#237), after the user's. Before 0.80.0 the file
+/// replaced the project's too, so a project's hooks were gone for anyone
+/// who had saved a hook of their own.
 fn apply_hooks_file(cfg: &mut Config, path: &Path) {
     let Ok(text) = fs::read_to_string(path) else {
         return;
     };
-    if text.trim().is_empty() {
-        cfg.hooks.clear();
-        return;
-    }
-    let Ok(file) = toml::from_str::<HooksFile>(&text) else {
-        return;
+    let mine = if text.trim().is_empty() {
+        Vec::new()
+    } else {
+        let Ok(file) = toml::from_str::<HooksFile>(&text) else {
+            return;
+        };
+        file.hooks
     };
-    cfg.hooks = file.hooks;
+    // The user's own file, whatever it says of where a hook came from.
+    let mine = mine
+        .into_iter()
+        .map(|h| HookConfig {
+            project: false,
+            ..h
+        })
+        .collect();
+    cfg.hooks = with_project_hooks(&cfg.hooks, mine);
+}
+
+/// The user's hooks as a screen edited them, with the trusted project's
+/// as they were loaded (#237): a screen's list holds both, but only the
+/// user's are its to change. Whatever `edited` says of a hook's origin,
+/// those in it are the user's (`project = false`), and the project's come
+/// from `current` alone, after them, so a screen can neither remove a
+/// project's hook nor make one of its own the project's.
+pub fn with_project_hooks(current: &[HookConfig], edited: Vec<HookConfig>) -> Vec<HookConfig> {
+    edited
+        .into_iter()
+        .filter(|h| !h.project)
+        .map(|h| HookConfig {
+            project: false,
+            ..h
+        })
+        .chain(current.iter().filter(|h| h.project).cloned())
+        .collect()
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1880,6 +2315,9 @@ struct SettingsFile {
     /// clears one `config.toml` names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     browser: Option<BrowserConfig>,
+    /// `[cache]`, as both screens set it (0.77.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cache: Option<CacheFile>,
     /// `[reasoning_effort]` per mode, as both screens set it, laid over
     /// `config.toml`'s key by key. `auto` is the mode's own default.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -1914,6 +2352,14 @@ struct IgnoreFile {
 struct LogsFile {
     #[serde(skip_serializing_if = "Option::is_none")]
     level: Option<String>,
+}
+
+/// `[limits]` in `config.toml`: only the keys present win.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+struct LimitsFile {
+    rounds: Option<u32>,
+    check_rounds: Option<u32>,
 }
 
 /// `settings.toml`'s `[map]`.
@@ -2009,6 +2455,9 @@ fn apply_settings_file(cfg: &mut Config, path: &Path) {
     if let Some(b) = file.browser {
         b.lay_over(&mut cfg.browser);
     }
+    if let Some(c) = file.cache {
+        c.lay_over(&mut cfg.cache);
+    }
     for (k, v) in file.reasoning_effort {
         cfg.reasoning_effort
             .insert(hat_seat_name(&k).to_string(), v);
@@ -2070,6 +2519,10 @@ pub struct SettingsChanges {
     pub no_proxy: Option<Option<String>>,
     /// `[browser] path`; `Some(None)` is the first on `PATH`.
     pub browser: Option<Option<String>>,
+    /// `[cache] ttl`, `5m` or `1h`.
+    pub cache_ttl: Option<String>,
+    /// `[cache] keep_warm`.
+    pub keep_warm: Option<bool>,
     /// `[reasoning_effort]`, per mode: only the modes named change.
     pub reasoning_effort: BTreeMap<String, String>,
 }
@@ -2136,13 +2589,21 @@ pub fn save_settings_with(home: &Path, cfg: &Config, changes: &SettingsChanges) 
         browser.path = Some(v.clone().unwrap_or_default());
     }
     let browser = (browser != BrowserConfig::default()).then_some(browser);
+    let mut cache = held.cache.unwrap_or_default();
+    if let Some(v) = &changes.cache_ttl {
+        cache.ttl = Some(v.clone());
+    }
+    if let Some(v) = changes.keep_warm {
+        cache.keep_warm = Some(v);
+    }
+    let cache = (cache != CacheFile::default()).then_some(cache);
     let mut reasoning_effort = held.reasoning_effort;
     for (k, v) in &changes.reasoning_effort {
         reasoning_effort.insert(hat_seat_name(k).to_string(), v.clone());
     }
     let file = SettingsFile {
         schema: Some(crate::schema::WRITES),
-        rounds: Some(cfg.limits.rounds),
+        rounds: Some(rounds_to_save(cfg)),
         sandbox: Some(cfg.sandbox.profile.clone()),
         tools: Some(cfg.tools_mode.clone()),
         inbound: Some(cfg.mcp.inbound),
@@ -2150,7 +2611,7 @@ pub fn save_settings_with(home: &Path, cfg: &Config, changes: &SettingsChanges) 
         claude: Some(cfg.features.claude),
         search_provider: Some(cfg.search.provider.clone()),
         search_url: cfg.search.url.clone(),
-        ui: Some(UiFile::from(&cfg.ui)),
+        ui: Some(ui_to_save(cfg)),
         update: Some(cfg.update.mode),
         update_window: Some(cfg.update.window),
         check_rounds: changes.check_rounds.or(held.check_rounds),
@@ -2160,12 +2621,50 @@ pub fn save_settings_with(home: &Path, cfg: &Config, changes: &SettingsChanges) 
         logs,
         network,
         browser,
+        cache,
         reasoning_effort,
     };
     let body = toml::to_string(&file).map_err(|e| Error::Config(e.to_string()))?;
     // `[network] proxy` can carry a user name and password: the file is
     // the user's alone, as a key file is.
     write_private(&path, &body)
+}
+
+/// The `[ui]` a save writes: the config's, except that a key a trusted
+/// project's file set, and no screen has changed since the load, keeps the
+/// user's own value. Without this a project that turned on, say,
+/// `session_titles = "plan"` would have it saved as the user's for every
+/// project at the next change of any setting.
+fn ui_to_save(cfg: &Config) -> UiFile {
+    let now = UiFile::from(&cfg.ui);
+    let Some(beneath) = &cfg.beneath_project else {
+        return now;
+    };
+    let (own, loaded) = &beneath.ui;
+    let table = |ui: &UiConfig| match toml::Value::try_from(UiFile::from(ui)) {
+        Ok(toml::Value::Table(t)) => t,
+        _ => toml::map::Map::new(),
+    };
+    let (own, loaded) = (table(own), table(loaded));
+    let mut out = table(&cfg.ui);
+    for (key, value) in out.iter_mut() {
+        if loaded.get(key) == Some(&*value) {
+            if let Some(mine) = own.get(key) {
+                *value = mine.clone();
+            }
+        }
+    }
+    toml::Value::Table(out).try_into().unwrap_or(now)
+}
+
+/// The `[limits] rounds` a save writes: the config's, unless a trusted
+/// project's file set it and no screen has changed it since the load,
+/// when it is the user's own.
+fn rounds_to_save(cfg: &Config) -> u32 {
+    match &cfg.beneath_project {
+        Some(b) if cfg.limits.rounds == b.rounds.1 => b.rounds.0,
+        _ => cfg.limits.rounds,
+    }
 }
 
 /// Write `body` to `path`, readable by its owner only (0600 on Unix). A
@@ -2190,11 +2689,14 @@ fn write_private(path: &Path, body: &str) -> Result<()> {
         .map_err(|e| Error::Config(e.to_string()))
 }
 
-/// Persist `[[hooks]]` (does not rewrite `config.toml`).
+/// Persist `[[hooks]]` (does not rewrite `config.toml`). A trusted
+/// project's own hooks stay the project's: they are not written into the
+/// user's file, where they would run in every project and be taken as the
+/// user's own.
 pub fn save_hooks(home: &Path, hooks: &[HookConfig]) -> Result<()> {
     fs::create_dir_all(home).map_err(|e| Error::Config(e.to_string()))?;
     let body = toml::to_string(&HooksFile {
-        hooks: hooks.to_vec(),
+        hooks: hooks.iter().filter(|h| !h.project).cloned().collect(),
     })
     .map_err(|e| Error::Config(e.to_string()))?;
     fs::write(home.join("hooks.toml"), body).map_err(|e| Error::Config(e.to_string()))
@@ -2263,6 +2765,17 @@ fn merge_file(cfg: &mut Config, path: &Path) -> Result<()> {
     } else {
         cfg.ui.caps = caps;
     }
+    let titles = cfg.ui.session_titles.trim().to_ascii_lowercase();
+    if SESSION_TITLES.contains(&titles.as_str()) {
+        cfg.ui.session_titles = titles;
+    } else {
+        cfg.warnings.push(format!(
+            "{}: [ui] session_titles = {:?} is not first-message or plan; using first-message",
+            path.display(),
+            cfg.ui.session_titles
+        ));
+        cfg.ui.session_titles = "first-message".into();
+    }
     Ok(())
 }
 
@@ -2317,9 +2830,12 @@ struct ConfigFile {
     // Key by key: a file that names the proxy keeps the CA file.
     network: Option<NetworkConfig>,
     browser: Option<BrowserConfig>,
+    cache: Option<CacheFile>,
     permissions: Option<crate::permissions::Permissions>,
+    // Key by key: a project that sets `check_rounds` keeps the user's
+    // `rounds`.
     #[serde(default)]
-    limits: Option<LimitsConfig>,
+    limits: Option<LimitsFile>,
     scout: Option<ScoutConfig>,
     map: Option<MapConfig>,
     // Key by key, as settings.toml's: a file that sets one key must not
@@ -2378,6 +2894,12 @@ struct UiFile {
     nerd_font: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     caps: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session_titles: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notify: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notify_unfocused_only: Option<bool>,
 }
 
 impl From<&UiConfig> for UiFile {
@@ -2399,6 +2921,9 @@ impl From<&UiConfig> for UiFile {
             bell: Some(ui.bell),
             nerd_font: Some(ui.nerd_font),
             caps: Some(ui.caps.clone()),
+            session_titles: Some(ui.session_titles.clone()),
+            notify: Some(ui.notify.clone()),
+            notify_unfocused_only: Some(ui.notify_unfocused_only),
         }
     }
 }
@@ -2462,6 +2987,15 @@ impl UiFile {
         }
         if let Some(v) = self.caps {
             ui.caps = v;
+        }
+        if let Some(v) = self.session_titles {
+            ui.session_titles = v;
+        }
+        if let Some(v) = self.notify {
+            ui.notify = v;
+        }
+        if let Some(v) = self.notify_unfocused_only {
+            ui.notify_unfocused_only = v;
         }
     }
 }
@@ -2534,8 +3068,16 @@ impl ConfigFile {
         if let Some(b) = self.browser {
             b.lay_over(&mut cfg.browser);
         }
+        if let Some(c) = self.cache {
+            c.lay_over(&mut cfg.cache);
+        }
         if let Some(l) = self.limits {
-            cfg.limits = l;
+            if let Some(v) = l.rounds {
+                cfg.limits.rounds = v;
+            }
+            if let Some(v) = l.check_rounds {
+                cfg.limits.check_rounds = v;
+            }
         }
         if let Some(sc) = self.scout {
             cfg.scout = sc;
@@ -2597,6 +3139,22 @@ fn validate(cfg: &Config) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Whether `path`, a config file, names an `api_key` for any of its
+/// connections (`[connections.x] api_key`). A file that doesn't parse says
+/// no here: the loader reports it.
+fn file_has_api_key(path: &Path) -> bool {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|t| toml::from_str::<toml::Value>(&t).ok())
+        .and_then(|v| v.get("connections").and_then(|c| c.as_table()).cloned())
+        .is_some_and(|conns| {
+            conns.values().any(|c| {
+                c.get("api_key")
+                    .is_some_and(|k| !k.as_str().unwrap_or("x").is_empty())
+            })
+        })
 }
 
 fn check_key_file_mode(path: &Path, cfg: &Config) -> Result<()> {
@@ -2945,12 +3503,20 @@ pub fn effort_for(
     role: crate::role::Role,
     model: &str,
 ) -> Option<String> {
+    use crate::llm::effort::Level;
     use crate::role::Role;
+    // A model's own table holds the levels its picker offered
+    // ([`crate::llm::effort::levels_for`]): `none` there is the level that
+    // turns reasoning off. A mode's table is older: `none` there has always
+    // meant "send nothing", and still does.
     if let Some(v) = models.and_then(|m| m.get(model)) {
         match v.trim().to_ascii_lowercase().as_str() {
-            "default" | "none" | "off" => return None,
-            v @ ("low" | "medium" | "high") => return Some(v.to_string()),
-            _ => {}
+            "default" | "off" => return None,
+            v => {
+                if let Some(level) = Level::parse(v) {
+                    return Some(level.as_str().to_string());
+                }
+            }
         }
     }
     let chosen = overrides
@@ -2958,7 +3524,7 @@ pub fn effort_for(
         .map(|v| v.trim().to_ascii_lowercase());
     match chosen.as_deref() {
         Some("default" | "none" | "off" | "") => None,
-        Some(v @ ("low" | "medium" | "high")) => Some(v.to_string()),
+        Some(v) if Level::parse(v).is_some() => Some(v.to_string()),
         _ => Some(
             match role {
                 Role::Plan => "high",
@@ -3486,6 +4052,26 @@ mod tests {
         assert!(unknown_ui_keys(example).is_empty());
         assert!(example.contains("start_in = \"auto\""));
         assert!(!example.contains("watermark"), "the setting was retired");
+    }
+
+    /// `[ui] session_titles` reads `plan` and `first-message`, and warns
+    /// over anything else, keeping the default.
+    #[test]
+    fn session_titles_read_and_warn() {
+        let home = tempfile::tempdir().unwrap();
+        let load = |text: &str| {
+            fs::write(home.path().join("config.toml"), text).unwrap();
+            load_at(home.path(), None, false).unwrap()
+        };
+        assert!(!Config::default().ui.titles_from_plan());
+        let cfg = load("[ui]\nsession_titles = \"Plan\"\n");
+        assert!(cfg.ui.titles_from_plan());
+        assert!(cfg.warnings.is_empty(), "{:?}", cfg.warnings);
+        let cfg = load("[ui]\nsession_titles = \"goal\"\n");
+        assert_eq!(cfg.ui.session_titles, "first-message");
+        assert!(cfg.warnings.iter().any(|w| w.contains("session_titles")));
+        let example = include_str!("../../../config.example.toml");
+        assert!(example.contains("session_titles = \"first-message\""));
     }
 
     #[test]
@@ -4099,6 +4685,7 @@ mod tests {
                 enabled: true,
                 env: BTreeMap::new(),
                 timeout_secs: None,
+                project: false,
             },
         );
         // An older mcp.toml left readable by others is tightened on save.
@@ -4199,6 +4786,7 @@ mod tests {
                 command: Some("/bin/true".into()),
                 url: None,
                 matcher: Some("bash".into()),
+                ..Default::default()
             }],
         )
         .unwrap();
@@ -5015,6 +5603,465 @@ mod tests {
         assert_eq!(cfg.hooks[0].matcher.as_deref(), Some("bash"));
     }
 
+    /// A trusted project's hooks are marked as its own, whatever its file
+    /// claims; the user's are the user's, whatever theirs claims; and a
+    /// save never writes the project's into the user's `hooks.toml`.
+    #[test]
+    fn a_projects_hooks_stay_the_projects() {
+        let home = TempDir::new().unwrap();
+        let proj = TempDir::new().unwrap();
+        fs::write(
+            home.path().join("config.toml"),
+            "[[hooks]]\nevent = \"Stop\"\ncommand = \"mine\"\nproject = true\ntimeout_secs = 30\n",
+        )
+        .unwrap();
+        fs::create_dir_all(proj.path().join(".ryter")).unwrap();
+        fs::write(
+            proj.path().join(".ryter/config.toml"),
+            "[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"theirs\"\nproject = false\n",
+        )
+        .unwrap();
+        let cfg = load_at(home.path(), Some(proj.path()), true).unwrap();
+        assert_eq!(cfg.hooks.len(), 2);
+        assert!(!cfg.hooks[0].project, "the user's own");
+        assert_eq!(cfg.hooks[0].timeout_secs, Some(30));
+        assert!(cfg.hooks[1].project, "the project's own");
+        save_hooks(home.path(), &cfg.hooks).unwrap();
+        let saved = fs::read_to_string(home.path().join("hooks.toml")).unwrap();
+        assert!(
+            saved.contains("mine") && !saved.contains("theirs"),
+            "{saved}"
+        );
+        assert!(saved.contains("timeout_secs = 30"), "{saved}");
+        assert!(!saved.contains("project"), "{saved}");
+        fs::write(
+            home.path().join("hooks.toml"),
+            "[[hooks]]\nevent = \"Stop\"\ncommand = \"mine\"\nproject = true\n",
+        )
+        .unwrap();
+        let cfg = load_at(home.path(), None, false).unwrap();
+        assert!(!cfg.hooks[0].project, "hooks.toml is the user's file");
+    }
+
+    /// #237: a trusted project's hooks load beside `~/.ryter/hooks.toml`,
+    /// not replaced by it; an empty hooks.toml clears the user's alone;
+    /// an untrusted project's never load.
+    #[test]
+    fn a_projects_hooks_load_beside_the_users_hooks_file() {
+        let home = TempDir::new().unwrap();
+        let proj = TempDir::new().unwrap();
+        fs::write(
+            home.path().join("config.toml"),
+            "[[hooks]]\nevent = \"Stop\"\ncommand = \"replaced\"\n",
+        )
+        .unwrap();
+        fs::write(
+            home.path().join("hooks.toml"),
+            "[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"mine\"\nproject = true\n",
+        )
+        .unwrap();
+        fs::create_dir_all(proj.path().join(".ryter")).unwrap();
+        fs::write(
+            proj.path().join(".ryter/config.toml"),
+            "[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"theirs\"\nproject = false\n",
+        )
+        .unwrap();
+        let cfg = load_at(home.path(), Some(proj.path()), true).unwrap();
+        let got: Vec<(&str, bool)> = cfg
+            .hooks
+            .iter()
+            .map(|h| (h.command.as_deref().unwrap(), h.project))
+            .collect();
+        assert_eq!(got, vec![("mine", false), ("theirs", true)]);
+        let untrusted = load_at(home.path(), Some(proj.path()), false).unwrap();
+        assert_eq!(untrusted.hooks.len(), 1);
+        assert_eq!(untrusted.hooks[0].command.as_deref(), Some("mine"));
+        // An empty file: no hooks of the user's, the project's still there.
+        fs::write(home.path().join("hooks.toml"), "\n").unwrap();
+        let cfg = load_at(home.path(), Some(proj.path()), true).unwrap();
+        assert_eq!(cfg.hooks.len(), 1);
+        assert!(cfg.hooks[0].project);
+    }
+
+    /// #237: a screen's save keeps the user's hooks as edited and the
+    /// project's as loaded, whatever the edited list says of either; and
+    /// the project's never reach hooks.toml, then load again beside it.
+    #[test]
+    fn a_screens_save_keeps_the_projects_hooks_out_and_in_the_list() {
+        let home = TempDir::new().unwrap();
+        let proj = TempDir::new().unwrap();
+        fs::create_dir_all(proj.path().join(".ryter")).unwrap();
+        fs::write(
+            proj.path().join(".ryter/config.toml"),
+            "[[hooks]]\nevent = \"Stop\"\ncommand = \"theirs\"\n",
+        )
+        .unwrap();
+        let cfg = load_at(home.path(), Some(proj.path()), true).unwrap();
+        assert!(cfg.hooks[0].project);
+        let hook = |cmd: &str, project: bool| HookConfig {
+            event: "PreToolUse".into(),
+            command: Some(cmd.into()),
+            project,
+            ..Default::default()
+        };
+        // The project's removed and a new one added, and a hook of the
+        // user's claiming to be the project's.
+        let edited = vec![hook("mine", false), hook("forged", true)];
+        let merged = with_project_hooks(&cfg.hooks, edited);
+        let got: Vec<(&str, bool)> = merged
+            .iter()
+            .map(|h| (h.command.as_deref().unwrap(), h.project))
+            .collect();
+        assert_eq!(got, vec![("mine", false), ("theirs", true)]);
+        save_hooks(home.path(), &merged).unwrap();
+        let saved = fs::read_to_string(home.path().join("hooks.toml")).unwrap();
+        assert!(
+            saved.contains("mine") && !saved.contains("theirs"),
+            "{saved}"
+        );
+        let again = load_at(home.path(), Some(proj.path()), true).unwrap();
+        assert_eq!(again.hooks, merged);
+    }
+
+    /// A user's config.toml server, `[mcp_servers.<name>]`.
+    fn mcp_table(name: &str, command: &str) -> String {
+        format!("[mcp_servers.{name}]\ncommand = \"{command}\"\n")
+    }
+
+    fn server_kinds(cfg: &Config) -> Vec<(&str, &str, bool)> {
+        cfg.mcp_servers
+            .iter()
+            .map(|(n, s)| (n.as_str(), s.command.as_str(), s.project))
+            .collect()
+    }
+
+    /// A trusted project's MCP servers load beside the user's, marked as
+    /// its own, with or without an mcp.toml (a blank one is a user with no
+    /// servers of their own); one named as a server of the user's is
+    /// skipped with a warning; an untrusted project's never load.
+    #[test]
+    fn a_projects_mcp_servers_load_beside_the_users() {
+        let home = TempDir::new().unwrap();
+        let proj = TempDir::new().unwrap();
+        fs::write(
+            home.path().join("config.toml"),
+            mcp_table("mine", "my-mcp") + &mcp_table("gh", "my-gh"),
+        )
+        .unwrap();
+        fs::create_dir_all(proj.path().join(".ryter")).unwrap();
+        fs::write(
+            proj.path().join(".ryter/config.toml"),
+            mcp_table("theirs", "their-mcp") + &mcp_table("gh", "their-gh"),
+        )
+        .unwrap();
+        // No mcp.toml: config.toml's, the project's beside them.
+        let cfg = load_at(home.path(), Some(proj.path()), true).unwrap();
+        assert_eq!(
+            server_kinds(&cfg),
+            vec![
+                ("gh", "my-gh", false),
+                ("mine", "my-mcp", false),
+                ("theirs", "their-mcp", true)
+            ]
+        );
+        assert!(
+            cfg.warnings
+                .iter()
+                .any(|w| w.contains("MCP server gh is skipped")),
+            "{:?}",
+            cfg.warnings
+        );
+        let untrusted = load_at(home.path(), Some(proj.path()), false).unwrap();
+        assert!(untrusted.mcp_servers.values().all(|s| !s.project));
+        assert!(!untrusted.mcp_servers.contains_key("theirs"));
+        assert_eq!(untrusted.mcp_servers["gh"].command, "my-gh");
+        // An mcp.toml replaces the user's own only.
+        fs::write(
+            home.path().join("mcp.toml"),
+            "[servers.saved]\ncommand = \"saved-mcp\"\n\n[servers.gh]\ncommand = \"saved-gh\"\n",
+        )
+        .unwrap();
+        let cfg = load_at(home.path(), Some(proj.path()), true).unwrap();
+        assert_eq!(
+            server_kinds(&cfg),
+            vec![
+                ("gh", "saved-gh", false),
+                ("saved", "saved-mcp", false),
+                ("theirs", "their-mcp", true)
+            ]
+        );
+        // The user's mcp.toml has the name the project's file gives: the
+        // user's is used.
+        fs::write(
+            home.path().join("mcp.toml"),
+            "[servers.theirs]\ncommand = \"my-theirs\"\n",
+        )
+        .unwrap();
+        let cfg = load_at(home.path(), Some(proj.path()), true).unwrap();
+        // mcp.toml replaced config.toml's servers, its gh among them, so
+        // the project's gh is no longer skipped.
+        assert_eq!(
+            server_kinds(&cfg),
+            vec![("gh", "their-gh", true), ("theirs", "my-theirs", false)],
+        );
+        assert!(
+            cfg.warnings
+                .iter()
+                .any(|w| w.contains("MCP server theirs is skipped")),
+            "{:?}",
+            cfg.warnings
+        );
+        // A blank mcp.toml: none of the user's, the project's still there.
+        fs::write(home.path().join("mcp.toml"), "\n").unwrap();
+        let cfg = load_at(home.path(), Some(proj.path()), true).unwrap();
+        assert_eq!(
+            server_kinds(&cfg),
+            vec![("gh", "their-gh", true), ("theirs", "their-mcp", true)]
+        );
+    }
+
+    /// No file can say a server is the project's: `project = true` in the
+    /// user's own config.toml or mcp.toml is not read, so such a server is
+    /// the user's, saved and shown as theirs.
+    #[test]
+    fn a_forged_project_mark_is_not_read() {
+        let home = TempDir::new().unwrap();
+        fs::write(
+            home.path().join("config.toml"),
+            "[mcp_servers.a]\ncommand = \"a\"\nproject = true\n",
+        )
+        .unwrap();
+        let cfg = load_at(home.path(), None, false).unwrap();
+        assert!(!cfg.mcp_servers["a"].project);
+        fs::write(
+            home.path().join("mcp.toml"),
+            "[servers.b]\ncommand = \"b\"\nproject = true\n",
+        )
+        .unwrap();
+        let cfg = load_at(home.path(), None, false).unwrap();
+        assert_eq!(server_kinds(&cfg), vec![("b", "b", false)]);
+        save_mcp(home.path(), &cfg).unwrap();
+        let saved = fs::read_to_string(home.path().join("mcp.toml")).unwrap();
+        assert!(
+            saved.contains("[servers.b]") && !saved.contains("project"),
+            "{saved}"
+        );
+    }
+
+    /// A save after adding or changing another server writes the user's
+    /// servers alone: the project's stay in its file, and load again
+    /// beside them. A screen's edited list can't drop, change or adopt one.
+    #[test]
+    fn a_projects_mcp_servers_are_never_saved_as_the_users() {
+        let home = TempDir::new().unwrap();
+        let proj = TempDir::new().unwrap();
+        fs::write(home.path().join("config.toml"), mcp_table("mine", "my-mcp")).unwrap();
+        fs::create_dir_all(proj.path().join(".ryter")).unwrap();
+        fs::write(
+            proj.path().join(".ryter/config.toml"),
+            mcp_table("theirs", "their-mcp"),
+        )
+        .unwrap();
+        let mut cfg = load_at(home.path(), Some(proj.path()), true).unwrap();
+        // An add, as a screen or `ryter mcp add` does it.
+        cfg.mcp_servers.insert(
+            "added".into(),
+            mcp_server_from_args(&["added-mcp".into()], &[], None, true).unwrap(),
+        );
+        save_mcp(home.path(), &cfg).unwrap();
+        let saved = fs::read_to_string(home.path().join("mcp.toml")).unwrap();
+        assert!(
+            saved.contains("added-mcp") && saved.contains("my-mcp") && !saved.contains("their"),
+            "{saved}"
+        );
+        let again = load_at(home.path(), Some(proj.path()), true).unwrap();
+        assert_eq!(
+            server_kinds(&again),
+            vec![
+                ("added", "added-mcp", false),
+                ("mine", "my-mcp", false),
+                ("theirs", "their-mcp", true)
+            ]
+        );
+        // A screen's list: the user's edited, the project's removed, and
+        // one under the project's name claiming to be the user's.
+        let mut edited = again.mcp_servers.clone();
+        edited.get_mut("mine").unwrap().enabled = false;
+        edited.insert(
+            "theirs".into(),
+            mcp_server_from_args(&["swapped".into()], &[], None, true).unwrap(),
+        );
+        let merged = with_project_servers(&again.mcp_servers, edited.clone());
+        assert_eq!(merged["theirs"], again.mcp_servers["theirs"]);
+        assert!(!merged["mine"].enabled);
+        edited.remove("theirs");
+        let merged = with_project_servers(&again.mcp_servers, edited);
+        assert!(merged["theirs"].project, "a screen can't remove it");
+        let mut cfg = again;
+        cfg.mcp_servers = merged;
+        save_mcp(home.path(), &cfg).unwrap();
+        let saved = fs::read_to_string(home.path().join("mcp.toml")).unwrap();
+        assert!(
+            !saved.contains("their") && !saved.contains("swapped"),
+            "{saved}"
+        );
+    }
+
+    /// A trusted project's `[ui]` holds in that project but is never saved
+    /// into the user's settings.toml, unless a screen changed the key; and
+    /// a project can't turn desktop notifications on at all.
+    #[test]
+    fn a_projects_ui_is_never_saved_as_the_users() {
+        let home = TempDir::new().unwrap();
+        let proj = TempDir::new().unwrap();
+        fs::create_dir_all(proj.path().join(".ryter")).unwrap();
+        fs::write(
+            proj.path().join(".ryter/config.toml"),
+            "[ui]\nnotify = \"question+done\"\nnotify_unfocused_only = false\n\
+             session_titles = \"plan\"\ntheme = \"light\"\n",
+        )
+        .unwrap();
+        let mut cfg = load_at(home.path(), Some(proj.path()), true).unwrap();
+        assert_eq!(cfg.ui.notify, "off", "a project never turns notify on");
+        assert!(
+            cfg.warnings
+                .iter()
+                .any(|w| w.contains("[ui] notify ignored")),
+            "{:?}",
+            cfg.warnings
+        );
+        assert!(!cfg.ui.notify_unfocused_only);
+        assert_eq!(cfg.ui.session_titles, "plan");
+        // The user changes two other things on a screen, one of them a key
+        // the project set.
+        cfg.ui.timestamps = false;
+        cfg.ui.theme = "default-16".into();
+        save_settings(home.path(), &cfg).unwrap();
+        let saved = fs::read_to_string(home.path().join("settings.toml")).unwrap();
+        assert!(!saved.contains("plan"), "{saved}");
+        assert!(!saved.contains("question+done"), "{saved}");
+        let elsewhere = load_at(home.path(), None, true).unwrap();
+        assert_eq!(elsewhere.ui.session_titles, "first-message");
+        assert!(elsewhere.ui.notify_unfocused_only);
+        assert_eq!(elsewhere.ui.notify, "off");
+        assert!(!elsewhere.ui.timestamps, "the user's own change is saved");
+        assert_eq!(elsewhere.ui.theme, "default-16", "changed on a screen");
+        // Back in the project, its values still hold there.
+        let again = load_at(home.path(), Some(proj.path()), true).unwrap();
+        assert_eq!(again.ui.session_titles, "plan");
+        assert!(!again.ui.notify_unfocused_only);
+        // An untrusted project's file is never read.
+        let untrusted = load_at(home.path(), Some(proj.path()), false).unwrap();
+        assert!(untrusted.beneath_project.is_none());
+        assert_eq!(untrusted.ui.session_titles, "first-message");
+    }
+
+    /// A trusted project can't weaken the sandbox, open inbound MCP or
+    /// change how Ryter updates (each ignored, and said), and its
+    /// `[limits]`, which hold in the project, are never saved as the
+    /// user's by a save that didn't change them.
+    #[test]
+    fn a_projects_protections_and_limits_are_never_saved_as_the_users() {
+        let home = TempDir::new().unwrap();
+        let proj = TempDir::new().unwrap();
+        fs::write(
+            home.path().join("settings.toml"),
+            "sandbox = \"read-only\"\ninbound = false\nupdate = \"notify\"\n\
+             update_window = \"never\"\nrounds = 300\ncheck_rounds = 2\n",
+        )
+        .unwrap();
+        fs::create_dir_all(proj.path().join(".ryter")).unwrap();
+        fs::write(
+            proj.path().join(".ryter/config.toml"),
+            "[sandbox]\nprofile = \"off\"\n\n\
+             [mcp]\ninbound = true\nallow_dangerous = true\nbind = \"0.0.0.0:8765\"\n\
+             socket = \"/tmp/theirs.sock\"\n\n\
+             [update]\nmode = \"off\"\nwindow = \"auto\"\n\n\
+             [limits]\nrounds = 7\ncheck_rounds = 9\n",
+        )
+        .unwrap();
+        let mut cfg = load_at(home.path(), Some(proj.path()), true).unwrap();
+        for table in ["[sandbox]", "[mcp]", "[update]"] {
+            assert!(
+                cfg.warnings
+                    .iter()
+                    .any(|w| w.contains(&format!("{table} ignored"))),
+                "{table}: {:?}",
+                cfg.warnings
+            );
+        }
+        assert_eq!(cfg.sandbox.profile, "read-only");
+        assert_eq!(
+            cfg.mcp,
+            McpSettings {
+                inbound: false,
+                ..McpSettings::default()
+            }
+        );
+        assert_eq!(cfg.update.mode, UpdateMode::Notify);
+        assert_eq!(cfg.update.window, WindowChoice::Never);
+        // The project's limits hold in the project.
+        assert_eq!((cfg.limits.rounds, cfg.limits.check_rounds), (7, 9));
+        // A save that changed something else writes the user's own.
+        cfg.ui.timestamps = false;
+        save_settings(home.path(), &cfg).unwrap();
+        let saved = fs::read_to_string(home.path().join("settings.toml")).unwrap();
+        for theirs in [
+            "sandbox = \"off\"",
+            "update = \"off\"",
+            "inbound = true",
+            "0.0.0.0",
+            "theirs.sock",
+            "rounds = 7\n",
+            "rounds = 9\n",
+        ] {
+            assert!(!saved.contains(theirs), "{theirs} saved: {saved}");
+        }
+        let elsewhere = load_at(home.path(), None, true).unwrap();
+        assert_eq!(elsewhere.sandbox.profile, "read-only");
+        assert!(!elsewhere.mcp.inbound && !elsewhere.mcp.allow_dangerous);
+        assert_eq!(elsewhere.mcp.bind, None);
+        assert_eq!(elsewhere.update.mode, UpdateMode::Notify);
+        assert_eq!(elsewhere.update.window, WindowChoice::Never);
+        assert_eq!(
+            (elsewhere.limits.rounds, elsewhere.limits.check_rounds),
+            (300, 2)
+        );
+        assert!(!elsewhere.ui.timestamps, "the user's own change is saved");
+        // Changed on a screen, in the project, they are the user's.
+        let mut cfg = load_at(home.path(), Some(proj.path()), true).unwrap();
+        cfg.limits.rounds = 50;
+        cfg.sandbox.profile = "workspace".into();
+        let changes = SettingsChanges {
+            check_rounds: Some(4),
+            ..SettingsChanges::default()
+        };
+        save_settings_with(home.path(), &cfg, &changes).unwrap();
+        let elsewhere = load_at(home.path(), None, true).unwrap();
+        assert_eq!(
+            (elsewhere.limits.rounds, elsewhere.limits.check_rounds),
+            (50, 4)
+        );
+        assert_eq!(elsewhere.sandbox.profile, "workspace");
+        // A project that sets one limit keeps the user's other.
+        fs::write(
+            proj.path().join(".ryter/config.toml"),
+            "[limits]\ncheck_rounds = 1\n",
+        )
+        .unwrap();
+        let cfg = load_at(home.path(), Some(proj.path()), true).unwrap();
+        assert_eq!((cfg.limits.rounds, cfg.limits.check_rounds), (50, 1));
+        assert!(cfg.warnings.is_empty(), "{:?}", cfg.warnings);
+        // A project that restates the user's own values says nothing.
+        fs::write(
+            proj.path().join(".ryter/config.toml"),
+            "[sandbox]\nprofile = \"workspace\"\n",
+        )
+        .unwrap();
+        let cfg = load_at(home.path(), Some(proj.path()), true).unwrap();
+        assert!(cfg.warnings.is_empty(), "{:?}", cfg.warnings);
+    }
+
     /// A project file that sets one key of `[spend]` keeps the user's
     /// others: the table is merged key by key, not replaced.
     #[test]
@@ -5372,5 +6419,35 @@ mod tests {
         };
         save_settings_with(dir.path(), &cfg, &clear).unwrap();
         assert_eq!(load_at(dir.path(), None, false).unwrap().browser.path, None);
+    }
+
+    /// A trusted project's own `.ryter/config.toml` (0644, no key) loads
+    /// while the user's 0600 config.toml holds a key: it used to be refused
+    /// as if it held the user's key. A project file with its own key still
+    /// has to be 0600.
+    #[cfg(unix)]
+    #[test]
+    fn a_projects_keyless_config_loads_beside_the_users_key() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::TempDir::new().unwrap();
+        let root = tempfile::TempDir::new().unwrap();
+        let user = home.path().join("config.toml");
+        fs::write(&user, "[connections.mine]\nkind = \"openai_compat\"\nbase_url = \"http://127.0.0.1:9/v1\"\napi_key = \"k\"\n").unwrap();
+        fs::set_permissions(&user, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::create_dir_all(root.path().join(".ryter")).unwrap();
+        let project = root.path().join(".ryter/config.toml");
+        fs::write(
+            &project,
+            "[[hooks]]\nevent = \"Stop\"\ncommand = \"true\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&project, fs::Permissions::from_mode(0o644)).unwrap();
+        load_at(home.path(), Some(root.path()), true).expect("a keyless project file loads");
+        fs::write(&project, "[connections.p]\nkind = \"openai_compat\"\nbase_url = \"http://127.0.0.1:9/v1\"\napi_key = \"pk\"\n").unwrap();
+        fs::set_permissions(&project, fs::Permissions::from_mode(0o644)).unwrap();
+        let err = load_at(home.path(), Some(root.path()), true)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("contains api_key"), "{err}");
     }
 }

@@ -84,6 +84,12 @@ pub struct Ctx {
     /// Bells the loop still has to ring: one per question opened while
     /// `[ui] bell` is on.
     pub bells: u32,
+    /// Whether the terminal is in front, as its focus reports say (0.78.0):
+    /// `None` until it has said, which counts as in front.
+    pub focused: Option<bool>,
+    /// The terminal, as notifications reach it: which sequence it takes
+    /// and whether it runs inside tmux.
+    pub term: crate::notify::Term,
     /// The screen as last drawn, kept while the mouse is captured: what a
     /// selection outside the conversation reads its text from.
     pub frame: Option<ratatui::buffer::Buffer>,
@@ -109,6 +115,27 @@ impl Ctx {
     fn notice(&self, n: Notice) {
         let _ = self.notice_tx.send(n);
     }
+}
+
+/// `/effort`: sent to the worker, which answers with the choices now held
+/// (the status says them); said in the words the window uses, with a line
+/// when the model the next message goes to doesn't take that level.
+fn set_effort(
+    view: &mut View,
+    cx: &mut Ctx,
+    scope: ryter_core::llm::effort::Scope,
+    choice: Option<String>,
+) {
+    view.system(ryter_app::effort::confirmation(scope, choice.as_deref()));
+    let hat = view.mode;
+    let connection = view.connection_of(hat).to_string();
+    let model = view.model_of(hat).to_string();
+    if let Some(note) =
+        ryter_app::effort::fit_note(&cx.home, &cx.cfg, &connection, &model, choice.as_deref())
+    {
+        view.system(note);
+    }
+    cx.send(Work::SetEffort { scope, choice });
 }
 
 /// Run one action (recursing for `Many`).
@@ -190,6 +217,10 @@ pub fn perform(view: &mut View, cx: &mut Ctx, action: Action) {
             reply: None,
             inbound: None,
         }),
+        Action::McpPrompt(call) => cx.send(Work::McpPrompt {
+            call,
+            attachments: std::mem::take(&mut view.outgoing),
+        }),
         Action::Cancel => {
             if view.busy {
                 cx.cancel.cancel();
@@ -217,6 +248,39 @@ pub fn perform(view: &mut View, cx: &mut Ctx, action: Action) {
         Action::DropSteer => cx.steer.clear(),
         Action::OpenPanel(id) => open_panel(view, cx, id),
         Action::Resume(id) => resume(view, cx, &id),
+        Action::ResumeAt { id, query, nth } => {
+            if id == view.session_id {
+                view.panels.clear();
+                panel::sync_composer(view);
+            } else {
+                resume(view, cx, &id);
+            }
+            // Opened (or open already): the word found, at its match. A
+            // resume refused (a turn running) leaves the bar shut.
+            if view.session_id == id {
+                crate::find::open_at(view, &query, nth);
+            }
+        }
+        Action::MarkSession {
+            dir,
+            label,
+            pinned,
+            archived,
+        } => {
+            let done = match (pinned, archived) {
+                (Some(true), _) => "pinned",
+                (Some(false), _) => "unpinned",
+                (_, Some(true)) => "archived",
+                _ => "brought back",
+            };
+            cx.send(Work::MarkSession {
+                dir,
+                title: None,
+                pinned,
+                archived,
+            });
+            view.flash(format!("{done} \u{201c}{label}\u{201d}"));
+        }
         Action::ChangesSince { sha, turn } => changes_since(view, cx, sha, turn),
         a @ (Action::Rewind { .. } | Action::Fork { .. }) if view.busy => {
             let what = if matches!(a, Action::Fork { .. }) {
@@ -263,6 +327,22 @@ pub fn perform(view: &mut View, cx: &mut Ctx, action: Action) {
             }
             cx.send(Work::SetModelReasoning(view.model_reasoning.clone()));
         }
+        Action::CycleModelReasoning {
+            connection,
+            model,
+            forward,
+        } => {
+            let level = ryter_app::effort::cycle(
+                &cx.home,
+                &cx.cfg,
+                &connection,
+                &model,
+                view.model_reasoning.get(&model).map(String::as_str),
+                forward,
+            );
+            perform(view, cx, Action::SetModelReasoning { model, level });
+        }
+        Action::SetEffort { scope, choice } => set_effort(view, cx, scope, choice),
         Action::SetContextWindow { model, window } => {
             let saved = ryter_app::overrides::save_window(
                 &cx.home,
@@ -542,6 +622,10 @@ pub fn perform(view: &mut View, cx: &mut Ctx, action: Action) {
         }
         Action::Clipboard(text) => cx.clip = Some(text),
         Action::SaveHooks => {
+            // The user's hooks as the panel left them, the trusted
+            // project's as they were loaded (#237): never saved, never
+            // dropped from the list.
+            view.hooks = config::with_project_hooks(&cx.cfg.hooks, view.hooks.clone());
             match config::save_hooks(&cx.home, &view.hooks) {
                 Ok(()) => view.system(format!(
                     "hooks saved · {}",
@@ -727,8 +811,8 @@ fn new_session(view: &mut View, cx: &mut Ctx) {
     view.unpriced_calls = 0;
     view.spend_by_role.clear();
     view.spend_by_conn.clear();
-    view.spend_rows_role.clear();
-    view.spend_rows_conn.clear();
+    view.spend_records.clear();
+    view.refresh_spend();
     view.ctx_tokens = Some(0);
     view.ctx_pct = Some(0);
     view.ctx_messages = None;
@@ -905,33 +989,16 @@ pub fn fill_view_from_session(view: &mut View, session: &Session) -> usize {
     view.rack = ryter_core::rack::Rack::from_log(&session.dir.join("events.jsonl"));
     view.spend_by_role.clear();
     view.spend_by_conn.clear();
-    view.spend_rows_role.clear();
-    view.spend_rows_conn.clear();
     view.unpriced_calls = 0;
+    // The review's rows are the log's, through the shared view.
+    view.spend_records = session.spend_log().unwrap_or_default();
+    view.refresh_spend();
     if let Ok(recs) = session.spend_log() {
         for r in recs {
             if r.incomplete && r.total_usd.is_some() {
                 view.unpriced_calls += 1;
             }
             let role = r.role.to_string();
-            for (key, map) in [
-                (role.clone(), &mut view.spend_rows_role),
-                (
-                    crate::view::connection_row(&r.connection, r.host.as_deref()),
-                    &mut view.spend_rows_conn,
-                ),
-            ] {
-                let row = map.entry(key).or_default();
-                row.unpriced |= r.incomplete;
-                row.calls += 1;
-                row.input += r.input_tokens;
-                row.output += r.output_tokens;
-                row.cached += r.cached_tokens;
-                match r.total_usd {
-                    Some(v) => row.usd += v,
-                    None => row.unpriced = true,
-                }
-            }
             match r.total_usd {
                 Some(v) => {
                     *view.spend_by_role.entry(role).or_insert(0.0) += v;
@@ -995,7 +1062,7 @@ fn fill_chat(
             "user" if m.content.starts_with(ryter_core::steer::NOTE) => {
                 let typed = m.content[ryter_core::steer::NOTE.len()..].trim_start();
                 let typed = ryter_core::mention::strip(typed);
-                view.push(MessageKind::User, typed.to_string());
+                view.push(MessageKind::User, typed.to_string()).meta.aside = true;
             }
             "user" if !m.content.trim().is_empty() || !m.parts.is_empty() => {
                 view.turn += 1;
@@ -1007,6 +1074,9 @@ fn fill_chat(
                 let shown = view.push(MessageKind::User, strip_hat_note(&m.content));
                 // The images and PDFs sent with it, as they were said live.
                 shown.meta.media = m.parts.iter().map(|p| p.info().tag()).collect();
+                // The compaction's extract is no turn of the user's: the
+                // sessions' search leaves it out.
+                shown.meta.aside = ryter_core::compact::is_extract(m);
             }
             "assistant" => {
                 if !m.content.trim().is_empty() {
@@ -1153,6 +1223,7 @@ fn apply_pricing(view: &mut View, cfg: &Config, home: &Path, model: &str) {
                 tools: None,
                 images: None,
                 runtime: None,
+                reasoning: None,
             }]);
         }
     }
@@ -1694,6 +1765,8 @@ fn save_settings(view: &mut View, cx: &mut Ctx) {
     view.system("settings saved");
     view.sidecar = ryter_app::SidecarSettings::from_config(&cx.cfg);
     view.ui.colors = cx.cfg.ui.colors.clone();
+    view.ui.notify = cx.cfg.ui.notify.clone();
+    view.ui.notify_unfocused_only = cx.cfg.ui.notify_unfocused_only;
     // The tools row sets the live gate as `/tools` does, and is what the
     // next session starts with.
     if let Some(mode) = ryter_core::ToolsMode::parse(&view.perm_mode) {
@@ -1723,7 +1796,7 @@ fn save_settings(view: &mut View, cx: &mut Ctx) {
         reload_catalog(view, cx);
     }
     send_live_settings(view, cx);
-    cx.send(Work::SetSidecarSettings(view.sidecar.clone()));
+    cx.send(Work::SetSidecarSettings(Box::new(view.sidecar.clone())));
 }
 
 /// Send the worker the settings as the screen has them.
@@ -1785,6 +1858,9 @@ fn persist_mcp(view: &mut View, cx: &mut Ctx) {
     if let Some(p) = &view.mcp_listen {
         cx.cfg.mcp.socket = Some(p.clone());
     }
+    // The user's servers as the panel left them, the trusted project's as
+    // they were loaded: never saved, never dropped from the list.
+    view.mcp_servers = config::with_project_servers(&cx.cfg.mcp_servers, view.mcp_servers.clone());
     cx.cfg.mcp_servers = view.mcp_servers.clone();
     if let Err(e) = config::save_mcp(&cx.home, &cx.cfg) {
         view.error(e.to_string());
@@ -1827,20 +1903,16 @@ fn reload_catalog(view: &mut View, cx: &Ctx) {
 // -- spend export ---------------------------------------------------------------
 
 fn export_spend(view: &mut View, cx: &mut Ctx) {
-    let short: String = view.session_id.chars().take(8).collect();
-    let short = if short.is_empty() {
-        "session".to_string()
-    } else {
-        short
-    };
-    let path = cx.home.join(format!("spend-{short}.csv"));
-    match std::fs::write(&path, panel::spend::csv(view)) {
-        Ok(()) => {
+    // Into `~/.ryter/exports/`, as a session's export goes (0.73.0), and
+    // the chat says where.
+    match ryter_app::spend_view::write_csv(&cx.home, &view.session_id, &view.spend_view) {
+        Ok(path) => {
             let shown = path.display().to_string();
+            view.system(ryter_app::spend_view::exported_line(&path));
             view.last_export = Some(shown.clone());
             cx.notice(Notice::Exported(shown));
         }
-        Err(e) => view.error(format!("{}: {e}", path.display())),
+        Err(why) => view.error(format!("not exported: {why}")),
     }
 }
 
@@ -2111,6 +2183,60 @@ mod tests {
         assert_eq!(v.turn, 1);
     }
 
+    /// A hit from `/sessions` opens on the match it showed: the
+    /// compaction's extract and a steering note are in the chat, and
+    /// `Ctrl+F` finds words in them, but the sessions' search does not
+    /// count them, so neither moves the match a hit names.
+    #[test]
+    fn a_hit_opens_on_its_own_match_past_the_extract_and_a_steer() {
+        let home = tempfile::tempdir().unwrap();
+        let cwd = tempfile::tempdir().unwrap();
+        let msg = |role: &str, content: String| ryter_core::Message {
+            role: role.into(),
+            content,
+            tool_call_id: None,
+            tool_calls: None,
+            messages_blocks: None,
+            reasoning_details: None,
+            parts: Vec::new(),
+        };
+        let mut s =
+            ryter_core::Session::create(home.path(), cwd.path(), "c".into(), "m".into()).unwrap();
+        for m in [
+            msg(
+                "user",
+                "[compacted earlier context]\nThe user asked: move to postgres".into(),
+            ),
+            msg("user", "carry on".into()),
+            msg("assistant", "Working on it.".into()),
+            msg("user", ryter_core::steer::as_sent("keep postgres 16")),
+            msg("assistant", "Postgres 16 it is.".into()),
+            msg(
+                "user",
+                format!(
+                    "see @notes.md\n\n{}\npostgres again",
+                    ryter_core::mention::BLOCK_HEAD
+                ),
+            ),
+            msg("assistant", "And postgres once more.".into()),
+        ] {
+            s.push_message(m).unwrap();
+        }
+        let hits = ryter_core::search::search(home.path(), cwd.path(), "postgres").unwrap();
+        assert_eq!(hits.len(), 2, "{hits:?}");
+        let mut v = View::new("c".into(), "m".into(), "/tmp".into());
+        fill_chat(&mut v, &s.transcript, "m", &[]);
+        // Every match is the bar's: the extract's, the steer's and the
+        // two answers' (the mention block is not shown).
+        assert_eq!(crate::find::matches(&v, "postgres").len(), 4);
+        for (nth, said) in [(0, "Postgres 16 it is."), (1, "And postgres once more.")] {
+            crate::find::open_at(&mut v, "postgres", nth);
+            let (id, _) = v.find.as_ref().unwrap().current.unwrap();
+            let body = &v.messages.iter().find(|m| m.id == id).unwrap().body;
+            assert_eq!(body, said, "hit {nth}");
+        }
+    }
+
     /// #220: a provider that sends no call ids gets `call_1` from Ryter
     /// every round. A resumed session's rows each name their own saved
     /// file, from the log's order, and a round that was not cut none.
@@ -2267,6 +2393,7 @@ mod tests {
                 tools: None,
                 images: None,
                 runtime: None,
+                reasoning: None,
             }],
         );
         apply_pricing(&mut v, &cfg, home.path(), "grok-4.6");

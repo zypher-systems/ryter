@@ -540,6 +540,7 @@ fn default_row(connection: &str) -> ModelInfo {
         tools: None,
         images: None,
         runtime: None,
+        reasoning: None,
     }
 }
 
@@ -942,21 +943,23 @@ impl Panel for Models {
                 self.focus = Focus::Seats;
                 Outcome::Stay
             }
-            // Tab / Shift+Tab: how hard this model reasons, wherever it runs.
+            // Tab / Shift+Tab: how hard this model reasons, wherever it
+            // runs: auto, each level it takes on its row's connection, the
+            // model's own (0.77.0).
             KeyCode::Tab | KeyCode::BackTab => {
                 let Some(m) = self
                     .filtered(view)
                     .get(self.selected.min(n.saturating_sub(1)))
-                    .map(|m| m.id.clone())
-                    .filter(|id| !id.is_empty())
+                    .map(|m| (*m).clone())
+                    .filter(|m| !m.id.is_empty())
                 else {
                     return Outcome::Stay;
                 };
-                let level = ryter_core::config::cycle_reasoning(
-                    view.model_reasoning.get(&m).map(String::as_str),
-                    key.code == KeyCode::Tab,
-                );
-                Outcome::Act(Action::SetModelReasoning { model: m, level })
+                Outcome::Act(Action::CycleModelReasoning {
+                    connection: m.connection.unwrap_or_else(|| view.connection.clone()),
+                    model: m.id,
+                    forward: key.code == KeyCode::Tab,
+                })
             }
             // Set the seat's model, and go back to the seats, on the next
             // one: the panel stays open until esc.
@@ -1062,6 +1065,7 @@ mod tests {
             tools: Some(true),
             images: None,
             runtime: None,
+            reasoning: None,
         }
     }
 
@@ -1753,25 +1757,32 @@ mod tests {
             tools: Some(true),
             images: None,
             runtime: None,
+            reasoning: None,
         }];
         p.loading = false;
         p.focus = Focus::Models;
         let tab = |p: &mut Models, v: &mut View| {
             p.key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE), v)
         };
+        // The panel names the row's model and connection; the loop works
+        // out the next choice from what that model takes there
+        // (`ryter_app::effort::cycle`).
         match tab(&mut p, &mut v) {
-            Outcome::Act(Action::SetModelReasoning { model, level }) => {
+            Outcome::Act(Action::CycleModelReasoning {
+                connection,
+                model,
+                forward,
+            }) => {
                 assert_eq!(model, "z-ai/glm-5.3-flashx");
-                assert_eq!(level.as_deref(), Some("low"), "auto → low");
+                assert_eq!(connection, "openrouter");
+                assert!(forward);
                 v.model_reasoning.insert(model, "low".into());
             }
-            _ => panic!("tab must set the reasoning level"),
+            _ => panic!("tab must cycle the reasoning level"),
         }
-        match tab(&mut p, &mut v) {
-            Outcome::Act(Action::SetModelReasoning { level, .. }) => {
-                assert_eq!(level.as_deref(), Some("medium"))
-            }
-            _ => panic!("tab again"),
+        match p.key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT), &mut v) {
+            Outcome::Act(Action::CycleModelReasoning { forward, .. }) => assert!(!forward),
+            _ => panic!("shift+tab cycles back"),
         }
         let text: String = p
             .render(&v, 100, 12, Theme::truecolor_dark())

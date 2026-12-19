@@ -617,6 +617,7 @@ fn long_request(model: &str) -> CompletionRequest {
         // OpenAI's lowest.
         max_tokens: Some(16),
         reasoning: None,
+        ..Default::default()
     }
 }
 

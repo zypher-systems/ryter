@@ -122,6 +122,17 @@ catalog = true
 # plan = "high"
 # build = "medium"
 
+# The prompt cache (0.77.0). ttl: how long Anthropic keeps a session's
+# cached prefix, "5m" (its default) or "1h" (writes cost 2x input instead of
+# 1.25x); Anthropic and Claude through OpenRouter. keep_warm: while a session
+# is idle, send its last request again just before the cache lets it go, a
+# cache read you pay for, shown on /spend as "cache warm"; off unless you
+# turn it on. Also /settings and Settings → Session in the window. A
+# project's own .ryter/config.toml can't set these.
+# [cache]
+# ttl = "5m"
+# keep_warm = false
+
 # The scout: plan and build send it one question a call (several calls in
 # one reply go out together), and it
 # reads (read_file, list_dir, grep, glob) under the asking mode's gate and
@@ -141,6 +152,8 @@ username = ""              # speaker name for your messages; "" → git user.nam
 theme = "dark"             # dark | light | default-16 | <name> from ~/.ryter/themes/<name>.toml
 start_in = "auto"           # the mode a new session opens in: auto | plan | build | last (the mode this project's last session ended in). `Tab` switches. Before 0.61.2 the key was start_mode, and the plan line this file had then reads as auto
 bell = false               # ring the terminal bell when a question opens (a permission, a plan, ask_user)
+notify = "off"             # desktop notifications: off | question (a question waits for you) | question+done (and a turn ends). The terminal gets OSC 9 or OSC 777, whichever it takes, with a bell (the Linux console the bell alone); the window asks for attention and shows a native notification. Also /settings → notify, and Settings → Session in the window
+notify_unfocused_only = true # notify only while Ryter's terminal or window isn't in front; a terminal that doesn't report focus then never notifies
 nerd_font = false          # icons for modes, files, git, and status. Set true when the terminal uses a Nerd Font. RYTER_NERD_FONT=1 does the same when this key is absent
 caps = "auto"              # round ends on the mode chip: "round", "square", or "auto" (round in kitty, WezTerm, Ghostty, iTerm2 and Windows Terminal, which draw the glyphs themselves, and with nerd_font)
 reasoning = "collapsed"    # collapsed | expanded | off — startup state of the thinking strip
@@ -148,6 +161,7 @@ mouse = true               # false disables mouse capture (use the terminal's ow
 panel = true               # the instruments beside the conversation at startup; ^b or F2 toggles them
 colors = "auto"            # auto | truecolor | 256 | 16 | mono ; NO_COLOR always wins. Also /settings → colors, and Settings → Appearance in the window
 timestamps = true          # HH:MM beside each question
+session_titles = "first-message" # what names a session: first-message | plan (the approved plan's goal line, no model asked). A name you give it is kept. Also /settings → session titles, and Settings → Session in the window
 line_numbers = true        # gutter in code blocks
 receipts = true            # /commit adds a `Ryter:` trailer: model, cost, tests
 open_pages = true          # open a page the model shows (show_page) in your browser; off, you get the link only
@@ -190,14 +204,34 @@ allow_dangerous = false
 # cached_per_million = 0.50
 # output_per_million = 6.00
 
-# Lifecycle hooks. Command gets JSON on stdin; exit 2 (or HTTP 403) denies.
+# Lifecycle hooks, run with /bin/sh. A command gets the event as JSON on stdin
+# (a URL as a POST), with `session_id` in every payload. Exit 2 (or HTTP 401,
+# 403, 409) denies; a hook may instead print JSON, Ryter's or Claude Code's
+# shape: `additionalContext` (text for the model), `updatedInput` (PreToolUse
+# rewrites the input, and the gate judges it again), `decision`/
+# `permissionDecision` ("deny", "block", "allow"), `continue`/`stopReason`.
+# "allow" from a PreToolUse hook answers a question the gate would ask, but
+# only from your own ~/.ryter files, never a project's, and never for a
+# refusal, .env, a command as root or a write outside the project; those
+# three reach PreToolUse hooks only after your yes. A rewrite takes back an
+# approve given before it.
+# A Stop hook that exits 2 (or says "decision": "block") sends the turn on
+# with its reason, up to 3 times a message; never headless.
+# Also set in /hooks or Settings > Hooks, saved to ~/.ryter/hooks.toml.
+# A trusted project's [[hooks]] in its .ryter/config.toml load beside
+# yours (and beside hooks.toml), marked "project": they never approve and
+# are never saved to hooks.toml.
 # [[hooks]]
-# event = "PreToolUse"          # PreToolUse | PostToolUse | SessionStart | Handoff
+# event = "PreToolUse"          # PreToolUse | PostToolUse | UserPromptSubmit | Stop
+#                               # | AwaitingUser | SessionStart | SessionEnd
+#                               # | PreCompact | PostCompact
 # command = "/usr/local/bin/ryter-pre-tool"
-# matcher = "bash"              # optional glob on the tool name
+# matcher = "bash"              # optional glob on the tool name (Pre/PostToolUse)
+# timeout_secs = 5              # stopped after this long (1 to 600)
 # # url = "http://127.0.0.1:9/hook"
 
 # Landlock. Off by default. `workspace` or `read-only` fail closed if the kernel cannot enforce.
+# A project's own .ryter/config.toml can't set [sandbox], [mcp] or [update].
 # [sandbox]
 # profile = "off"               # off | workspace | read-only
 

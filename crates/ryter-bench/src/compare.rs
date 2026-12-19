@@ -257,14 +257,14 @@ impl Comparison {
                 self.ryter, self.timeout_seconds, self.sandbox
             ),
             String::new(),
-            "| Model | Connection | Solved | Cost | Cost per solved | Solved per $ | Median minutes | Stopped |"
+            "| Model | Connection | Solved | Cost | Cost per solved | Solved per $ | Median minutes | Median TTFT | Tokens/s | Stopped |"
                 .into(),
-            "|---|---|---|---|---|---|---|---|".into(),
+            "|---|---|---|---|---|---|---|---|---|---|".into(),
         ];
         for row in self.ranked() {
             let s = &row.summary;
             lines.push(format!(
-                "| `{}` | {} | {}/{} | {} | {} | {} | {} | {} |",
+                "| `{}` | {} | {}/{} | {} | {} | {} | {} | {} | {} | {} |",
                 row.seat.model,
                 row.seat.connection,
                 s.solved,
@@ -273,6 +273,8 @@ impl Comparison {
                 usd(s.usd_per_solved),
                 one(s.solved_per_usd),
                 one(s.median_minutes),
+                crate::report::ttft(s.median_ttft_ms),
+                crate::report::speed(s.tokens_per_second),
                 match (&row.stopped, &row.save_error) {
                     (None, None) => String::new(),
                     (Some(s), None) => s.clone(),
@@ -623,6 +625,9 @@ mod tests {
             acceptance: vec![],
             error: None,
             guard_lost: false,
+            ttft_ms: vec![800],
+            generated_tokens: 100,
+            generating_ms: 2_000,
         }
     }
 
@@ -736,6 +741,8 @@ mod tests {
             .find("| `deepseek/deepseek-pro-latest` | openrouter | 1/2 | $0.275 |")
             .unwrap();
         assert!(sonnet < deepseek, "{md}");
+        // Median TTFT and tokens a second, per model.
+        assert!(md.contains("| 0.8 s | 50 |"), "{md}");
         assert!(md.contains("| ts-debounce | ✗ $0.135 | ✓ $0.250 |"), "{md}");
         assert!(md.contains("; 600 s per task;"), "{md}");
         assert!(!md.contains("budget"), "{md}");

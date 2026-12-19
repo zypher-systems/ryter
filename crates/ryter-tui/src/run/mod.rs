@@ -19,9 +19,10 @@ use std::time::{Duration, Instant};
 use crossterm::ExecutableCommand;
 use crossterm::cursor::{Hide, SetCursorStyle, Show};
 use crossterm::event::{
-    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    Event, KeyEventKind, KeyboardEnhancementFlags, MouseButton, MouseEvent, MouseEventKind,
-    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
+    EnableFocusChange, EnableMouseCapture, Event, KeyEventKind, KeyboardEnhancementFlags,
+    MouseButton, MouseEvent, MouseEventKind, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
 };
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -164,6 +165,7 @@ pub fn run(opts: TuiOpts) -> ryter_core::Result<()> {
         steer,
         host,
         checks,
+        stopped,
     } = ryter_app::spawn(ryter_app::Spawn {
         cfg: &cfg,
         opts: &opts,
@@ -211,12 +213,15 @@ pub fn run(opts: TuiOpts) -> ryter_core::Result<()> {
         stop_reply: None,
         want_edit: None,
         bells: 0,
+        focused: None,
+        term: crate::notify::Term::detect(),
         frame: None,
         clip: None,
     };
     // The trust prompt opened before the loop: its bell, if one is wanted.
     if view.panels.has_modal() {
         cx.bells += bells_for(view.ui.bell);
+        view.alerts.push(ryter_app::notify::Alert::Question);
     }
     // A panic puts the terminal back before the crash is told.
     ryter_core::diag::crash::set_restore(Some(restore_terminal));
@@ -251,6 +256,9 @@ pub fn run(opts: TuiOpts) -> ryter_core::Result<()> {
         },
     );
     let _ = work_tx.send(Work::Shutdown);
+    // The session's end is heard before the program goes: a short wait,
+    // and none without a SessionEnd hook.
+    stopped.wait(ryter_core::hooks::end_wait(&cx.cfg.hooks));
     result
 }
 
@@ -371,6 +379,9 @@ fn enter_terminal(mouse: bool) -> ryter_core::Result<()> {
         .and_then(|s| s.execute(SetCursorStyle::SteadyBlock))
         .and_then(|s| s.execute(EnableBracketedPaste))
         .map_err(io_err)?;
+    // Focus reports, for `[ui] notify_unfocused_only`; a terminal that
+    // doesn't send them ignores the request.
+    let _ = out.execute(EnableFocusChange);
     if mouse {
         let _ = out.execute(EnableMouseCapture);
     }
@@ -394,6 +405,7 @@ fn leave_terminal(mouse: bool) {
         let _ = out.execute(DisableMouseCapture);
     }
     let _ = out.execute(DisableBracketedPaste);
+    let _ = out.execute(DisableFocusChange);
     let _ = out.execute(SetCursorStyle::DefaultUserShape);
     let _ = out.execute(Show);
     let _ = disable_raw_mode();
@@ -537,6 +549,21 @@ fn loop_ui(
         } else {
             dirty || since >= Duration::from_millis(500)
         };
+        // A notification carries its own bell: `[ui] bell` needn't ring
+        // with it.
+        if !view.alerts.is_empty() {
+            let sent = crate::notify::flush_alerts(
+                terminal.backend_mut(),
+                &mut view.alerts,
+                &cx.cfg.ui,
+                cx.focused,
+                &view.session_title,
+                cx.term,
+            );
+            if sent {
+                cx.bells = cx.bells.saturating_sub(1);
+            }
+        }
         if cx.bells > 0 {
             let n = std::mem::take(&mut cx.bells);
             let _ = ring(terminal.backend_mut(), n);
@@ -548,6 +575,8 @@ fn loop_ui(
             paint_now = false;
             view.tick(now.duration_since(epoch).as_millis() as u64);
             let theme = cx.theme;
+            // A `Ctrl+F` jump scrolls to its match in this frame.
+            crate::find::settle(view, hit.chat, theme);
             let mut painted = Hit::default();
             let now_ms = now.duration_since(epoch).as_millis() as u64;
             let drawn = terminal
@@ -609,7 +638,15 @@ fn loop_ui(
                     view.selection = None;
                     Action::None
                 }
-                Event::FocusGained | Event::FocusLost => Action::None,
+                // Kept for `[ui] notify_unfocused_only` (0.78.0).
+                Event::FocusGained => {
+                    cx.focused = Some(true);
+                    Action::None
+                }
+                Event::FocusLost => {
+                    cx.focused = Some(false);
+                    Action::None
+                }
             };
             actions::perform(view, cx, action);
             if cx.want_quit && may_quit(view, cx) {
@@ -913,6 +950,9 @@ fn drain_user_prompts(
             title, question, ..
         } => title.clone().unwrap_or_else(|| question.clone()),
         UserRequest::Password { prompt, .. } => prompt.clone(),
+        UserRequest::Form { title, message, .. } => {
+            title.clone().unwrap_or_else(|| message.clone())
+        }
     };
     match req {
         UserRequest::Permission {
@@ -966,6 +1006,21 @@ fn drain_user_prompts(
             view.panels
                 .push(Box::new(AskModal::new(question, options).titled(title)));
         }
+        // The question card with fields: an MCP server's elicitation, or
+        // `ask_user` with fields. The reply goes back from the card.
+        UserRequest::Form {
+            title,
+            message,
+            form,
+            reply,
+        } => {
+            let opened = view.now_ms;
+            let state = ryter_app::form::FormState::new(title, message, form);
+            view.panels
+                .push(Box::new(crate::panel::modal::FormModal::new(
+                    state, reply, opened,
+                )));
+        }
         UserRequest::Password {
             prompt,
             again,
@@ -983,6 +1038,7 @@ fn drain_user_prompts(
         view.activity.note_ask_about(ask, &about);
     }
     cx.bells += bells_for(view.ui.bell);
+    view.alerts.push(ryter_app::notify::Alert::Question);
     true
 }
 
@@ -994,7 +1050,7 @@ pub fn ask_for(req: &UserRequest) -> &'static str {
         UserRequest::Permission { .. } => "allow?",
         UserRequest::Plan { .. } => "plan?",
         UserRequest::Run { .. } => "run?",
-        UserRequest::Question { .. } => "question",
+        UserRequest::Question { .. } | UserRequest::Form { .. } => "question",
         UserRequest::Password { .. } => "password",
     }
 }

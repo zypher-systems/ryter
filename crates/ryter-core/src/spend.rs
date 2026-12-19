@@ -108,6 +108,17 @@ impl Rates {
         }
     }
 
+    /// These rates with cache writes at twice the input price: what
+    /// Anthropic charges for an hour's cache (`[cache] ttl = "1h"`), where
+    /// the tables hold the five minutes' 1.25×.
+    pub fn hour_writes(self) -> Self {
+        Self {
+            cache_write_per_million: Some(self.input_per_million * 2.0),
+            long_cache_write_per_million: self.long_input_per_million.map(|i| i * 2.0),
+            ..self
+        }
+    }
+
     /// USD for `usage`. `input_tokens` is the whole prompt: cache reads and
     /// writes are the parts of it billed at their own rates.
     pub fn cost(self, usage: Usage) -> f64 {
@@ -488,8 +499,213 @@ fn gpt_rates(model: &str) -> Option<Rates> {
     Some(tiered(short, 272_000 + 1, long, Some(1.25)))
 }
 
+/// What Ryter changed in the prompt between two calls of one conversation,
+/// as written on a spend row's `cache_change` (0.75.0). A provider caches a
+/// prompt by its prefix: any of these sends the next call in uncached, or
+/// partly so. Ryter knows them because it built both requests:
+///
+/// - [`Self::FIRST_CALL`]: no call of this conversation before it in this
+///   process (a new or resumed session, or a new session swapped in).
+/// - [`Self::MODEL_CHANGED`]: another model answered the call before; each
+///   model has a cache of its own.
+/// - [`Self::COMPACTION`] / [`Self::REWIND`]: the conversation was compacted
+///   or rewound since, which rewrites it (and, for compaction, the map in
+///   the system prompt).
+/// - [`Self::SYSTEM_CHANGED`]: the system prompt's text differs (memory,
+///   rules or the project map changed between turns).
+/// - [`Self::TOOLS_CHANGED`]: the tools offered differ (a mode with other
+///   tools, an MCP server connected or gone, web search turned on).
+/// - [`Self::CONVERSATION_CHANGED`]: the messages sent before are not the
+///   start of this call's messages, for a reason none of the above names.
+///
+/// A miss with none of these written (the cache expired, or the provider
+/// evicted it) is said as [`Self::UNKNOWN`], or [`Self::NONE_REPORTED`]
+/// when the model has reported no cached tokens in the session at all.
+pub struct CacheChange;
+
+impl CacheChange {
+    /// No call of this conversation before it.
+    pub const FIRST_CALL: &'static str = "first call";
+    /// Another model answered the call before.
+    pub const MODEL_CHANGED: &'static str = "model changed";
+    /// The conversation was compacted since the call before.
+    pub const COMPACTION: &'static str = "compaction";
+    /// The conversation was rewound since the call before.
+    pub const REWIND: &'static str = "rewind";
+    /// The system prompt changed.
+    pub const SYSTEM_CHANGED: &'static str = "system prompt changed";
+    /// The tools offered changed.
+    pub const TOOLS_CHANGED: &'static str = "tools changed";
+    /// The earlier messages changed, for no reason named above.
+    pub const CONVERSATION_CHANGED: &'static str = "conversation changed";
+    /// Nothing Ryter changed: the provider's cache expired or was evicted.
+    pub const UNKNOWN: &'static str = "unknown";
+    /// Nothing Ryter changed, and this model has reported no cached tokens
+    /// in the session at all: it may not cache, or not say so.
+    pub const NONE_REPORTED: &'static str = "no cached tokens reported";
+}
+
+/// What the conversation's last call sent, kept to say what the next one
+/// changed ([`CacheChange`]). Hashes only, nothing of the text is kept.
+#[derive(Debug, Clone, Default)]
+pub struct PromptCache {
+    last: Option<PromptSig>,
+    broke: Option<&'static str>,
+}
+
+#[derive(Debug, Clone)]
+struct PromptSig {
+    model: String,
+    system: u64,
+    tools: u64,
+    messages: Vec<u64>,
+}
+
+fn hash_of<T: serde::Serialize + ?Sized>(v: &T) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_string(v).unwrap_or_default().hash(&mut h);
+    h.finish()
+}
+
+impl PromptCache {
+    /// The conversation was rewritten (`CacheChange::COMPACTION` or
+    /// `CacheChange::REWIND`): its next call says so.
+    pub fn broke(&mut self, why: &'static str) {
+        self.broke = Some(why);
+    }
+
+    /// Another conversation from here on (a session swapped in): its next
+    /// call is its first.
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// What changed since the call before, for the call about to be sent,
+    /// which becomes the one the next is compared with. `None`: nothing
+    /// Ryter knows of; the prompt sent before is the start of this one.
+    pub fn change(
+        &mut self,
+        model: &str,
+        system: &str,
+        tools: &[crate::llm::ToolSpec],
+        messages: &[crate::llm::Message],
+    ) -> Option<&'static str> {
+        let sig = PromptSig {
+            model: model.to_string(),
+            system: hash_of(system),
+            tools: hash_of(tools),
+            messages: messages.iter().map(hash_of).collect(),
+        };
+        let broke = self.broke.take();
+        let change = match &self.last {
+            None => Some(CacheChange::FIRST_CALL),
+            Some(last) if last.model != sig.model => Some(CacheChange::MODEL_CHANGED),
+            Some(_) if broke.is_some() => broke,
+            Some(last) if last.system != sig.system => Some(CacheChange::SYSTEM_CHANGED),
+            Some(last) if last.tools != sig.tools => Some(CacheChange::TOOLS_CHANGED),
+            Some(last) if !sig.messages.starts_with(&last.messages) => {
+                Some(CacheChange::CONVERSATION_CHANGED)
+            }
+            Some(_) => None,
+        };
+        self.last = Some(sig);
+        change
+    }
+}
+
+/// The middle value of `values` (the mean of the two middle ones for an
+/// even count); `None` for none.
+pub fn median_ms(values: &mut [u64]) -> Option<u64> {
+    values.sort_unstable();
+    match values.len() {
+        0 => None,
+        n if n % 2 == 1 => Some(values[n / 2]),
+        n => Some((values[n / 2 - 1] + values[n / 2]) / 2),
+    }
+}
+
+/// Output tokens a second while the answer streamed: the tokens over the
+/// time from the first token to the end (`duration - ttft`), so a slow
+/// start is the TTFT's and not the speed's. `None` without that time.
+pub fn tokens_per_second(output_tokens: u64, generating_ms: u64) -> Option<f64> {
+    (generating_ms > 0 && output_tokens > 0)
+        .then(|| output_tokens as f64 * 1000.0 / generating_ms as f64)
+}
+
+/// The streaming time a call's speed is measured over: from its first
+/// token to its end, when both were measured.
+pub fn generating_ms(ttft_ms: Option<u64>, duration_ms: Option<u64>) -> Option<u64> {
+    match (ttft_ms, duration_ms) {
+        (Some(t), Some(d)) if d > t => Some(d - t),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    /// What changed between two calls, in the order the causes are told.
+    #[test]
+    fn the_prompt_cache_says_what_changed() {
+        use crate::llm::Message;
+        let msg = |t: &str| Message {
+            role: "user".into(),
+            content: t.into(),
+            tool_call_id: None,
+            tool_calls: None,
+            messages_blocks: None,
+            reasoning_details: None,
+            parts: Vec::new(),
+        };
+        let a = vec![msg("a")];
+        let ab = vec![msg("a"), msg("b")];
+        let mut c = PromptCache::default();
+        assert_eq!(c.change("m", "s", &[], &a), Some(CacheChange::FIRST_CALL));
+        assert_eq!(c.change("m", "s", &[], &ab), None);
+        assert_eq!(
+            c.change("n", "s", &[], &ab),
+            Some(CacheChange::MODEL_CHANGED)
+        );
+        assert_eq!(
+            c.change("n", "t", &[], &ab),
+            Some(CacheChange::SYSTEM_CHANGED)
+        );
+        let tool = crate::llm::ToolSpec {
+            name: "grep".into(),
+            description: String::new(),
+            parameters: serde_json::json!({}),
+        };
+        assert_eq!(
+            c.change("n", "t", std::slice::from_ref(&tool), &ab),
+            Some(CacheChange::TOOLS_CHANGED)
+        );
+        assert_eq!(
+            c.change("n", "t", std::slice::from_ref(&tool), &a),
+            Some(CacheChange::CONVERSATION_CHANGED)
+        );
+        // Compaction rewrote it, system prompt and all: said as compaction.
+        c.broke(CacheChange::COMPACTION);
+        assert_eq!(
+            c.change("n", "u", std::slice::from_ref(&tool), &a),
+            Some(CacheChange::COMPACTION)
+        );
+        // Once.
+        assert_eq!(c.change("n", "u", std::slice::from_ref(&tool), &a), None);
+        c.reset();
+        assert_eq!(c.change("n", "u", &[], &a), Some(CacheChange::FIRST_CALL));
+    }
+
+    #[test]
+    fn medians_and_speeds() {
+        assert_eq!(median_ms(&mut []), None);
+        assert_eq!(median_ms(&mut [5, 1, 3]), Some(3));
+        assert_eq!(median_ms(&mut [4, 1, 3, 2]), Some(2));
+        assert_eq!(generating_ms(Some(400), Some(2_400)), Some(2_000));
+        assert_eq!(generating_ms(Some(400), Some(400)), None);
+        assert_eq!(generating_ms(None, Some(400)), None);
+        assert_eq!(tokens_per_second(100, 2_000), Some(50.0));
+        assert_eq!(tokens_per_second(0, 2_000), None);
+    }
 
     #[test]
     fn zero_never_prints_negative() {
@@ -900,6 +1116,7 @@ mod tests {
             tools: None,
             images: None,
             runtime: None,
+            reasoning: None,
         }]);
         let r = book.rates("claude-opus-5-5").unwrap();
         assert_eq!(r.cached_per_million, 0.20);
@@ -959,4 +1176,21 @@ fn missing_or_invalid_override_rates_never_become_free() {
         ),
         Some(0.0)
     );
+}
+
+/// An hour's cache writes cost twice the input price, where the book
+/// holds the five minutes' 1.25× (0.77.0).
+#[test]
+fn an_hours_cache_writes_cost_twice_the_input() {
+    let five = Rates {
+        cache_write_per_million: Some(6.25),
+        ..Rates::per_million(5.0, 25.0)
+    };
+    let usage = Usage {
+        input_tokens: 1_000_000,
+        cache_write_tokens: 1_000_000,
+        ..Usage::default()
+    };
+    assert!((five.cost(usage) - 6.25).abs() < 1e-9);
+    assert!((five.hour_writes().cost(usage) - 10.0).abs() < 1e-9);
 }

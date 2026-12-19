@@ -80,6 +80,9 @@ pub enum Action {
     New,
     /// Submit the user's message.
     Submit(String),
+    /// Run a prompt from an MCP server (`/mcp__server__prompt`): the worker
+    /// gets its text from the server and sends that (0.79.0).
+    McpPrompt(ryter_app::slash::McpPromptCall),
     /// Hand a message to the turn under way, at its next round (#131).
     Steer(String),
     /// Drop the messages held for the turn under way.
@@ -167,6 +170,27 @@ pub enum Action {
     OpenPanel(PanelId),
     /// Load a saved session.
     Resume(String),
+    /// Load a saved session found by a word, with `Ctrl+F`'s bar open on
+    /// that word at its `nth` match (0.76.0).
+    ResumeAt {
+        /// Session id.
+        id: String,
+        /// The word.
+        query: String,
+        /// Which of the session's matches (0 is the first).
+        nth: usize,
+    },
+    /// Pin or archive a saved session, or undo either (0.76.0).
+    MarkSession {
+        /// Its folder.
+        dir: std::path::PathBuf,
+        /// Its title, for the line that says what was done.
+        label: String,
+        /// Pin (`true`) or unpin.
+        pinned: Option<bool>,
+        /// Archive (`true`) or bring back.
+        archived: Option<bool>,
+    },
     /// Delete a saved session.
     DeleteSession(String),
     /// Do a cleanup `/storage` previewed.
@@ -177,8 +201,28 @@ pub enum Action {
     SetModelReasoning {
         /// Model id.
         model: String,
-        /// `low` / `medium` / `high` / `default`, or `None` for auto.
+        /// A level (`none` to `max`), `default`, or `None` for auto.
         level: Option<String>,
+    },
+    /// `/models` → `Tab`/`Shift+Tab` on a row (0.77.0): the next or
+    /// previous reasoning choice `model` takes on `connection` — auto, each
+    /// level it takes, the model's own — worked out where the config is
+    /// and set as [`Action::SetModelReasoning`].
+    CycleModelReasoning {
+        /// The connection the row is on.
+        connection: String,
+        /// Model id.
+        model: String,
+        /// `Tab` (forward) or `Shift+Tab`.
+        forward: bool,
+    },
+    /// `/effort` (0.77.0): an effort for the next message or the rest of
+    /// the session; `None` takes the choice away.
+    SetEffort {
+        /// Next message or session.
+        scope: ryter_core::llm::effort::Scope,
+        /// A level, `default` (the model's own), or `None` (auto).
+        choice: Option<String>,
     },
     /// `/models` → on a row: a model's context window (`None` clears it),
     /// saved to `~/.ryter/models.toml`.

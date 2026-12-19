@@ -57,11 +57,19 @@
         New session
       </button>
       <div class="label">This project</div>
+      <input type="search" class="sess-filter" id="sess-filter" placeholder="Find a session" aria-label="Find a session: by title, then in what was said" title="Titles first; a word no title has is looked for in what was said">
       <div class="session-list" id="session-list"></div>
     </aside>
 
     <main class="main">
       <div class="banner" id="banner" hidden></div>
+      <div class="find-strip" id="find-strip" role="search" aria-label="Find in this conversation" hidden>
+        <input type="text" id="find-input" placeholder="Find in this conversation" aria-label="Find in this conversation" autocomplete="off" spellcheck="false">
+        <span class="find-count" id="find-count" aria-live="polite"></span>
+        <button type="button" class="ibtn" id="find-prev" title="The match before (Shift+Enter)" aria-label="The match before"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 7.5l3-3 3 3"/></svg></button>
+        <button type="button" class="ibtn" id="find-next" title="The next match (Enter)" aria-label="The next match"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3"/></svg></button>
+        <button type="button" class="ibtn" id="find-close" title="Close (Esc)" aria-label="Close the find strip"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 3l6 6M9 3l-6 6"/></svg></button>
+      </div>
       <section class="convo" id="convo" aria-live="polite"></section>
       <form class="composer" id="composer" autocomplete="off">
         <div class="composer-box" id="composer-box">
@@ -79,6 +87,7 @@
               <button type="button" class="chip" id="model-chip" title="Choose the model"></button>
               <div class="menu" id="model-menu" hidden role="listbox" aria-label="Models"></div>
             </div>
+            <button type="button" class="chip" id="effort-chip" title="Reasoning effort for the next message, or the session (/effort)" aria-haspopup="menu"></button>
             <button type="button" class="ibtn" id="attach-btn" title="Attach an image or PDF (/attach) · or paste one (Ctrl+V), or drop a file on the window" aria-label="Attach an image or PDF">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5l-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.6 8.6a1.8 1.8 0 0 1-2.6-2.6l7.9-7.9"/></svg>
             </button>
@@ -124,9 +133,11 @@
   <div class="toast" id="toast" hidden role="status"></div>
   <script src="markdown.js"></script>
   <script src="turns.js"></script>
+  <script src="forms.js"></script>
   <script src="app.js"></script>
   <script src="mentions.js"></script>
   <script src="panels.js"></script>
+  <script src="find.js"></script>
   <script src="settings.js"></script>
   <script src="projects.js"></script>
 </body>

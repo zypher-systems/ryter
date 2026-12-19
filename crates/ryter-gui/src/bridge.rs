@@ -30,6 +30,9 @@ pub const AGENT_EVENT: &str = "agent";
 pub const ASK_EVENT: &str = "ask";
 /// A card was answered, or the turn it belonged to ended.
 pub const ASK_DONE_EVENT: &str = "ask_done";
+/// A form's values didn't check (0.79.0): `id`, the card, stays open, and
+/// `message` says what is wrong, in ryter-app's words.
+pub const CARD_WARN_EVENT: &str = "card_warn";
 /// The files that differ from the last commit.
 pub const CHANGES_EVENT: &str = "changes";
 /// The project's sessions, newest first.
@@ -59,7 +62,7 @@ pub const SENT_EVENT: &str = "sent";
 /// and `level` (`warn`, or none).
 pub const SAY_EVENT: &str = "say";
 /// The palette's rows for your commands and skills (ryter-app's
-/// `slash::entries`).
+/// `slash::entries`), and the MCP servers' prompts (`slash::mcp_entries`).
 pub const SLASH_EVENT: &str = "slash";
 /// The project files that match an `@` mention being typed (#219).
 pub const MENTIONS_EVENT: &str = "mentions";
@@ -72,6 +75,18 @@ pub const DROP_HOVER_EVENT: &str = "drop_hover";
 
 /// The messages waiting their turn, oldest first: the chips above the box.
 pub const QUEUE_EVENT: &str = "queue";
+/// The Spend sheet (0.75.0): this session's spend, every way the shared
+/// review groups it ([`spend_sheet`]), or why it can't be read.
+pub const SPEND_EVENT: &str = "spend_view";
+/// Where the Spend sheet's CSV went (`path`), or why not (`error`).
+pub const SPEND_EXPORTED_EVENT: &str = "spend_exported";
+/// What the sessions filter found in what was said (0.76.0): `query`, and
+/// `hits`, each a session, its turn and the words around the match
+/// ([`search_view`]).
+pub const SEARCH_EVENT: &str = "session_search";
+/// The effort chip's menu (0.77.0): the choices the mode's model takes,
+/// and what is chosen now.
+pub const EFFORT_EVENT: &str = "effort_menu";
 
 /// What the window asks of the session.
 #[derive(Debug, Clone, PartialEq)]
@@ -112,6 +127,17 @@ pub enum Cmd {
     Rename(String),
     /// Delete a saved session.
     DeleteSession(String),
+    /// Look for words in what was said in this project's sessions (the
+    /// sessions filter, 0.76.0).
+    SearchSessions(String),
+    /// Rename, pin or archive any row of the list (0.76.0): what is
+    /// `None` stays as it is; an empty title gives the naming back.
+    MarkSession {
+        id: String,
+        title: Option<String>,
+        pinned: Option<bool>,
+        archived: Option<bool>,
+    },
     /// Reverse the last undo; `force` as for `Undo`.
     Redo { force: bool },
     /// Shrink the transcript now.
@@ -122,8 +148,17 @@ pub enum Cmd {
     BtwStop,
     /// Ask for the context gauge, with what fills it.
     Context,
+    /// `/spend`, or the spend chip: the Spend sheet's rows.
+    Spend,
+    /// The Spend sheet's Export CSV: to `~/.ryter/exports`.
+    SpendExport,
     /// `ask`, `always` or `yolo`, for this session.
     SetTools(String),
+    /// The effort chip was clicked (0.77.0): send its menu.
+    EffortMenu,
+    /// `/effort <words>`, typed or picked from the effort chip's menu: a
+    /// choice for the next message or, with `session`, for the session.
+    Effort(String),
     /// Stop the product Ryter started, with the project's stop command.
     StopProduct,
     /// Show what changed: `turn` (since the last build turn's checkpoint) or
@@ -203,6 +238,11 @@ enum Pending {
     Permission(mpsc::Sender<Permission>),
     Plan(mpsc::Sender<PlanAnswer>),
     Question(mpsc::Sender<String>),
+    /// A form (0.79.0): its fields, to check what the page sends back.
+    Form(
+        ryter_app::form::Form,
+        mpsc::Sender<ryter_app::form::FormReply>,
+    ),
     Password(mpsc::Sender<Option<(String, bool)>>),
 }
 
@@ -219,6 +259,8 @@ struct Session {
     /// Where the turn stands: `busy` from a message handed over until its
     /// turn ends, `open` until it closes (ryter-app's queue rules).
     turn: ryter_app::TurnState,
+    /// Follows the turn for its end, for `[ui] notify` (0.78.0).
+    turn_watch: ryter_app::notify::TurnWatch,
     /// Messages held for after the turn under way, sent in order by the
     /// rules the TUI sends its own by.
     queue: ryter_app::MessageQueue,
@@ -279,6 +321,9 @@ struct Session {
     /// The session's checkpoints, newest first, as last listed: the only
     /// ones the Changes sheet's undo history compares with.
     checkpoints: Vec<ryter_core::rewind::CheckpointInfo>,
+    /// The effort chosen with `/effort` or the chip (0.77.0), as the
+    /// worker last said it: the next message's, and the session's.
+    effort: (Option<String>, Option<String>),
 }
 
 /// Whether a product Ryter started is running: the window asks before it
@@ -450,6 +495,7 @@ fn start(p: Prepared, opts: StartOpts) -> Session {
         mode,
         auto,
         turn: ryter_app::TurnState::default(),
+        turn_watch: ryter_app::notify::TurnWatch::default(),
         queue: ryter_app::MessageQueue::new(),
         session_id,
         session_title,
@@ -478,6 +524,7 @@ fn start(p: Prepared, opts: StartOpts) -> Session {
         btw_stop: None,
         turns: Vec::new(),
         checkpoints: Vec::new(),
+        effort: (None, None),
     }
 }
 
@@ -523,6 +570,10 @@ fn run(s: &mut Session, app: &AppHandle, cmds: &Receiver<Cmd>) {
     );
     s.engine.cancel.cancel();
     let _ = s.engine.work.send(Work::Shutdown);
+    // The session's end is heard before the window goes, as in the TUI.
+    s.engine
+        .stopped
+        .wait(ryter_core::hooks::end_wait(&s.cfg.hooks));
     if let Some(p) = &s.socket {
         let _ = std::fs::remove_file(p);
     }
@@ -562,13 +613,15 @@ fn send_init(s: &Session, app: &AppHandle) {
         "context_windows": s.cfg.context_windows,
         "version": env!("CARGO_PKG_VERSION"),
         // Your commands and skills, for the palette.
-        "slash": ryter_app::slash::entries(&commands(s).load()),
+        "slash": slash_rows(s),
         // What waits beside the box, drawn again on a reload.
         "attachments": crate::attach::tray_json(&s.tray),
         // What waits its turn, drawn again on a reload.
         "queue": queue_json(&s.queue),
         // Rewind, fork and export in the TUI's words (0.73.0).
         "rewind": rewind_wording(),
+        // The effort chosen for the next message or the session (0.77.0).
+        "effort": effort_state(&s.effort.0, &s.effort.1),
     });
     let _ = app.emit(INIT_EVENT, &init);
     for ev in &s.log {
@@ -606,6 +659,10 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
     // The screen a view read, for a monospace block under its row.
     let mut screen = None;
     s.turn.apply(&ev);
+    // A turn's end may earn a notification (`[ui] notify`).
+    if let Some(a) = s.turn_watch.on_event(&ev) {
+        alert(s, app, a);
+    }
     match &ev {
         AgentEvent::TurnStarted { .. } => {
             // The worker runs work in order: a turn starting after the
@@ -637,6 +694,7 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
             let _ = s.engine.work.send(Work::ListTurns);
         }
         AgentEvent::Turns { items } => s.turns = items.clone(),
+        AgentEvent::Effort { next, session } => s.effort = (next.clone(), session.clone()),
         AgentEvent::Checkpoints { items } => s.checkpoints = items.clone(),
         // A rewind of the conversation cut the transcript: the page draws
         // it again from the file, as on resume. Files rewound show in
@@ -668,8 +726,15 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
         AgentEvent::ModelsListed { .. } => {
             let _ = s.engine.work.send(Work::Context);
         }
-        // Kept for the settings sheet, which can open after the event.
-        AgentEvent::McpStatus { servers } => s.mcp_status = servers.clone(),
+        // Kept for the settings sheet, which can open after the event; its
+        // prompts are palette rows, and its resources `@` rows (0.79.0).
+        AgentEvent::McpStatus { servers } => {
+            let prompts_before = mcp_prompts(&s.mcp_status);
+            s.mcp_status = servers.clone();
+            if mcp_prompts(&s.mcp_status) != prompts_before {
+                let _ = app.emit(SLASH_EVENT, &slash_rows(s));
+            }
+        }
         AgentEvent::Session { id, title } => {
             s.session_id = id.clone();
             settings::seen(settings::Seen {
@@ -743,6 +808,9 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
             &s.cwd,
             ryter_core::ryterignore::Ignores::from_config(&s.cfg.ignore),
         ));
+        // The last cache miss and why (0.75.0), as the TUI's /context
+        // notes it.
+        v["cache_miss"] = json!(cache_miss_note(&s.home, &s.cwd, &s.session_id));
     }
     // The file a call works on, for its row's link to the viewer.
     if let AgentEvent::ToolCall { name, args, .. } = &ev {
@@ -762,6 +830,13 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
     } = &ev
     {
         v["footer"] = json!(ryter_app::wording::btw_footer(mode.as_str(), model, *usd));
+    }
+    // The effort chip says what the status row says (0.77.0).
+    if let AgentEvent::Effort { next, session } = &ev {
+        v["status"] = json!(ryter_app::effort::status(
+            next.as_deref(),
+            session.as_deref()
+        ));
     }
     // A stopped turn is said in the TUI's words (ryter-core's).
     if let AgentEvent::Cancelled = &ev {
@@ -800,6 +875,8 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
         // The lists are for now too: each replaces the last, and a
         // reloaded page is sent the newest turns (`send_init`).
         AgentEvent::Turns { .. } | AgentEvent::Checkpoints { .. } => {}
+        // The effort is state, sent whole with `init`.
+        AgentEvent::Effort { .. } => {}
         // Streamed text is kept as one event per run of it: a reload draws
         // the same reply, without replaying every token.
         AgentEvent::Token { text } | AgentEvent::Reasoning { text } => {
@@ -826,6 +903,21 @@ fn on_prompt(s: &mut Session, app: &AppHandle, req: UserRequest) {
     s.pending.insert(id, pending);
     s.open.push((id, card.clone()));
     let _ = app.emit(ASK_EVENT, &card);
+    alert(s, app, ryter_app::notify::Alert::Question);
+}
+
+/// Tell the person of `a` when `[ui] notify` wants it: the window asks
+/// for attention and a native notification shows, only while the window
+/// isn't in front unless "only when unfocused" is off.
+fn alert(s: &Session, app: &AppHandle, a: ryter_app::notify::Alert) {
+    let mut window = crate::notify::Window(app);
+    // Asking the window whether it's in front costs a trip to the main
+    // thread: only when the answer counts.
+    if ryter_app::notify::Level::parse(&s.cfg.ui.notify) == ryter_app::notify::Level::Off {
+        return;
+    }
+    let focused = window.focused();
+    crate::notify::alert(&s.cfg.ui, focused, a, &s.session_title, &mut window);
 }
 
 /// A question from the session as the page draws it, and where its answer
@@ -883,6 +975,16 @@ fn card_of(req: UserRequest) -> (Value, Pending) {
             json!({ "kind": "password", "prompt": prompt, "again": again }),
             Pending::Password(reply),
         ),
+        // The card's fields and words are ryter-app's, as the TUI's are.
+        UserRequest::Form {
+            title,
+            message,
+            form,
+            reply,
+        } => {
+            let state = ryter_app::form::FormState::new(title, message, form.clone());
+            (state.card(), Pending::Form(form, reply))
+        }
     }
 }
 
@@ -1065,6 +1167,92 @@ fn changes_base(
     Ok(ryter_core::review::head_base(cwd))
 }
 
+/// The spend rows of session `id` of the project at `cwd`, as its log
+/// holds them now (the worker appends a row before it sends the call's
+/// event). A session with nothing written yet has none.
+fn spend_rows(
+    home: &Path,
+    cwd: &Path,
+    id: &str,
+) -> Result<Vec<ryter_core::session::SpendRecord>, String> {
+    // Only a plain id names a folder: nothing else is looked for.
+    if id.is_empty() || id.contains(['/', '\\']) || id.starts_with('.') {
+        return Ok(Vec::new());
+    }
+    let dir = home
+        .join("sessions")
+        .join(ryter_core::session::cwd_slug(cwd))
+        .join(id);
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    ryter_core::session::read_spend_log(&dir).map_err(|e| e.to_string())
+}
+
+/// A row of the Spend sheet: its name and cells (the shared review's
+/// [`ryter_app::spend_view::cells`]), and its sub-rows.
+fn spend_row(g: &ryter_app::spend_view::Group) -> Value {
+    json!({
+        "name": g.name,
+        "cells": ryter_app::spend_view::cells(&g.figures),
+        "estimated": g.figures.estimated,
+        "sub": g.sub.iter().map(spend_row).collect::<Vec<_>>(),
+    })
+}
+
+/// The Spend sheet: what the TUI's /spend and `ryter spend` say, from the
+/// same view and in the same words. A review only: no limit, budget or
+/// warning is in it. `view` is the shared view whole, as `ryter spend
+/// --json` merges it.
+fn spend_sheet(view: &ryter_app::spend_view::SpendView) -> Value {
+    use ryter_app::spend_view as sv;
+    let rows: std::collections::HashMap<&str, &[sv::Group]> =
+        view.groupings().into_iter().collect();
+    let groupings: Vec<Value> = sv::GROUPING_TITLES
+        .iter()
+        .map(|(key, title)| {
+            json!({
+                "key": key,
+                "title": title,
+                "rows": rows.get(key).copied().unwrap_or_default().iter().map(spend_row).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    json!({
+        "calls": view.total.calls,
+        "total": sv::usd_cell(&view.total),
+        "total_cells": sv::cells(&view.total),
+        "line": (view.total.calls > 0).then(|| sv::figures_line(&view.total)),
+        "miss": view.last_cache_miss.as_ref().map(sv::last_miss_line),
+        "unpriced": sv::unpriced_line(view),
+        "estimated": view.total.estimated,
+        "estimate_note": sv::ESTIMATE_NOTE,
+        "nothing": sv::NOTHING_YET,
+        "columns": sv::COLUMNS,
+        "groupings": groupings,
+        "view": view,
+    })
+}
+
+/// The Spend sheet's line for its CSV export.
+fn spend_exported(written: Result<PathBuf, String>) -> Value {
+    match written {
+        Ok(path) => json!({ "path": path.display().to_string() }),
+        Err(why) => json!({ "error": format!("not exported: {why}") }),
+    }
+}
+
+/// The Context sheet's cache note: the session's last cache miss and why,
+/// in the words `ryter spend` and the TUI's /context use. None with no
+/// miss (or nothing spent).
+fn cache_miss_note(home: &Path, cwd: &Path, id: &str) -> Option<String> {
+    let rows = spend_rows(home, cwd, id).ok()?;
+    ryter_app::spend_view::SpendView::of(&rows)
+        .last_cache_miss
+        .as_ref()
+        .map(ryter_app::spend_view::last_miss_line)
+}
+
 /// A session's spend as the page keeps it: a number, and whether some
 /// call had no price.
 fn spend_json(sp: ryter_app::saved::Spend) -> Value {
@@ -1161,6 +1349,21 @@ fn message(s: &mut Session, app: &AppHandle, text: &str, hold: bool) {
             (e.shown, e.prompt)
         }
         Slash::Removed(hint) => return say(app, &hint, Some("warn")),
+        // An MCP server's prompt (0.79.0): the worker gets its text from
+        // the server (`prompts/get`) and sends that as the message. It
+        // can't steer or wait on the queue, which hold words only.
+        Slash::McpPrompt(call) => {
+            if route != Route::Send {
+                let name = ryter_core::mcp::prompt_command(&call.server, &call.prompt);
+                return say(
+                    app,
+                    &ryter_app::slash::mcp_prompt_waits(&name),
+                    Some("warn"),
+                );
+            }
+            let _ = app.emit(SENT_EVENT, &json!({ "text": call.shown, "steer": false }));
+            return start_mcp_prompt(s, app, call);
+        }
         Slash::BuiltIn { name, .. } => {
             return say(
                 app,
@@ -1215,6 +1418,45 @@ fn start_turn(s: &mut Session, app: &AppHandle, text: String) {
         reply: None,
         inbound: None,
     });
+}
+
+/// Hand an MCP prompt to the worker, with the tray, as [`start_turn`]
+/// hands a message. A prompt that can't be had starts no turn: its files
+/// and its line come back (`give_back` on its error), as for a model that
+/// refused them.
+fn start_mcp_prompt(s: &mut Session, app: &AppHandle, call: ryter_app::slash::McpPromptCall) {
+    let attachments = crate::attach::hand_over(&mut s.tray, &mut s.sent, &call.shown);
+    if !attachments.is_empty() {
+        crate::attach::turn_started(&mut s.sent);
+        emit_tray(s, app, None);
+    }
+    s.turn.sent();
+    let _ = s.engine.work.send(Work::McpPrompt { call, attachments });
+}
+
+/// The palette's rows: your commands and skills, then the prompts of the
+/// MCP servers that are up, as the TUI's palette lists them.
+fn slash_rows(s: &Session) -> Vec<ryter_app::slash::Entry> {
+    palette_rows(&commands(s).load(), &s.mcp_status)
+}
+
+fn palette_rows(
+    catalog: &ryter_core::SlashCatalog,
+    status: &[ryter_core::McpServerStatus],
+) -> Vec<ryter_app::slash::Entry> {
+    let mut rows = ryter_app::slash::entries(catalog);
+    rows.extend(ryter_app::slash::mcp_entries(&mcp_prompts(status)));
+    rows
+}
+
+/// Every prompt the servers that are up offer.
+fn mcp_prompts(status: &[ryter_core::McpServerStatus]) -> Vec<ryter_core::mcp::McpPrompt> {
+    status.iter().flat_map(|m| m.prompts.clone()).collect()
+}
+
+/// Every resource the servers that are up offer, for `@`.
+fn mcp_resources(status: &[ryter_core::McpServerStatus]) -> Vec<ryter_core::mcp::McpResource> {
+    status.iter().flat_map(|m| m.resources.clone()).collect()
 }
 
 /// The oldest queued message, sent as a turn of its own once none is
@@ -1288,7 +1530,7 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
     match c {
         Cmd::Hello => send_init(s, app),
         Cmd::SlashList => {
-            let _ = app.emit(SLASH_EVENT, &ryter_app::slash::entries(&commands(s).load()));
+            let _ = app.emit(SLASH_EVENT, &slash_rows(s));
         }
         Cmd::Send(text) => message(s, app, &text, false),
         Cmd::Queue(text) => message(s, app, &text, true),
@@ -1400,6 +1642,26 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
                 Err(e) => notice(app, &format!("Couldn't find it: {e}")),
             }
         }
+        Cmd::SearchSessions(query) => {
+            // A first search reads every transcript: off this thread, so a
+            // Stop or a Send never waits behind it. The page drops an
+            // answer to a query it no longer shows.
+            let (home, cwd, app) = (s.home.clone(), s.cwd.clone(), app.clone());
+            thread::spawn(move || {
+                let _ = app.emit(SEARCH_EVENT, &search_view(&home, &cwd, &query));
+            });
+        }
+        Cmd::MarkSession {
+            id,
+            title,
+            pinned,
+            archived,
+        } => match mark_session(s, &id, title, pinned, archived) {
+            Ok(rows) => {
+                let _ = app.emit(SESSIONS_EVENT, &rows);
+            }
+            Err(e) => notice(app, &e),
+        },
         Cmd::Redo { force } => {
             if s.turn.busy {
                 return notice(app, "A turn is running: stop it first.");
@@ -1414,6 +1676,23 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
         }
         Cmd::Context => {
             let _ = s.engine.work.send(Work::Context);
+        }
+        Cmd::Spend => {
+            let sheet = match spend_rows(&s.home, &s.cwd, &s.session_id) {
+                Ok(rows) => spend_sheet(&ryter_app::spend_view::SpendView::of(&rows)),
+                Err(why) => json!({ "error": why }),
+            };
+            let _ = app.emit(SPEND_EVENT, &sheet);
+        }
+        Cmd::SpendExport => {
+            let written = spend_rows(&s.home, &s.cwd, &s.session_id).and_then(|rows| {
+                ryter_app::spend_view::export_csv(
+                    &s.home,
+                    &s.session_id,
+                    &ryter_app::spend_view::SpendView::of(&rows),
+                )
+            });
+            let _ = app.emit(SPEND_EXPORTED_EVENT, &spend_exported(written));
         }
         Cmd::Btw(question) => {
             // Between turns only, as in the TUI: a line now steers the turn.
@@ -1449,6 +1728,29 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
             }
             None => notice(app, &format!("No tools mode called {mode}.")),
         },
+        Cmd::EffortMenu => {
+            let (connection, model) = mode_seat(s);
+            let menu = effort_menu(
+                &s.home,
+                &s.cfg,
+                &connection,
+                &model,
+                (&s.effort.0, &s.effort.1),
+            );
+            let _ = app.emit(EFFORT_EVENT, &menu);
+        }
+        Cmd::Effort(args) => {
+            let (connection, model) = mode_seat(s);
+            match effort_work(&s.home, &s.cfg, &connection, &model, &args) {
+                Ok((work, lines)) => {
+                    let _ = s.engine.work.send(work);
+                    for line in lines {
+                        say(app, &line, None);
+                    }
+                }
+                Err(why) => say(app, &why, Some("warn")),
+            }
+        }
         Cmd::StopProduct => {
             let _ = s.engine.work.send(Work::StopProduct { reply: None });
         }
@@ -1520,7 +1822,12 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
         }
         Cmd::Mentions(query) => {
             let generation = s.mention_index.generation();
-            let found = mention_matches(&s.mention_index, &s.cwd, &query);
+            let found = mention_matches(
+                &s.mention_index,
+                &s.cwd,
+                &query,
+                &mcp_resources(&s.mcp_status),
+            );
             s.mention_waiting = (found["reading"] == true).then_some((query, generation));
             let _ = app.emit(MENTIONS_EVENT, &found);
         }
@@ -1737,6 +2044,13 @@ fn permission_answer(answer: &Value) -> Permission {
 }
 
 fn answer_card(s: &mut Session, app: &AppHandle, id: u64, answer: &Value) {
+    // A form whose values don't check stays open, and the page is told why.
+    if let Some(Pending::Form(form, _)) = s.pending.get(&id) {
+        if let Err(why) = form_answer(form, answer) {
+            let _ = app.emit(CARD_WARN_EVENT, &json!({ "id": id, "message": why }));
+            return;
+        }
+    }
     let Some(pending) = s.pending.remove(&id) else {
         return;
     };
@@ -1759,6 +2073,10 @@ fn answer_card(s: &mut Session, app: &AppHandle, id: u64, answer: &Value) {
         Pending::Question(tx) => {
             let _ = tx.send(answer.as_str().unwrap_or_default().to_string());
         }
+        Pending::Form(form, tx) => {
+            let _ =
+                tx.send(form_answer(&form, answer).unwrap_or(ryter_app::form::FormReply::Cancel));
+        }
         Pending::Password(tx) => {
             // Straight to sudo through the worker's askpass: nothing here
             // keeps it.
@@ -1770,6 +2088,19 @@ fn answer_card(s: &mut Session, app: &AppHandle, id: u64, answer: &Value) {
         }
     }
     let _ = app.emit(ASK_DONE_EVENT, &json!({ "id": id }));
+}
+
+/// What the page sent for a form: `"decline"`, `"cancel"`, or
+/// `{"values": {…}}`, checked against the form's fields.
+fn form_answer(
+    form: &ryter_app::form::Form,
+    answer: &Value,
+) -> Result<ryter_app::form::FormReply, String> {
+    match answer.as_str() {
+        Some("decline") => Ok(ryter_app::form::FormReply::Decline),
+        Some(_) => Ok(ryter_app::form::FormReply::Cancel),
+        None => ryter_app::form::reply_from_values(form, &answer["values"]),
+    }
 }
 
 /// A settings change the session's thread can't take, because it has
@@ -1817,6 +2148,76 @@ fn btw_model(s: &Session) -> String {
         .to_string()
 }
 
+/// The connection and model the mode on runs on: the one the effort chip
+/// offers levels for.
+fn mode_seat(s: &Session) -> (String, String) {
+    let seats = mode_models(s);
+    let seat = &seats[s.mode.as_str()];
+    let field = |k: &str, or: &str| seat[k].as_str().unwrap_or(or).to_string();
+    (field("connection", &s.connection), field("model", &s.model))
+}
+
+/// The effort chosen, as the page keeps it: each scope's choice and the
+/// status row's words for them.
+fn effort_state(next: &Option<String>, session: &Option<String>) -> Value {
+    json!({
+        "next": next,
+        "session": session,
+        "status": ryter_app::effort::status(next.as_deref(), session.as_deref()),
+    })
+}
+
+/// The effort chip's menu: `auto`, each level `model` takes on
+/// `connection` (ryter-app's [`ryter_app::effort::levels`], the levels the
+/// TUI's `/models` `Tab` cycles), then the model's own, each in the TUI's
+/// words, with what is chosen for the next message and the session.
+fn effort_menu(
+    home: &Path,
+    cfg: &Config,
+    connection: &str,
+    model: &str,
+    chosen: (&Option<String>, &Option<String>),
+) -> Value {
+    use ryter_app::effort::label;
+    let row = |c: Option<&str>| json!({ "choice": c, "label": label(c) });
+    let mut choices = vec![row(None)];
+    choices.extend(
+        ryter_app::effort::levels(home, cfg, connection, model)
+            .iter()
+            .map(|l| row(Some(l.as_str()))),
+    );
+    choices.push(row(Some("default")));
+    json!({
+        "connection": connection,
+        "model": model,
+        "choices": choices,
+        "state": effort_state(chosen.0, chosen.1),
+        "usage": ryter_app::effort::USAGE,
+    })
+}
+
+/// `/effort <args>` as the worker's work, and the lines the chat shows
+/// (the confirmation, and what a level `model` doesn't take is sent as):
+/// the TUI's words. `Err` is what is said for words that don't read.
+fn effort_work(
+    home: &Path,
+    cfg: &Config,
+    connection: &str,
+    model: &str,
+    args: &str,
+) -> Result<(Work, Vec<String>), String> {
+    let (scope, choice) = ryter_app::effort::parse(args)?;
+    let mut lines = vec![ryter_app::effort::confirmation(scope, choice.as_deref())];
+    lines.extend(ryter_app::effort::fit_note(
+        home,
+        cfg,
+        connection,
+        model,
+        choice.as_deref(),
+    ));
+    Ok((Work::SetEffort { scope, choice }, lines))
+}
+
 fn mode_models(s: &Session) -> Value {
     seats(&s.cfg.hats, &s.connection, &s.model)
 }
@@ -1859,8 +2260,15 @@ struct SessionRow {
     title: String,
     messages: usize,
     updated_ms: u64,
+    /// Kept out of every `/storage` cleanup; listed first.
+    pinned: bool,
+    /// Out of the way: the page lists it under *Archived*.
+    archived: bool,
 }
 
+/// Every session of the project with something said in it: pinned ones
+/// first, then newest first. No cap: the page shows them a page at a time
+/// (*Show more*), and the archived ones under their own disclosure.
 fn sessions(home: &Path, cwd: &Path) -> Vec<SessionRow> {
     let mut rows: Vec<SessionRow> = ryter_core::session::Session::list(home, cwd)
         .unwrap_or_default()
@@ -1871,11 +2279,133 @@ fn sessions(home: &Path, cwd: &Path) -> Vec<SessionRow> {
             title: i.preview.clone(),
             messages: i.messages,
             updated_ms: i.meta.updated_at.parse().unwrap_or(0),
+            pinned: i.meta.pinned,
+            archived: i.meta.archived,
         })
         .collect();
-    rows.sort_by(|a, b| b.updated_ms.cmp(&a.updated_ms));
-    rows.truncate(50);
+    sort_rows(&mut rows);
     rows
+}
+
+/// The sessions filter's hits for `query` in the project `cwd`
+/// (ryter-core's `Session::search`): each with its session, title, turn,
+/// who said it, and the words around the match cut in three (`before`,
+/// `matched`, `after`), so the page marks the match without counting
+/// characters.
+fn search_view(home: &Path, cwd: &Path, query: &str) -> Value {
+    let hits = match ryter_core::session::Session::search(home, cwd, query) {
+        Ok(h) => h,
+        Err(e) => {
+            return json!({ "query": query, "hits": [], "error": format!("Couldn't search the sessions: {e}") });
+        }
+    };
+    let hits: Vec<Value> = hits
+        .into_iter()
+        .map(|h| {
+            let chars: Vec<char> = h.snippet.chars().collect();
+            let start = h.matched.start.min(chars.len());
+            let end = h.matched.end.clamp(start, chars.len());
+            let part = |r: std::ops::Range<usize>| chars[r].iter().collect::<String>();
+            json!({
+                "session": h.session,
+                "title": h.title,
+                "turn": h.turn,
+                "role": h.role,
+                "before": part(0..start),
+                "matched": part(start..end),
+                "after": part(end..chars.len()),
+                "updated_ms": h.at.parse::<u64>().unwrap_or(0),
+                "pinned": h.pinned,
+                "archived": h.archived,
+            })
+        })
+        .collect();
+    json!({ "query": query, "hits": hits })
+}
+
+/// [`Cmd::MarkSession`] on the session thread: [`mark_rows`], the open
+/// session's part handed to the worker, and its title on the title bar.
+fn mark_session(
+    s: &mut Session,
+    id: &str,
+    title: Option<String>,
+    pinned: Option<bool>,
+    archived: Option<bool>,
+) -> Result<Vec<SessionRow>, String> {
+    let (rows, work) = mark_rows(
+        &s.home,
+        &s.cwd,
+        &s.session_id,
+        id,
+        title.as_deref(),
+        pinned,
+        archived,
+    )?;
+    if let Some(w) = work {
+        if let Work::MarkSession { title: Some(t), .. } = &w {
+            if !t.is_empty() {
+                s.session_title = t.clone();
+            }
+        }
+        let _ = s.engine.work.send(w);
+    }
+    Ok(rows)
+}
+
+/// Rename, pin or archive session `id` of the project `cwd`. The open
+/// session (`open_id`) is the worker's to change, through its own copy:
+/// the [`Work`] for it is returned, and the rows show the change now,
+/// before the worker writes it. Any other is changed here, at once, so
+/// the rows read it back. Returns the rows to draw, or what went wrong.
+fn mark_rows(
+    home: &Path,
+    cwd: &Path,
+    open_id: &str,
+    id: &str,
+    title: Option<&str>,
+    pinned: Option<bool>,
+    archived: Option<bool>,
+) -> Result<(Vec<SessionRow>, Option<Work>), String> {
+    let title = title.map(str::trim);
+    let found = ryter_core::session::Session::find(home, Some(cwd), id)
+        .map_err(|e| format!("Couldn't find it: {e}"))?;
+    let full = found.meta.id.to_string();
+    if full != open_id {
+        let dir = found.dir.clone();
+        drop(found);
+        ryter_core::session::Session::mark_at(&dir, title, pinned, archived)
+            .map_err(|e| format!("The session wasn't changed: {e}"))?;
+        return Ok((sessions(home, cwd), None));
+    }
+    let work = Work::MarkSession {
+        dir: found.dir.clone(),
+        title: title.map(str::to_string),
+        pinned,
+        archived,
+    };
+    let mut rows = sessions(home, cwd);
+    for r in rows.iter_mut().filter(|r| r.id == full) {
+        if let Some(t) = title.filter(|t| !t.is_empty()) {
+            r.title = t.to_string();
+        }
+        if let Some(p) = pinned {
+            r.pinned = p;
+        }
+        if let Some(a) = archived {
+            r.archived = a;
+        }
+    }
+    sort_rows(&mut rows);
+    Ok((rows, Some(work)))
+}
+
+/// Pinned rows first, then newest first.
+fn sort_rows(rows: &mut [SessionRow]) {
+    rows.sort_by(|a, b| {
+        b.pinned
+            .cmp(&a.pinned)
+            .then(b.updated_ms.cmp(&a.updated_ms))
+    });
 }
 
 fn changes(cwd: &Path) -> Value {
@@ -2178,12 +2708,22 @@ fn clip(text: &str, max: usize) -> String {
 /// TUI's list has them (`ryter_core::mention`), with the query they are for
 /// and the hint the TUI shows under its list. `reading`: a walk of the
 /// project is running, and the page is sent the list again when it ends.
-/// Never waits for the walk.
-fn mention_matches(index: &ryter_core::mention::FileIndex, cwd: &Path, query: &str) -> Value {
+/// Never waits for the walk. `resources`: the MCP servers' resources that
+/// match (0.79.0), as `server:uri`, listed above the files, with their own
+/// hint; none until the query has a `:` or starts a server's name.
+fn mention_matches(
+    index: &ryter_core::mention::FileIndex,
+    cwd: &Path,
+    query: &str,
+    resources: &[ryter_core::mcp::McpResource],
+) -> Value {
     let found = index.matches(cwd, query, 50);
+    let resources = ryter_core::mention::rank_resources(resources, query, 8);
     json!({
         "query": query,
         "files": found.files,
+        "resource_hint": (!resources.is_empty()).then_some(ryter_core::mention::RESOURCE_HINT),
+        "resources": resources,
         "reading": found.reading,
         "hint": ryter_core::mention::HINT,
     })
@@ -2479,6 +3019,11 @@ mod tests {
             {
                 continue;
             }
+            // `/effort` (0.77.0) joins the shared list with the TUI's own,
+            // in its half of #211, for the same reason.
+            if n == "effort" && !ryter_app::slash::BUILT_IN.contains(&"effort") {
+                continue;
+            }
             assert!(ryter_app::slash::BUILT_IN.contains(&n.as_str()), "/{n}");
         }
         let aliases = &js[js.find("const ALIASES = {").unwrap()..];
@@ -2506,18 +3051,18 @@ mod tests {
         std::fs::write(p.join("out.log"), "x").unwrap();
         let index = ryter_core::mention::FileIndex::new();
         // The first ask starts the walk and does not wait for it.
-        let first = mention_matches(&index, p, "src/ma");
+        let first = mention_matches(&index, p, "src/ma", &[]);
         assert_eq!(first["reading"], true);
         assert_eq!(first["files"], json!([]));
         assert!(index.wait(std::time::Duration::from_secs(10)));
-        let got = mention_matches(&index, p, "src/ma");
+        let got = mention_matches(&index, p, "src/ma", &[]);
         assert_eq!(got["reading"], false);
         assert_eq!(got["files"], json!(["src/main.rs"]));
         assert_eq!(got["query"], "src/ma");
-        let all = mention_matches(&index, p, "");
+        let all = mention_matches(&index, p, "", &[]);
         assert_eq!(all["files"], json!([".gitignore", "src/main.rs"]));
         assert!(
-            mention_matches(&index, p, ".env")["files"]
+            mention_matches(&index, p, ".env", &[])["files"]
                 .as_array()
                 .unwrap()
                 .is_empty()
@@ -2527,6 +3072,253 @@ mod tests {
             ryter_core::mention::BLOCK_HEAD
         );
         assert_eq!(strip_note(&saved), "fix @src/main.rs");
+    }
+
+    /// A server that is up, offering these resources and prompts.
+    fn mcp_up(
+        name: &str,
+        resources: &[(&str, &str)],
+        prompts: &[(&str, &[(&str, bool)])],
+    ) -> ryter_core::McpServerStatus {
+        let mut st =
+            ryter_core::McpServerStatus::new(name, ryter_core::McpServerState::Up { tools: 1 });
+        st.resources = resources
+            .iter()
+            .map(|(uri, n)| ryter_core::mcp::McpResource {
+                server: name.into(),
+                uri: (*uri).into(),
+                name: (*n).into(),
+                description: String::new(),
+                mime_type: None,
+            })
+            .collect();
+        st.prompts = prompts
+            .iter()
+            .map(|(n, args)| ryter_core::mcp::McpPrompt {
+                server: name.into(),
+                name: (*n).into(),
+                description: String::new(),
+                arguments: args
+                    .iter()
+                    .map(|(a, required)| ryter_core::mcp::McpPromptArg {
+                        name: (*a).into(),
+                        description: String::new(),
+                        required: *required,
+                    })
+                    .collect(),
+            })
+            .collect();
+        st
+    }
+
+    /// `@docs:` offers the docs server's resources above the files, with
+    /// the TUI's hint for them; a plain path offers none (0.79.0).
+    #[test]
+    fn an_mcp_resource_is_offered_under_at() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        std::fs::write(p.join("docs.md"), "x").unwrap();
+        let index = ryter_core::mention::FileIndex::new();
+        let _ = mention_matches(&index, p, "", &[]);
+        assert!(index.wait(std::time::Duration::from_secs(10)));
+        let status = [
+            mcp_up(
+                "docs",
+                &[("file:///guide.md", "guide"), ("file:///faq.md", "faq")],
+                &[],
+            ),
+            mcp_up("github", &[("repo://x/issues", "issues")], &[]),
+        ];
+        let resources = mcp_resources(&status);
+        let got = mention_matches(&index, p, "docs:gui", &resources);
+        assert_eq!(got["resources"], json!(["docs:file:///guide.md"]));
+        assert_eq!(got["resource_hint"], ryter_core::mention::RESOURCE_HINT);
+        assert_eq!(got["hint"], ryter_core::mention::HINT);
+        // The server's start offers all of its resources; the files still
+        // come with them.
+        let got = mention_matches(&index, p, "do", &resources);
+        assert_eq!(got["resources"].as_array().unwrap().len(), 2);
+        assert_eq!(got["files"], json!(["docs.md"]));
+        // A path being typed is not buried under them.
+        let got = mention_matches(&index, p, "src/", &resources);
+        assert_eq!(got["resources"], json!([]));
+        assert_eq!(got["resource_hint"], Value::Null);
+        // A server that is down offers nothing.
+        let down = [ryter_core::McpServerStatus::new(
+            "docs",
+            ryter_core::McpServerState::Down {
+                reason: "exited".into(),
+            },
+        )];
+        assert!(mcp_resources(&down).is_empty());
+    }
+
+    /// The palette lists each prompt of a server that is up as
+    /// `/mcp__server__prompt`, after your own commands, with its
+    /// arguments, as the TUI's palette does (ryter-app's `mcp_entries`).
+    #[test]
+    fn the_palette_lists_mcp_prompts() {
+        let status = [mcp_up(
+            "github",
+            &[],
+            &[("review", &[("pr", true), ("focus", false)])],
+        )];
+        let rows = palette_rows(&ryter_core::SlashCatalog::default(), &status);
+        assert_eq!(rows.len(), 1);
+        let row = serde_json::to_value(&rows[0]).unwrap();
+        assert_eq!(row["name"], "mcp__github__review");
+        assert_eq!(row["kind"], ryter_app::slash::MCP_PROMPT_KIND);
+        assert_eq!(row["arguments"], "<pr> [focus]");
+        assert!(palette_rows(&ryter_core::SlashCatalog::default(), &[]).is_empty());
+        // The page groups the rows by that kind, and sends a picked one as
+        // a slash line the session reads (`Slash::McpPrompt`).
+        let panels = include_str!("../ui/panels.js");
+        let own = &panels[panels.find("function userCommands()").unwrap()..];
+        assert!(own.contains("e.kind === \"mcp prompt\""));
+        let line = "/mcp__github__review 12 speed";
+        let ryter_app::slash::Slash::McpPrompt(call) =
+            ryter_app::slash::resolve(&ryter_core::SlashCatalog::default(), line)
+        else {
+            panic!("not an MCP prompt");
+        };
+        assert_eq!(
+            (call.server.as_str(), call.prompt.as_str()),
+            ("github", "review")
+        );
+        assert_eq!(call.shown, line);
+        // The message path sends it to the worker, between turns only.
+        let send = include_str!("bridge.rs");
+        let arm = &send[send.find("Slash::McpPrompt(call) => {").unwrap()..];
+        let arm = &arm[..arm.find("Slash::BuiltIn").unwrap()];
+        assert!(arm.contains("mcp_prompt_waits") && arm.contains("start_mcp_prompt"));
+    }
+
+    /// A form: ryter-app's card, with its fields in the server's order and
+    /// a choice's options; what the page sends back is checked before it
+    /// reaches the server, and a wrong value keeps the card open.
+    #[test]
+    fn a_form_card_and_its_answers() {
+        let form = ryter_app::form::Form::from_fields(&json!([
+            {"name": "colour", "type": "choice", "options": ["red", "green"], "required": true},
+            {"name": "count", "type": "integer", "minimum": 1, "maximum": 5},
+            {"name": "sure", "type": "boolean"},
+            {"name": "note", "type": "text"}
+        ]))
+        .unwrap();
+        let (reply, _rx) = std::sync::mpsc::channel();
+        let (card, pending) = card_of(UserRequest::Form {
+            title: Some(ryter_core::mcp::elicit_title("github")),
+            message: "Pick one".into(),
+            form: form.clone(),
+            reply,
+        });
+        assert!(matches!(pending, Pending::Form(..)));
+        assert_eq!(card["kind"], "form");
+        assert_eq!(card["title"], "github asks");
+        assert_eq!(card["message"], "Pick one");
+        assert_eq!(card["send"], ryter_app::form::SEND);
+        assert_eq!(card["decline"], ryter_app::form::DECLINE);
+        assert_eq!(card["cancel"], ryter_app::form::CANCEL);
+        let kinds: Vec<&str> = card["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["kind"].as_str().unwrap())
+            .collect();
+        assert_eq!(kinds, ["choice", "integer", "boolean", "text"]);
+        assert_eq!(card["fields"][0]["options"], json!(["red", "green"]));
+        assert_eq!(card["fields"][1]["words"], "a whole number from 1 to 5");
+        use ryter_app::form::FormReply;
+        assert_eq!(
+            form_answer(&form, &json!("decline")),
+            Ok(FormReply::Decline)
+        );
+        assert_eq!(form_answer(&form, &json!("cancel")), Ok(FormReply::Cancel));
+        assert_eq!(
+            form_answer(
+                &form,
+                &json!({"values": {"colour": "green", "count": "3", "sure": true}})
+            ),
+            Ok(FormReply::Accept(
+                json!({"colour": "green", "count": 3, "sure": true})
+                    .as_object()
+                    .unwrap()
+                    .clone()
+            ))
+        );
+        assert_eq!(
+            form_answer(&form, &json!({"values": {"count": "9"}})),
+            Err("colour needs an answer · count is at most 5".into())
+        );
+        // The page sends a number as typed, so text that isn't one is
+        // refused, not dropped as empty.
+        let refused = form_answer(&form, &json!({"values": {"colour": "red", "count": "1,5"}}));
+        assert!(
+            refused.as_ref().is_err_and(|e| e.starts_with("count ")),
+            "{refused:?}"
+        );
+        // A needed yes/no the page leaves out (never answered) is refused,
+        // as the TUI's card refuses it, never taken for a "no".
+        let needed = ryter_app::form::Form::from_fields(&json!([
+            {"name": "confirm", "type": "boolean", "required": true}
+        ]))
+        .unwrap();
+        assert_eq!(
+            form_answer(&needed, &json!({"values": {}})),
+            Err("confirm needs an answer".into())
+        );
+        // The model's own form is a question.
+        let (reply, _rx) = std::sync::mpsc::channel();
+        let (card, _) = card_of(UserRequest::Form {
+            title: None,
+            message: "?".into(),
+            form,
+            reply,
+        });
+        assert_eq!(card["title"], "question");
+    }
+
+    /// The page draws a form's fields as the controls they are (a select
+    /// for a choice, a checkbox for yes/no or a select for a needed one
+    /// with no start, a line for a number, never type=number), from text
+    /// nodes, and answers `"decline"`, `"cancel"` or `{values}`; a value
+    /// the session refuses is said on the card (`card_warn`).
+    #[test]
+    fn the_page_draws_a_form() {
+        let app = include_str!("../ui/app.js");
+        let body = &app[app.find("function formCard(").unwrap()..];
+        let body = &body[..body.find("\n}\n").unwrap()];
+        for needed in [
+            "el(\"select\"",
+            "type: \"checkbox\"",
+            "inputmode:",
+            "flagAsList(f)",
+            "listFlag(control.value)",
+            "type: \"text\"",
+            "answer(c.id, \"decline\")",
+            "answer(c.id, \"cancel\")",
+            "answer(c.id, { values:",
+            "c.send",
+            "c.decline",
+            "c.cancel",
+            "fieldWords(f)",
+        ] {
+            assert!(body.contains(needed), "form card: {needed}");
+        }
+        // A number box reads "" for text it can't parse, dropping the field.
+        assert!(!body.contains("type: \"number\""));
+        assert!(app.contains("c.kind === \"form\""));
+        assert!(app.contains(&format!("listen(\"{CARD_WARN_EVENT}\"")));
+        let forms = include_str!("../ui/forms.js");
+        assert!(!forms.contains("innerHTML"));
+        let html = include_str!("../ui/index.html");
+        let at = html
+            .find("<script src=\"forms.js\"></script>")
+            .expect("loaded");
+        assert!(at < html.find("<script src=\"app.js\"></script>").unwrap());
+        // The `@` list draws the resources the session sends.
+        let mentions = include_str!("../ui/mentions.js");
+        assert!(mentions.contains("p.resources") && mentions.contains("p.resource_hint"));
     }
 
     /// A permission card carries the rule ryter-app drafts for it, the
@@ -3295,6 +4087,7 @@ mod tests {
             include_str!("../ui/settings.js"),
             include_str!("../ui/mentions.js"),
             include_str!("../ui/projects.js"),
+            include_str!("../ui/find.js"),
             parser,
         ] {
             assert!(!js.contains("innerHTML") && !js.contains("insertAdjacentHTML"));
@@ -3307,6 +4100,306 @@ mod tests {
         // The policy still allows no inline style or script.
         let conf = include_str!("../tauri.conf.json");
         assert!(conf.contains("style-src 'self';") && conf.contains("script-src 'self';"));
+    }
+
+    /// A session in `home` for project `cwd` with these messages, its
+    /// last use `at` (unix millis).
+    fn said(
+        home: &Path,
+        cwd: &Path,
+        at: u64,
+        lines: &[(&str, &str)],
+    ) -> ryter_core::session::Session {
+        let mut s =
+            ryter_core::session::Session::create(home, cwd, "openrouter".into(), "m".into())
+                .unwrap();
+        for (role, text) in lines {
+            s.push_message(ryter_core::Message::plain(*role, text.to_string()))
+                .unwrap();
+        }
+        // Its last use, set in the index as a session written then has it.
+        let path = s.dir.join("meta.json");
+        let mut meta: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        meta["updated_at"] = json!(at.to_string());
+        std::fs::write(&path, meta.to_string()).unwrap();
+        s.meta.updated_at = at.to_string();
+        s
+    }
+
+    /// The sessions filter (0.76.0): a word from three sessions ago is
+    /// found in what was said, in this project only, with its turn and the
+    /// words around it cut where the match is.
+    #[test]
+    fn the_sessions_filter_finds_a_word_from_three_sessions_ago() {
+        let home = tempfile::TempDir::new().unwrap();
+        let cwd = tempfile::TempDir::new().unwrap();
+        let other = tempfile::TempDir::new().unwrap();
+        let old = said(
+            home.path(),
+            cwd.path(),
+            1_000,
+            &[
+                ("user", "why is the suite slow"),
+                (
+                    "assistant",
+                    "Each test starts a Postgres container of its own.",
+                ),
+            ],
+        );
+        for n in 0..3u64 {
+            said(
+                home.path(),
+                cwd.path(),
+                2_000 + n,
+                &[("user", &format!("later work {n}"))],
+            );
+        }
+        said(
+            home.path(),
+            other.path(),
+            9_000,
+            &[("user", "postgres in another project")],
+        );
+        let v = search_view(home.path(), cwd.path(), "POSTGRES");
+        assert_eq!(v["query"], "POSTGRES");
+        let hits = v["hits"].as_array().unwrap();
+        assert_eq!(hits.len(), 1, "this project's only: {v}");
+        let h = &hits[0];
+        assert_eq!(h["session"], old.meta.id.to_string());
+        assert_eq!(
+            (h["turn"].as_u64(), h["role"].as_str()),
+            (Some(1), Some("assistant"))
+        );
+        assert_eq!(h["matched"], "Postgres");
+        assert!(h["before"].as_str().unwrap().ends_with("starts a "), "{h}");
+        assert!(
+            h["after"].as_str().unwrap().starts_with(" container"),
+            "{h}"
+        );
+        assert_eq!(h["title"], "why is the suite slow");
+        assert!(
+            search_view(home.path(), cwd.path(), "  ")["hits"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        // The page asks for it and draws what comes back; no title match
+        // first, and the answer to words no longer typed is dropped.
+        let main = include_str!("main.rs");
+        assert!(main.contains("            search_sessions,\n            mark_session,\n"));
+        let app = include_str!("../ui/app.js");
+        assert!(app.contains("call(\"search_sessions\", { query: q })"));
+        assert!(app.contains("listen(\"session_search\""));
+        assert!(app.contains("if (!r || r.query !== SL.filter.trim()) return;"));
+        assert_eq!(SEARCH_EVENT, "session_search");
+    }
+
+    /// Every row of the list: pinned first, archived ones flagged for
+    /// their disclosure, and no cap at 50 (the page shows more on asking).
+    /// Rename, pin and archive work on a row that isn't open, at once, and
+    /// on the open one through the worker, its row showing it now.
+    #[test]
+    fn any_row_is_renamed_pinned_and_archived() {
+        let home = tempfile::TempDir::new().unwrap();
+        let cwd = tempfile::TempDir::new().unwrap();
+        let mut made = Vec::new();
+        for n in 0..60u64 {
+            made.push(said(
+                home.path(),
+                cwd.path(),
+                1_000 + n,
+                &[("user", &format!("job {n}"))],
+            ));
+        }
+        let rows = sessions(home.path(), cwd.path());
+        assert_eq!(rows.len(), 60, "no cap");
+        assert_eq!(rows[0].title, "job 59", "newest first");
+        assert!(rows.iter().all(|r| !r.pinned && !r.archived));
+
+        let open_id = made[59].meta.id.to_string();
+        let oldest = made[0].meta.id.to_string();
+        let (rows, work) = mark_rows(
+            home.path(),
+            cwd.path(),
+            &open_id,
+            &oldest,
+            Some(" kept forever "),
+            Some(true),
+            None,
+        )
+        .unwrap();
+        assert!(work.is_none(), "not the open one: changed here");
+        assert_eq!(
+            (rows[0].id.as_str(), rows[0].title.as_str()),
+            (oldest.as_str(), "kept forever")
+        );
+        assert!(rows[0].pinned, "pinned first, though oldest");
+        let back = ryter_core::session::Session::open(&made[0].dir).unwrap();
+        assert!(back.meta.pinned && back.meta.renamed);
+        assert_eq!(back.meta.updated_at, "1000", "not a use");
+
+        let second = made[1].meta.id.to_string();
+        let (rows, _) = mark_rows(
+            home.path(),
+            cwd.path(),
+            &open_id,
+            &second,
+            None,
+            None,
+            Some(true),
+        )
+        .unwrap();
+        let r = rows.iter().find(|r| r.id == second).unwrap();
+        assert!(r.archived && !r.pinned);
+        assert_eq!(rows.len(), 60, "an archived one is still listed");
+
+        // The open one: the worker's to write; the row shows it now.
+        let (rows, work) = mark_rows(
+            home.path(),
+            cwd.path(),
+            &open_id,
+            &open_id,
+            Some("mine"),
+            None,
+            Some(true),
+        )
+        .unwrap();
+        let Some(Work::MarkSession {
+            dir,
+            title,
+            pinned,
+            archived,
+        }) = work
+        else {
+            panic!("the worker's");
+        };
+        assert_eq!(dir, made[59].dir);
+        assert_eq!(
+            (title.as_deref(), pinned, archived),
+            (Some("mine"), None, Some(true))
+        );
+        let r = rows.iter().find(|r| r.id == open_id).unwrap();
+        assert!(r.archived && r.title == "mine");
+        assert!(
+            !ryter_core::session::Session::open(&made[59].dir)
+                .unwrap()
+                .meta
+                .archived,
+            "not written here"
+        );
+        let Err(why) = mark_rows(
+            home.path(),
+            cwd.path(),
+            &open_id,
+            "nope",
+            None,
+            Some(true),
+            None,
+        ) else {
+            panic!("no such session");
+        };
+        assert!(why.starts_with("Couldn't find it"), "{why}");
+
+        // The page: Rename on every row, Pin and Archive, the archived
+        // ones under their disclosure, and Show more in place of the cap.
+        let panels = include_str!("../ui/panels.js");
+        let menu = &panels[panels.find("function sessionMenu(row, anchor)").unwrap()..];
+        let menu = &menu[..menu.find("\n}\n").unwrap()];
+        assert!(
+            menu.contains(
+                "label: \"Rename…\", run: () => current ? renameSession() : renameRow(row)"
+            )
+        );
+        assert!(menu.contains("call(\"mark_session\", { id: row.id, pinned: !row.pinned })"));
+        assert!(menu.contains("call(\"mark_session\", { id: row.id, archived: !row.archived })"));
+        let app = include_str!("../ui/app.js");
+        assert!(app.contains("`Archived · ${gone.length}`"));
+        assert!(app.contains("`Show more (${left} more)`"));
+        assert!(!app.contains("rows.truncate") && !app.contains("slice(0, 50)"));
+    }
+
+    /// Ctrl+F: a strip in the conversation that marks matches by wrapping
+    /// their own text nodes, Enter and Shift+Enter to step, Esc to close
+    /// without stopping a turn; and Settings → Session's titles row, in
+    /// ryter-app's words.
+    #[test]
+    fn the_find_strip_and_the_titles_row_are_wired() {
+        let html = include_str!("../ui/index.html");
+        for id in [
+            "find-strip",
+            "find-input",
+            "find-count",
+            "find-prev",
+            "find-next",
+            "sess-filter",
+        ] {
+            assert!(html.contains(&format!("id=\"{id}\"")), "{id}");
+        }
+        assert!(
+            html.find("<script src=\"find.js\"></script>").unwrap()
+                > html.find("<script src=\"panels.js\"></script>").unwrap()
+        );
+        let find = include_str!("../ui/find.js");
+        assert!(find.contains("e.key.toLowerCase() === \"f\""));
+        assert!(find.contains("findGo(e.shiftKey ? -1 : 1)"));
+        assert!(find.contains("e.stopPropagation();\n      window.closeFind();"));
+        assert!(find.contains("const mark = el(\"mark\", { class: \"find-hit\" });"));
+        assert!(find.contains("#convo .msg-user .msg-body, #convo .msg-assistant .msg-body"));
+        // A new sessions list drops the last search answer and asks again,
+        // so a deleted session's hit is never shown from the old answer; a
+        // hit whose session has gone leaves no find waiting.
+        let app = include_str!("../ui/app.js");
+        let draw = &app[app.find("function drawSessions(rows) {").unwrap()..];
+        let draw = &draw[..draw.find("\n}\n").unwrap()];
+        assert!(draw.contains("SL.search = null;"), "{draw}");
+        assert!(
+            draw.contains("if (wantsSearch(q)) askSearch(q, 0);"),
+            "{draw}"
+        );
+        let hit = &app[app.find("function openHit(h) {").unwrap()..];
+        let hit = &hit[..hit.find("\n}\n").unwrap()];
+        assert!(
+            hit.find("toast(\"That session is gone.\"); return;")
+                .unwrap()
+                < hit.find("S.pendingFind = { q, pick };").unwrap()
+        );
+        let css = include_str!("../ui/style.css");
+        assert!(css.contains("mark.find-hit.current"));
+        let js = include_str!("../ui/settings.js");
+        assert!(js.contains("titlesRow(s, sc)"));
+        assert!(js.contains("sc.session_titles = v;"));
+    }
+
+    /// Desktop notifications (0.78.0): Settings > Session has both rows,
+    /// in ryter-app's words, sent with the rest of the sheet's sidecar; a
+    /// question card and a turn's end go through the alert, and a window
+    /// back in front drops the attention it asked for.
+    #[test]
+    fn the_notification_rows_and_their_alerts_are_wired() {
+        let js = include_str!("../ui/settings.js");
+        let session = &js[js.find("  session(s) {").unwrap()..];
+        let session = &session[..session.find("\n  },\n").unwrap()];
+        assert!(session.contains("...notifyRows(s, sc)"), "{session}");
+        assert!(js.contains("sc.notify = v;"));
+        assert!(js.contains("sc.notify_unfocused_only = b;"));
+        let words = ryter_app::wording::all();
+        assert_eq!(words["notify"]["row"], ryter_app::notify::NOTIFY_ROW);
+        assert_eq!(
+            words["notify"]["unfocused_row"],
+            ryter_app::notify::UNFOCUSED_ROW
+        );
+        let settings = include_str!("settings.rs");
+        assert!(settings.contains("\"notify\": ryter_app::wording::all()[\"notify\"].clone()"));
+        let bridge = include_str!("bridge.rs");
+        let prompt = &bridge[bridge.find("fn on_prompt(").unwrap()..];
+        let prompt = &prompt[..prompt.find("\n}\n").unwrap()];
+        assert!(prompt.contains("alert(s, app, ryter_app::notify::Alert::Question);"));
+        let event = &bridge[bridge.find("fn on_event(").unwrap()..];
+        assert!(event.contains("s.turn_watch.on_event(&ev)"));
+        let main = include_str!("main.rs");
+        assert!(main.contains("WindowEvent::Focused(true)"));
+        assert!(main.contains("request_user_attention(None)"));
     }
 
     /// A session of three turns, in `home` for project `cwd`.
@@ -3551,5 +4644,485 @@ mod tests {
         let src = include_str!("bridge.rs");
         assert!(src.contains("reload(s, app, id, FORKED_LINE, true)"));
         assert!(src.contains("reload(s, app, &id, \"\", false)"));
+    }
+
+    /// A session's spend log, with what 0.75.0 writes: two build turns on
+    /// Anthropic (the second a miss after a rewind), a scout under plan and
+    /// a call with no usage, whose counts are Ryter's estimate.
+    fn spent_session(home: &Path, cwd: &Path) -> ryter_core::session::Session {
+        use ryter_core::session::{CallDetail, CallKind, spend_record};
+        use ryter_core::spend::Usage;
+        let mut session =
+            ryter_core::session::Session::create(home, cwd, "anthropic".into(), "opus".into())
+                .unwrap();
+        let usage = |input, cached, output| Usage {
+            input_tokens: input,
+            output_tokens: output,
+            cached_tokens: cached,
+            cache_write_tokens: 0,
+        };
+        let row = |role, u, usd, detail: CallDetail| {
+            let mut r = spend_record("anthropic".into(), "opus".into(), role, u, usd);
+            r.scout = matches!(detail.call, Some(CallKind::Scout));
+            r.detail = detail;
+            r
+        };
+        let turn = |n, tools: &[&str], change: Option<&str>| CallDetail {
+            call: Some(CallKind::Turn),
+            ttft_ms: Some(500),
+            duration_ms: Some(1_500),
+            turn: Some(n),
+            tools: tools.iter().map(|t| (*t).to_string()).collect(),
+            cache_change: change.map(str::to_string),
+            ..CallDetail::default()
+        };
+        for r in [
+            row(
+                Role::Build,
+                usage(10_000, 8_000, 500),
+                Some(0.02),
+                turn(1, &["bash"], None),
+            ),
+            row(
+                Role::Build,
+                usage(9_000, 0, 400),
+                Some(0.05),
+                turn(2, &[], Some(ryter_core::spend::CacheChange::REWIND)),
+            ),
+            row(
+                Role::Plan,
+                usage(2_000, 0, 100),
+                Some(0.004),
+                CallDetail {
+                    call: Some(CallKind::Scout),
+                    turn: Some(2),
+                    ..CallDetail::default()
+                },
+            ),
+            row(
+                Role::Build,
+                usage(1_200, 0, 30),
+                None,
+                CallDetail {
+                    call: Some(CallKind::Draft),
+                    estimated: true,
+                    ..CallDetail::default()
+                },
+            ),
+        ] {
+            session.record_spend(r).unwrap();
+        }
+        session
+    }
+
+    /// The Spend sheet reads the session's own log, whole, without opening
+    /// the session; a session with nothing written, or no session, has no
+    /// rows, and only a plain id names a folder.
+    #[test]
+    fn the_spend_sheet_reads_the_sessions_log() {
+        let home = tempfile::TempDir::new().unwrap();
+        let cwd = tempfile::TempDir::new().unwrap();
+        let session = spent_session(home.path(), cwd.path());
+        let id = session.meta.id.to_string();
+        let rows = spend_rows(home.path(), cwd.path(), &id).unwrap();
+        let json = |r: &[ryter_core::session::SpendRecord]| serde_json::to_value(r).unwrap();
+        assert_eq!(json(&rows), json(&session.spend_log().unwrap()));
+        assert_eq!(rows.len(), 4);
+        assert!(spend_rows(home.path(), cwd.path(), "").unwrap().is_empty());
+        assert!(
+            spend_rows(home.path(), cwd.path(), "none-such")
+                .unwrap()
+                .is_empty()
+        );
+        for bad in ["../x", "a/b", ".", ".."] {
+            assert!(
+                spend_rows(home.path(), cwd.path(), bad).unwrap().is_empty(),
+                "{bad}"
+            );
+        }
+        // Another project's session is not this one's.
+        let other = tempfile::TempDir::new().unwrap();
+        assert!(
+            spend_rows(home.path(), other.path(), &id)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    /// The sheet is the shared view (#216's acceptance: the same totals,
+    /// hit rate and per-tool rows as the TUI's /spend and `ryter spend
+    /// --json`), every grouping in the screens' order, the mode's sub-rows,
+    /// `≈` on an estimate, and the review's words. Nothing in it limits or
+    /// warns.
+    #[test]
+    fn the_spend_sheet_is_the_shared_view() {
+        use ryter_app::spend_view::{self as sv, SpendView};
+        let home = tempfile::TempDir::new().unwrap();
+        let cwd = tempfile::TempDir::new().unwrap();
+        let session = spent_session(home.path(), cwd.path());
+        let rows = spend_rows(home.path(), cwd.path(), &session.meta.id.to_string()).unwrap();
+        let view = SpendView::of(&rows);
+        let sheet = spend_sheet(&view);
+        // The view whole, as `ryter spend --json` merges it.
+        assert_eq!(sheet["view"], serde_json::to_value(&view).unwrap());
+        assert_eq!(sheet["calls"], 4);
+        assert_eq!(sheet["total"], sv::usd_cell(&view.total));
+        assert_eq!(sheet["total"], "$0.074+", "the estimate has no price");
+        assert_eq!(sheet["line"], sv::figures_line(&view.total));
+        assert_eq!(sheet["columns"], json!(sv::COLUMNS));
+        assert_eq!(
+            sheet["miss"], "last cache miss: rewind (turn 2, opus)",
+            "the scout's and the draft's misses aren't the conversation's"
+        );
+        assert_eq!(sheet["estimated"], true);
+        assert_eq!(sheet["estimate_note"], sv::ESTIMATE_NOTE);
+        // Every grouping, titled, in the order both screens offer them.
+        let keys: Vec<&str> = sheet["groupings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| g["key"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "mode",
+                "connection",
+                "host",
+                "model",
+                "tool",
+                "mcp_server",
+                "turn",
+                "day",
+                "month"
+            ]
+        );
+        let grouping = |k: &str| {
+            sheet["groupings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|g| g["key"] == k)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(grouping("day")["title"], "by day");
+        assert_eq!(grouping("month")["rows"].as_array().unwrap().len(), 1);
+        // By mode: build first (most spent), its draft a sub-row marked ≈;
+        // plan's scout under plan.
+        let modes = grouping("mode");
+        let build = &modes["rows"][0];
+        assert_eq!(build["name"], "build");
+        assert_eq!(build["cells"], json!(sv::cells(&view.by_mode[0].figures)));
+        assert_eq!(build["sub"][0]["name"], "draft");
+        assert_eq!(build["sub"][0]["cells"][1], "≈1.2k");
+        assert_eq!(modes["rows"][1]["name"], "plan");
+        assert_eq!(modes["rows"][1]["sub"][0]["name"], "scout");
+        // By tool: the same rows `--json`'s `by_tool` has.
+        let by_tool = grouping("tool");
+        let tools: Vec<&str> = by_tool["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["name"].as_str().unwrap())
+            .collect();
+        let want: Vec<&str> = view.by_tool.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(tools, want);
+        assert!(tools.contains(&"bash") && tools.contains(&sv::NO_TOOL));
+        // Hit rate: 8k cached of 21k reported input (the estimate left out).
+        assert_eq!(sheet["total_cells"][6], "38%");
+        // A review only.
+        let text = sheet.to_string().to_lowercase();
+        for word in ["limit", "budget", "warn", "too much", "expensive"] {
+            assert!(!text.contains(word), "{word} in {text}");
+        }
+        // Nothing spent: the rows are empty and the sheet says so.
+        let empty = spend_sheet(&SpendView::of(&[]));
+        assert_eq!(empty["calls"], 0);
+        assert_eq!(empty["line"], Value::Null);
+        assert_eq!(empty["miss"], Value::Null);
+        assert_eq!(empty["nothing"], sv::NOTHING_YET);
+    }
+
+    /// Export CSV writes the shared CSV to `~/.ryter/exports` and says
+    /// where; the Context sheet's note is the last miss in the same words.
+    #[test]
+    fn spend_export_and_the_context_sheets_cache_note() {
+        let home = tempfile::TempDir::new().unwrap();
+        let cwd = tempfile::TempDir::new().unwrap();
+        let session = spent_session(home.path(), cwd.path());
+        let id = session.meta.id.to_string();
+        let rows = spend_rows(home.path(), cwd.path(), &id).unwrap();
+        let view = ryter_app::spend_view::SpendView::of(&rows);
+        let written = ryter_app::spend_view::export_csv(home.path(), &id, &view);
+        let said = spend_exported(written);
+        let path = PathBuf::from(said["path"].as_str().unwrap());
+        assert_eq!(path.parent().unwrap(), home.path().join("exports"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), view.csv());
+        assert_eq!(
+            spend_exported(Err("/h/.ryter/exports: denied".into())),
+            json!({ "error": "not exported: /h/.ryter/exports: denied" })
+        );
+        assert_eq!(
+            cache_miss_note(home.path(), cwd.path(), &id).as_deref(),
+            Some("last cache miss: rewind (turn 2, opus)")
+        );
+        assert_eq!(cache_miss_note(home.path(), cwd.path(), ""), None);
+    }
+
+    /// The spend chip, `/spend` and `/budget` open the Spend sheet; it asks the
+    /// session, draws what comes back, exports through the session and
+    /// offers Copy on the path; a call's spend redraws it while it is open;
+    /// the Context sheet shows the cache note.
+    #[test]
+    fn the_spend_sheet_is_wired() {
+        let main = include_str!("main.rs");
+        assert!(main.contains("            spend,\n            spend_export,\n"));
+        let panels = include_str!("../ui/panels.js");
+        assert!(panels.contains("$(\"spend\").addEventListener(\"click\", openSpend);"));
+        assert!(panels.contains("[\"Context\", \"spend\", "));
+        assert!(panels.contains("listen(\"spend_view\""));
+        assert!(panels.contains("listen(\"spend_exported\""));
+        let draw = &panels[panels.find("function drawSpendSheet(v, newTab)").unwrap()..];
+        let draw = &draw[..draw.find("\n}\n").unwrap()];
+        assert!(draw.contains("call(\"spend_export\")"));
+        assert!(draw.contains("copyText(ex.path)"));
+        assert!(draw.contains("v.estimate_note") && draw.contains("v.miss"));
+        for word in ["limit", "budget", "warn"] {
+            assert!(!draw.to_lowercase().contains(word), "{word}");
+        }
+        let agent = &panels[panels.find("listen(\"agent\"").unwrap()..];
+        assert!(
+            agent.contains("case \"spend\":\n      if (P.open === \"spend\") call(\"spend\");")
+        );
+        // That redraw keeps the body's scroll and the focused control, so
+        // a long table read mid-turn is not sent back to the top; a tab
+        // picked starts at the top.
+        assert!(draw.contains("const place = spendPlace();"));
+        assert!(draw.contains("if (place && newTab) { place.top = 0; place.left = 0; }"));
+        assert!(draw.trim_end().ends_with("restoreSpendPlace(place);"));
+        assert!(draw.contains("drawSpendSheet(v, true)"));
+        for place in [
+            "\"tab:\" + x.key",
+            "\"data-place\": \"copy\"",
+            "\"data-place\": \"export\"",
+        ] {
+            assert!(draw.contains(place), "{place}");
+        }
+        let keep = &panels[panels.find("function spendPlace()").unwrap()..];
+        let keep = &keep[..keep.find("function drawSpendSheet(").unwrap()];
+        assert!(keep.contains("if (P.open !== \"spend\") return null;"));
+        assert!(keep.contains("body.scrollTop = place.top"));
+        assert!(keep.contains("f.focus({ preventScroll: true })"));
+        // `/budget` opens the sheet, as it opens /spend in the TUI.
+        assert!(panels.contains("budget: \"spend\""));
+        let ctx = &panels[panels.find("function drawContextSheet(ev)").unwrap()..];
+        let ctx = &ctx[..ctx.find("\n}\n").unwrap()];
+        assert!(ctx.contains("ev.cache_miss"));
+        let src = include_str!("bridge.rs");
+        assert!(src.contains(
+            "v[\"cache_miss\"] = json!(cache_miss_note(&s.home, &s.cwd, &s.session_id));"
+        ));
+    }
+
+    /// The effort chip (0.77.0): its menu is auto, the levels the mode's
+    /// model takes (the TUI's `/models` `Tab` cycle's), then the model's
+    /// own, in the TUI's words; each pick, and `/effort` typed, is the
+    /// worker's `SetEffort` with the TUI's lines. SpaceXSI is offered no
+    /// level until #134 proves one.
+    #[test]
+    fn the_effort_chip_offers_the_models_levels_and_sets_effort() {
+        use ryter_core::llm::effort::Scope;
+        let home = tempfile::TempDir::new().unwrap();
+        let cfg = Config::default();
+        let none = (&None, &None);
+        let menu = effort_menu(home.path(), &cfg, "anthropic", "claude-opus-5-5", none);
+        let labels: Vec<&str> = menu["choices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["label"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "auto",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max",
+                "model's own"
+            ]
+        );
+        let cycled: Vec<Option<String>> = {
+            let mut at = None;
+            let mut seen = vec![at.clone()];
+            loop {
+                at = ryter_app::effort::cycle(
+                    home.path(),
+                    &cfg,
+                    "anthropic",
+                    "claude-opus-5-5",
+                    at.as_deref(),
+                    true,
+                );
+                if at.is_none() {
+                    break seen;
+                }
+                seen.push(at.clone());
+            }
+        };
+        let choices: Vec<Option<String>> = menu["choices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["choice"].as_str().map(str::to_string))
+            .collect();
+        assert_eq!(choices, cycled, "the same as the TUI's Tab cycle");
+        assert_eq!(menu["model"], "claude-opus-5-5");
+        assert_eq!(menu["state"]["status"], Value::Null);
+        // Every pick reads as /effort's words, for either scope.
+        for c in &choices {
+            let word = c.as_deref().unwrap_or("auto");
+            for (args, scope) in [
+                (word.to_string(), Scope::Next),
+                (format!("{word} session"), Scope::Session),
+            ] {
+                let Ok((Work::SetEffort { scope: got, choice }, lines)) =
+                    effort_work(home.path(), &cfg, "anthropic", "claude-opus-5-5", &args)
+                else {
+                    panic!("{args}");
+                };
+                assert_eq!((got, &choice), (scope, c), "{args}");
+                assert_eq!(
+                    lines,
+                    [ryter_app::effort::confirmation(scope, choice.as_deref())]
+                );
+            }
+        }
+        // A level the model doesn't take says what it is sent as.
+        let Ok((_, lines)) = effort_work(
+            home.path(),
+            &cfg,
+            "anthropic",
+            "claude-sonnet-4-6",
+            "xhigh session",
+        ) else {
+            panic!()
+        };
+        assert_eq!(
+            lines,
+            [
+                "effort xhigh · for the rest of the session",
+                "claude-sonnet-4-6 doesn't take xhigh: it is sent high"
+            ]
+        );
+        let bad = effort_work(home.path(), &cfg, "anthropic", "claude-opus-5-5", "hard")
+            .err()
+            .unwrap();
+        assert!(bad.contains("No effort called hard"), "{bad}");
+        assert!(
+            effort_work(home.path(), &cfg, "anthropic", "claude-opus-5-5", "")
+                .err()
+                .unwrap()
+                .contains(ryter_app::effort::USAGE)
+        );
+        // Gated on #134: auto and the model's own only.
+        let spacexsi = effort_menu(home.path(), &cfg, "spacexsi", "grok-4.6", none);
+        assert_eq!(
+            spacexsi["choices"],
+            json!([
+                { "choice": null, "label": "auto" },
+                { "choice": "default", "label": "model's own" }
+            ])
+        );
+        // What is chosen, in the status row's words.
+        let state = effort_state(&Some("max".into()), &Some("low".into()));
+        assert_eq!(state["status"], "effort max · next message");
+        assert_eq!(
+            effort_state(&None, &Some("low".into()))["status"],
+            "effort low · session"
+        );
+    }
+
+    /// The chip and `/effort` are wired: the commands are registered, the
+    /// chip sits beside the model chip, the page asks for the menu, picks
+    /// send /effort's words, and the worker's `effort` event redraws it.
+    #[test]
+    fn the_effort_chip_is_wired() {
+        let main = include_str!("main.rs");
+        assert!(main.contains("            effort_menu,\n            effort,\n"));
+        let html = include_str!("../ui/index.html");
+        let model = html.find("id=\"model-menu\"").unwrap();
+        let chip = html.find("id=\"effort-chip\"").unwrap();
+        assert!(chip > model && chip < html.find("id=\"attach-btn\"").unwrap());
+        let app = include_str!("../ui/app.js");
+        assert!(app.contains(
+            "$(\"effort-chip\").addEventListener(\"click\", () => call(\"effort_menu\"))"
+        ));
+        assert!(app.contains("listen(\"effort_menu\", (e) => effortMenu(e.payload))"));
+        let menu = &app[app.find("function effortMenu(m)").unwrap()..];
+        let menu = &menu[..menu.find("\n}\n").unwrap()];
+        assert!(
+            menu.contains("call(\"effort\", { args: word(c) + (scope === \"session\" ? \" session\" : \"\") })"),
+            "{menu}"
+        );
+        assert!(app.contains("case \"effort\": S.effort = { next: ev.next, session: ev.session, status: ev.status }; drawEffort(); break;"));
+        assert!(app.contains("S.effort = init.effort || null;"));
+        let panels = include_str!("../ui/panels.js");
+        assert!(panels.contains("[\"Model\", \"effort\","));
+        assert!(panels.contains("call(\"effort\", { args: rest })"));
+    }
+
+    /// Keep-warm pings (0.77.0) are on the Spend sheet as rows of their
+    /// own, `cache warm`, under the mode they kept warm, in its total and
+    /// the session's, and never the last cache miss.
+    #[test]
+    fn the_spend_sheet_shows_cache_warm_rows() {
+        use ryter_core::session::{CallDetail, CallKind, spend_record};
+        use ryter_core::spend::Usage;
+        let home = tempfile::TempDir::new().unwrap();
+        let cwd = tempfile::TempDir::new().unwrap();
+        let mut session = spent_session(home.path(), cwd.path());
+        for _ in 0..2 {
+            let mut r = spend_record(
+                "anthropic".into(),
+                "opus".into(),
+                Role::Build,
+                Usage {
+                    input_tokens: 10_000,
+                    output_tokens: 0,
+                    cached_tokens: 10_000,
+                    cache_write_tokens: 0,
+                },
+                Some(0.005),
+            );
+            r.detail = CallDetail {
+                call: Some(CallKind::CacheWarm),
+                turn: Some(2),
+                ..CallDetail::default()
+            };
+            session.record_spend(r).unwrap();
+        }
+        let rows = spend_rows(home.path(), cwd.path(), &session.meta.id.to_string()).unwrap();
+        let sheet = spend_sheet(&ryter_app::spend_view::SpendView::of(&rows));
+        assert_eq!(sheet["calls"], 6);
+        let modes = &sheet["groupings"][0];
+        assert_eq!(modes["key"], "mode");
+        let build = &modes["rows"][0];
+        assert_eq!(build["name"], "build");
+        let warm = build["sub"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == CallKind::CacheWarm.label())
+            .expect("a cache warm row under build");
+        assert_eq!(warm["name"], "cache warm");
+        assert_eq!(warm["cells"][0], "2", "{warm}");
+        assert_eq!(
+            sheet["miss"], "last cache miss: rewind (turn 2, opus)",
+            "a ping is never the miss"
+        );
     }
 }

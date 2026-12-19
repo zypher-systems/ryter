@@ -16,6 +16,7 @@ pub mod doctor;
 pub mod error;
 pub mod event;
 pub mod failures;
+pub mod form;
 pub mod git;
 pub mod hooks;
 pub mod ids;
@@ -46,6 +47,7 @@ pub mod run;
 pub mod ryterignore;
 pub mod sandbox;
 pub mod schema;
+pub mod search;
 pub mod session;
 pub mod skill;
 pub mod spend;
@@ -63,6 +65,7 @@ pub mod trace;
 pub mod update;
 pub mod user_io;
 pub mod verbs;
+pub mod warm;
 
 pub use agent::{Agent, BtwAnswer, StopReason, TurnResult, UndoOutcome, tool_summary};
 pub use cancel::Cancel;
@@ -97,7 +100,7 @@ pub use memory::load_project_memory;
 pub use prompt::load_project_instructions;
 pub use role::Role;
 pub use sandbox::SandboxProfile;
-pub use session::{Session, SessionInfo, SpendRecord};
+pub use session::{CallDetail, CallKind, Session, SessionInfo, SpendRecord};
 pub use skill::{
     Skill, SlashCatalog, UserCommand, load_catalog, remove_catalog_entry, write_command,
     write_skill,

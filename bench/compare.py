@@ -169,13 +169,29 @@ def charge(run, stdout, price=None):
     out = {'usd': None, 'priced_by': None, 'input': 0, 'cached': 0, 'output': 0, 'calls': 0, 'complete': True,
            # Calls per host that served them, where the tool names one
            # (Ryter's spend events on OpenRouter): the host sets the price.
-           'hosts': {}}
+           'hosts': {},
+           # Each call's time to first token, and the output tokens and the
+           # milliseconds they streamed for, where the tool says (Ryter's
+           # spend events from 0.75.0): the speed columns.
+           'ttft_ms': [], 'generated_tokens': 0, 'generating_ms': 0}
     if run.tool == 'ryter':
         spend = [e for e in json_lines(stdout) if e.get('kind') == 'spend']
         for e in spend:
-            out['input'] += e.get('input_tokens', 0)
-            out['cached'] += e.get('cached_tokens', 0)
-            out['output'] += e.get('output_tokens', 0)
+            # A call whose provider sent no usage carries Ryter's estimate
+            # (0.75.0): a guess, so it stays out of the measured tokens.
+            if not e.get('estimated'):
+                out['input'] += e.get('input_tokens', 0)
+                out['cached'] += e.get('cached_tokens', 0)
+                out['output'] += e.get('output_tokens', 0)
+            ttft, duration = e.get('ttft_ms'), e.get('duration_ms')
+            if isinstance(ttft, int):
+                out['ttft_ms'].append(ttft)
+                # As `ryter bench` counts it: the output over the time from
+                # the first token to the end, never from an estimate.
+                if (isinstance(duration, int) and duration > ttft and not e.get('estimated')
+                        and e.get('output_tokens', 0) > 0):
+                    out['generated_tokens'] += e['output_tokens']
+                    out['generating_ms'] += duration - ttft
             if e.get('total_usd') is None or e.get('incomplete'):
                 out['complete'] = False
             if e.get('host'):
@@ -362,6 +378,9 @@ def summarize(report):
         priced = all(r.get('usd') is not None for r in done) and bool(done)
         usd = sum(r['usd'] for r in done) if priced else None
         hosts = {}
+        ttfts = [t for r in done for t in r.get('charge', {}).get('ttft_ms', [])]
+        generated = sum(r.get('charge', {}).get('generated_tokens', 0) for r in done)
+        generating = sum(r.get('charge', {}).get('generating_ms', 0) for r in done)
         for r in done:
             for host, calls in r.get('charge', {}).get('hosts', {}).items():
                 hosts[host] = hosts.get(host, 0) + calls
@@ -372,6 +391,9 @@ def summarize(report):
                      'median_minutes': statistics.median(r['seconds'] for r in done) / 60 if done else None,
                      # The tool's rounds with the model, as it counts them.
                      'median_rounds': statistics.median(r.get('charge', {}).get('calls', 0) for r in done) if done else None,
+                     # Only tools that report it (Ryter): None for the rest.
+                     'median_ttft_ms': statistics.median(ttfts) if ttfts else None,
+                     'tokens_per_second': generated * 1000 / generating if generated and generating else None,
                      'table_priced': any(r.get('charge', {}).get('priced_by') == 'table' for r in done),
                      'estimated': key.startswith('claude=')
                      or any(r.get('charge', {}).get('priced_by') == 'tool estimate' for r in done)})
@@ -390,8 +412,9 @@ def markdown(report):
              f'Budget ${budget:.2f}, spent {usd(report["total_usd"])}; '
              f'{report["timeout_seconds"]} s per task; one attempt per task'
              + (f'; the {report["level"]} tasks only' if report.get('level') else '') + '.', '',
-             '| Run | Solved | Cost | Cost per solved | Solved per $ | Median minutes | Median rounds | Timed out |',
-             '|---|---|---|---|---|---|---|---|']
+             '| Run | Solved | Cost | Cost per solved | Solved per $ | Median minutes | Median rounds '
+             '| Median TTFT | Tokens/s | Timed out |',
+             '|---|---|---|---|---|---|---|---|---|---|']
     summary = summarize(report)
     for s in summary:
         flag = (' *' if s['table_priced'] else '') + (' †' if s['estimated'] else '')
@@ -399,7 +422,10 @@ def markdown(report):
                      f'{usd(s["usd_per_solved"])} | '
                      f'{"—" if s["solved_per_usd"] is None else f"{s["solved_per_usd"]:.1f}"} | '
                      f'{"—" if s["median_minutes"] is None else f"{s["median_minutes"]:.1f}"} | '
-                     f'{"—" if s["median_rounds"] is None else f"{s["median_rounds"]:g}"} | {s["timed_out"]} |')
+                     f'{"—" if s["median_rounds"] is None else f"{s["median_rounds"]:g}"} | '
+                     f'{"—" if s["median_ttft_ms"] is None else f"{s["median_ttft_ms"] / 1000:.1f} s"} | '
+                     f'{"—" if s["tokens_per_second"] is None else f"{s["tokens_per_second"]:.0f}"} | '
+                     f'{s["timed_out"]} |')
     if any(s['table_priced'] for s in summary):
         lines += ['', '\\* priced from the token counts at the rates given: '
                   + ', '.join(f'`{m}` ${p["input"]}/{p["cached"]}/{p["output"]} per million input/cached/output'

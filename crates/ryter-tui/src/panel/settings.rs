@@ -266,6 +266,14 @@ impl Settings {
                 &sc.colors,
                 &sd.colors,
             ),
+            // What names a session (0.76.0): saved to settings.toml.
+            select(
+                "session_titles",
+                ryter_app::sidecar_settings::SESSION_TITLES_ROW,
+                &ryter_app::sidecar_settings::SESSION_TITLES,
+                &sc.session_titles,
+                &sd.session_titles,
+            ),
             Field::new("username", "username", Kind::Text(view.ui.username.clone()))
                 .origin(origin(&view.ui.username, &d.username)),
             select(
@@ -281,6 +289,21 @@ impl Settings {
                 .origin(origin(&view.ui.panel, &d.panel)),
             Field::new("bell", "bell on a question", Kind::Toggle(view.ui.bell))
                 .origin(origin(&view.ui.bell, &d.bell)),
+            // Desktop notifications (0.78.0): off until the user turns
+            // them on; saved to settings.toml.
+            select(
+                "notify",
+                ryter_app::notify::NOTIFY_ROW,
+                &ryter_app::notify::LEVELS,
+                &sc.notify,
+                &sd.notify,
+            ),
+            Field::new(
+                "notify_unfocused_only",
+                ryter_app::notify::UNFOCUSED_ROW,
+                Kind::Toggle(sc.notify_unfocused_only),
+            )
+            .origin(origin(&sc.notify_unfocused_only, &sd.notify_unfocused_only)),
             Field::new(
                 "nerd_font",
                 "nerd font icons",
@@ -308,6 +331,22 @@ impl Settings {
                 Kind::Toggle(view.ui.open_pages),
             )
             .origin(origin(&view.ui.open_pages, &d.open_pages)),
+            // The prompt cache (0.77.0): saved to settings.toml. Keeping
+            // it warm is off until the user turns it on: each ping is spend.
+            Field::new("g_cache", "prompt cache", Kind::Header),
+            select(
+                "cache_ttl",
+                ryter_app::sidecar_settings::CACHE_TTL_ROW,
+                &ryter_app::sidecar_settings::CACHE_TTLS,
+                &sc.cache_ttl,
+                &sd.cache_ttl,
+            ),
+            Field::new(
+                "keep_warm",
+                ryter_app::sidecar_settings::KEEP_WARM_ROW,
+                Kind::Toggle(sc.keep_warm),
+            )
+            .origin(origin(&sc.keep_warm, &sd.keep_warm)),
             // The diagnostic log (0.68.0): ~/.ryter/logs, never sent.
             Field::new("g_diag", "diagnostics · never sent", Kind::Header),
             select(
@@ -445,6 +484,21 @@ impl Settings {
         }
         if let Some(v) = sel("log_level") {
             sc.log_level = v;
+        }
+        if let Some(v) = sel("session_titles") {
+            sc.session_titles = v;
+        }
+        if let Some(v) = sel("cache_ttl") {
+            sc.cache_ttl = v;
+        }
+        if let Some(v) = toggle("keep_warm") {
+            sc.keep_warm = v;
+        }
+        if let Some(v) = sel("notify") {
+            sc.notify = v;
+        }
+        if let Some(v) = toggle("notify_unfocused_only") {
+            sc.notify_unfocused_only = v;
         }
         // Checked and tidied when saved (ryter_app::sidecar_settings): an
         // empty row is none set.
@@ -637,53 +691,103 @@ impl Panel for Settings {
 
     fn render(&self, _view: &View, width: u16, height: u16, theme: Theme) -> Body {
         let mut rows = self.form.render(usize::from(width), theme, true);
-        // What the chosen starting hat means, under the field that picks it.
-        let start = self.form.fields.iter().position(|f| f.id == "start_hat");
-        let mut start_rows = 0;
-        if let Some(at) = start {
-            let note = start_hat_note(&self.form.fields[at].value_text());
-            let after = (self.row_of(at) + 1).min(rows.len());
-            rows.insert(
-                after,
-                ratatui::text::Line::from(ratatui::text::Span::styled(
-                    format!("    {note}"),
-                    theme.panel_muted(),
+        // What a field's value means, in a line under it; and under the
+        // sandbox field, the profiles compared.
+        let note = |text: &str| {
+            vec![ratatui::text::Line::from(ratatui::text::Span::styled(
+                format!("    {text}"),
+                theme.panel_muted(),
+            ))]
+        };
+        let at = |id: &str| self.form.fields.iter().position(|f| f.id == id);
+        let mut inserts: Vec<(usize, Vec<ratatui::text::Line<'static>>)> = Vec::new();
+        if let Some(i) = at("start_hat") {
+            inserts.push((i, note(start_hat_note(&self.form.fields[i].value_text()))));
+        }
+        let sandbox = at("sandbox");
+        if let Some(i) = sandbox {
+            let chosen = self.form.fields[i].value_text();
+            inserts.push((i, sandbox_table(&chosen, usize::from(width), theme)));
+        }
+        if let Some(i) = at("session_titles") {
+            inserts.push((
+                i,
+                note(ryter_app::sidecar_settings::session_titles_note(
+                    &self.form.fields[i].value_text(),
                 )),
-            );
-            start_rows = 1;
+            ));
         }
-        // The sandbox profiles, compared, under the field that picks one.
-        let sandbox = self.form.fields.iter().position(|f| f.id == "sandbox");
+        // A longer note, wrapped to the panel.
+        let notes = |text: &str| -> Vec<ratatui::text::Line<'static>> {
+            wrap::wrap_plain(text, usize::from(width).saturating_sub(6))
+                .into_iter()
+                .flat_map(|l| note(&l))
+                .collect()
+        };
+        if let Some(i) = at("cache_ttl") {
+            inserts.push((
+                i,
+                notes(ryter_app::sidecar_settings::cache_ttl_note(
+                    &self.form.fields[i].value_text(),
+                )),
+            ));
+        }
+        if let Some(i) = at("keep_warm") {
+            let on = matches!(self.form.fields[i].kind, Kind::Toggle(true));
+            inserts.push((i, notes(&ryter_app::sidecar_settings::keep_warm_note(on))));
+        }
+        if let Some(i) = at("notify") {
+            inserts.push((
+                i,
+                notes(ryter_app::notify::level_note(
+                    &self.form.fields[i].value_text(),
+                )),
+            ));
+        }
+        if let Some(i) = at("notify_unfocused_only") {
+            let on = matches!(self.form.fields[i].kind, Kind::Toggle(true));
+            inserts.push((i, notes(ryter_app::notify::unfocused_note(on))));
+        }
+        inserts.sort_by_key(|(i, _)| *i);
+        // Each field given rows, with how many rows were added up to and
+        // under it; and the sandbox table's size.
+        let mut added: Vec<(usize, usize)> = Vec::new();
+        let mut shift = 0;
         let mut table_rows = 0;
-        if let Some(at) = sandbox {
-            let chosen = self.form.fields[at].value_text();
-            let table = sandbox_table(&chosen, usize::from(width), theme);
-            table_rows = table.len();
-            let after = self.row_of(at)
-                + 1
-                + usize::from(self.form.fields[at].error.is_some())
-                + start_rows;
-            let after = after.min(rows.len());
-            rows.splice(after..after, table);
+        for (i, lines) in inserts {
+            let after =
+                (self.row_of(i) + 1 + usize::from(self.form.fields[i].error.is_some()) + shift)
+                    .min(rows.len());
+            let n = lines.len();
+            if Some(i) == sandbox {
+                table_rows = n;
+            }
+            rows.splice(after..after, lines);
+            shift += n;
+            added.push((i, shift));
         }
+        // The rows added above field `field`.
+        let above = |field: usize| -> usize {
+            added
+                .iter()
+                .rev()
+                .find(|(i, _)| *i < field)
+                .map_or(0, |(_, s)| *s)
+        };
         let total = rows.len();
         let h = usize::from(height).max(1);
         // Keep the selected row visible. On the sandbox field, that is the
         // table under it too: aim at its middle.
-        let mut sel_row = self.row_of(self.form.selected);
-        if start.is_some_and(|at| self.form.selected > at) {
-            sel_row += start_rows;
-        }
-        match sandbox {
-            Some(at) if self.form.selected > at => sel_row += table_rows,
-            Some(at) if self.form.selected == at => sel_row += table_rows.div_ceil(2),
-            _ => {}
+        let selected = self.form.selected;
+        let mut sel_row = self.row_of(selected) + above(selected);
+        if sandbox == Some(selected) {
+            sel_row += table_rows.div_ceil(2);
         }
         let mut first = super::window(sel_row, total, h);
         // On a short panel the field itself stays in view, above as much of
         // the table as fits.
-        if let Some(at) = sandbox.filter(|at| *at == self.form.selected) {
-            first = first.min(self.row_of(at) + start_rows);
+        if let Some(i) = sandbox.filter(|i| *i == selected) {
+            first = first.min(self.row_of(i) + above(i));
         }
         let mut lines: Vec<_> = rows.into_iter().skip(first).take(h).collect();
         if self.confirm_discard {
@@ -950,6 +1054,126 @@ mod tests {
         assert_eq!(v.sidecar.browser, None);
     }
 
+    /// `notify` (0.78.0): off by default, with what each level does under
+    /// it in the window's words, and "only when unfocused" beside it, both
+    /// saved through the sidecar (settings.toml).
+    #[test]
+    fn the_notify_rows_are_changed_and_saved() {
+        use ryter_app::notify::{NOTIFY_ROW, UNFOCUSED_ROW, level_note, unfocused_note};
+        let mut v = view();
+        assert_eq!(v.sidecar.notify, "off");
+        assert!(v.sidecar.notify_unfocused_only);
+        let mut s = Settings::new(&v);
+        s.form.selected = at(&s, "notify");
+        let shown = rows(&s, &v, 90, 26).join("\n");
+        assert!(shown.contains(NOTIFY_ROW), "{shown}");
+        assert!(shown.contains("‹ off ›"), "{shown}");
+        assert!(shown.contains(level_note("off")), "{shown}");
+        s.form.adjust(1);
+        s.form.adjust(1);
+        let shown = rows(&s, &v, 90, 26).join("\n");
+        assert!(shown.contains("‹ question+done ›"), "{shown}");
+        s.form.selected = at(&s, "notify_unfocused_only");
+        let shown = rows(&s, &v, 90, 26).join("\n");
+        assert!(shown.contains(UNFOCUSED_ROW), "{shown}");
+        assert!(shown.contains(&unfocused_note(true)[..30]), "{shown}");
+        s.key(
+            KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE),
+            &mut v,
+        );
+        assert!(matches!(
+            s.key(ctrl_s(), &mut v),
+            Outcome::Act(Action::SaveSettings)
+        ));
+        assert_eq!(v.sidecar.notify, "question+done");
+        assert!(!v.sidecar.notify_unfocused_only);
+    }
+
+    /// `session titles` (0.76.0): first-message or plan, with what each
+    /// does under it in the words the window shows, saved through the
+    /// sidecar (settings.toml), and the rows below it still in view.
+    #[test]
+    fn the_session_titles_row_is_changed_and_saved() {
+        use ryter_app::sidecar_settings::{SESSION_TITLES_ROW, session_titles_note};
+        let mut v = view();
+        assert_eq!(v.sidecar.session_titles, "first-message");
+        let mut s = Settings::new(&v);
+        s.form.selected = at(&s, "session_titles");
+        let shown = rows(&s, &v, 90, 26).join("\n");
+        assert!(shown.contains(SESSION_TITLES_ROW), "{shown}");
+        assert!(shown.contains("‹ first-message ›"), "{shown}");
+        assert!(
+            shown.contains(session_titles_note("first-message")),
+            "{shown}"
+        );
+        s.form.adjust(1);
+        let shown = rows(&s, &v, 90, 26).join("\n");
+        assert!(shown.contains("‹ plan ›"), "{shown}");
+        assert!(shown.contains(session_titles_note("plan")), "{shown}");
+        assert!(matches!(
+            s.key(ctrl_s(), &mut v),
+            Outcome::Act(Action::SaveSettings)
+        ));
+        assert_eq!(v.sidecar.session_titles, "plan");
+        // The last row is reachable, past the notes added above it.
+        let mut s = Settings::new(&v);
+        assert_eq!(s.form.fields[at(&s, "session_titles")].value_text(), "plan");
+        s.form.selected = at(&s, "log_level");
+        let shown = rows(&s, &v, 90, 26).join("\n");
+        assert!(shown.contains("log level"), "{shown}");
+    }
+
+    /// The prompt cache's rows (0.77.0): the TTL, 5m or 1h, and keeping
+    /// it warm, off until turned on, each with what it does under it in
+    /// the window's words (a ping is spend, shown as cache warm), saved
+    /// through the sidecar (settings.toml).
+    #[test]
+    fn the_cache_rows_are_changed_and_saved() {
+        use ryter_app::sidecar_settings::{
+            CACHE_TTL_ROW, KEEP_WARM_ROW, cache_ttl_note, keep_warm_note,
+        };
+        let mut v = view();
+        assert_eq!(
+            (v.sidecar.cache_ttl.as_str(), v.sidecar.keep_warm),
+            ("5m", false)
+        );
+        let mut s = Settings::new(&v);
+        s.form.selected = at(&s, "cache_ttl");
+        let shown = rows(&s, &v, 90, 26).join("\n");
+        assert!(shown.contains("PROMPT CACHE"), "{shown}");
+        assert!(shown.contains(CACHE_TTL_ROW), "{shown}");
+        assert!(shown.contains("‹ 5m ›"), "{shown}");
+        assert!(shown.contains(cache_ttl_note("5m")), "{shown}");
+        assert!(shown.contains(KEEP_WARM_ROW), "{shown}");
+        assert!(shown.contains(&keep_warm_note(false)), "{shown}");
+        s.form.adjust(1);
+        let shown = rows(&s, &v, 90, 26).join("\n");
+        assert!(shown.contains("‹ 1h ›"), "{shown}");
+        assert!(shown.contains("2× input"), "{shown}");
+        s.form.selected = at(&s, "keep_warm");
+        s.key(
+            KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE),
+            &mut v,
+        );
+        let shown = rows(&s, &v, 90, 26).join("\n");
+        assert!(shown.contains("cache warm"), "{shown}");
+        assert!(!shown.contains(&keep_warm_note(false)), "{shown}");
+        assert!(matches!(
+            s.key(ctrl_s(), &mut v),
+            Outcome::Act(Action::SaveSettings)
+        ));
+        assert_eq!(
+            (v.sidecar.cache_ttl.as_str(), v.sidecar.keep_warm),
+            ("1h", true)
+        );
+        let s = Settings::new(&v);
+        assert_eq!(s.form.fields[at(&s, "cache_ttl")].value_text(), "1h");
+        assert!(matches!(
+            s.form.fields[at(&s, "keep_warm")].kind,
+            Kind::Toggle(true)
+        ));
+    }
+
     fn at(s: &Settings, id: &str) -> usize {
         s.form.fields.iter().position(|f| f.id == id).unwrap()
     }
@@ -1061,6 +1285,7 @@ mod tests {
             tools: None,
             images: None,
             runtime: None,
+            reasoning: None,
         };
         picker.on_notice(
             &super::super::Notice::Models {

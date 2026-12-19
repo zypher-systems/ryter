@@ -1,6 +1,8 @@
 //! The list of project files that opens when `@` is typed in the composer
 //! (#219). The files and their order come from `ryter_core::mention`, as
-//! the window's list does.
+//! the window's list does. The running MCP servers' resources are offered
+//! in it too, as `@server:uri` (0.79.0), ahead of the files once the query
+//! names a server.
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -22,8 +24,11 @@ pub const ROWS: usize = 8;
 pub struct Popup {
     /// The mention under the cursor.
     pub typing: Typing,
-    /// The files that match it, best first.
+    /// What matches it, best first: the MCP resources (`server:uri`), then
+    /// the files.
     pub matches: Vec<String>,
+    /// How many of [`Self::matches`] are MCP resources, at its head.
+    pub resources: usize,
     /// Highlighted row.
     pub selected: usize,
     /// The project is being walked: the matches may change.
@@ -42,11 +47,18 @@ pub fn refresh(view: &mut View) {
     } else {
         None
     };
-    let (Some(typing), Some(root)) = (typing, view.workspace.clone()) else {
+    let Some(typing) = typing else {
         view.mention = None;
         view.mention_closed = None;
         return;
     };
+    let resources = mention::rank_resources(&view.mcp_resources, &typing.query, ROWS);
+    let root = view.workspace.clone();
+    if root.is_none() && resources.is_empty() {
+        view.mention = None;
+        view.mention_closed = None;
+        return;
+    }
     // Esc closed the list for this mention: it stays closed until another.
     if view.mention_closed == Some(typing.start) {
         view.mention = None;
@@ -55,12 +67,20 @@ pub fn refresh(view: &mut View) {
     view.mention_closed = None;
     // The walk runs on a thread of its own: the keys never wait for it.
     // An old list is offered while it is walked again.
-    let index = view
-        .mention_index
-        .get_or_insert_with(mention::FileIndex::new);
-    let generation = index.generation();
-    let found = index.matches(&root, &typing.query, 50);
-    let matches = found.files;
+    let (files, reading, generation) = match &root {
+        Some(root) => {
+            let index = view
+                .mention_index
+                .get_or_insert_with(mention::FileIndex::new);
+            let generation = index.generation();
+            let found = index.matches(root, &typing.query, 50);
+            (found.files, found.reading, generation)
+        }
+        None => (Vec::new(), false, 0),
+    };
+    let count = resources.len();
+    let mut matches = resources;
+    matches.extend(files);
     let selected = match &view.mention {
         Some(p) if p.typing.query == typing.query && p.typing.start == typing.start => {
             p.selected.min(matches.len().saturating_sub(1))
@@ -70,8 +90,9 @@ pub fn refresh(view: &mut View) {
     view.mention = Some(Popup {
         typing,
         matches,
+        resources: count,
         selected,
-        reading: found.reading,
+        reading,
         generation,
     });
 }
@@ -150,7 +171,14 @@ pub fn draw(frame: &mut Frame, ground: Rect, composer_top: u16, view: &View, the
         frame,
         area,
         &Chrome {
-            title: "Files".into(),
+            title: if p.resources == 0 {
+                "Files"
+            } else if p.resources == p.matches.len() {
+                "MCP resources"
+            } else {
+                "Files and MCP resources"
+            }
+            .into(),
             status: format!("{} shown", p.matches.len().min(ROWS)),
             legend: String::new(),
             border: theme.panel_border,
@@ -182,8 +210,20 @@ pub fn draw(frame: &mut Frame, ground: Rect, composer_top: u16, view: &View, the
         };
         let base = Style::default().fg(theme.fg).bg(bg);
         let mark = Style::default().fg(theme.accent).bg(bg);
+        // A resource says its name too, where it is not its address.
+        let name = if i < p.resources {
+            view.mcp_resources
+                .iter()
+                .find(|r| r.mention() == *path)
+                .filter(|r| !r.name.is_empty() && r.name != r.uri)
+                .map(|r| format!("  {}", r.name))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
         let label = wrap::truncate(&format!("@{path}"), w.saturating_sub(2));
-        let pad = w.saturating_sub(2 + wrap::width(&label));
+        let name = wrap::truncate(&name, w.saturating_sub(2 + wrap::width(&label)));
+        let pad = w.saturating_sub(2 + wrap::width(&label) + wrap::width(&name));
         lines.push(Line::from(vec![
             Span::styled(if selected { "›" } else { " " }, mark),
             Span::styled(" ", base),
@@ -195,6 +235,7 @@ pub fn draw(frame: &mut Frame, ground: Rect, composer_top: u16, view: &View, the
                     base
                 },
             ),
+            Span::styled(name, Style::default().fg(theme.dim).bg(bg)),
             Span::styled(" ".repeat(pad), base),
         ]));
     }
@@ -211,7 +252,17 @@ pub fn draw(frame: &mut Frame, ground: Rect, composer_top: u16, view: &View, the
     ))];
     if foot == 2 {
         foot_lines.push(Line::from(Span::styled(
-            wrap::truncate(&format!(" {}", mention::HINT), w),
+            wrap::truncate(
+                &format!(
+                    " {}",
+                    if p.resources > 0 {
+                        mention::RESOURCE_HINT
+                    } else {
+                        mention::HINT
+                    }
+                ),
+                w,
+            ),
             theme.panel_muted(),
         )));
     }

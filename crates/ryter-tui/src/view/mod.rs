@@ -226,6 +226,8 @@ pub struct View {
     /// The edit row `Alt+↑`/`Alt+↓` picked (a message id): `Alt+E` opens
     /// its file in the editor.
     pub picked_edit: Option<u64>,
+    /// `Ctrl+F`'s bar, while it is open (0.76.0).
+    pub find: Option<crate::find::FindBar>,
     /// Project path shown in the header (`~/workspace/ryter`).
     pub cwd: String,
     /// Current git branch, if any.
@@ -330,6 +332,11 @@ pub struct View {
     pub session_id: String,
     /// Session title.
     pub session_title: String,
+    /// What may earn a desktop notification (0.78.0, `[ui] notify`),
+    /// waiting for the loop: it decides with the terminal's focus.
+    pub alerts: Vec<ryter_app::notify::Alert>,
+    /// Follows the turn for its end: done, failed or stopped.
+    pub turn_watch: ryter_app::notify::TurnWatch,
     /// Inbound MCP enabled.
     pub mcp_inbound: bool,
     /// Configured TCP bind (`127.0.0.1:8765`).
@@ -340,6 +347,10 @@ pub struct View {
     pub mcp_servers: BTreeMap<String, ryter_core::McpServerConfig>,
     /// Each outbound server's state, as the engine last told it.
     pub mcp_status: BTreeMap<String, ryter_core::McpServerState>,
+    /// The resources the running servers offer, for the `@` list (0.79.0).
+    pub mcp_resources: Vec<ryter_core::mcp::McpResource>,
+    /// The prompts the running servers offer, for the palette (0.79.0).
+    pub mcp_prompts: Vec<ryter_core::mcp::McpPrompt>,
     /// Named inbound bearer tokens (full secret; panel masks unless revealed).
     pub mcp_tokens: Vec<(String, String)>,
     /// Token name to show in the clear.
@@ -350,8 +361,14 @@ pub struct View {
     pub spend_by_conn: BTreeMap<String, f64>,
     /// `(calls, input, output, cached, usd)` by role.
     pub spend_rows_role: BTreeMap<String, SpendRow>,
-    /// Same by connection.
+    /// Same by connection (`connection · host` where a router names one).
     pub spend_rows_conn: BTreeMap<String, SpendRow>,
+    /// This session's spend rows, oldest first: the log on resume, and each
+    /// call as its spend event comes.
+    pub spend_records: Vec<ryter_core::SpendRecord>,
+    /// The spend review made from [`Self::spend_records`] (ryter-app's,
+    /// the one the window and `ryter spend --json` show).
+    pub spend_view: ryter_app::spend_view::SpendView,
     /// Calls with unknown price (`R-POP-45`).
     pub unpriced_calls: u32,
     /// `[limits] rounds`: model rounds one message may use (0 = no cap).
@@ -457,17 +474,11 @@ pub struct View {
     /// A step with no row of its own went by since the model last wrote:
     /// what it writes next starts a new paragraph.
     pub text_parted: bool,
-}
-
-/// The `/spend` row a call goes in under "by connection": the connection,
-/// and the host that served it where a router named one. OpenRouter serves
-/// one model from hosts whose prices differ by an order of magnitude, so
-/// the host is where a bill is explained.
-pub fn connection_row(connection: &str, host: Option<&str>) -> String {
-    match host {
-        Some(h) if !h.is_empty() => format!("{connection} · {h}"),
-        _ => connection.to_string(),
-    }
+    /// `/effort` for the next message (0.77.0), as the worker last said:
+    /// used up when that message is sent.
+    pub effort_next: Option<String>,
+    /// `/effort … session`, as the worker last said.
+    pub effort_session: Option<String>,
 }
 
 /// Aggregated spend row for `/spend`.
@@ -490,6 +501,33 @@ pub struct SpendRow {
 }
 
 impl View {
+    /// Make the spend review again from [`Self::spend_records`], and the
+    /// `/spend` panel's mode and connection rows from it.
+    pub fn refresh_spend(&mut self) {
+        self.spend_view = ryter_app::spend_view::SpendView::of(&self.spend_records);
+        let row = |f: &ryter_app::spend_view::Figures| SpendRow {
+            calls: f.calls,
+            input: f.input_tokens,
+            output: f.output_tokens,
+            cached: f.cached_tokens,
+            written: f.cache_write_tokens,
+            usd: f.usd,
+            unpriced: f.unpriced,
+        };
+        self.spend_rows_role = self
+            .spend_view
+            .by_mode
+            .iter()
+            .map(|g| (role_label(&g.name).to_string(), row(&g.figures)))
+            .collect();
+        self.spend_rows_conn = self
+            .spend_view
+            .by_host
+            .iter()
+            .map(|g| (g.name.clone(), row(&g.figures)))
+            .collect();
+    }
+
     /// Empty session chrome for tests / startup.
     /// The seats that can have a model of their own, after the first (the
     /// model the rest follow): the hats.
@@ -530,6 +568,22 @@ impl View {
             .filter(|r| r.is_override())
             .and_then(|r| r.model.as_deref())
             .unwrap_or(&self.model)
+    }
+
+    /// The connection `hat` runs on: its own where the user gave it one,
+    /// otherwise the session's.
+    pub fn connection_of(&self, hat: ryter_core::Role) -> &str {
+        self.hats
+            .get(hat.as_str())
+            .filter(|r| r.is_override())
+            .and_then(|r| r.connection.as_deref())
+            .unwrap_or(&self.connection)
+    }
+
+    /// What the status says of an effort chosen with `/effort` (0.77.0),
+    /// in the window's words: `effort high · next message`.
+    pub fn effort_status(&self) -> Option<String> {
+        ryter_app::effort::status(self.effort_next.as_deref(), self.effort_session.as_deref())
     }
 
     /// The hat whose model is working: the agent's own while a turn runs,
@@ -598,6 +652,7 @@ impl View {
             cancelling: false,
             diffs_expanded: false,
             picked_edit: None,
+            find: None,
             cwd,
             git_branch: None,
             perm_mode: "ask".into(),
@@ -643,17 +698,23 @@ impl View {
             mcp_listen: None,
             session_id: String::new(),
             session_title: String::new(),
+            alerts: Vec::new(),
+            turn_watch: ryter_app::notify::TurnWatch::default(),
             mcp_inbound: true,
             mcp_bind: None,
             mcp_tcp_listen: None,
             mcp_servers: BTreeMap::new(),
             mcp_status: BTreeMap::new(),
+            mcp_resources: Vec::new(),
+            mcp_prompts: Vec::new(),
             mcp_tokens: Vec::new(),
             mcp_reveal: None,
             spend_by_role: BTreeMap::new(),
             spend_by_conn: BTreeMap::new(),
             spend_rows_role: BTreeMap::new(),
             spend_rows_conn: BTreeMap::new(),
+            spend_records: Vec::new(),
+            spend_view: Default::default(),
             unpriced_calls: 0,
             rounds: 150,
             rounds_from_flag: false,
@@ -698,6 +759,8 @@ impl View {
             todos: Vec::new(),
             auto: false,
             text_parted: false,
+            effort_next: None,
+            effort_session: None,
         }
     }
 
@@ -865,6 +928,65 @@ impl View {
         }
     }
 
+    /// Take the engine's word on the outbound MCP servers: each one's
+    /// state, and what the running ones offer (their resources for the `@`
+    /// list, their prompts for the palette).
+    pub fn take_mcp_status(&mut self, servers: &[ryter_core::mcp::McpServerStatus]) {
+        self.mcp_status = servers
+            .iter()
+            .map(|s| (s.name.clone(), s.state.clone()))
+            .collect();
+        self.mcp_resources = servers
+            .iter()
+            .flat_map(|s| s.resources.iter().cloned())
+            .collect();
+        self.mcp_prompts = servers
+            .iter()
+            .flat_map(|s| s.prompts.iter().cloned())
+            .collect();
+    }
+
+    /// Send `/mcp__server__prompt` (0.79.0): the worker gets the prompt's
+    /// text from its server and sends that. It is a message of its own, so
+    /// it waits for no turn: while one is under way, or messages wait, it
+    /// goes back on the prompt to send after. The line as typed is the
+    /// user's message; the tray goes with it.
+    pub fn submit_mcp_prompt(&mut self, call: ryter_app::slash::McpPromptCall) -> Action {
+        if self.queued.route(self.turn_state(), true) != ryter_app::Route::Send {
+            let name = ryter_core::mcp::prompt_command(&call.server, &call.prompt);
+            self.warn(ryter_app::slash::mcp_prompt_waits(&name));
+            self.composer.set_text(&call.shown);
+            return Action::None;
+        }
+        // Its arguments, checked here when the server's list has the
+        // prompt, so a missing one is said before anything starts.
+        if let Some(p) = self
+            .mcp_prompts
+            .iter()
+            .find(|p| p.server == call.server && p.name == call.prompt)
+            && let Err(why) = ryter_app::slash::bind_prompt_args(&call, &p.arguments)
+        {
+            self.warn(why);
+            self.composer
+                .set_text(&format!("{} ", call.shown.trim_end()));
+            return Action::None;
+        }
+        self.history.push(&call.shown);
+        if !self.attachments.is_empty() {
+            self.sent = Some((self.attachments.clone(), call.shown.clone()));
+        }
+        let parts = self.attachments.take();
+        self.begin_turn(call.shown.clone());
+        if !parts.is_empty()
+            && let Some(m) = self.messages.last_mut()
+        {
+            m.meta.media = parts.iter().map(|p| p.info().tag()).collect();
+            m.touch();
+        }
+        self.outgoing = parts;
+        Action::McpPrompt(call)
+    }
+
     /// Start a turn from user text: push the message, anchor, mark busy.
     pub fn submit_user(&mut self, shown: String, expanded: String) -> Action {
         // A pick belongs to what was on screen before this message: it
@@ -955,6 +1077,13 @@ impl View {
     /// Recording it in the prompt history is the caller's: a queued message
     /// was recorded when it was queued.
     fn start_turn(&mut self, shown: String, expanded: String) -> Action {
+        self.begin_turn(shown);
+        Action::Submit(expanded)
+    }
+
+    /// [`Self::start_turn`]'s screen half: `shown` as the user's message,
+    /// and busy.
+    fn begin_turn(&mut self, shown: String) {
         self.picked_edit = None;
         self.turn += 1;
         let turn = self.turn;
@@ -963,7 +1092,6 @@ impl View {
         self.busy = true;
         self.cancelling = false;
         self.activity.start(turn, self.now_ms);
-        Action::Submit(expanded)
     }
 
     /// Hold a message until the turn under way is done (`Ctrl+N`); with no
@@ -1117,6 +1245,7 @@ impl View {
         self.rack = ryter_core::rack::Rack::default();
         self.messages.clear();
         self.picked_edit = None;
+        self.find = None;
         self.reasoning.clear();
         self.history.clear();
         self.turn = 0;
@@ -1389,6 +1518,7 @@ fn model_row(id: &str, window: u64, input: f64, output: f64) -> ryter_core::Mode
         tools: None,
         images: None,
         runtime: None,
+        reasoning: None,
     }
 }
 

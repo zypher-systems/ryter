@@ -307,6 +307,9 @@ pub struct ServerEdit {
     pub env: BTreeMap<String, Option<String>>,
     /// Seconds a tool call may run; `None` is the default (120).
     pub timeout_secs: Option<u64>,
+    /// A trusted project's server, sent to a screen to tag it. What a
+    /// screen sends back here is not read: the loaded server decides.
+    pub project: bool,
 }
 
 impl std::fmt::Debug for ServerEdit {
@@ -318,6 +321,7 @@ impl std::fmt::Debug for ServerEdit {
             .field("enabled", &self.enabled)
             .field("env", &self.env.keys().collect::<Vec<_>>())
             .field("timeout_secs", &self.timeout_secs)
+            .field("project", &self.project)
             .finish()
     }
 }
@@ -491,6 +495,7 @@ fn build(edit: &ServerEdit, old: Option<&McpServerConfig>) -> Result<McpServerCo
             .unwrap_or_else(|| old.is_none_or(|o| o.enabled)),
         env,
         timeout_secs: edit.timeout_secs,
+        project: false,
     })
 }
 
@@ -502,6 +507,11 @@ pub fn edit_server(
     was: Option<&str>,
     edit: &ServerEdit,
 ) -> Result<String, String> {
+    // A trusted project's server is its `.ryter/config.toml`'s: changed
+    // here it would be saved as the user's, to start in every project.
+    if was.is_some_and(|w| servers.get(w).is_some_and(|o| o.project)) {
+        return Err(crate::wording::PROJECT_SERVER_KEPT.into());
+    }
     // A name kept as it was stays as written, even one config.toml gave
     // characters a new name can't have; a new or changed name is made safe.
     let name = match was {
@@ -539,6 +549,7 @@ pub fn masked(server: &McpServerConfig) -> ServerEdit {
         enabled: Some(server.enabled),
         env: server.env.keys().map(|k| (k.clone(), None)).collect(),
         timeout_secs: server.timeout_secs,
+        project: server.project,
     }
 }
 
@@ -556,13 +567,17 @@ pub fn masked_all(servers: &BTreeMap<String, McpServerConfig>) -> BTreeMap<Strin
 
 /// The servers a screen sent back whole (a toggle, a removal), each
 /// kept env value taken from the one saved under the same name. A server
-/// not in `edits` is gone.
+/// not in `edits` is gone, but for a trusted project's: those stay as
+/// they were loaded, whatever the screen sent for them.
 pub fn merge_servers(
     old: &BTreeMap<String, McpServerConfig>,
     edits: &BTreeMap<String, ServerEdit>,
 ) -> Result<BTreeMap<String, McpServerConfig>, String> {
     let mut out = BTreeMap::new();
     for (name, edit) in edits {
+        if old.get(name).is_some_and(|o| o.project) {
+            continue;
+        }
         // A saved server keeps its name as written (config.toml's names are
         // not checked); only one the session doesn't know is made safe.
         let name = if old.contains_key(name) {
@@ -576,7 +591,7 @@ pub fn merge_servers(
         let server = build(edit, old.get(&name)).map_err(|e| format!("{name}: {e}"))?;
         out.insert(name, server);
     }
-    Ok(out)
+    Ok(ryter_core::config::with_project_servers(old, out))
 }
 
 #[cfg(test)]
@@ -725,6 +740,7 @@ mod tests {
                 .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
                 .collect(),
             timeout_secs: None,
+            project: false,
         }
     }
 

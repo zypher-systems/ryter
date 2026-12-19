@@ -25,6 +25,10 @@ tauri = { version = "2", features = [] }
 # one), through the gtk crate Tauri already links on Linux.
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"
+# Desktop notifications ([ui] notify, 0.78.0) through the desktop's
+# org.freedesktop.Notifications service: the same dbus crate tao already
+# links for Tauri, so nothing new is built or downloaded.
+dbus = "0.9"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

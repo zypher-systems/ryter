@@ -148,6 +148,35 @@ class Charges(unittest.TestCase):
         self.assertFalse(c['complete'])
         self.assertIsNone(charge(Run('ryter=c:m'), 'not json\n')['usd'])
 
+    def test_ryter_says_how_fast_each_call_came(self):
+        out = lines({'kind': 'spend', 'total_usd': 0.01, 'incomplete': False, 'input_tokens': 1, 'cached_tokens': 0,
+                     'output_tokens': 100, 'model': 'm', 'ttft_ms': 400, 'duration_ms': 2400},
+                    {'kind': 'spend', 'total_usd': 0.01, 'incomplete': False, 'input_tokens': 1, 'cached_tokens': 0,
+                     'output_tokens': 900, 'model': 'm', 'ttft_ms': 800, 'duration_ms': 1800, 'estimated': True},
+                    {'kind': 'spend', 'total_usd': 0.01, 'incomplete': False, 'input_tokens': 1, 'cached_tokens': 0,
+                     'output_tokens': 5, 'model': 'm'})
+        c = charge(Run('ryter=c:m'), out)
+        self.assertEqual(c['ttft_ms'], [400, 800])
+        self.assertEqual((c['generated_tokens'], c['generating_ms']), (100, 2000), 'an estimate is not a speed')
+        self.assertEqual((c['input'], c['output']), (2, 105), 'an estimate is not counted in the tokens')
+        self.assertEqual(c['calls'], 3)
+        report = {'runs': ['ryter=c:m', 'claude=s'],
+                  'tasks': {'a': {'results': {'ryter=c:m': {'solved': True, 'usd': 0.03, 'seconds': 60, 'charge': c},
+                                              'claude=s': {'solved': True, 'usd': 0.03, 'seconds': 60,
+                                                           'charge': {'calls': 1}}}},
+                            # A task that never finished: no `solved`, so its calls
+                            # count in no column, the speed ones included.
+                            'b': {'results': {'ryter=c:m': {'error': 'gone', 'seconds': 5,
+                                                            'charge': {'ttft_ms': [9000],
+                                                                       'generated_tokens': 10,
+                                                                       'generating_ms': 1000}}}}}}
+        rows = {s['run']: s for s in summarize(report)}
+        self.assertEqual(rows['ryter=c:m']['tasks'], 1)
+        self.assertEqual(rows['ryter=c:m']['median_ttft_ms'], 600)
+        self.assertAlmostEqual(rows['ryter=c:m']['tokens_per_second'], 50.0)
+        self.assertIsNone(rows['claude=s']['median_ttft_ms'])
+        self.assertIsNone(rows['claude=s']['tokens_per_second'])
+
     def test_ryter_names_the_hosts_that_served_it(self):
         out = lines({'kind': 'spend', 'total_usd': 0.02, 'incomplete': False, 'input_tokens': 1, 'cached_tokens': 0,
                      'output_tokens': 1, 'model': 'm', 'host': 'Baseten'},
@@ -265,9 +294,9 @@ class Summary(unittest.TestCase):
     def test_the_markdown_has_the_summary_the_matrix_and_the_rates(self):
         md = markdown(self.report())
         self.assertIn('# Tasks solved per dollar — 2026-10-22', md)
-        self.assertIn('| `ryter=c:m` | 2/2 | $0.300 | $0.150 | 6.7 | 1.5 | 5 | 0 |', md)
-        self.assertIn('| `codex=g` | 0/1 | $0.050 * | — | 0.0 | 10.0 | 4 | 1 |', md)
-        self.assertIn('| `claude=s` | 1/2 | $0.550 † | $0.550 | 1.8 | 1.0 | 4 | 0 |', md)
+        self.assertIn('| `ryter=c:m` | 2/2 | $0.300 | $0.150 | 6.7 | 1.5 | 5 | — | — | 0 |', md)
+        self.assertIn('| `codex=g` | 0/1 | $0.050 * | — | 0.0 | 10.0 | 4 | — | — | 1 |', md)
+        self.assertIn('| `claude=s` | 1/2 | $0.550 † | $0.550 | 1.8 | 1.0 | 4 | — | — | 0 |', md)
         self.assertIn("† the tool's own estimate of the cost at list prices", md)
         self.assertIn('`g` $2.0/0.2/10.0 per million', md)
         self.assertIn('| a | ✓ $0.100 | ✓ $0.300 | ✗ $0.050 (timed out) |', md)

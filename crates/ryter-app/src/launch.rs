@@ -270,6 +270,34 @@ pub struct Engine {
     pub host: Arc<SessionHost>,
     /// Tries a chosen model and answers on `events`, even while a turn runs.
     pub checks: ModelChecks,
+    /// Set when the worker has stopped, its session's end heard.
+    pub stopped: Stopped,
+}
+
+/// Whether the worker has stopped: a closing screen waits on it, a short
+/// while, so the SessionEnd hooks run before the program is gone.
+#[derive(Clone, Default)]
+pub struct Stopped(Arc<(Mutex<bool>, std::sync::Condvar)>);
+
+impl Stopped {
+    fn set(&self) {
+        let (done, cv) = &*self.0;
+        if let Ok(mut d) = done.lock() {
+            *d = true;
+        }
+        cv.notify_all();
+    }
+
+    /// Wait up to `most` for the worker to stop; whether it did.
+    pub fn wait(&self, most: std::time::Duration) -> bool {
+        let (done, cv) = &*self.0;
+        let Ok(d) = done.lock() else {
+            return false;
+        };
+        cv.wait_timeout_while(d, most, |d| !*d)
+            .map(|(d, _)| *d)
+            .unwrap_or(false)
+    }
 }
 
 /// Start the worker on the prepared session, ask it for the model list,
@@ -356,7 +384,12 @@ pub fn spawn(s: Spawn<'_>) -> Engine {
         user_io,
     };
     let _ = work.send(Work::ListModels);
-    std::thread::spawn(move || worker::run(init));
+    let stopped = Stopped::default();
+    let done = stopped.clone();
+    std::thread::spawn(move || {
+        worker::run(init);
+        done.set();
+    });
 
     let host = Arc::new(SessionHost::new(
         work.clone(),
@@ -374,12 +407,25 @@ pub fn spawn(s: Spawn<'_>) -> Engine {
         steer,
         host,
         checks,
+        stopped,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A close waits for the worker's stop, and no longer than it says.
+    #[test]
+    fn a_close_waits_for_the_worker_to_stop() {
+        let stopped = Stopped::default();
+        assert!(!stopped.wait(std::time::Duration::from_millis(20)));
+        let done = stopped.clone();
+        let t = std::thread::spawn(move || done.set());
+        assert!(stopped.wait(std::time::Duration::from_secs(10)));
+        t.join().unwrap();
+        assert!(stopped.wait(std::time::Duration::ZERO));
+    }
 
     /// A session opens by id only in its own project: another project's,
     /// an unknown id and an ambiguous prefix are each said, and the caller

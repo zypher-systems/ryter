@@ -322,6 +322,35 @@ function drawModel() {
   chip.title = `${seat.connection} · ${seat.model} (choose another: every mode follows it)`;
 }
 
+// The effort chip (0.77.0): what /effort chose, in the status row's words
+// (ryter-app's effort::status), or auto: the mode's and the model's.
+function drawEffort() {
+  const chip = $("effort-chip");
+  const e = S.effort || {};
+  chip.textContent = e.status || "effort auto";
+  chip.classList.toggle("on", !!e.status);
+  chip.title = (e.status ? e.status + " · " : "") + "Reasoning effort for the next message, or the session (/effort)";
+}
+
+// The chip's menu, from the session (`effort_menu`): auto, each level the
+// mode's model takes, then the model's own, for the next message or the
+// rest of the session. Each pick is /effort's words.
+function effortMenu(m) {
+  const state = m.state || {};
+  const word = (c) => c.choice || "auto";
+  const rows = (scope, now) => m.choices.map((c) => ({
+    label: ((now || null) === (c.choice || null) ? "● " : "○ ") + c.label,
+    run: () => call("effort", { args: word(c) + (scope === "session" ? " session" : "") }),
+  }));
+  popMenu($("effort-chip"), [
+    { note: "Effort · " + m.model },
+    { note: "For the next message" },
+    ...rows("next", state.next),
+    { note: "For the rest of the session" },
+    ...rows("session", state.session),
+  ]);
+}
+
 // What the session had cost when it was shown: its saved total on resume
 // and at startup, nothing for a new one. Spend events add to it.
 function setSpend(sp) {
@@ -331,31 +360,178 @@ function setSpend(sp) {
 
 function drawSpend() {
   $("spend").textContent = usd(S.spend) + (S.spendUnknown ? "+" : "");
-  $("spend").title = S.spendUnknown
+  $("spend").title = (S.spendUnknown
     ? "What this session has cost; some calls had no price, so it is at least this"
-    : "What this session has cost";
+    : "What this session has cost") + " · click for the Spend sheet";
 }
 
+// The sessions list (0.76.0): pinned ones first, a page of them at a time
+// (Show more), the archived ones under their own disclosure at the bottom.
+// The filter box above it narrows the titles; a word no title has is
+// looked for in what was said (ryter-core's Session::search, through the
+// bridge), each hit with the words around it.
+const PAGE = 50;
+const SL = { shown: PAGE, archivedShown: PAGE, archivedOpen: false, filter: "", search: null, timer: null };
+
+// A new list (a delete, a new turn, a pin, an archive) can change what a
+// search finds, so the last answer is dropped and, if the box still needs
+// one, asked for again.
 function drawSessions(rows) {
+  S.sessionRows = rows || [];
+  SL.search = null;
+  drawSessionList();
+  const q = SL.filter.trim();
+  if (wantsSearch(q)) askSearch(q, 0);
+}
+
+// Words no title has: those are looked for in what was said.
+function wantsSearch(q) {
+  const lq = q.toLowerCase();
+  return !!q && !(S.sessionRows || []).some((r) => (r.title || "").toLowerCase().includes(lq));
+}
+
+function askSearch(q, wait) {
+  clearTimeout(SL.timer);
+  SL.timer = setTimeout(() => call("search_sessions", { query: q }), wait);
+}
+
+function sessRow(r) {
+  const more = el("button", { type: "button", class: "ibtn sess-more", title: "Rename, pin, archive or delete", "aria-label": "Session actions" }, "⋯");
+  more.addEventListener("click", (e) => { e.stopPropagation(); sessionMenu(r, more); });
+  return el("div", { class: "sess-row" },
+    el("button", {
+      type: "button", class: "sess", "data-id": r.id, "aria-current": r.id === S.sessionId ? "true" : null,
+      title: r.title, onclick: () => resume(r.id),
+    },
+    el("span", { class: "sess-title" }, r.title || "untitled"),
+    el("span", { class: "sess-meta" },
+      r.pinned ? el("span", { class: "sess-pin", title: "Pinned: no /storage cleanup removes it" }, "pinned · ") : null,
+      `${ago(r.updated_ms)} · ${r.messages} message${r.messages === 1 ? "" : "s"}`)),
+    more);
+}
+
+// `rows` a page at a time: `shown` of them, then Show more.
+function pageOf(rows, shown, more) {
+  const out = rows.slice(0, shown).map(sessRow);
+  if (rows.length > shown) {
+    const left = rows.length - shown;
+    out.push(el("button", { type: "button", class: "sess-more-rows", onclick: more },
+      `Show more (${left} more)`));
+  }
+  return out;
+}
+
+function drawSessionList() {
   const list = $("session-list");
+  const rows = S.sessionRows || [];
   list.replaceChildren();
-  if (!rows || !rows.length) {
+  const q = SL.filter.trim();
+  if (q) {
+    const lq = q.toLowerCase();
+    const titled = rows.filter((r) => (r.title || "").toLowerCase().includes(lq));
+    if (titled.length) {
+      list.append(...titled.map(sessRow));
+      return;
+    }
+    drawHits(list, q);
+    return;
+  }
+  if (!rows.length) {
     list.append(el("div", { class: "empty" }, "No earlier sessions here."));
     return;
   }
-  S.sessionRows = rows;
-  for (const r of rows) {
-    const more = el("button", { type: "button", class: "ibtn sess-more", title: "Rename or delete", "aria-label": "Session actions" }, "⋯");
-    more.addEventListener("click", (e) => { e.stopPropagation(); sessionMenu(r, more); });
-    list.append(el("div", { class: "sess-row" },
-      el("button", {
-        type: "button", class: "sess", "data-id": r.id, "aria-current": r.id === S.sessionId ? "true" : null,
-        title: r.title, onclick: () => resume(r.id),
-      },
-      el("span", { class: "sess-title" }, r.title || "untitled"),
-      el("span", { class: "sess-meta" }, `${ago(r.updated_ms)} · ${r.messages} message${r.messages === 1 ? "" : "s"}`)),
-      more));
+  const live = rows.filter((r) => !r.archived);
+  const gone = rows.filter((r) => r.archived);
+  if (!live.length) list.append(el("div", { class: "empty" }, "No sessions outside the archive."));
+  list.append(...pageOf(live, SL.shown, () => { SL.shown += PAGE; drawSessionList(); }));
+  if (gone.length) {
+    const box = el("details", { class: "sess-archived", open: SL.archivedOpen ? true : null },
+      el("summary", { title: "Archived sessions: still searched, and nothing in them is deleted" }, `Archived · ${gone.length}`),
+      ...pageOf(gone, SL.archivedShown, () => { SL.archivedShown += PAGE; drawSessionList(); }));
+    box.addEventListener("toggle", () => { SL.archivedOpen = box.open; });
+    list.append(box);
   }
+  markSession();
+}
+
+// No title has the words: what was said, a session at a time, with up to
+// three of its hits; a click opens the session with Ctrl+F on the words.
+function drawHits(list, q) {
+  const r = SL.search;
+  if (!r || r.query !== q) {
+    list.append(el("div", { class: "sess-note" }, "No title has it. Looking in what was said…"));
+    return;
+  }
+  if (r.error) { list.append(el("div", { class: "sess-note" }, r.error)); return; }
+  if (!r.hits.length) { list.append(el("div", { class: "sess-note" }, "Nothing said in this project's sessions has it.")); return; }
+  list.append(el("div", { class: "sess-note" }, "No title has it. Found in what was said:"));
+  const groups = new Map();
+  for (const h of r.hits) {
+    if (!groups.has(h.session)) groups.set(h.session, []);
+    groups.get(h.session).push(h);
+  }
+  for (const [id, hits] of groups) {
+    const row = (S.sessionRows || []).find((x) => x.id === id) || {
+      id, title: hits[0].title, messages: 0, updated_ms: hits[0].updated_ms, pinned: hits[0].pinned, archived: hits[0].archived,
+    };
+    const g = el("div", { class: "hit-group" }, sessRow(row));
+    for (const h of hits.slice(0, 3)) {
+      g.append(el("button", { type: "button", class: "hit", title: "Open it and find the words (Ctrl+F)", onclick: () => openHit(h) },
+        el("span", { class: "hit-snip" }, h.before, el("mark", {}, h.matched), h.after),
+        el("span", { class: "hit-where" }, (h.role === "user" ? "you" : "the model") + (h.turn ? `, turn ${h.turn}` : "") + (h.archived ? " · archived" : ""))));
+    }
+    if (hits.length > 3) g.append(el("div", { class: "sess-note" }, `and ${hits.length - 3} more in this session`));
+    list.append(g);
+  }
+}
+
+// A hit: its session, with the find strip on the words, at the match the
+// hit shows where the page can tell which one it is.
+function openHit(h) {
+  const q = SL.search ? SL.search.query : SL.filter.trim();
+  const words = (h.matched + h.after).replace(/…$/, "").replace(/\s+/g, " ").trim().slice(0, 40).toLowerCase();
+  const pick = (m) => {
+    const body = m.closest(".msg-body");
+    const msg = m.closest(".msg");
+    if (!body || !msg) return false;
+    if (msg.classList.contains("msg-user") !== (h.role === "user")) return false;
+    return body.textContent.replace(/\s+/g, " ").toLowerCase().includes(words);
+  };
+  if (h.session === S.sessionId) { openFind(q, pick); return; }
+  if (S.busy) { toast("A turn is running: stop it first."); return; }
+  // Gone since the search: no find is left waiting for a session that
+  // never opens.
+  if (!(S.sessionRows || []).some((x) => x.id === h.session)) { toast("That session is gone."); return; }
+  S.pendingFind = { q, pick };
+  resume(h.session);
+}
+
+function wireSessionFilter() {
+  const f = $("sess-filter");
+  f.addEventListener("input", () => {
+    SL.filter = f.value;
+    drawSessionList();
+    clearTimeout(SL.timer);
+    const q = f.value.trim();
+    if (!wantsSearch(q)) return;
+    // The answer kept is for the list as it is now: drawSessions drops it
+    // whenever the list changes.
+    if (SL.search && SL.search.query === q) return;
+    askSearch(q, 200);
+  });
+  f.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && f.value) {
+      e.preventDefault(); e.stopPropagation();
+      f.value = ""; SL.filter = ""; drawSessionList();
+    }
+  });
+}
+
+function onSearch(r) {
+  // An answer to words no longer in the box is dropped.
+  if (!r || r.query !== SL.filter.trim()) return;
+  SL.search = r;
+  drawSessionList();
 }
 
 // The row of the session on now. The list and the session event come in
@@ -898,6 +1074,8 @@ function card(c) {
       opts.length ? el("div", { class: "card-actions" }, opts) : null,
       el("div", { class: "card-actions" }, input, el("button", { type: "button", class: "btn btn-yes", onclick: () => answer(c.id, input.value) }, "Answer")));
     input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !composing(e)) { e.preventDefault(); answer(c.id, input.value); } });
+  } else if (c.kind === "form") {
+    node = formCard(c);
   } else if (c.kind === "password") {
     const pw = el("input", { type: "password", placeholder: "Password", autocomplete: "off" });
     // Kept for 5 minutes unless unticked, as the TUI's card does.
@@ -956,6 +1134,84 @@ function card(c) {
   focusCard(node);
 }
 
+// A form (0.79.0): an MCP server asks for some values during a call, or the
+// model's ask_user names fields. The fields, their words and the buttons
+// are ryter-app's (FormState::card), as the TUI's card has them: a choice
+// is a list, a yes/no a tick box (a list when it is needed and has no
+// starting value), a number and the rest a line.
+// Send goes with the values (forms.js); the session checks them, and a
+// wrong one keeps the card open with a line saying why (`card_warn`).
+// Decline says no to giving them; Cancel (and Esc) closes it unanswered.
+function formCard(c) {
+  const fields = c.fields || [];
+  const read = [];
+  const rows = fields.map((f, i) => {
+    const id = `form-${c.id}-${i}`;
+    let control;
+    if (f.kind === "choice") {
+      const options = (f.options || []).map((o, j) => el("option", { value: o }, (f.labels || [])[j] || o));
+      control = el("select", { id }, el("option", { value: "" }, "—"), options);
+      control.value = startValue(f);
+      read.push(() => control.value);
+    } else if (f.kind === "boolean" && flagAsList(f)) {
+      control = el("select", { id }, el("option", { value: "" }, "—"), el("option", { value: "yes" }, "Yes"), el("option", { value: "no" }, "No"));
+      read.push(() => listFlag(control.value));
+    } else if (f.kind === "boolean") {
+      control = el("input", { id, type: "checkbox" });
+      control.checked = startValue(f);
+      let touched = false;
+      control.addEventListener("change", () => { touched = true; });
+      read.push(() => flagValue(f, control.checked, touched));
+    } else if (f.kind === "integer" || f.kind === "number") {
+      // A line, not type=number: a number box reads "" for text it can't
+      // parse ("1,5", "12abc"), which would drop the field unsaid. As
+      // typed, the session's check refuses it with "is not a number".
+      control = el("input", { id, type: "text", inputmode: f.kind === "integer" ? "numeric" : "decimal" });
+      control.value = startValue(f);
+      read.push(() => control.value);
+    } else {
+      control = el("input", { id, type: "text" });
+      control.value = startValue(f);
+      read.push(() => control.value);
+    }
+    control.classList.add("form-control");
+    const title = f.title || f.name;
+    const words = el("span", { class: "field-note" }, fieldWords(f));
+    const about = f.description ? el("span", { class: "field-note" }, f.description) : null;
+    return control.type === "checkbox"
+      ? el("div", { class: "field form-field" }, el("label", { class: "check" }, control, title), words, about)
+      : el("div", { class: "field form-field" }, el("label", { for: id, class: "field-label" }, title), control, words, about);
+  });
+  const send = () => answer(c.id, { values: formValues(fields, read.map((r) => r())) });
+  const node = el("div", { class: "card form-card" },
+    el("div", { class: "card-title" }, el("span", { class: "card-tag" }, c.title || "question"), el("span", {}, "")),
+    c.message ? el("div", { class: "md" }, markdown(c.message)) : null,
+    rows,
+    el("div", { class: "card-note card-warn", role: "status", hidden: true }),
+    el("div", { class: "card-actions" },
+      el("button", { type: "button", class: "btn btn-yes", onclick: send }, c.send || "Send", el("span", { class: "kbd" }, "Enter")),
+      el("button", { type: "button", class: "btn btn-no", onclick: () => answer(c.id, "decline") }, c.decline || "Decline"),
+      el("button", { type: "button", class: "btn", onclick: () => answer(c.id, "cancel") }, c.cancel || "Cancel", el("span", { class: "kbd" }, "Esc"))));
+  // Enter in a line or a number box sends, as the question card's does.
+  node.addEventListener("keydown", (e) => {
+    const t = e.target;
+    if (e.key !== "Enter" || composing(e) || e.repeat || !(t.tagName === "SELECT" || (t.tagName === "INPUT" && t.type !== "checkbox"))) return;
+    e.preventDefault();
+    send();
+  });
+  return node;
+}
+
+// The session refused a form's values: the card says why, and stays.
+function cardWarn(p) {
+  const e = S.cards.get(p.id);
+  if (!e) return;
+  const note = e.node.querySelector(".card-warn");
+  if (!note) return;
+  note.textContent = p.message || "";
+  note.hidden = !p.message;
+}
+
 // Something is open over the conversation: a sheet (the palette, Settings,
 // a dialog), the model menu, a small menu, or the project chooser. A card
 // under it neither takes the keys nor answers them.
@@ -995,7 +1251,7 @@ function readFirst(entry) {
 // A card's own field takes the keys where it has one (an answer, sudo's
 // password); otherwise the card does, for Enter and N.
 function focusCard(node) {
-  const field = node.querySelector("input:not([type=checkbox])");
+  const field = node.querySelector(".form-control") || node.querySelector("input:not([type=checkbox])");
   (field || node).focus({ preventScroll: true });
 }
 
@@ -1005,6 +1261,7 @@ function cardLabel(c) {
     case "plan": return "Plan: " + (c.title || "approve it?");
     case "run": return c.title || "Run this project like this?";
     case "question": return c.title || "Question";
+    case "form": return c.title || "Question";
     case "password": return "sudo asks for your password";
     default: return "Ryter asks";
   }
@@ -1012,9 +1269,13 @@ function cardLabel(c) {
 
 // The tool row a card is about: the newest unfinished call of its tool. It
 // says "waiting on you" while the card is open; other running rows spin on.
+// A form is the model's ask_user (titled "question") or a server's, asked
+// during its tool's call through use_tool.
 const CARD_TOOL = { password: "bash", question: "ask_user", plan: "present_plan", run: "propose_run" };
 function waitingRow(c) {
-  const tool = c.kind === "permission" ? c.tool : CARD_TOOL[c.kind];
+  const tool = c.kind === "permission" ? c.tool
+    : c.kind === "form" ? (c.title === "question" ? "ask_user" : "use_tool")
+    : CARD_TOOL[c.kind];
   const rows = [...document.querySelectorAll(".tool")].filter((n) => n.dataset.tool === tool && n.querySelector(".spinner"));
   const row = rows[rows.length - 1] || null;
   if (row) row.classList.add("waiting");
@@ -1060,7 +1321,8 @@ let lastEnter = -Infinity;
 
 // Esc on a focused card answers no to it, as the TUI's Esc does on a
 // permission card (deny) and a plan or run (reject); Esc in a plan's change
-// field closes the field, as the TUI's leaves its adjust pane. Anywhere
+// field closes the field, as the TUI's leaves its adjust pane. Esc on a
+// form, or in one of its fields, cancels it (0.79.0). Anywhere
 // else Esc keeps its meaning (stop the turn). Returns whether it took Esc.
 function cardEscape(e) {
   // An open rail takes Esc first, as it does from everything else.
@@ -1069,7 +1331,8 @@ function cardEscape(e) {
   const node = a && a.closest ? a.closest(".card") : null;
   if (!node) return false;
   const entry = [...S.cards.values()].find((c) => c.node === node);
-  if (!entry || !CARD_KEYS[entry.card.kind]) return false;
+  const form = entry && entry.card.kind === "form";
+  if (!entry || (!CARD_KEYS[entry.card.kind] && !form)) return false;
   e.preventDefault();
   e.stopImmediatePropagation();
   // A held Esc is the one that was stopping the turn, not an answer.
@@ -1080,7 +1343,7 @@ function cardEscape(e) {
     node.focus({ preventScroll: true });
     return true;
   }
-  answer(entry.card.id, CARD_KEYS[entry.card.kind].no);
+  answer(entry.card.id, form ? "cancel" : CARD_KEYS[entry.card.kind].no);
   return true;
 }
 
@@ -1103,7 +1366,7 @@ document.addEventListener("keydown", (e) => {
   if (covered()) return;
   if (e.key === "Escape" && cardEscape(e)) return;
   const t = e.target;
-  if (t && (t.tagName === "INPUT" || (t.tagName === "TEXTAREA" && (t.id !== "input" || t.value)))) return;
+  if (t && (t.tagName === "INPUT" || t.tagName === "SELECT" || (t.tagName === "TEXTAREA" && (t.id !== "input" || t.value)))) return;
   if (e.key === "Enter" && t && t.tagName === "BUTTON" && t.closest(".card")) return;
   const open = [...S.cards.values()].filter((c) => CARD_KEYS[c.card.kind]);
   const top = open[open.length - 1];
@@ -1179,6 +1442,7 @@ function onAgent(ev) {
     case "forked": S.resuming = true; break;
     case "exported": onExported(ev); break;
     case "turns": S.turns = ev.items || []; markTurns(); break;
+    case "effort": S.effort = { next: ev.next, session: ev.session, status: ev.status }; drawEffort(); break;
     case "checkpoints": S.checkpoints = ev.items || []; break;
     case "spend":
       if (ev.total_usd == null) S.spendUnknown = true; else S.spend += ev.total_usd;
@@ -1261,7 +1525,8 @@ function onInit(init) {
   drawQueue(init.queue);
   $("tools-mode").textContent = toolsWords(S.toolsMode).short;
   drawBanner(init);
-  drawModel(); drawSpend(); drawBusy();
+  S.effort = init.effort || null;
+  drawModel(); drawEffort(); drawSpend(); drawBusy();
   drawSessions(init.sessions);
   drawChanges(init.changes);
   clearConvo();
@@ -1566,6 +1831,7 @@ function openModels() {
 }
 
 function wire() {
+  wireSessionFilter();
   const win = tauri.window.getCurrentWindow();
   // The window never goes anywhere: an anchor the page didn't make (none
   // should exist) is held.
@@ -1614,6 +1880,7 @@ function wire() {
   $("seg-build").addEventListener("click", () => setMode("build", S.auto));
   $("seg-auto").addEventListener("click", () => setMode(S.auto ? S.mode : "plan", !S.auto));
   $("model-chip").addEventListener("click", openModels);
+  $("effort-chip").addEventListener("click", () => call("effort_menu"));
   document.addEventListener("click", (e) => {
     if (!e.target.closest(".model-wrap")) $("model-menu").hidden = true;
   });
@@ -1661,6 +1928,7 @@ async function main() {
   await listen("ask_done", (e) => cardDone(e.payload.id));
   await listen("changes", (e) => drawChanges(e.payload));
   await listen("sessions", (e) => drawSessions(e.payload));
+  await listen("session_search", (e) => onSearch(e.payload));
   await listen("history", (e) => {
     clearConvo();
     S.mode = e.payload.mode === "plan" ? "plan" : "build";
@@ -1670,6 +1938,9 @@ async function main() {
     // Numbered again once the session sends its turns.
     S.turns = [];
     showHistory(e.payload.items || [], e.payload.line);
+    // A sessions-filter hit opened this session: Ctrl+F on its words.
+    if (S.pendingFind) { const f = S.pendingFind; S.pendingFind = null; openFind(f.q, f.pick); }
+    else if (typeof findAgain === "function") findAgain();
   });
   await listen("notice", (e) => toast(e.payload.text));
   await listen("attachments", (e) => drawTray(e.payload));
@@ -1681,6 +1952,8 @@ async function main() {
   // the queue shows when it goes, not when it was typed.
   await listen("sent", (e) => { userMsg(e.payload.text, e.payload.steer); scrollDown(); });
   // A line in the chat: what the TUI says as a system or warning line.
+  await listen("effort_menu", (e) => effortMenu(e.payload));
+  await listen("card_warn", (e) => cardWarn(e.payload));
   await listen("say", (e) => { sys(e.payload.text, e.payload.level); scrollDown(); });
   await listen("slash", (e) => { S.slash = e.payload || []; if (P.open === "palette" && P.redrawPalette) P.redrawPalette(); });
   await listen("models", (e) => {

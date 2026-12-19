@@ -59,6 +59,11 @@ fn receipt(view: &mut View, verb: &Verb, tools: u32, duration_ms: u64) -> String
 /// Apply an agent event to the chat.
 pub fn apply(view: &mut View, ev: AgentEvent) {
     view.rack.apply(&ev);
+    // A turn's end may earn a notification (`[ui] notify`): the loop
+    // decides, knowing whether the terminal is in front.
+    if let Some(alert) = view.turn_watch.on_event(&ev) {
+        view.alerts.push(alert);
+    }
     // The agent saying which hat it put on at the user's Tab. Once it has
     // caught up with every Tab, its word stands: a Tab pressed while it was
     // changing hats itself would otherwise leave the screen naming a hat
@@ -210,13 +215,17 @@ fn apply_inner(view: &mut View, ev: &AgentEvent) {
             role,
             input_tokens,
             output_tokens,
-            cached_tokens,
-            cache_write_tokens,
             total_usd,
             incomplete,
             scout,
-            host,
+            detail,
+            ..
         } => {
+            // The review's rows, from the row this call was written as.
+            if let Some(r) = ryter_app::spend_view::record_of(ev, ryter_app::spend_view::now_ts()) {
+                view.spend_records.push(r);
+                view.refresh_spend();
+            }
             if let Some(p) = &mut view.project_spend {
                 p.add(*role, model, *total_usd);
                 if *incomplete && total_usd.is_some() {
@@ -226,14 +235,11 @@ fn apply_inner(view: &mut View, ev: &AgentEvent) {
             on_spend(
                 view,
                 connection,
-                host.as_deref(),
                 *role,
-                *input_tokens,
-                *output_tokens,
-                (*cached_tokens, *cache_write_tokens),
+                (*input_tokens, *output_tokens),
                 *total_usd,
                 *incomplete,
-                *scout,
+                (*scout, detail.estimated),
             );
         }
         AgentEvent::Todos { items } => view.todos.clone_from(items),
@@ -244,7 +250,7 @@ fn apply_inner(view: &mut View, ev: &AgentEvent) {
             } else {
                 view.steering.remove(0)
             };
-            view.push(MessageKind::User, shown);
+            view.push(MessageKind::User, shown).meta.aside = true;
         }
         AgentEvent::Session { id, title } => {
             view.session_id = id.clone();
@@ -352,6 +358,12 @@ fn apply_inner(view: &mut View, ev: &AgentEvent) {
         }
         // Taken in `apply`, before anything is routed.
         AgentEvent::HatSet { .. } => {}
+        // `/effort`'s choices as the worker holds them (0.77.0): the next
+        // message's is gone once it is sent, both once the session changes.
+        AgentEvent::Effort { next, session } => {
+            view.effort_next = next.clone();
+            view.effort_session = session.clone();
+        }
         AgentEvent::ModeChanged { role } if view.auto => {
             // Auto mode moved itself: the chip and the rail follow, and it
             // is still auto.
@@ -553,12 +565,7 @@ fn apply_inner(view: &mut View, ev: &AgentEvent) {
                 },
             );
         }
-        AgentEvent::McpStatus { servers } => {
-            view.mcp_status = servers
-                .iter()
-                .map(|s| (s.name.clone(), s.state.clone()))
-                .collect();
-        }
+        AgentEvent::McpStatus { servers } => view.take_mcp_status(servers),
         // The card was the screen's part; the event is for the log.
         AgentEvent::Asked { .. } => {}
     }
@@ -875,51 +882,16 @@ fn guess_summary(name: &str, args: &serde_json::Value) -> String {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn on_spend(
     view: &mut View,
     connection: &str,
-    host: Option<&str>,
     role: Role,
-    input_tokens: u64,
-    output_tokens: u64,
-    (cached_tokens, cache_write_tokens): (u64, u64),
+    (input_tokens, output_tokens): (u64, u64),
     total_usd: Option<f64>,
     incomplete: bool,
-    scout: bool,
+    (scout, estimated): (bool, bool),
 ) {
     let role_name = crate::view::role_label(&role.to_string()).to_string();
-    {
-        let row = view.spend_rows_role.entry(role_name.clone()).or_default();
-        row.unpriced |= incomplete;
-        row.calls += 1;
-        row.input += input_tokens;
-        row.output += output_tokens;
-        row.cached += cached_tokens;
-        row.written += cache_write_tokens;
-        if let Some(v) = total_usd {
-            row.usd += v;
-        } else {
-            row.unpriced = true;
-        }
-    }
-    {
-        let row = view
-            .spend_rows_conn
-            .entry(crate::view::connection_row(connection, host))
-            .or_default();
-        row.unpriced |= incomplete;
-        row.calls += 1;
-        row.input += input_tokens;
-        row.output += output_tokens;
-        row.cached += cached_tokens;
-        row.written += cache_write_tokens;
-        if let Some(v) = total_usd {
-            row.usd += v;
-        } else {
-            row.unpriced = true;
-        }
-    }
     if incomplete {
         view.spend_unknown = true;
         if total_usd.is_some() {
@@ -946,7 +918,7 @@ fn on_spend(
         // A scout's output is its own: the strip keeps the hat's count.
         if !scout {
             view.activity.tokens = output_tokens;
-            view.activity.tokens_estimated = incomplete;
+            view.activity.tokens_estimated = incomplete || estimated;
         }
         match total_usd {
             Some(v) => view.activity.cost = Some(view.activity.cost.unwrap_or(0.0) + v),
@@ -967,7 +939,7 @@ fn on_spend(
         // Context fill is the prompt the provider counted, not input+output
         // and not the bytes/4 estimate. A scout's prompt is its own, not
         // the conversation's: the ring keeps the hat's last size.
-        if scout {
+        if scout || estimated {
             return;
         }
         let used = input_tokens;
@@ -1354,6 +1326,7 @@ mod tests {
                 incomplete: false,
                 scout: false,
                 host: None,
+                detail: Default::default(),
             },
         );
         assert!(v.busy, "spend alone does not end the turn");
@@ -1374,6 +1347,58 @@ mod tests {
         assert_eq!(v.spend_rows_role["build"].calls, 1);
     }
 
+    /// Each spend event becomes the row it was written as, and the panel's
+    /// rows come from the shared review (ryter-app's spend view), sub-rows
+    /// and speed included; an estimate leaves the gauge where it was.
+    #[test]
+    fn spend_events_feed_the_shared_review() {
+        let mut v = view();
+        let spend = |call: ryter_core::CallKind, input: u64, cached: u64, estimated: bool| {
+            AgentEvent::Spend {
+                connection: "openrouter".into(),
+                model: "glm".into(),
+                role: Role::Plan,
+                input_tokens: input,
+                output_tokens: 100,
+                cached_tokens: cached,
+                cache_write_tokens: 7,
+                total_usd: Some(0.01),
+                incomplete: false,
+                scout: call == ryter_core::CallKind::Scout,
+                host: Some("Baseten".into()),
+                detail: ryter_core::CallDetail {
+                    call: Some(call),
+                    ttft_ms: Some(500),
+                    duration_ms: Some(2_500),
+                    turn: Some(1),
+                    estimated,
+                    ..Default::default()
+                },
+            }
+        };
+        apply(&mut v, spend(ryter_core::CallKind::Turn, 1_000, 0, false));
+        apply(&mut v, spend(ryter_core::CallKind::Scout, 400, 0, false));
+        apply(
+            &mut v,
+            spend(ryter_core::CallKind::Turn, 1_200, 1_000, false),
+        );
+        assert_eq!(v.ctx_tokens, Some(1_200));
+        apply(&mut v, spend(ryter_core::CallKind::Turn, 9_000, 0, true));
+        assert_eq!(v.ctx_tokens, Some(1_200), "an estimate is not the size");
+        assert_eq!(v.spend_records.len(), 4);
+        let plan = &v.spend_view.by_mode[0];
+        assert_eq!((plan.name.as_str(), plan.figures.calls), ("plan", 4));
+        assert_eq!(plan.sub[0].name, "scout");
+        assert!(plan.figures.estimated);
+        assert_eq!(plan.figures.median_ttft_ms, Some(500));
+        assert_eq!(v.spend_rows_role["plan"].calls, 4);
+        assert_eq!(v.spend_rows_role["plan"].written, 28);
+        assert_eq!(v.spend_rows_conn["openrouter · Baseten"].calls, 4);
+        let miss = v.spend_view.last_cache_miss.clone().unwrap();
+        assert_eq!(miss.turn, Some(1));
+        assert!(v.spend_view.csv().contains("mode,scout,1,"));
+    }
+
     /// A scout's spend is the hat's, on the rows and the total; its prompt
     /// is not the conversation's size, so the ring stays where the hat's
     /// last call put it.
@@ -1392,6 +1417,7 @@ mod tests {
             incomplete: false,
             scout,
             host: None,
+            detail: Default::default(),
         };
         apply(&mut v, spend(5_000, 10, false));
         assert_eq!(v.ctx_tokens, Some(5_000));
@@ -1424,6 +1450,7 @@ mod tests {
                 incomplete: false,
                 scout: false,
                 host: None,
+                detail: Default::default(),
             },
         );
         assert!(v.spend_unknown);
@@ -1449,6 +1476,7 @@ mod tests {
             incomplete: false,
             scout: false,
             host: host.map(str::to_string),
+            detail: Default::default(),
         };
         apply(&mut v, spend(Some("Baseten"), 0.02));
         apply(&mut v, spend(Some("Wafer"), 0.001));
@@ -1471,7 +1499,7 @@ mod tests {
         // The connection's total is the connection's, whatever the host.
         assert!((v.spend_by_conn["openrouter"] - 0.051).abs() < 1e-9);
         assert_eq!(
-            crate::view::connection_row("openrouter", Some("")),
+            ryter_app::spend_view::host_row("openrouter", Some("")),
             "openrouter",
             "an empty name is no host"
         );
@@ -1494,6 +1522,7 @@ mod tests {
                 incomplete: true,
                 scout: false,
                 host: None,
+                detail: Default::default(),
             },
         );
         assert_eq!(v.spend, Some(0.002));
@@ -1542,6 +1571,7 @@ mod tests {
             tools: None,
             images: None,
             runtime: None,
+            reasoning: None,
         };
         for other_first in [true, false] {
             let mut v = View::new("openrouter".into(), "shared-model".into(), "~/p".into());
@@ -1593,6 +1623,7 @@ mod tests {
             tools: None,
             images: None,
             runtime: None,
+            reasoning: None,
         };
         let listed = |v: &mut View, models: Vec<ryter_core::ModelInfo>, covered: &[&str]| {
             apply(
@@ -1664,6 +1695,7 @@ mod tests {
                     tools: None,
                     images: None,
                     runtime: None,
+                    reasoning: None,
                 }],
                 covered: vec![],
                 failed: vec![],
@@ -1694,6 +1726,7 @@ mod tests {
                     tools: None,
                     images: None,
                     runtime: None,
+                    reasoning: None,
                 }],
                 covered: vec!["spacexsi".into()],
                 failed: vec![],

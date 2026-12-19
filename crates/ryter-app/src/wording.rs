@@ -164,6 +164,25 @@ pub fn no_reply_to_copy(back: usize, have: usize) -> String {
     }
 }
 
+/// What a hook from a trusted project's `.ryter/config.toml` is tagged in
+/// both screens' hook lists (#237).
+pub const PROJECT_HOOK_TAG: &str = "project";
+/// What that tag means.
+pub const PROJECT_HOOK_ABOUT: &str = "From this project's .ryter/config.toml: its approve is never taken, and it isn't saved to your hooks.";
+/// What both screens say to removing a project's hook: nothing is removed.
+pub const PROJECT_HOOK_KEPT: &str =
+    "That hook is the project's: change or remove it in the project's .ryter/config.toml.";
+
+/// What an MCP server from a trusted project's `.ryter/config.toml` is
+/// tagged in both screens' server lists.
+pub const PROJECT_SERVER_TAG: &str = "project";
+/// What that tag means.
+pub const PROJECT_SERVER_ABOUT: &str = "From this project's .ryter/config.toml: it runs in this project only, and it isn't saved to your servers.";
+/// What both screens, and `ryter mcp`, say to changing or removing a
+/// project's server: nothing is changed.
+pub const PROJECT_SERVER_KEPT: &str =
+    "That server is the project's: change or remove it in the project's .ryter/config.toml.";
+
 /// All of it, for a screen that takes its words as data (the window).
 pub fn all() -> serde_json::Value {
     serde_json::json!({
@@ -184,7 +203,48 @@ pub fn all() -> serde_json::Value {
         "prompt_file_title": PROMPT_FILE_TITLE,
         "prompt_file_note": PROMPT_FILE_NOTE,
         "context_parts_head": CONTEXT_PARTS_HEAD,
+        // #237: a trusted project's hooks.
+        "project_hook": {
+            "tag": PROJECT_HOOK_TAG,
+            "about": PROJECT_HOOK_ABOUT,
+            "kept": PROJECT_HOOK_KEPT,
+        },
+        // A trusted project's MCP servers.
+        "project_server": {
+            "tag": PROJECT_SERVER_TAG,
+            "about": PROJECT_SERVER_ABOUT,
+            "kept": PROJECT_SERVER_KEPT,
+        },
         "runtime_mark": ryter_core::llm::runtime::RUNTIME_MARK,
+        // 0.77.0: `/effort`, and the prompt cache's rows.
+        "effort": {
+            "usage": crate::effort::USAGE,
+            "levels": ryter_core::llm::effort::Level::ALL.map(|l| l.as_str()),
+        },
+        "cache": {
+            "ttl_row": crate::sidecar_settings::CACHE_TTL_ROW,
+            "ttls": crate::sidecar_settings::CACHE_TTLS,
+            "ttl_notes": crate::sidecar_settings::CACHE_TTLS
+                .map(|t| (t, crate::sidecar_settings::cache_ttl_note(t)))
+                .into_iter()
+                .collect::<std::collections::BTreeMap<_, _>>(),
+            "keep_warm_row": crate::sidecar_settings::KEEP_WARM_ROW,
+            "keep_warm_on": crate::sidecar_settings::keep_warm_note(true),
+            "keep_warm_off": crate::sidecar_settings::keep_warm_note(false),
+            "warm_kind": ryter_core::CallKind::CacheWarm.label(),
+        },
+        // 0.78.0: desktop notifications' rows, off by default.
+        "notify": {
+            "row": crate::notify::NOTIFY_ROW,
+            "levels": crate::notify::LEVELS,
+            "level_notes": crate::notify::LEVELS
+                .map(|l| (l, crate::notify::level_note(l)))
+                .into_iter()
+                .collect::<std::collections::BTreeMap<_, _>>(),
+            "unfocused_row": crate::notify::UNFOCUSED_ROW,
+            "unfocused_on": crate::notify::unfocused_note(true),
+            "unfocused_off": crate::notify::unfocused_note(false),
+        },
     })
 }
 

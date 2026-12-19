@@ -1,0 +1,24 @@
+ ●●● RYTER
+  New session                               ● Waiting for you · asks when risky
+    ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
+      github asks                                                 4 fields
+      Where should this deploy go?
+
+     › Environment*      — ‹›                           one of the choices
+                         1 ○ staging
+                         2 ○ production
+       replicas                                 a whole number from 1 to 5
+       Notify the team   —                                       yes or no
+       reason*                                                        text
+      tab ↑↓ field   ←→ or 1-9 choose   enter send   ctrl+d decline
+    ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
+         ┆  ◲ waiting for you · question · 0:12 · 59 tokens
+
+
+
+
+  ╭──────────────────────────────────────────────────────────────────────────╮
+  │ Build  › type to steer this turn · ctrl+n to send after it               │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+
+ tab ↑↓ field  ←→ or 1-9 choose  enter send  ctrl+d decline  esc cancel   Build

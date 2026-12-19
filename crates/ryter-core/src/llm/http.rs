@@ -253,47 +253,159 @@ impl HttpProvider {
         self.kind == "openrouter" || is_openrouter(&self.base_url)
     }
 
-    fn body(&self, req: &CompletionRequest) -> Value {
+    /// The wire this connection is sent an effort and a cache key on.
+    fn wire(&self) -> crate::llm::effort::Wire {
+        let backend = match self.backend {
+            Backend::Messages => "messages",
+            Backend::Responses => "responses",
+            Backend::ChatCompletions => "chat_completions",
+        };
+        crate::llm::effort::Wire::from_parts(&self.kind, backend, &self.base_url)
+    }
+
+    pub(crate) fn body(&self, req: &CompletionRequest) -> Value {
+        use crate::llm::effort::{Level, Wire};
         let mut body = match self.backend {
             Backend::ChatCompletions => chat_body(req, self.is_openrouter()),
             Backend::Responses => responses_body(req),
             Backend::Messages => messages_body(req),
         };
-        // OpenRouter normalizes one reasoning setting across its models, and
-        // OpenAI's Responses API takes the same field. Other OpenAI-compatible
-        // servers may reject an unknown field.
-        if self.kind == "openrouter" || self.kind == "openai" {
-            if let Some(effort) = &req.reasoning {
-                body["reasoning"] = json!({ "effort": effort });
+        let wire = self.wire();
+        // The level as this model takes it: one set for every model (a
+        // mode's) can name one this model lacks, and an unknown field or
+        // value can be a 400. A wire that takes none is sent none.
+        let level = req
+            .reasoning
+            .as_deref()
+            .and_then(Level::parse)
+            .and_then(|l| {
+                crate::llm::effort::fit(
+                    l,
+                    &crate::llm::effort::levels_on(wire, &req.model, req.reasons),
+                )
+            });
+        match (wire, level) {
+            // OpenRouter normalizes one reasoning setting across its models,
+            // and OpenAI's Responses API takes the same field.
+            (Wire::OpenRouter | Wire::OpenAi { responses: true }, Some(level)) => {
+                body["reasoning"] = json!({ "effort": level.as_str() });
             }
+            (Wire::OpenAi { responses: false }, Some(level)) => {
+                body["reasoning_effort"] = json!(level.as_str());
+            }
+            // Direct Anthropic Messages: turn the same effort knob into
+            // extended thinking. Without this, thinking stays off and there
+            // is nothing to echo after a tool call. Claude 4.6 and later
+            // take the effort as such, with adaptive thinking; a token
+            // budget is a 400 there. `none` leaves thinking out.
+            (Wire::Anthropic, Some(level)) if level != Level::None => {
+                if adaptive_thinking(&req.model) {
+                    body["thinking"] = json!({ "type": "adaptive" });
+                    body["output_config"] = json!({ "effort": level.as_str() });
+                } else if let Some(thinking) = anthropic_thinking(level, req.max_tokens) {
+                    body["thinking"] = thinking;
+                }
+            }
+            _ => {}
+        }
+        // OpenAI routes a request by its prefix and this key: the session's
+        // calls go where its prefix is cached. Other servers may refuse a
+        // field they don't know, so only OpenAI's own API is sent it.
+        if let (Wire::OpenAi { .. }, Some(key)) = (wire, &req.cache_key) {
+            body["prompt_cache_key"] = json!(key);
         }
         // Which host serves the model is the user's choice on OpenRouter;
         // without one, OpenRouter's own, which is not the cheapest.
         if let Some(routing) = &self.routing {
             body["provider"] = routing.clone();
         }
-        // Direct Anthropic Messages: turn the same effort knob into extended
-        // thinking. Without this, thinking stays off and there is nothing to
-        // echo after a tool call. Claude 4.6 and later take the effort as
-        // such, with adaptive thinking; a token budget is a 400 there.
-        if self.backend == Backend::Messages {
-            if let Some(effort) = req.reasoning.as_deref() {
-                if adaptive_thinking(&req.model) {
-                    if let Some(effort) = anthropic_effort(effort) {
-                        body["thinking"] = json!({ "type": "adaptive" });
-                        body["output_config"] = json!({ "effort": effort });
+        body
+    }
+
+    /// How long this connection's cache keeps `model`'s prefix, when Ryter
+    /// marks it and knows: Anthropic's Messages, and Claude through
+    /// OpenRouter. `None` elsewhere: there is nothing to keep warm.
+    fn marked_ttl(&self, req: &CompletionRequest) -> Option<std::time::Duration> {
+        let marks = self.backend == Backend::Messages
+            || (self.backend == Backend::ChatCompletions
+                && self.is_openrouter()
+                && wants_cache_marks(&req.model));
+        marks.then(|| req.cache_ttl.duration())
+    }
+
+    /// The keep-warm request: [`Self::body`] answered whole, not streamed,
+    /// with no room to answer. Anthropic takes `max_tokens: 0` (prefill
+    /// only: a cache read, no output billed) but not with budget thinking,
+    /// which is left out. OpenRouter is asked for one token.
+    fn warm_body(&self, req: &CompletionRequest) -> Value {
+        let mut body = self.body(req);
+        body["stream"] = json!(false);
+        if let Some(o) = body.as_object_mut() {
+            o.remove("stream_options");
+        }
+        match self.backend {
+            Backend::Messages => {
+                body["max_tokens"] = json!(0);
+                if body["thinking"]["type"] == "enabled" {
+                    if let Some(o) = body.as_object_mut() {
+                        o.remove("thinking");
                     }
-                } else if let Some(thinking) = anthropic_thinking(Some(effort), req.max_tokens) {
-                    body["thinking"] = thinking;
                 }
             }
+            _ => body["max_tokens"] = json!(1),
         }
         body
+    }
+
+    /// Send the keep-warm request and read its usage and cost.
+    async fn send_warm(&self, req: &CompletionRequest) -> Result<crate::llm::Warmed> {
+        let resp = self
+            .client()?
+            .post(self.endpoint())
+            .headers(self.headers()?)
+            .json(&self.warm_body(req))
+            .send()
+            .await
+            .map_err(|e| Error::Provider(crate::net::describe(&e)))?;
+        let status = resp.status();
+        let text = resp
+            .text()
+            .await
+            .map_err(|e| Error::Provider(e.to_string()))?;
+        if !status.is_success() {
+            return Err(Error::Provider(format!(
+                "http {status}: {}",
+                body_said(&text)
+            )));
+        }
+        let v: Value =
+            serde_json::from_str(&text).map_err(|e| Error::Provider(format!("warm: {e}")))?;
+        Ok(crate::llm::Warmed {
+            usage: crate::llm::parse::usage_from(&v["usage"]),
+            reported_cost: crate::llm::parse::reported_cost(&v),
+            host: v
+                .get("provider")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        })
     }
 }
 
 #[async_trait]
 impl Provider for HttpProvider {
+    fn warm_ttl(&self, req: &CompletionRequest) -> Option<std::time::Duration> {
+        self.marked_ttl(req)
+    }
+
+    async fn warm(&self, req: CompletionRequest) -> Result<crate::llm::Warmed> {
+        if self.marked_ttl(&req).is_none() {
+            return Err(Error::Provider(
+                "this connection's cache is not one Ryter keeps warm".into(),
+            ));
+        }
+        self.send_warm(&req).await
+    }
+
     fn takes(&self) -> crate::media::Takes {
         match self.backend {
             Backend::Messages => crate::media::Takes::MESSAGES,
@@ -314,6 +426,8 @@ impl Provider for HttpProvider {
             if attempt > 0 {
                 tokio::time::sleep(backoff(attempt - 1)).await;
             }
+            // The time to first token starts here, after any retry's wait.
+            crate::llm::mark_sent();
             let sent = self
                 .client()?
                 .post(self.endpoint())
@@ -748,7 +862,7 @@ fn chat_body(req: &CompletionRequest, reasoning: bool) -> Value {
         // stay plain strings: not every route accepts blocks in that role.
         if let Some(first) = messages.first_mut() {
             if first["role"] == "system" {
-                mark_last_for_cache(std::slice::from_mut(first));
+                mark_last_for_cache(std::slice::from_mut(first), req.cache_ttl);
             }
         }
         if let Some(last) = messages
@@ -760,7 +874,7 @@ fn chat_body(req: &CompletionRequest, reasoning: bool) -> Value {
             let marks = last["content"].as_str().is_some_and(|c| !c.is_empty())
                 || last["content"].as_array().is_some_and(|a| !a.is_empty());
             if marks {
-                mark_last_for_cache(std::slice::from_mut(last));
+                mark_last_for_cache(std::slice::from_mut(last), req.cache_ttl);
             }
         }
     }
@@ -965,7 +1079,7 @@ fn messages_body(req: &CompletionRequest) -> Value {
             _ => messages.push(json!({"role": m.role, "content": m.content})),
         }
     }
-    mark_last_for_cache(&mut messages);
+    mark_last_for_cache(&mut messages, req.cache_ttl);
     let mut body = json!({
         "model": req.model,
         "messages": messages,
@@ -979,7 +1093,7 @@ fn messages_body(req: &CompletionRequest) -> Value {
         body["system"] = json!([{
             "type": "text",
             "text": system.join("\n\n"),
-            "cache_control": { "type": "ephemeral" },
+            "cache_control": cache_mark(req.cache_ttl),
         }]);
     }
     if !req.tools.is_empty() {
@@ -987,7 +1101,7 @@ fn messages_body(req: &CompletionRequest) -> Value {
         // One breakpoint covers everything before it, so it goes on the last
         // tool: system + all tools become the cached prefix.
         if let Some(last) = tools.as_array_mut().and_then(|a| a.last_mut()) {
-            last["cache_control"] = json!({ "type": "ephemeral" });
+            last["cache_control"] = cache_mark(req.cache_ttl);
         }
         body["tools"] = tools;
     }
@@ -1002,7 +1116,7 @@ fn messages_body(req: &CompletionRequest) -> Value {
 /// prompt and tools were cached and the conversation was billed in full,
 /// every round. Uses one of the four breakpoints Anthropic allows (system,
 /// tools, and this).
-fn mark_last_for_cache(messages: &mut [Value]) {
+fn mark_last_for_cache(messages: &mut [Value], ttl: crate::llm::CacheTtl) {
     let Some(last) = messages.last_mut() else {
         return;
     };
@@ -1011,7 +1125,7 @@ fn mark_last_for_cache(messages: &mut [Value]) {
         *content = json!([{ "type": "text", "text": text }]);
     }
     if let Some(block) = content.as_array_mut().and_then(|a| a.last_mut()) {
-        block["cache_control"] = json!({ "type": "ephemeral" });
+        block["cache_control"] = cache_mark(ttl);
     }
 }
 
@@ -1064,24 +1178,15 @@ fn adaptive_thinking(model: &str) -> bool {
     crate::llm::claude_version(model).is_some_and(|v| v >= (4, 6))
 }
 
-/// Ryter's reasoning level as an Anthropic `output_config.effort`.
-fn anthropic_effort(effort: &str) -> Option<&'static str> {
-    match effort {
-        "low" => Some("low"),
-        "medium" => Some("medium"),
-        "high" => Some("high"),
-        _ => None,
-    }
-}
-
 /// Extended thinking by token budget, for Claude models before 4.6.
-fn anthropic_thinking(effort: Option<&str>, max_tokens: Option<u32>) -> Option<Value> {
-    let effort = effort?;
-    let budget = match effort {
-        "low" => 1024,
-        "medium" => 8192,
-        "high" => 16384,
-        _ => return None,
+fn anthropic_thinking(level: crate::llm::effort::Level, max_tokens: Option<u32>) -> Option<Value> {
+    use crate::llm::effort::Level;
+    let budget = match level {
+        Level::Minimal | Level::Low => 1024,
+        Level::Medium => 8192,
+        Level::High => 16384,
+        Level::XHigh | Level::Max => 32768,
+        Level::None => return None,
     };
     let max = max_tokens.unwrap_or(8192);
     // Leave room for the visible reply; a budget ≥ max_tokens is rejected.
@@ -1093,6 +1198,14 @@ fn anthropic_thinking(effort: Option<&str>, max_tokens: Option<u32>) -> Option<V
         "type": "enabled",
         "budget_tokens": budget,
     }))
+}
+
+/// A cache mark for `ttl`: the provider's five minutes say nothing more.
+fn cache_mark(ttl: crate::llm::CacheTtl) -> Value {
+    match ttl {
+        crate::llm::CacheTtl::FiveMinutes => json!({ "type": "ephemeral" }),
+        crate::llm::CacheTtl::OneHour => json!({ "type": "ephemeral", "ttl": "1h" }),
+    }
 }
 
 /// True when `msg` is a user turn built only of `tool_result` blocks, so a
@@ -1237,6 +1350,14 @@ pub(crate) fn parse_models_json(text: &str) -> Result<Vec<ModelInfo>> {
                 .and_then(|a| a.get("input_modalities"))
                 .and_then(Value::as_array)
                 .map(|i| i.iter().any(|x| x.as_str() == Some("image")));
+            // Whether it reasons: which effort levels it is offered.
+            let reasoning = m
+                .get("supported_parameters")
+                .and_then(Value::as_array)
+                .map(|p| {
+                    p.iter()
+                        .any(|x| matches!(x.as_str(), Some("reasoning" | "include_reasoning")))
+                });
             Some(ModelInfo {
                 id: id.to_string(),
                 context_length,
@@ -1249,6 +1370,7 @@ pub(crate) fn parse_models_json(text: &str) -> Result<Vec<ModelInfo>> {
                 tools,
                 images,
                 runtime: None,
+                reasoning,
             })
         })
         .collect())
@@ -1486,6 +1608,7 @@ mod tests {
             tools: vec![],
             max_tokens: Some(16),
             reasoning: None,
+            ..Default::default()
         };
         let mut or = crate::config::connection_template("openrouter").unwrap();
         assert!(
@@ -1576,6 +1699,7 @@ mod tests {
             tools: vec![],
             max_tokens: Some(16),
             reasoning: Some("medium".into()),
+            ..Default::default()
         };
         let or = crate::config::connection_template("openrouter").unwrap();
         let body = HttpProvider::new(&or, "k".into()).body(&req);
@@ -1649,6 +1773,7 @@ mod tests {
             }],
             max_tokens: Some(64),
             reasoning: None,
+            ..Default::default()
         }
     }
 
@@ -1745,6 +1870,7 @@ mod tests {
             tools: vec![],
             max_tokens: None,
             reasoning: None,
+            ..Default::default()
         };
         let body = messages_body(&req);
         let ms = body["messages"].as_array().unwrap();
@@ -1769,6 +1895,7 @@ mod tests {
             tools: vec![],
             max_tokens: None,
             reasoning: None,
+            ..Default::default()
         };
         let body = messages_body(&req);
         let ms = body["messages"].as_array().unwrap();
@@ -1791,6 +1918,7 @@ mod tests {
             tools: vec![],
             max_tokens: None,
             reasoning: None,
+            ..Default::default()
         };
         let body = messages_body(&req);
         assert_eq!(body["messages"][0]["content"][0]["input"], json!({}));
@@ -1833,6 +1961,7 @@ mod tests {
             }],
             max_tokens: Some(8192),
             reasoning: Some("medium".into()),
+            ..Default::default()
         };
         let body = messages_body(&req);
         let ms = body["messages"].as_array().unwrap();
