@@ -166,6 +166,18 @@ jobs:
           apt-get install -y -qq --no-install-recommends libwebkit2gtk-4.1-dev libxdo-dev librsvg2-dev > /dev/null
           curl -fsSL --proto '=https' --tlsv1.2 https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      # The page's own checks, Node alone (Node 22 is in the runner image):
+      # every script parses, and every ui/tests/*.test.js passes.
+      - name: page scripts
+        run: |
+          set -eu
+          for f in crates/ryter-gui/ui/*.js; do node --check "$f"; done
+          failed=0
+          for t in crates/ryter-gui/ui/tests/*.test.js; do
+            echo "== $t"
+            node "$t" || failed=1
+          done
+          exit "$failed"
       - name: clippy
         run: cargo clippy -p ryter-gui --all-targets -- -D warnings
       - name: test

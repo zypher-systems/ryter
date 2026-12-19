@@ -714,7 +714,7 @@ function commands() {
     // `/model <id>` sets every mode to it, as the TUI's: the rest of the
     // line whole, so an id with spaces in it is one id. `/models` alone
     // opens Settings > Models.
-    ["Model", "models", "One model for every mode, or one each; reasoning", null, (rest) => (rest ? call("set_model", { connection: S.connection, model: rest }) : openSettings("models"))],
+    ["Model", "models", "One model for every mode, or one each; reasoning. /model <id> sets the model", null, (rest) => (rest ? call("set_model", { connection: S.connection, model: rest }) : openSettings("models"))],
     ["Model", "provider", "Switch or add a connection, set API keys", null, () => openSettings("connections")],
     // `/effort <level> [session]` sets it as typed; `/effort` alone opens
     // the effort chip's menu (0.77.0).

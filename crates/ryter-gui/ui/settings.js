@@ -351,7 +351,15 @@ const DRAW = {
     ST.overrideIds = ST.overrideIds || [];
     const extraIds = ST.overrideIds.filter((x) => !ownIds.includes(x));
     const another = text("", "another model id", { "aria-label": "Another model id" });
-    const addAnother = () => { const id = typedModelId(another.value).id; if (id) { ST.overrideIds.push(id); redraw(); } };
+    // An id it refuses says why, as the "Use a model id" row does.
+    const anotherErr = el("span", { class: "field-note bad" });
+    const addAnother = () => {
+      const typed = typedModelId(another.value);
+      if (typed.error) { anotherErr.textContent = typed.error[0].toUpperCase() + typed.error.slice(1) + "."; return; }
+      anotherErr.textContent = "";
+      ST.overrideIds.push(typed.id);
+      redraw();
+    };
     another.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); addAnother(); } });
     return [
       h("Models", options.length > 1 ? "From your keyed connections' model lists." : "The model lists are on their way; this fills in as they come."),
@@ -364,7 +372,7 @@ const DRAW = {
       ...models.map((m) => field(m, select(levels, s.reasoning[m] || "", (v) => act({ do: "set_reasoning", model: m, level: v || null })))),
       h("Windows and prices", "Your own context window and price for a model, where its list is wrong or silent. Saved to ~/.ryter/models.toml."),
       ...ownIds.concat(extraIds).map(overrideRow),
-      el("div", { class: "row" }, another, el("button", { type: "button", class: "btn btn-sm", onclick: addAnother }, "Add a model")),
+      el("div", { class: "row" }, another, el("button", { type: "button", class: "btn btn-sm", onclick: addAnother }, "Add a model"), anotherErr),
       field("Price catalog", toggle(ov.catalog, (b) => act({ do: "set_catalog", on: b })), "Pull the public price catalog (models.dev) once a day, so a model the shipped tables don't know is still priced"),
     ];
   },

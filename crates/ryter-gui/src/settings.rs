@@ -1706,22 +1706,29 @@ mod tests {
         assert_eq!(back.scout_model.as_deref(), Some("Qwen 3 8B Instruct"));
 
         // The page reads a typed id as ryter-app does: no "one word" left.
+        // Its limit and format-character table are ryter-app's; the rest
+        // is checked by name, not by the line's exact text.
         let forms = include_str!("../ui/forms.js");
         assert!(forms.contains(&format!(
-            "const MODEL_ID_MAX = {};",
+            "MODEL_ID_MAX = {}",
             ryter_app::models::MAX_TYPED_ID
         )));
+        for (lo, hi) in ryter_app::models::FORMAT_CHARS {
+            assert!(
+                forms.contains(&format!("[0x{lo:04X}, 0x{hi:04X}]")),
+                "forms.js lacks the format range {lo:X}..{hi:X}"
+            );
+        }
         let app = include_str!("../ui/app.js");
-        assert!(app.contains("const t = typedModelId(filter.value).id;"));
+        assert!(app.contains("typedModelId(filter.value)"));
         let js = include_str!("../ui/settings.js");
-        assert!(js.contains("const typed = typedModelId(id.value);"));
-        assert!(js.contains("typedModelId(another.value).id"));
+        assert!(js.contains("typedModelId(id.value)"));
+        assert!(js.contains("typedModelId(another.value)"));
         assert!(!js.contains("one word") && !js.contains("/\\s/.test(model)"));
         // `/model <id>` sets it, the rest of the line whole, as the TUI's.
         let panels = include_str!("../ui/panels.js");
-        assert!(panels.contains(
-            "(rest) => (rest ? call(\"set_model\", { connection: S.connection, model: rest }) : openSettings(\"models\"))"
-        ));
+        assert!(panels.contains("model: rest"));
+        assert!(!panels.contains("rest.split(") && !panels.contains("one word"));
     }
 
     #[test]

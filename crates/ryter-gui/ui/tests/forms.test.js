@@ -4,7 +4,7 @@
 "use strict";
 const assert = require("assert");
 const path = require("path");
-const { flagValue, flagAsList, listFlag, startValue, formValues, fieldWords, typedModelId, MODEL_ID_MAX } = require(path.join(__dirname, "..", "forms.js"));
+const { flagValue, flagAsList, listFlag, startValue, formValues, fieldWords, typedModelId, MODEL_ID_MAX, FORMAT_CHARS, WHITE_SPACE } = require(path.join(__dirname, "..", "forms.js"));
 
 const tests = [];
 const test = (name, fn) => tests.push([name, fn]);
@@ -67,6 +67,32 @@ test("a typed model id keeps its spaces, trimmed at the ends only", () => {
   assert.deepStrictEqual(typedModelId("two\twords"), { error: "a model id is printable characters only" });
   assert.ok(typedModelId("x".repeat(MODEL_ID_MAX)).id);
   assert.ok(typedModelId("x".repeat(MODEL_ID_MAX + 1)).error.includes("at most 200"));
+});
+
+// #253: format characters refused, and the ends trimmed as Rust's str::trim.
+test("a typed model id refuses format characters and trims as ryter-app", () => {
+  const printable = { error: "a model id is printable characters only" };
+  for (const c of ["\u200B", "\u202E", "\u00AD", "\uFEFF", "\u{E0041}", "\u061C"]) {
+    assert.deepStrictEqual(typedModelId("gpt" + c + "5"), printable, c.codePointAt(0).toString(16));
+    assert.deepStrictEqual(typedModelId(c + "gpt-5"), printable, c.codePointAt(0).toString(16));
+    assert.deepStrictEqual(typedModelId("gpt-5" + c), printable, c.codePointAt(0).toString(16));
+  }
+  // U+0085 is White_Space: trimmed at the ends, a control inside.
+  assert.deepStrictEqual(typedModelId("\u0085gpt-5\u0085"), { id: "gpt-5" });
+  assert.deepStrictEqual(typedModelId("gpt\u00855"), printable);
+  assert.deepStrictEqual(typedModelId("Qwen 3 8B\u00A0"), { id: "Qwen 3 8B" });
+  assert.deepStrictEqual(typedModelId(" Qwen 3 8B "), { id: "Qwen 3 8B" });
+});
+
+// The tables match Unicode as Node knows it, so they match ryter-app's.
+test("the format and white-space tables are Unicode's", () => {
+  const inR = (ranges, n) => ranges.some(([lo, hi]) => n >= lo && n <= hi);
+  for (let n = 0; n <= 0x10FFFF; n++) {
+    if (n >= 0xD800 && n <= 0xDFFF) continue;
+    const ch = String.fromCodePoint(n);
+    assert.strictEqual(inR(FORMAT_CHARS, n), /\p{Cf}/u.test(ch), "Cf " + n.toString(16));
+    assert.strictEqual(inR(WHITE_SPACE, n), /\p{White_Space}/u.test(ch), "White_Space " + n.toString(16));
+  }
 });
 
 let failed = 0;
