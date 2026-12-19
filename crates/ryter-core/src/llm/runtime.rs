@@ -773,6 +773,47 @@ mod tests {
         assert_eq!(st.line, "LM Studio · running · qwen2.5-7b loaded");
     }
 
+    /// #250: a runtime's id with spaces in it is never put in a URL: LM
+    /// Studio's window comes from its list, matched by the whole id, and
+    /// Ollama is asked about a model in the request's body, a JSON string.
+    #[tokio::test]
+    async fn an_id_with_spaces_is_asked_about_in_the_body_never_the_path() {
+        let (base, seen) = fake::serve(
+            vec![(
+                "GET",
+                "/api/v0/models",
+                r#"{"object":"list","data":[{"id":"Qwen 3 8B Instruct","type":"llm","state":"loaded","loaded_context_length":8192}]}"#.into(),
+            )],
+            vec![],
+        );
+        let mut c = local(&base);
+        c.kind = "openai_compat".into();
+        let mut models = listed(&["Qwen 3 8B Instruct", "Qwen 3"]);
+        inspect(&c, "", &mut models).await;
+        assert_eq!(models[0].context_length, Some(8192));
+        assert_eq!(models[1].context_length, None, "a whole id, not a prefix");
+        let (base, seen_ollama) = fake::ollama();
+        let mut models = listed(&["Qwen 3 8B Instruct"]);
+        inspect(&local(&base), "", &mut models).await;
+        for r in seen
+            .lock()
+            .unwrap()
+            .iter()
+            .chain(seen_ollama.lock().unwrap().iter())
+        {
+            let path = r.split(' ').nth(1).unwrap_or_default();
+            assert!(!path.contains("Qwen") && !path.contains("%20"), "{r}");
+        }
+        assert!(
+            seen_ollama
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|r| r.starts_with("POST /api/show")
+                    && r.contains(r#""model":"Qwen 3 8B Instruct""#))
+        );
+    }
+
     #[tokio::test]
     async fn llama_cpp_says_n_ctx() {
         let (base, _) = fake::serve(

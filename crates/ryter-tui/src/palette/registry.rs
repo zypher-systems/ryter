@@ -876,13 +876,21 @@ fn run_effort(view: &mut View, rest: &str) -> Action {
     }
 }
 
-fn run_models(_view: &mut View, rest: &str) -> Action {
-    if rest.is_empty() {
-        Action::OpenPanel(PanelId::Models)
-    } else {
-        Action::SetModel {
+/// `/model` alone opens the picker; `/model <id>` sets every mode to the
+/// id, the rest of the line whole: an id may have spaces in it
+/// (`/model Qwen 3 8B Instruct`). Checked as the picker's typed id is.
+fn run_models(view: &mut View, rest: &str) -> Action {
+    if rest.trim().is_empty() {
+        return Action::OpenPanel(PanelId::Models);
+    }
+    match ryter_app::typed_model_id(rest) {
+        Ok(model) => Action::SetModel {
             connection: None,
-            model: rest.to_string(),
+            model,
+        },
+        Err(why) => {
+            view.warn(format!("That model wasn't chosen: {why}."));
+            Action::None
         }
     }
 }

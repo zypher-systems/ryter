@@ -4,7 +4,7 @@
 "use strict";
 const assert = require("assert");
 const path = require("path");
-const { flagValue, flagAsList, listFlag, startValue, formValues, fieldWords } = require(path.join(__dirname, "..", "forms.js"));
+const { flagValue, flagAsList, listFlag, startValue, formValues, fieldWords, typedModelId, MODEL_ID_MAX } = require(path.join(__dirname, "..", "forms.js"));
 
 const tests = [];
 const test = (name, fn) => tests.push([name, fn]);
@@ -56,6 +56,17 @@ test("empty fields are left out; the rest go as shown", () => {
 test("a needed field says so", () => {
   assert.strictEqual(fieldWords(fields[0]), "one of the choices · needed");
   assert.strictEqual(fieldWords(fields[1]), "a whole number from 1 to 5");
+});
+
+// #250: as ryter-app's typed_model_id.
+test("a typed model id keeps its spaces, trimmed at the ends only", () => {
+  assert.deepStrictEqual(typedModelId("  Qwen 3 8B Instruct "), { id: "Qwen 3 8B Instruct" });
+  assert.deepStrictEqual(typedModelId("lmstudio-community/Meta Llama 3.1  8B"), { id: "lmstudio-community/Meta Llama 3.1  8B" });
+  assert.deepStrictEqual(typedModelId("x-ai/grok-4.7:nitro"), { id: "x-ai/grok-4.7:nitro" });
+  assert.deepStrictEqual(typedModelId("   "), { error: "type a model id" });
+  assert.deepStrictEqual(typedModelId("two\twords"), { error: "a model id is printable characters only" });
+  assert.ok(typedModelId("x".repeat(MODEL_ID_MAX)).id);
+  assert.ok(typedModelId("x".repeat(MODEL_ID_MAX + 1)).error.includes("at most 200"));
 });
 
 let failed = 0;

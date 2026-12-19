@@ -7503,3 +7503,73 @@ fn the_at_list_offers_mcp_resources() {
     assert_eq!(v.composer.text(), "see @github:repo://issues/12 ");
     assert!(v.mention.is_none());
 }
+
+/// #250: `/model <id>` takes the rest of the line as the id, spaces and
+/// all, typed or through the palette's Enter; only the ends are trimmed,
+/// and an id that isn't printable is refused in the window's words.
+#[test]
+fn model_takes_an_id_with_spaces() {
+    let mut v = idle();
+    let want = Action::SetModel {
+        connection: None,
+        model: "Qwen 3 8B Instruct".into(),
+    };
+    assert_eq!(
+        crate::palette::registry::run_command(&mut v, "/model Qwen 3 8B Instruct  "),
+        want
+    );
+    assert_eq!(
+        crate::palette::registry::run_command(&mut v, "/models   Qwen 3 8B Instruct"),
+        want
+    );
+    v.composer.set_text("/model Qwen 3 8B Instruct");
+    crate::palette::refresh(&mut v);
+    assert_eq!(crate::run_keys_handle(&mut v, key(KeyCode::Enter)), want);
+    assert_eq!(
+        crate::palette::registry::run_command(&mut v, "/model two\u{7}words"),
+        Action::None
+    );
+    assert_eq!(
+        v.messages.last().unwrap().body,
+        "That model wasn't chosen: a model id is printable characters only."
+    );
+    assert_eq!(
+        crate::palette::registry::run_command(&mut v, "/model"),
+        Action::OpenPanel(PanelId::Models)
+    );
+}
+
+/// #250: a long id with spaces on the status line, the rail and the
+/// sidebar is cut to its room at every size, never wrapped onto a second
+/// row.
+#[test]
+fn a_long_model_id_with_spaces_stays_on_its_row() {
+    let mut v = idle();
+    let id = "lmstudio-community/Meta Llama 3.1 8B Instruct Q4 K M with a very long name";
+    v.model = id.into();
+    v.hats.insert(
+        "plan".into(),
+        ryter_core::RoleModel {
+            connection: Some("spacexsi".into()),
+            model: Some("Qwen 3 8B Instruct".into()),
+        },
+    );
+    for (w, h) in SIZES {
+        let shown = render_to_string(&v, w, h);
+        assert_eq!(shown.lines().count(), usize::from(h), "{w}x{h}\n{shown}");
+        for line in shown.lines() {
+            assert!(
+                crate::chat::wrap::width(line) <= usize::from(w),
+                "{w}x{h}: {line:?}"
+            );
+        }
+        if w >= 120 {
+            assert!(shown.contains("Meta Llama"), "{w}x{h}\n{shown}");
+        }
+        // The tail of the id never lands on a row of its own.
+        assert!(
+            !shown.lines().any(|l| l.trim() == "name"),
+            "{w}x{h}\n{shown}"
+        );
+    }
+}

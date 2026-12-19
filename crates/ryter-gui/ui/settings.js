@@ -277,8 +277,9 @@ const DRAW = {
       const id = text("", "x-ai/grok-4.7:nitro", { "aria-label": "Model id" });
       const err = el("span", { class: "field-note bad" });
       const use = () => {
-        const model = id.value.trim();
-        if (!model || /\s/.test(model) || model.length > 200) { err.textContent = "A model id is one word, up to 200 characters."; return; }
+        const typed = typedModelId(id.value);
+        if (typed.error) { err.textContent = typed.error[0].toUpperCase() + typed.error.slice(1) + "."; return; }
+        const model = typed.id;
         err.textContent = "";
         act(seat ? { do: "set_mode_model", role: seat, connection: conn, model } : { do: "set_model_all", connection: conn, model });
       };
@@ -328,7 +329,7 @@ const DRAW = {
     ST.overrideIds = ST.overrideIds || [];
     const extraIds = ST.overrideIds.filter((x) => !ownIds.includes(x));
     const another = text("", "another model id", { "aria-label": "Another model id" });
-    const addAnother = () => { const id = another.value.trim(); if (id && !/\s/.test(id)) { ST.overrideIds.push(id); redraw(); } };
+    const addAnother = () => { const id = typedModelId(another.value).id; if (id) { ST.overrideIds.push(id); redraw(); } };
     another.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); addAnother(); } });
     return [
       h("Models", options.length > 1 ? "From your keyed connections' model lists." : "The model lists are on their way; this fills in as they come."),

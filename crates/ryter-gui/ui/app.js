@@ -1716,9 +1716,10 @@ function openModels() {
   };
   // A typed id that no row is: offered on the session's connection, as the
   // TUI's /models offers one on All modes.
+  // Spaces inside an id are its own (typedModelId, forms.js).
   const typedId = () => {
-    const t = filter.value.trim();
-    if (!t || /\s/.test(t) || t.length > 200) return null;
+    const t = typedModelId(filter.value).id;
+    if (!t) return null;
     return S.models.some((m) => m.id === t) ? null : t;
   };
   // The places the cursor can stand: every listed row, then the typed row.

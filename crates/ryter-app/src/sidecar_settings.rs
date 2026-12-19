@@ -757,7 +757,9 @@ mod tests {
             ("No connection called nowhere", |s| {
                 s.scout_connection = Some("nowhere".into());
             }),
-            ("no spaces", |s| s.scout_model = Some("two words".into())),
+            ("printable characters only", |s| {
+                s.scout_model = Some("two\u{7}words".into());
+            }),
             ("rounds are 1 to", |s| s.scout_rounds = 0),
             ("Check rounds are 0 to", |s| s.check_rounds = MAX_ROUNDS + 1),
             ("No reasoning effort called max", |s| {
