@@ -454,6 +454,18 @@ const SYSTEM_READ: &[&str] = &[
     "/home/linuxbrew/.linuxbrew",
 ];
 
+/// Where `/etc/resolv.conf` is kept when it is a link out of `/etc`
+/// (systemd-resolved, NetworkManager, resolvconf, ConnMan). The folder is
+/// read, not only the file it names: these write the file anew and rename it
+/// into place, and a rule on the old file would not reach the new one.
+#[cfg(target_os = "linux")]
+const RESOLVER_DIRS: &[&str] = &[
+    "/run/systemd/resolve",
+    "/run/NetworkManager",
+    "/run/resolvconf",
+    "/run/connman",
+];
+
 /// Scratch space, to read and write under every profile. It was shut, with
 /// `TMPDIR` pointed at a folder of Ryter's own: that served tools that ask
 /// where temporary files go, and failed every script and tool that names
@@ -676,6 +688,14 @@ fn apply_linux(
     tools.retain(separate);
     caches.retain(separate);
     let mut read = existing(SYSTEM_READ);
+    // Name lookups (#246): with Unix sockets shut, glibc can't ask
+    // systemd-resolved over its socket and reads the resolver's settings
+    // in place of it, which `/etc` alone may only link to.
+    read.extend(
+        resolver_read(Path::new("/etc/resolv.conf"), RESOLVER_DIRS)
+            .into_iter()
+            .filter(separate),
+    );
     read.extend(readable_set(&home)?);
     read.extend(readable.iter().cloned());
     read.extend(tools);
@@ -721,6 +741,24 @@ fn apply_linux(
             ))
         })?;
     Ok(())
+}
+
+/// What to read so the resolver's settings at `conf` can be read when
+/// `conf` is a link: the folder it leads to where that is one of `dirs`,
+/// the file itself otherwise. Nothing when it isn't a link or leads nowhere.
+#[cfg(target_os = "linux")]
+fn resolver_read(conf: &Path, dirs: &[&str]) -> Vec<PathBuf> {
+    let Ok(real) = std::fs::canonicalize(conf) else {
+        return Vec::new();
+    };
+    if real == conf {
+        return Vec::new();
+    }
+    let dir = real.parent().filter(|dir| {
+        dirs.iter()
+            .any(|d| Path::new(d) == *dir || canonicalize_or(Path::new(d)) == *dir)
+    });
+    vec![dir.map_or(real.clone(), Path::to_path_buf)]
 }
 
 /// Folders and files apart.
@@ -821,9 +859,13 @@ thread_local! {
 ///   netlink) is let through: the network is not the sandbox's, and a
 ///   service listening on it (Docker on `tcp://`, a local HTTP API) can
 ///   still be asked.
-/// - `socketpair(AF_UNIX, …)` is let through: it makes a connected pair
-///   inside one process, reaches nothing outside it, and Python's and
-///   Node's subprocesses use it.
+/// - `socketpair(AF_UNIX, …)` is let through for streams and sequenced
+///   packets: such a pair is connected to itself for good, reaches nothing
+///   outside it, and Python's and Node's subprocesses use it. A datagram
+///   pair (`SOCK_DGRAM`, and `SOCK_RAW`, which Unix sockets take as a
+///   datagram) is refused: one end can be pointed at any datagram socket
+///   by `sendto` or `connect` (the journal's, systemd's notify socket),
+///   so it would open what `socket` shuts.
 /// - `io_uring_setup`, `io_uring_enter` and `io_uring_register` fail with
 ///   `EPERM`: a ring's operations are not seen by seccomp, so one could
 ///   open the socket the filter refuses.
@@ -837,8 +879,9 @@ thread_local! {
 /// knows the 64-bit numbers. So: the x32 numbers of the same calls are
 /// refused beside the 64-bit ones; 32-bit calls go to a second filter,
 /// compiled the same way for their numbers, that refuses `socket(AF_UNIX)`,
-/// `socketcall`'s `socket` (whose arguments seccomp can't read: a 32-bit
-/// program made that way gets no socket at all) and io_uring; and any
+/// a datagram `socketpair`, `socketcall`'s `socket` and `socketpair` (whose
+/// arguments seccomp can't read: a 32-bit program made that way gets no
+/// socket at all) and io_uring; and any
 /// other convention is refused, never killed.
 #[cfg(target_os = "linux")]
 mod sockets {
@@ -860,8 +903,13 @@ mod sockets {
     /// 32-bit x86's numbers: `socket` itself (Linux 4.3 and later),
     /// `socketcall`, its `SYS_SOCKET`, and the three io_uring calls.
     const I386_SOCKET: i64 = 359;
+    const I386_SOCKETPAIR: i64 = 360;
     const I386_SOCKETCALL: i64 = 102;
     const SYS_SOCKET: u64 = 1;
+    const SYS_SOCKETPAIR: u64 = 8;
+    /// The bits of a socket's type that name it; the rest are flags
+    /// (`SOCK_CLOEXEC`, `SOCK_NONBLOCK`).
+    const SOCK_TYPE_MASK: u64 = 0xf;
     const I386_URING: [i64; 3] = [425, 426, 427];
     /// Classic BPF's unconditional jump and return.
     const BPF_JA: u16 = 0x05;
@@ -895,6 +943,35 @@ mod sockets {
         )?])?])
     }
 
+    /// `socketpair`'s rule: a Unix pair of datagrams. `SOCK_RAW` is one
+    /// too: Unix sockets make it a `SOCK_DGRAM`. Other types are streams
+    /// (connected for good) or refused by the kernel.
+    fn unix_datagram_pair() -> Result<Vec<SeccompRule>, BackendError> {
+        [libc::SOCK_DGRAM, libc::SOCK_RAW]
+            .into_iter()
+            .map(|kind| {
+                SeccompRule::new(vec![
+                    SeccompCondition::new(0, SeccompCmpArgLen::Dword, SeccompCmpOp::Eq, AF_UNIX)?,
+                    SeccompCondition::new(
+                        1,
+                        SeccompCmpArgLen::Dword,
+                        SeccompCmpOp::MaskedEq(SOCK_TYPE_MASK),
+                        kind as u64,
+                    )?,
+                ])
+            })
+            .collect()
+    }
+
+    /// `socketcall`'s rule: its call is one of these.
+    fn first_in(values: &[u64]) -> Result<Vec<SeccompRule>, BackendError> {
+        let mut rules = Vec::new();
+        for &value in values {
+            rules.extend(first_is(value)?);
+        }
+        Ok(rules)
+    }
+
     fn compile(
         rules: BTreeMap<i64, Vec<SeccompRule>>,
         arch: TargetArch,
@@ -923,6 +1000,7 @@ mod sockets {
         let arch = native()?;
         let mut rules = BTreeMap::new();
         rules.insert(libc::SYS_socket, unix_socket().ok()?);
+        rules.insert(libc::SYS_socketpair, unix_datagram_pair().ok()?);
         for nr in [
             libc::SYS_io_uring_setup,
             libc::SYS_io_uring_enter,
@@ -932,6 +1010,7 @@ mod sockets {
         }
         if cfg!(target_arch = "x86_64") {
             rules.insert(X32 | libc::SYS_socket, unix_socket().ok()?);
+            rules.insert(X32 | libc::SYS_socketpair, unix_datagram_pair().ok()?);
             for nr in [
                 libc::SYS_io_uring_setup,
                 libc::SYS_io_uring_enter,
@@ -960,7 +1039,11 @@ mod sockets {
         };
         let mut i386 = BTreeMap::new();
         i386.insert(I386_SOCKET, unix_socket().ok()?);
-        i386.insert(I386_SOCKETCALL, first_is(SYS_SOCKET).ok()?);
+        i386.insert(I386_SOCKETPAIR, unix_datagram_pair().ok()?);
+        i386.insert(
+            I386_SOCKETCALL,
+            first_in(&[SYS_SOCKET, SYS_SOCKETPAIR]).ok()?,
+        );
         for nr in I386_URING {
             i386.insert(nr, Vec::new());
         }
@@ -1301,6 +1384,44 @@ pub(crate) mod tests {
         );
     }
 
+    /// The resolver's settings are read through `/etc/resolv.conf`'s link:
+    /// its folder where that is a resolver's own, else the file alone;
+    /// nothing for a plain file or a broken link.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn resolver_settings_are_read_where_the_link_leads() {
+        let base = tempfile::tempdir().unwrap();
+        let base_p = std::fs::canonicalize(base.path()).unwrap();
+        let resolved = base_p.join("resolve");
+        std::fs::create_dir_all(&resolved).unwrap();
+        std::fs::write(resolved.join("stub-resolv.conf"), "nameserver 127.0.0.53").unwrap();
+        let elsewhere = base_p.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("resolv.conf"), "nameserver 10.0.0.1").unwrap();
+        let etc = base_p.join("etc");
+        std::fs::create_dir_all(&etc).unwrap();
+        let dirs = [resolved.to_str().unwrap()];
+
+        let link = etc.join("resolv.conf");
+        std::os::unix::fs::symlink("../resolve/stub-resolv.conf", &link).unwrap();
+        assert_eq!(resolver_read(&link, &dirs), vec![resolved.clone()]);
+
+        let other = etc.join("other.conf");
+        std::os::unix::fs::symlink(elsewhere.join("resolv.conf"), &other).unwrap();
+        assert_eq!(
+            resolver_read(&other, &dirs),
+            vec![elsewhere.join("resolv.conf")]
+        );
+
+        let plain = etc.join("plain.conf");
+        std::fs::write(&plain, "nameserver 1.1.1.1").unwrap();
+        assert!(resolver_read(&plain, &dirs).is_empty());
+
+        let broken = etc.join("broken.conf");
+        std::os::unix::fs::symlink(base_p.join("nowhere"), &broken).unwrap();
+        assert!(resolver_read(&broken, &dirs).is_empty());
+    }
+
     /// What the socket filter returns for a call, worked out by running
     /// its program the way the kernel does: tests must not depend on the
     /// kernel, and io_uring can't be called without `unsafe`.
@@ -1346,8 +1467,9 @@ pub(crate) mod tests {
     }
 
     /// The filter refuses `socket(AF_UNIX)` and io_uring with `EPERM`, in
-    /// every calling convention a process here can use, lets every other
-    /// call through (`socketpair` and TCP included), and kills nothing.
+    /// every calling convention a process here can use, refuses a Unix
+    /// datagram `socketpair`, lets every other call through (a stream
+    /// `socketpair` and TCP included), and kills nothing.
     #[cfg(target_os = "linux")]
     #[test]
     fn the_socket_filter_refuses_unix_sockets_and_io_uring_only() {
@@ -1372,9 +1494,27 @@ pub(crate) mod tests {
         let inet = libc::AF_INET as u64;
         let call =
             |arch, nr: i64, first: u64| verdict(&prog, arch, nr as u32, [first, 1, 0, 0, 0, 0]);
+        // `socketpair(AF_UNIX, kind)`, flags in the type's high bits.
+        let pair = |arch, nr: i64, kind: i32| {
+            let kind = (kind | libc::SOCK_CLOEXEC) as u32 as u64;
+            verdict(&prog, arch, nr as u32, [unix, kind, 0, 0, 0, 0])
+        };
         assert_eq!(call(native, libc::SYS_socket, unix), refused);
         assert_eq!(call(native, libc::SYS_socket, inet), allowed);
         assert_eq!(call(native, libc::SYS_socketpair, unix), allowed);
+        assert_eq!(
+            pair(native, libc::SYS_socketpair, libc::SOCK_STREAM),
+            allowed
+        );
+        assert_eq!(
+            pair(native, libc::SYS_socketpair, libc::SOCK_SEQPACKET),
+            allowed
+        );
+        assert_eq!(
+            pair(native, libc::SYS_socketpair, libc::SOCK_DGRAM),
+            refused
+        );
+        assert_eq!(pair(native, libc::SYS_socketpair, libc::SOCK_RAW), refused);
         assert_eq!(call(native, libc::SYS_connect, 3), allowed);
         assert_eq!(call(native, libc::SYS_read, 0), allowed);
         for nr in [
@@ -1392,6 +1532,9 @@ pub(crate) mod tests {
             assert_eq!(call(native, x32 | libc::SYS_socket, unix), refused);
             assert_eq!(call(native, x32 | libc::SYS_socket, inet), allowed);
             assert_eq!(call(native, x32 | libc::SYS_io_uring_setup, 0), refused);
+            let x32_pair = x32 | libc::SYS_socketpair;
+            assert_eq!(pair(native, x32_pair, libc::SOCK_DGRAM), refused);
+            assert_eq!(pair(native, x32_pair, libc::SOCK_STREAM), allowed);
             assert_eq!(call(native, x32 | libc::SYS_read, 0), allowed);
             // 32-bit calls: socket, socketcall's socket, io_uring.
             let i386 = sockets::AUDIT_ARCH_I386;
@@ -1399,7 +1542,9 @@ pub(crate) mod tests {
             assert_eq!(call(i386, 359, inet), allowed);
             assert_eq!(call(i386, 102, 1), refused, "socketcall(SYS_SOCKET)");
             assert_eq!(call(i386, 102, 3), allowed, "socketcall(SYS_CONNECT)");
-            assert_eq!(call(i386, 360, unix), allowed, "socketpair");
+            assert_eq!(pair(i386, 360, libc::SOCK_STREAM), allowed, "socketpair");
+            assert_eq!(pair(i386, 360, libc::SOCK_DGRAM), refused, "socketpair");
+            assert_eq!(call(i386, 102, 8), refused, "socketcall(SYS_SOCKETPAIR)");
             for nr in [425, 426, 427] {
                 assert_eq!(call(i386, nr, 0), refused, "{nr}");
             }
@@ -1435,7 +1580,10 @@ pub(crate) mod tests {
     fn sandboxed_programs_cant_reach_a_service_on_a_unix_socket() {
         use std::io::{Read, Write};
         use std::os::linux::net::SocketAddrExt;
-        use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
+        use std::os::unix::net::{SocketAddr, UnixDatagram, UnixListener, UnixStream};
+        // Read outside first: where it can't be read here, it isn't
+        // checked inside either.
+        let resolv_conf = std::fs::read("/etc/resolv.conf").ok();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("service.sock");
         let _service = UnixListener::bind(&path).unwrap();
@@ -1470,7 +1618,22 @@ pub(crate) mod tests {
             let refused = UnixStream::connect(&inner).unwrap_err();
             assert_eq!(refused.raw_os_error(), Some(libc::EPERM), "{refused}");
             assert!(UnixStream::connect_addr(&abstract_addr).is_err());
-            // A pair inside one process reaches nothing outside it.
+            // A datagram socket, by itself or as a pair, could be pointed
+            // at a service's datagram socket outside (the journal's).
+            let dgram = UnixDatagram::unbound().unwrap_err();
+            assert_eq!(dgram.raw_os_error(), Some(libc::EPERM), "{dgram}");
+            let pair = UnixDatagram::pair().unwrap_err();
+            assert_eq!(pair.raw_os_error(), Some(libc::EPERM), "{pair}");
+            // The resolver's settings are read where `/etc` links to them:
+            // with its socket shut, that is how names are looked up.
+            if resolv_conf.is_some() {
+                assert_eq!(
+                    std::fs::read("/etc/resolv.conf").ok(),
+                    resolv_conf,
+                    "/etc/resolv.conf is readable in the sandbox"
+                );
+            }
+            // A stream pair inside one process reaches nothing outside it.
             let (mut a, mut b) = UnixStream::pair().expect("socketpair still works");
             a.write_all(b"x").unwrap();
             let mut got = [0u8; 1];
