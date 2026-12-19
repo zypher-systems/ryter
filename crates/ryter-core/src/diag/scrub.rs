@@ -58,24 +58,87 @@ fn named() -> &'static [Regex] {
     })
 }
 
-/// The words in a name that say its value is secret.
-const SECRET_WORDS: &[&str] = &[
-    "key",
-    "token",
-    "secret",
+/// Words that say a name's value is secret wherever they stand in it:
+/// `DB_PASSWORD`, `client_secret`, `OPENAI_APIKEY`, `accessToken`.
+const SECRET_INSIDE: &[&str] = &[
     "password",
     "passwd",
-    "auth",
-    "cookie",
+    "passphrase",
+    "secret",
     "credential",
+    "apikey",
+    "accesstoken",
+    "authtoken",
+    "apitoken",
+    "refreshtoken",
 ];
+
+/// Words that say a name's value is secret only as a whole part of it:
+/// `X-Api-Key` and `GH_TOKEN`, but not `HOTKEY`, `KEYCLOAK_REALM`,
+/// `GIT_AUTHOR_NAME` or `OAUTH_PROVIDER`.
+const SECRET_PARTS: &[&str] = &[
+    "key",
+    "token",
+    "auth",
+    "authorization",
+    "cookie",
+    "pass",
+    "pwd",
+    "pat",
+    "bearer",
+];
+
+/// A last part that says the name holds something about a secret, not the
+/// secret: `AUTH_MODE`, `token_type`, `PASSWORD_FILE`, `KEY_ID`.
+const NOT_SECRET_LAST: &[&str] = &[
+    "type", "mode", "name", "provider", "method", "kind", "scheme", "url", "uri", "file", "path",
+    "dir", "host", "port", "id", "user", "username", "realm", "endpoint", "header", "env", "var",
+    "expiry", "expires", "ttl", "length", "len", "size", "format", "version",
+];
+
+/// A name's parts, lower case: split where it is not a letter or digit and
+/// where a lower-case letter meets an upper-case one (`apiKey`).
+fn name_parts(name: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut cur = String::new();
+    let mut prev_lower = false;
+    for c in name.chars() {
+        if !c.is_ascii_alphanumeric() {
+            if !cur.is_empty() {
+                parts.push(std::mem::take(&mut cur));
+            }
+            prev_lower = false;
+            continue;
+        }
+        if c.is_ascii_uppercase() && prev_lower && !cur.is_empty() {
+            parts.push(std::mem::take(&mut cur));
+        }
+        prev_lower = c.is_ascii_lowercase() || c.is_ascii_digit();
+        cur.push(c.to_ascii_lowercase());
+    }
+    if !cur.is_empty() {
+        parts.push(cur);
+    }
+    parts
+}
 
 /// Whether a field's name says its value is a secret: `api_key`,
 /// `GITHUB_TOKEN`, `OPENAI_API_KEY`, `DB_PASSWORD`, `Authorization`,
-/// `X-Api-Key`. Case is not read.
+/// `X-Api-Key`, `apiKey`. Its words are read as whole parts, so
+/// `GIT_AUTHOR_NAME`, `HOTKEY` and `KEYCLOAK_REALM` are not, and a name
+/// that ends in what it says about one (`AUTH_MODE`, `token_type`,
+/// `PASSWORD_FILE`) is not either.
 pub fn secret_name(name: &str) -> bool {
-    let n = name.to_ascii_lowercase();
-    SECRET_WORDS.iter().any(|w| n.contains(w))
+    let parts = name_parts(name);
+    if parts
+        .last()
+        .is_none_or(|l| NOT_SECRET_LAST.contains(&l.as_str()))
+    {
+        return false;
+    }
+    let joined = parts.concat();
+    SECRET_INSIDE.iter().any(|w| joined.contains(w))
+        || parts.iter().any(|p| SECRET_PARTS.contains(&p.as_str()))
 }
 
 /// A command-line word that names a secret and takes the next word as its
@@ -143,17 +206,22 @@ pub fn placeholder(value: &str) -> bool {
     if (v.starts_with('<') && v.ends_with('>'))
         || (v.starts_with("{{") && v.ends_with("}}"))
         || (v.starts_with("${") && v.ends_with('}'))
-        || (v.starts_with('$')
-            && v.len() > 1
-            && v[1..]
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        || env_var_ref(v)
     {
         return true;
     }
-    // `sk-xxx`, `xxxxxxxx`, `****`, `sk-or-...`: after any prefix, one
-    // filler character over and over.
+    // `sk-xxx`, `xxxxxxxx`, `****`, `sk-or-...`: one filler character over
+    // and over, after at most a short prefix of letters (`sk-`, `sk-or-`).
+    // A long value that only ends so (`a8Fz…-000`) is a key.
     let tail = v.rsplit(['-', '_']).next().unwrap_or(v);
+    let prefix = &v[..v.len() - tail.len()];
+    if prefix.chars().count() > 8
+        || !prefix
+            .chars()
+            .all(|c| c.is_ascii_alphabetic() || c == '-' || c == '_')
+    {
+        return false;
+    }
     let mut chars = tail.chars();
     match chars.next() {
         Some(c) if matches!(c.to_ascii_lowercase(), 'x' | '*' | '.' | '#' | '?' | '0') => {
@@ -161,6 +229,18 @@ pub fn placeholder(value: &str) -> bool {
         }
         _ => false,
     }
+}
+
+/// `$OPENAI_API_KEY`: a `$` and an environment variable's name, upper
+/// case. `$uperSecret99` is a password that starts with `$`.
+fn env_var_ref(v: &str) -> bool {
+    let Some(name) = v.strip_prefix('$') else {
+        return false;
+    };
+    name.starts_with(|c: char| c.is_ascii_uppercase() || c == '_')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
 }
 
 /// The values a command line gives to secret-naming flags: the word after
@@ -864,7 +944,19 @@ mod tests {
         ] {
             assert!(placeholder(p), "{p:?}");
         }
-        for k in ["ab12", "hunter2", "sk-abc123", "x0x0", "p4ss"] {
+        for k in [
+            "ab12",
+            "hunter2",
+            "sk-abc123",
+            "x0x0",
+            "p4ss",
+            "$uperSecret99",
+            "$ecret",
+            "$3cr3t",
+            "a8FzQ2pLm9-000",
+            "sk_live_51Habc_xxx",
+            "9f8e7d6c5b4a_****",
+        ] {
             assert!(!placeholder(k), "{k:?}");
         }
     }
@@ -914,10 +1006,35 @@ mod tests {
             "DB_PASSWORD",
             "Authorization",
             "X-Api-Key",
+            "apiKey",
+            "accessToken",
+            "client_secret",
+            "GITHUB_PAT",
+            "AUTH_TOKEN",
+            "token",
+            "--Auth-Token",
         ] {
             assert!(secret_name(n), "{n}");
         }
-        for n in ["PATH", "HOME", "DEBUG", "url"] {
+        // Names that only hold the letters of one, or say something about
+        // one rather than hold it (#244's review).
+        for n in [
+            "PATH",
+            "HOME",
+            "DEBUG",
+            "url",
+            "GIT_AUTHOR_NAME",
+            "OAUTH_PROVIDER",
+            "AUTH_MODE",
+            "KEYCLOAK_REALM",
+            "HOTKEY",
+            "author",
+            "token_type",
+            "PASSWORD_FILE",
+            "AWS_ACCESS_KEY_ID",
+            "max_tokens",
+            "",
+        ] {
             assert!(!secret_name(n), "{n}");
         }
     }

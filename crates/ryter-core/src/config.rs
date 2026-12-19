@@ -6455,6 +6455,47 @@ mod tests {
         );
     }
 
+    /// A password written with a leading `$` is a password, not a
+    /// variable's name, and is still taken out; short values under names
+    /// that only hold the letters of a secret's (`GIT_AUTHOR_NAME`,
+    /// `AUTH_PROVIDER`) are not taken out (#244's review).
+    #[test]
+    fn a_dollar_password_is_known_and_author_names_are_not() {
+        let home = tempfile::tempdir().unwrap();
+        let mut cfg = Config::default();
+        cfg.mcp_servers.insert(
+            "db".into(),
+            McpServerConfig {
+                command: "srv".into(),
+                args: vec![],
+                enabled: true,
+                env: [
+                    ("DB_PASSWORD".to_string(), "$uperSecret99".to_string()),
+                    ("API_KEY".to_string(), "$OPENAI_API_KEY".to_string()),
+                    ("GIT_AUTHOR_NAME".to_string(), "alice".to_string()),
+                    ("AUTH_PROVIDER".to_string(), "github".to_string()),
+                ]
+                .into_iter()
+                .collect(),
+                timeout_secs: None,
+                project: false,
+            },
+        );
+        let known = known_secrets(&cfg, home.path());
+        assert!(known.iter().any(|v| v == "$uperSecret99"), "{known:?}");
+        assert!(!known.iter().any(|v| v == "$OPENAI_API_KEY"), "{known:?}");
+        let named = known_named_secrets(&cfg, home.path());
+        assert!(
+            !named.iter().any(|v| v == "alice" || v == "github"),
+            "{named:?}"
+        );
+        let scrub = scrubber(&cfg, home.path());
+        assert_eq!(
+            scrub.scrub("pw=$uperSecret99 by alice via github"),
+            "pw=[redacted] by alice via github"
+        );
+    }
+
     /// A proxy's password is one of the user's secrets, however it is
     /// written and however short, the settings' and the environment's;
     /// the screen's `***` stand-in is not (#243's review).
