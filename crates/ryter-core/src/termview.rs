@@ -26,7 +26,9 @@
 //! refused before anything starts ([`shell_escape`]): a speed bump, not
 //! the wall. Where no sandbox is available the key check is the only
 //! barrier, so a broader one applies too ([`shell_escape_strict`]), and the
-//! card and the result say so: still not a wall.
+//! card and the result say so: still not a wall. A project in scratch space
+//! (`/tmp`, `/var/tmp`) is writable under every profile, so it counts as
+//! one no sandbox holds ([`IN_SCRATCH`]).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -144,10 +146,12 @@ impl Hold {
 /// What a view in plan mode runs under: the read-only profile where
 /// Landlock is `available`, whatever the user's own setting (`read-only`
 /// stays it; `workspace` and `off` become it for the view), and
-/// [`Hold::Unavailable`] where it isn't.
-pub fn plan_hold(user: crate::sandbox::SandboxProfile, available: bool) -> Hold {
+/// [`Hold::Unavailable`] where it isn't, or where the project is in
+/// scratch space (`scratch`: `/tmp`, `/var/tmp`), which every profile
+/// leaves writable, so no sandbox can keep the program out of it.
+pub fn plan_hold(user: crate::sandbox::SandboxProfile, available: bool, scratch: bool) -> Hold {
     use crate::sandbox::SandboxProfile;
-    match (available, user) {
+    match (available && !scratch, user) {
         (false, _) => Hold::Unavailable,
         (true, SandboxProfile::ReadOnly | SandboxProfile::Workspace | SandboxProfile::Off) => {
             Hold::ReadOnly
@@ -162,6 +166,29 @@ thread_local! {
     pub static TEST_LANDLOCK: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Whether the project is in scratch space, as a test says: tests must
+    /// not depend on where this machine puts its temporary folders.
+    pub static TEST_SCRATCH: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether the project at `root` is in scratch space, which no sandbox can
+/// hold ([`crate::sandbox::in_scratch`]).
+pub fn scratch_here(root: &Path) -> bool {
+    #[cfg(test)]
+    if let Some(v) = TEST_SCRATCH.with(std::cell::Cell::get) {
+        return v;
+    }
+    crate::sandbox::in_scratch(root)
+}
+
+/// Why no sandbox holds the program, when it's the project's place and not
+/// the machine: said on the card and in the result, the same on both
+/// screens.
+pub const IN_SCRATCH: &str = "the project is in /tmp (or /var/tmp), where no sandbox can hold \
+     it: scratch space is writable under every profile";
+
 /// Whether this machine can put a Landlock profile on a program.
 pub fn landlock_here() -> bool {
     #[cfg(test)]
@@ -172,9 +199,33 @@ pub fn landlock_here() -> bool {
 }
 
 /// What the approval card asks, the same on both screens: the command,
-/// and what holds it.
-pub fn card_summary(command: &str, hold: Hold) -> String {
-    format!("type keys into `{}` · {}", one_line(command), hold.words())
+/// and what holds it, with [`IN_SCRATCH`] when the project is in scratch
+/// space (`scratch`) and so nothing does.
+pub fn card_summary(command: &str, hold: Hold, scratch: bool) -> String {
+    let mut card = format!("type keys into `{}` · {}", one_line(command), hold.words());
+    if scratch && hold == Hold::Unavailable {
+        card.push_str(" · ");
+        card.push_str(IN_SCRATCH);
+    }
+    card
+}
+
+/// What a headless run says, to the model and on stderr, when no sandbox
+/// would hold the program and nobody gave a yes for that: `--always-approve`
+/// and `--yolo` are no yes for it, so nothing ran.
+pub fn no_sandbox_headless(command: &str, scratch: bool) -> String {
+    let why = if scratch {
+        IN_SCRATCH
+    } else {
+        "no sandbox is available here"
+    };
+    format!(
+        "view_terminal_app did not run `{}`: {why}, so the program would run with the user's \
+         full access, and only a yes given for exactly that, in the TUI or the window, lets it \
+         run. --always-approve and --yolo don't. Carry on without it, or tell the user what you \
+         wanted to see.",
+        one_line(command)
+    )
 }
 
 /// Said in the result when the program exited before its screen was read
@@ -184,10 +235,16 @@ pub const EARLY_EXIT: &str = "In plan mode writing into the project is refused: 
      looked at in plan mode.";
 
 /// The result as the model reads it, with what held the run on its second
-/// line, and [`EARLY_EXIT`] after it when the program exited early under
-/// the read-only sandbox.
-pub fn with_sandbox(text: String, hold: Hold, ended: &Ended) -> String {
+/// line, [`IN_SCRATCH`] after it when the project is in scratch space
+/// (`scratch`), and [`EARLY_EXIT`] when the program exited early under the
+/// read-only sandbox.
+pub fn with_sandbox(text: String, hold: Hold, scratch: bool, ended: &Ended) -> String {
     let mut line = format!("Sandbox: {}.\n", hold.words());
+    if scratch && hold == Hold::Unavailable {
+        let mut why = IN_SCRATCH.to_string();
+        why[..1].make_ascii_uppercase();
+        line.push_str(&format!("{why}.\n"));
+    }
     if hold == Hold::ReadOnly && matches!(ended, Ended::Exited(code) if *code != Some(0)) {
         line.push_str(EARLY_EXIT);
         line.push('\n');
@@ -727,6 +784,7 @@ enum Strict {
     Code,
     Register,
     Backtick,
+    Pipe,
     Unread,
 }
 
@@ -737,7 +795,8 @@ enum Strict {
 /// shell or run code, after a range, a modifier (`:silent sh`, `:vert
 /// ter`) or a `|`, as whole words (`:exe`, `:call`, `:py`, `:lua`, `:perl`,
 /// `:ruby`, `:tcl`, `:mz`, `:so`, `:ru`, `:make`…), and `:set` with a
-/// value; Ex mode's lines (`Q`, `gQ`) read the same way; backticks; `@`,
+/// value; Ex mode's lines (`Q`, `gQ`) read the same way; backticks; any
+/// `|` (a pager's pipe to a command: `|sh` in less, man, git log); `@`,
 /// `"=`, `q:` and Ctrl+R; calls that run code (`eval(`, `exec(`…); and a
 /// command line edited with keys it can't follow (Tab, arrows, Backspace,
 /// Ctrl and a letter after a `:`).
@@ -766,6 +825,12 @@ pub fn shell_escape_strict(steps: &[Step]) -> Option<String> {
     }
     if text.contains('`') {
         return Some(strict_refusal(Strict::Backtick));
+    }
+    // A pager (less, man, git log) pipes to a command at a `|`: `|sh`, or
+    // `|.` and a command after a mark. Any `|` is refused, the ex chains'
+    // too, at the cost of an innocent one.
+    if text.contains('|') {
+        return Some(strict_refusal(Strict::Pipe));
     }
     let low = text.to_ascii_lowercase();
     if text.contains('@') || low.contains("\"=") || low.contains("q:") {
@@ -809,6 +874,7 @@ fn strict_refusal(shape: Strict) -> String {
         Strict::Code => "a call that runs code (`eval(`, `exec(`, `call(`…)",
         Strict::Register => "a register or the expression register (`@`, `\"=`, `q:`, Ctrl+R)",
         Strict::Backtick => "a backtick",
+        Strict::Pipe => "a `|` (a pager's pipe to a command: `|sh` in less, man, git log)",
         Strict::Unread => {
             "a command line edited with keys the check can't follow (Tab, an arrow, Backspace, \
              Ctrl and a letter after a `:`)"
@@ -1742,9 +1808,18 @@ mod tests {
     fn plan_mode_holds_the_program_read_only() {
         use crate::sandbox::SandboxProfile::{Off, ReadOnly, Workspace};
         for user in [Off, Workspace, ReadOnly] {
-            assert_eq!(plan_hold(user, true), Hold::ReadOnly, "{user}");
-            assert_eq!(plan_hold(user, false), Hold::Unavailable, "{user}");
+            assert_eq!(plan_hold(user, true, false), Hold::ReadOnly, "{user}");
+            assert_eq!(plan_hold(user, false, false), Hold::Unavailable, "{user}");
+            // A project in scratch space is writable under every profile:
+            // no sandbox holds it, Landlock or not.
+            assert_eq!(plan_hold(user, true, true), Hold::Unavailable, "{user}");
+            assert_eq!(plan_hold(user, false, true), Hold::Unavailable, "{user}");
         }
+        TEST_SCRATCH.with(|c| c.set(Some(true)));
+        assert!(scratch_here(Path::new("/srv/project")));
+        TEST_SCRATCH.with(|c| c.set(Some(false)));
+        assert!(!scratch_here(Path::new("/tmp/project")));
+        TEST_SCRATCH.with(|c| c.set(None));
         TEST_LANDLOCK.with(|c| c.set(Some(false)));
         assert!(!landlock_here());
         TEST_LANDLOCK.with(|c| c.set(Some(true)));
@@ -1801,6 +1876,7 @@ mod tests {
         let none = with_sandbox(
             "Screen 80×24 of `x`.\nrest".into(),
             Hold::Unavailable,
+            false,
             &settled,
         );
         assert_eq!(
@@ -1811,7 +1887,7 @@ mod tests {
             )
         );
         assert!(none.starts_with("Screen 80×24") && none.ends_with("rest"));
-        let ro = with_sandbox("Screen\nrest".into(), Hold::ReadOnly, &settled);
+        let ro = with_sandbox("Screen\nrest".into(), Hold::ReadOnly, false, &settled);
         assert_eq!(
             ro.lines().nth(1),
             Some(
@@ -1823,6 +1899,7 @@ mod tests {
         let failed = with_sandbox(
             "Screen\nrest".into(),
             Hold::ReadOnly,
+            false,
             &Ended::Exited(Some(1)),
         );
         assert_eq!(failed.lines().nth(2), Some(EARLY_EXIT));
@@ -1830,35 +1907,54 @@ mod tests {
         let clean = with_sandbox(
             "Screen\nrest".into(),
             Hold::ReadOnly,
+            false,
             &Ended::Exited(Some(0)),
         );
         assert!(!clean.contains(EARLY_EXIT));
         let elsewhere = with_sandbox(
             "Screen\nrest".into(),
             Hold::Unavailable,
+            false,
             &Ended::Exited(Some(1)),
         );
         assert!(!elsewhere.contains(EARLY_EXIT));
+        assert!(!elsewhere.contains("/tmp"));
+        // A project in scratch space: the reason on its own line.
+        let tmp = with_sandbox("Screen\nrest".into(), Hold::Unavailable, true, &settled);
+        assert_eq!(
+            tmp.lines().nth(2),
+            Some(
+                "The project is in /tmp (or /var/tmp), where no sandbox can hold it: scratch \
+                 space is writable under every profile."
+            )
+        );
         assert!(
-            card_summary("sh app.sh", Hold::ReadOnly)
+            card_summary("sh app.sh", Hold::Unavailable, true).ends_with(
+                "isn't a wall · the project is in /tmp (or /var/tmp), where no sandbox can hold \
+                 it: scratch space is writable under every profile"
+            )
+        );
+        assert!(!card_summary("sh app.sh", Hold::Unavailable, false).contains("/tmp"));
+        assert!(
+            card_summary("sh app.sh", Hold::ReadOnly, false)
                 .contains("read-only sandbox: the program can't write into the project itself")
         );
         assert!(
-            card_summary("sh app.sh", Hold::Unavailable)
+            card_summary("sh app.sh", Hold::Unavailable, false)
                 .contains("no sandbox is available here: the program runs with your full access")
         );
         assert!(
-            card_summary("sh app.sh", Hold::Unavailable)
+            card_summary("sh app.sh", Hold::Unavailable, false)
                 .contains("a broader key check applies, but it isn't a wall")
         );
-        assert!(!card_summary("sh app.sh", Hold::ReadOnly).contains("broader"));
+        assert!(!card_summary("sh app.sh", Hold::ReadOnly, false).contains("broader"));
     }
 
     /// The check a call's keys get, held as this machine holds the
     /// program: Landlock as the test says.
     fn checked(keys: &str, landlock: bool) -> Option<String> {
         TEST_LANDLOCK.with(|c| c.set(Some(landlock)));
-        let hold = plan_hold(crate::sandbox::SandboxProfile::Off, landlock_here());
+        let hold = plan_hold(crate::sandbox::SandboxProfile::Off, landlock_here(), false);
         TEST_LANDLOCK.with(|c| c.set(None));
         keys_refused(&parse_keys(keys).unwrap(), hold)
     }
@@ -1866,7 +1962,8 @@ mod tests {
     /// Where no sandbox is available the key check is the only barrier,
     /// so a broader one applies: filters and reads through a command, any
     /// `!` but a force, modifiers, code-running ex commands (after a range
-    /// or a `|` too), Ex mode, backticks, registers and Ctrl+R. Where the
+    /// or a `|` too), Ex mode, backticks, any `|` (a pager's pipe),
+    /// registers and Ctrl+R. Where the
     /// read-only sandbox holds the program the check stays a speed bump.
     #[test]
     fn with_no_sandbox_a_broader_key_check_applies() {
@@ -1921,6 +2018,9 @@ mod tests {
             ":h{Left}s{Enter}",
             ":te{Tab}{Enter}",
             ":s{Backspace}sh{Enter}",
+            "|sh{Enter}",
+            "|.touch m{Enter}",
+            "G|$cat{Enter}",
         ];
         for keys in broad {
             let err = checked(keys, false).unwrap_or_else(|| panic!("{keys} passed"));
@@ -1948,11 +2048,17 @@ mod tests {
             "@q",
             "{Ctrl+R}=",
             ":h{Left}s{Enter}",
+            "|sh{Enter}",
         ] {
             assert_eq!(checked(keys, true), None, "{keys}");
             assert!(checked(keys, false).is_some(), "{keys}");
         }
         // The broader refusal says so.
+        assert!(
+            checked("|sh{Enter}", false)
+                .unwrap()
+                .contains("a pager's pipe to a command")
+        );
         assert!(
             checked(":%!sort{Enter}", false)
                 .unwrap()

@@ -976,14 +976,15 @@ fn spec(name: &str) -> Option<ToolSpec> {
                  once for the project before its first run. The program does what the keys \
                  say and no gate judges them: send only keys that look, never ones that save \
                  or delete. It runs in the read-only sandbox (where this machine has none, \
-                 only on the user's yes that says so): the program can't write into the \
+                 or the project is in /tmp, only on the user's yes that says so): the program can't write into the \
                  project itself, so a product that must write into the project as it runs \
                  won't run here. The sandbox doesn't stop it asking a service of the user's \
                  that is already running (systemd --user, tmux, an ssh or gpg agent, Docker) \
                  to write: never send keys that reach one. Keys in the obvious shapes of a shell escape are refused (`:!`, a `!` \
                  at a line's start, `:sh`, `:terminal`, `system(`, Ctrl+Z), and where there is no \
                  sandbox a broader check refuses any other `!` but `:q!`'s, `:exe`, \
-                 `:call`, `:py`, `:so`, Ex mode, backticks, `@` and Ctrl+R too; neither is \
+                 `:call`, `:py`, `:so`, Ex mode, backticks, any `|` (a pager's pipe to a \
+                 command), `@` and Ctrl+R too; neither is \
                  every way to a shell, so never look for one. The result \
                  says what held the program. Not while the product Ryter started is \
                  running. ",

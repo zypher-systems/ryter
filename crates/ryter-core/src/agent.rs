@@ -3468,17 +3468,28 @@ impl Agent {
     }
 
     /// Ask the user, once for this project and its start command, to let
-    /// `view_terminal_app` type keys into it. As [`Self::ask_browser`].
+    /// `view_terminal_app` type keys into it. As [`Self::ask_browser`],
+    /// but where no sandbox holds the program a flag is no yes: headless,
+    /// `--always-approve` and `--yolo` don't cover it, and only a yes a
+    /// person gave for exactly that state lets it run.
     fn ask_terminal(
         &mut self,
         root: &std::path::Path,
         command: &str,
         hold: crate::termview::Hold,
+        scratch: bool,
     ) -> Result<Option<crate::tools::ToolOutput>> {
+        if self.ctx.user_io.is_none() && hold == crate::termview::Hold::Unavailable {
+            let why = crate::termview::no_sandbox_headless(command, scratch);
+            self.emit(AgentEvent::Notice {
+                message: why.clone(),
+            })?;
+            return Ok(Some(crate::tools::ToolOutput::err(why)));
+        }
         let home = self.home.clone();
         self.ask_once_for_project(
             "view_terminal_app",
-            crate::termview::card_summary(command, hold),
+            crate::termview::card_summary(command, hold, scratch),
             &format!(
                 "nobody can approve view_terminal_app here (headless), so it did not run \
                  `{command}`. --always-approve lets it run."
@@ -4014,7 +4025,11 @@ impl Agent {
         // The sandbox is the wall: the program runs under the read-only
         // profile whatever the user's own setting, or, where none can be
         // put on, only on a yes that said so.
-        let hold = crate::termview::plan_hold(user, crate::termview::landlock_here());
+        // A project in scratch space (`/tmp`, `/var/tmp`) is writable under
+        // every profile, so no sandbox holds the program there either.
+        let scratch = crate::termview::scratch_here(&self.ctx.workspace)
+            || crate::termview::scratch_here(&root);
+        let hold = crate::termview::plan_hold(user, crate::termview::landlock_here(), scratch);
         // Where no sandbox holds the program, a broader key check applies
         // before anything is asked or run: still not a wall.
         if let Some(why) = crate::termview::keys_refused(&req.keys, hold) {
@@ -4024,7 +4039,7 @@ impl Agent {
         // once for the project, its start command and what holds it,
         // before the first. A change of either asks again.
         if !crate::termview::approved(&self.home, &root, &command, hold) {
-            if let Some(refused) = self.ask_terminal(&root, &command, hold)? {
+            if let Some(refused) = self.ask_terminal(&root, &command, hold, scratch)? {
                 return Ok(refused);
             }
         }
@@ -4057,6 +4072,7 @@ impl Agent {
             Ok(snap) => Ok(ToolOutput::ok(crate::termview::with_sandbox(
                 snap.text(&command, &req),
                 hold,
+                scratch,
                 &snap.ended,
             ))),
             Err(crate::termview::Failed::Cancelled) => Err(Error::Cancelled),
@@ -8510,8 +8526,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn view_terminal_app_runs_only_the_approved_start_in_plan() {
-        // Tests don't depend on this kernel: no Landlock here.
+        // Tests don't depend on this kernel: no Landlock here; nor on
+        // where this machine keeps its temporary folders.
         crate::termview::TEST_LANDLOCK.with(|c| c.set(Some(false)));
+        crate::termview::TEST_SCRATCH.with(|c| c.set(Some(false)));
         let (_home, cwd, mut agent) = repo_setup(ReplayProvider::new(vec![]));
         agent.role = Role::Plan;
         agent.ctx.role = Role::Plan;
@@ -8534,26 +8552,61 @@ mod tests {
             .unwrap();
         assert!(shell.is_error && shell.text.contains("takes no command"));
         assert!(!cwd.path().join("pwned").exists());
-        // Headless, nobody can approve the keys going in unjudged: it runs
-        // nothing without --always-approve, and the flag's yes is not kept.
+        // Headless, with no sandbox to hold the program, a flag is no yes:
+        // neither --always-approve nor --yolo lets it run, and the model
+        // and stderr (a notice) are told why.
         std::fs::write(
             cwd.path().join("app.sh"),
             "touch ran; printf 'Hello from the app\\r\\n'; sleep 30\n",
         )
         .unwrap();
-        agent.ctx.always_approve = false;
-        agent.ctx.yolo = false;
-        let unasked = agent
+        let (tx, rx) = std::sync::mpsc::channel();
+        agent.sink = Some(tx);
+        for (always, yolo) in [(false, false), (true, false), (false, true), (true, true)] {
+            agent.ctx.always_approve = always;
+            agent.ctx.yolo = yolo;
+            let unasked = agent
+                .view_terminal_app(&serde_json::json!({"settle_ms": 100}))
+                .unwrap();
+            assert!(
+                unasked.is_error
+                    && unasked.text.contains("no sandbox is available here")
+                    && unasked.text.contains("--always-approve and --yolo don't"),
+                "{unasked:?}"
+            );
+            assert!(!cwd.path().join("ran").exists());
+        }
+        agent.sink = None;
+        let notices: Vec<String> = rx
+            .try_iter()
+            .filter_map(|ev| match ev {
+                AgentEvent::Notice { message } => Some(message),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notices.len(), 4, "{notices:?}");
+        assert!(notices[0].starts_with("view_terminal_app did not run `sh app.sh`"));
+        // In scratch space the reason is the project's place.
+        crate::termview::TEST_SCRATCH.with(|c| c.set(Some(true)));
+        crate::termview::TEST_LANDLOCK.with(|c| c.set(Some(true)));
+        let tmp = agent
             .view_terminal_app(&serde_json::json!({"settle_ms": 100}))
             .unwrap();
         assert!(
-            unasked.is_error
-                && unasked
-                    .text
-                    .contains("nobody can approve view_terminal_app"),
-            "{unasked:?}"
+            tmp.is_error && tmp.text.contains("the project is in /tmp"),
+            "{tmp:?}"
         );
         assert!(!cwd.path().join("ran").exists());
+        crate::termview::TEST_SCRATCH.with(|c| c.set(Some(false)));
+        crate::termview::TEST_LANDLOCK.with(|c| c.set(Some(false)));
+        // A yes a person gave for exactly that state lets it run.
+        crate::termview::approve(
+            &agent.home,
+            cwd.path(),
+            "sh app.sh",
+            crate::termview::Hold::Unavailable,
+        )
+        .unwrap();
         // A shell escape in the keys is refused before anything starts.
         agent.ctx.always_approve = true;
         let escape = agent
@@ -8595,12 +8648,6 @@ mod tests {
             "{}",
             out.text
         );
-        assert!(!crate::termview::approved(
-            &agent.home,
-            cwd.path(),
-            "sh app.sh",
-            crate::termview::Hold::Unavailable
-        ));
         assert_eq!(
             crate::termview::screen_of(&out.text).as_deref(),
             Some("Hello from the app")
@@ -8625,6 +8672,13 @@ mod tests {
             },
             "{held:?}"
         );
+        // There the flag's yes is this once, not kept.
+        assert!(!crate::termview::approved(
+            &agent.home,
+            cwd.path(),
+            "sh app.sh",
+            crate::termview::Hold::ReadOnly
+        ));
         crate::termview::TEST_LANDLOCK.with(|c| c.set(Some(false)));
         // Not the build mode's: refused before anything runs.
         agent.role = Role::Build;
@@ -8675,6 +8729,7 @@ mod tests {
         use crate::termview::Hold;
         use crate::user_io::{Permission, UserRequest};
         crate::termview::TEST_LANDLOCK.with(|c| c.set(Some(false)));
+        crate::termview::TEST_SCRATCH.with(|c| c.set(Some(false)));
         let (_home, cwd, mut agent) = repo_setup(ReplayProvider::new(vec![]));
         agent.role = Role::Plan;
         agent.ctx.role = Role::Plan;
@@ -8717,7 +8772,7 @@ mod tests {
             asked,
             [format!(
                 "view_terminal_app: {}",
-                crate::termview::card_summary("sh app.sh", Hold::Unavailable)
+                crate::termview::card_summary("sh app.sh", Hold::Unavailable, false)
             )]
         );
         assert!(

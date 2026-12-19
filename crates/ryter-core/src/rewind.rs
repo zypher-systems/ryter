@@ -758,8 +758,23 @@ pub fn export_to(
     if_there: IfThere,
 ) -> Result<()> {
     let text = export(session, format)?;
+    // A link at the path is never followed, --force or not: writing over
+    // it would write wherever it points.
+    let link = || std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
+    let linked = || {
+        Error::Io(format!(
+            "{} is a symbolic link, so nothing was written: an export never writes through \
+             one. Name the file itself.",
+            path.display()
+        ))
+    };
+    if if_there == IfThere::WriteOver && link() {
+        return Err(linked());
+    }
     write_private(&text, path, if_there == IfThere::WriteOver).map_err(|e| {
         match (e.kind(), if_there) {
+            // Made a link between the look and the open: refused there.
+            _ if if_there == IfThere::WriteOver && link() => linked(),
             (std::io::ErrorKind::AlreadyExists, IfThere::Refuse { hint }) => {
                 let said = format!(
                     "{} is already there, so nothing was written.",
@@ -828,10 +843,14 @@ fn write_private(text: &str, path: &Path, over: bool) -> std::io::Result<()> {
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
+        // Never through a link at `path` (the open fails), so what is
+        // written, and the mode set below, are the file's own and never a
+        // link's target.
+        options.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
     }
     let mut f = options.open(path)?;
     // The mode above only holds for a file made here: one already there
-    // keeps its own until it is set.
+    // keeps its own until it is set (on the file opened, not a path).
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -1295,6 +1314,41 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&out).unwrap(), "old");
         export_to(&s, ExportFormat::Md, &out, IfThere::WriteOver).unwrap();
         assert_eq!(std::fs::read_to_string(&out).unwrap(), md);
+        // A link at the path is refused, --force or not: neither its
+        // target's text nor its mode is touched, and a dangling one makes
+        // nothing.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let target = s.dir.join("target.txt");
+            std::fs::write(&target, "theirs").unwrap();
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let link = s.dir.join("link.md");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            let err = export_to(&s, ExportFormat::Md, &link, IfThere::WriteOver)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.ends_with(
+                    "link.md is a symbolic link, so nothing was written: an export never \
+                     writes through one. Name the file itself."
+                ),
+                "{err}"
+            );
+            assert!(export_to(&s, ExportFormat::Md, &link, refuse).is_err());
+            assert_eq!(std::fs::read_to_string(&target).unwrap(), "theirs");
+            let mode = std::fs::metadata(&target).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o644);
+            // The open itself won't follow one, should a link appear
+            // after the look.
+            assert!(write_private("x", &link, true).is_err());
+            assert_eq!(std::fs::read_to_string(&target).unwrap(), "theirs");
+            let dangling = s.dir.join("dangling.md");
+            let nowhere = s.dir.join("nowhere.txt");
+            std::os::unix::fs::symlink(&nowhere, &dangling).unwrap();
+            assert!(export_to(&s, ExportFormat::Md, &dangling, IfThere::WriteOver).is_err());
+            assert!(!nowhere.exists());
+        }
         // A new file is written without force.
         let fresh = s.dir.join("fresh.md");
         export_to(&s, ExportFormat::Md, &fresh, refuse).unwrap();

@@ -134,10 +134,6 @@ impl Permissions {
             (false, true) => {
                 format!("--deny \"{p}\" (the project's files: Ryter's edit tools are refused)")
             }
-            _ if tool && low != "bash" => format!(
-                "--deny \"{p}\" (commands; Ryter's own {low} tool isn't refused by --deny: \
-                 to refuse edits say edit)"
-            ),
             _ => format!("--deny \"{p}\" (commands)"),
         })
     }
@@ -254,16 +250,14 @@ mod tests {
         );
         assert!(q.run_deny_edit && q.run_deny.is_empty());
         // A tool's name that is also a command stays a command pattern,
-        // and what took effect says the tool isn't refused.
-        for tool in ["grep", "glob", "test", "format", "check", "lint", "build"] {
+        // said as any command pattern is: only the editing tools' names
+        // speak of edits.
+        for tool in [
+            "grep", "glob", "test", "format", "check", "lint", "build", "bash",
+        ] {
             let said = q.deny_for_run(tool).unwrap();
-            assert_eq!(
-                said,
-                format!(
-                    "--deny \"{tool}\" (commands; Ryter's own {tool} tool isn't refused by \
-                     --deny: to refuse edits say edit)"
-                ),
-            );
+            assert_eq!(said, format!("--deny \"{tool}\" (commands)"));
+            assert!(!said.contains("edit"), "{said}");
         }
         assert!(q.denied_for_run("grep"));
         // An editing tool's name refuses edits, as `edit` does.

@@ -23,6 +23,11 @@ pub const MAX_INPUT: usize = 1 << 20;
 /// stdin=PIPE)`) waits this long, not forever.
 pub const PIPE_QUIET: Duration = Duration::from_secs(10);
 
+/// How long `-p -`'s prompt may go quiet on stdin, with the pipe still
+/// open, before the run is refused: longer than [`PIPE_QUIET`], since the
+/// prompt is the whole of what the run is for, but not forever.
+pub const PROMPT_QUIET: Duration = Duration::from_secs(60);
+
 /// Where the prompt came from and what was piped beside it.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Input {
@@ -212,7 +217,9 @@ fn read_quiet(src: &mut dyn Source, what: &str, quiet: Duration) -> Result<(Stri
 /// The prompt, from `-p <text>`, `-p -` (stdin) or `--prompt-file`, and
 /// what was piped beside a prompt given another way.
 /// `--no-stdin` leaves stdin unread; otherwise piped context that goes
-/// quiet for `quiet` with its pipe still open is taken as it stands.
+/// quiet for `quiet` with its pipe still open is taken as it stands. A
+/// prompt read with `-p -` that goes quiet for `prompt_quiet` with its pipe
+/// still open is refused, since half a prompt isn't one.
 pub fn read_prompt(
     arg: Option<&str>,
     file: Option<&Path>,
@@ -220,6 +227,7 @@ pub fn read_prompt(
     no_stdin: bool,
     input: &mut dyn Source,
     quiet: Duration,
+    prompt_quiet: Duration,
 ) -> Result<Input, String> {
     let prompt = match (arg, file) {
         (Some(_), Some(_)) => {
@@ -236,7 +244,15 @@ pub fn read_prompt(
                         .into(),
                 );
             }
-            let text = read_capped(input, "the prompt on stdin")?;
+            let (text, went_quiet) = read_quiet(input, "the prompt on stdin", prompt_quiet)?;
+            if went_quiet {
+                return Err(format!(
+                    "-p -: stdin stayed open with nothing new for {}s, so the prompt never \
+                     ended; close the pipe when the prompt is written (or give it after -p, or \
+                     with --prompt-file)",
+                    prompt_quiet.as_secs()
+                ));
+            }
             if text.trim().is_empty() {
                 return Err("-p -: nothing came on stdin".into());
             }
@@ -477,7 +493,15 @@ mod tests {
         stdin: Stdin,
         input: &str,
     ) -> Result<Input, String> {
-        read_prompt(arg, file, stdin, false, &mut input.as_bytes(), PIPE_QUIET)
+        read_prompt(
+            arg,
+            file,
+            stdin,
+            false,
+            &mut input.as_bytes(),
+            PIPE_QUIET,
+            PROMPT_QUIET,
+        )
     }
 
     /// A pipe that gives its chunks, then stays open with nothing more.
@@ -500,6 +524,32 @@ mod tests {
         }
     }
 
+    /// `-p -` on a real pipe whose writer stays open: refused after the
+    /// (here short) quiet, not waited on forever.
+    #[cfg(unix)]
+    #[test]
+    fn a_prompt_on_a_pipe_held_open_is_refused_after_the_quiet() {
+        use std::io::Write;
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        writer.write_all(b"half a prompt").unwrap();
+        let fd: std::os::fd::OwnedFd = reader.into();
+        let mut src = StdinSource(Some(std::fs::File::from(fd)));
+        let started = std::time::Instant::now();
+        let err = read_prompt(
+            Some("-"),
+            None,
+            Stdin::Piped,
+            false,
+            &mut src,
+            Duration::from_millis(50),
+            Duration::from_millis(50),
+        )
+        .unwrap_err();
+        assert!(err.contains("stdin stayed open with nothing new"), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(10));
+        drop(writer);
+    }
+
     #[test]
     fn a_pipe_left_open_is_not_waited_on_forever() {
         let ms = Duration::from_millis(1);
@@ -511,6 +561,7 @@ mod tests {
             false,
             &mut OpenPipe(vec![]),
             ms,
+            ms,
         )
         .unwrap();
         assert_eq!(got.prompt, "fix it");
@@ -518,7 +569,8 @@ mod tests {
         assert!(got.piped_quiet);
         // Some came, then quiet: what came goes with the prompt.
         let mut pipe = OpenPipe(vec!["diff --git a b\n", "+x\n"]);
-        let got = read_prompt(Some("review"), None, Stdin::Piped, false, &mut pipe, ms).unwrap();
+        let got =
+            read_prompt(Some("review"), None, Stdin::Piped, false, &mut pipe, ms, ms).unwrap();
         assert_eq!(got.piped.as_deref(), Some("diff --git a b\n+x\n"));
         assert!(got.piped_quiet);
         // --no-stdin leaves it alone, and refuses `-p -`.
@@ -528,6 +580,7 @@ mod tests {
             Stdin::Piped,
             true,
             &mut OpenPipe(vec![]),
+            ms,
             ms,
         )
         .unwrap();
@@ -539,10 +592,43 @@ mod tests {
                 Stdin::Piped,
                 true,
                 &mut "do".as_bytes(),
+                ms,
                 ms
             )
             .is_err()
         );
+        // `-p -` on a pipe held open is refused once it goes quiet for
+        // the prompt's own wait, whether something came or not: half a
+        // prompt isn't one.
+        for chunks in [vec![], vec!["review this"]] {
+            let err = read_prompt(
+                Some("-"),
+                None,
+                Stdin::Piped,
+                false,
+                &mut OpenPipe(chunks),
+                ms,
+                ms,
+            )
+            .unwrap_err();
+            assert!(
+                err.starts_with("-p -: stdin stayed open with nothing new for")
+                    && err.contains("close the pipe when the prompt is written"),
+                "{err}"
+            );
+        }
+        // One that closes is the prompt, read to its end.
+        let got = read_prompt(
+            Some("-"),
+            None,
+            Stdin::Piped,
+            false,
+            &mut "the whole prompt".as_bytes(),
+            ms,
+            ms,
+        )
+        .unwrap();
+        assert_eq!(got.prompt, "the whole prompt");
         // A pipe that closes is read to its end, and not said to be quiet.
         let got = read(Some("x"), None, Stdin::Piped, "all of it").unwrap();
         assert_eq!(got.piped.as_deref(), Some("all of it"));

@@ -493,10 +493,7 @@ fn deny_narrows_even_under_yolo() {
     let out = place.run(&["-p", "x", "--json", "--deny", "grep"]);
     assert_eq!(code(&out), 0, "{}", String::from_utf8_lossy(&out.stderr));
     assert!(
-        String::from_utf8_lossy(&out.stderr).contains(
-            "ryter: --deny \"grep\" (commands; Ryter's own grep tool isn't refused by \
-             --deny: to refuse edits say edit)"
-        ),
+        String::from_utf8_lossy(&out.stderr).contains("ryter: --deny \"grep\" (commands)\n"),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );

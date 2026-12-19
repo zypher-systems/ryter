@@ -674,6 +674,7 @@ async fn run_prompt(
         cli.no_stdin,
         &mut headless::StdinSource::here(),
         headless::PIPE_QUIET,
+        headless::PROMPT_QUIET,
     )
     .map_err(Error::Config)?;
     if input.piped_quiet {
