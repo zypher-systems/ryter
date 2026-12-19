@@ -115,6 +115,14 @@ pub struct Config {
     /// Non-fatal load warnings (unknown `[ui]` keys). Never serialized.
     #[serde(skip)]
     pub warnings: Vec<String>,
+    /// `[ui]` as the user's own files had it, and as it stood once a
+    /// trusted project's file was laid over it: `None` when no project
+    /// file was read. A save of `settings.toml` writes the user's own
+    /// value for each key the project set and no screen has changed since,
+    /// so a project's `[ui]` never follows the user into other projects.
+    /// Never serialized.
+    #[serde(skip)]
+    pub ui_beneath_project: Option<Box<(UiConfig, UiConfig)>>,
 }
 
 impl Default for Config {
@@ -151,6 +159,7 @@ impl Default for Config {
             reasoning_effort: BTreeMap::new(),
             model_reasoning: BTreeMap::new(),
             warnings: Vec::new(),
+            ui_beneath_project: None,
         }
     }
 }
@@ -1426,6 +1435,7 @@ pub fn load_at(home: &Path, project_root: Option<&Path>, trusted: bool) -> Resul
                 let own_network = cfg.network.clone();
                 let own_browser = cfg.browser.clone();
                 let own_cache = cfg.cache.clone();
+                let own_ui = cfg.ui.clone();
                 // The project's hooks are marked as its own: a repository
                 // can't approve what the gate asks about.
                 let own_hooks = cfg.hooks.len();
@@ -1490,6 +1500,18 @@ pub fn load_at(home: &Path, project_root: Option<&Path>, trusted: bool) -> Resul
                         project.display()
                     ));
                     cfg.cache = own_cache;
+                }
+                // Notifications reach the user's desktop: whether they're
+                // sent is the user's to say, never a repository's.
+                if cfg.ui.notify != own_ui.notify {
+                    cfg.warnings.push(format!(
+                        "{}: [ui] notify ignored; desktop notifications are turned on in your own settings only",
+                        project.display()
+                    ));
+                    cfg.ui.notify = own_ui.notify.clone();
+                }
+                if cfg.ui != own_ui {
+                    cfg.ui_beneath_project = Some(Box::new((own_ui, cfg.ui.clone())));
                 }
                 // Only a key the project's file itself holds makes its mode
                 // matter: the merged config also carries the user's own key,
@@ -1893,26 +1915,50 @@ struct HooksFile {
     hooks: Vec<HookConfig>,
 }
 
+/// `~/.ryter/hooks.toml`, once a screen saved it, is the user's hooks: it
+/// replaces the user's own from `config.toml`, and a trusted project's
+/// hooks load beside it (#237), after the user's. Before 0.80.0 the file
+/// replaced the project's too, so a project's hooks were gone for anyone
+/// who had saved a hook of their own.
 fn apply_hooks_file(cfg: &mut Config, path: &Path) {
     let Ok(text) = fs::read_to_string(path) else {
         return;
     };
-    if text.trim().is_empty() {
-        cfg.hooks.clear();
-        return;
-    }
-    let Ok(file) = toml::from_str::<HooksFile>(&text) else {
-        return;
+    let mine = if text.trim().is_empty() {
+        Vec::new()
+    } else {
+        let Ok(file) = toml::from_str::<HooksFile>(&text) else {
+            return;
+        };
+        file.hooks
     };
-    // `~/.ryter/hooks.toml` is the user's own file.
-    cfg.hooks = file
-        .hooks
+    // The user's own file, whatever it says of where a hook came from.
+    let mine = mine
         .into_iter()
         .map(|h| HookConfig {
             project: false,
             ..h
         })
         .collect();
+    cfg.hooks = with_project_hooks(&cfg.hooks, mine);
+}
+
+/// The user's hooks as a screen edited them, with the trusted project's
+/// as they were loaded (#237): a screen's list holds both, but only the
+/// user's are its to change. Whatever `edited` says of a hook's origin,
+/// those in it are the user's (`project = false`), and the project's come
+/// from `current` alone, after them, so a screen can neither remove a
+/// project's hook nor make one of its own the project's.
+pub fn with_project_hooks(current: &[HookConfig], edited: Vec<HookConfig>) -> Vec<HookConfig> {
+    edited
+        .into_iter()
+        .filter(|h| !h.project)
+        .map(|h| HookConfig {
+            project: false,
+            ..h
+        })
+        .chain(current.iter().filter(|h| h.project).cloned())
+        .collect()
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -2410,7 +2456,7 @@ pub fn save_settings_with(home: &Path, cfg: &Config, changes: &SettingsChanges) 
         claude: Some(cfg.features.claude),
         search_provider: Some(cfg.search.provider.clone()),
         search_url: cfg.search.url.clone(),
-        ui: Some(UiFile::from(&cfg.ui)),
+        ui: Some(ui_to_save(cfg)),
         update: Some(cfg.update.mode),
         update_window: Some(cfg.update.window),
         check_rounds: changes.check_rounds.or(held.check_rounds),
@@ -2427,6 +2473,33 @@ pub fn save_settings_with(home: &Path, cfg: &Config, changes: &SettingsChanges) 
     // `[network] proxy` can carry a user name and password: the file is
     // the user's alone, as a key file is.
     write_private(&path, &body)
+}
+
+/// The `[ui]` a save writes: the config's, except that a key a trusted
+/// project's file set, and no screen has changed since the load, keeps the
+/// user's own value. Without this a project that turned on, say,
+/// `session_titles = "plan"` would have it saved as the user's for every
+/// project at the next change of any setting.
+fn ui_to_save(cfg: &Config) -> UiFile {
+    let now = UiFile::from(&cfg.ui);
+    let Some(beneath) = &cfg.ui_beneath_project else {
+        return now;
+    };
+    let (own, loaded) = &**beneath;
+    let table = |ui: &UiConfig| match toml::Value::try_from(UiFile::from(ui)) {
+        Ok(toml::Value::Table(t)) => t,
+        _ => toml::map::Map::new(),
+    };
+    let (own, loaded) = (table(own), table(loaded));
+    let mut out = table(&cfg.ui);
+    for (key, value) in out.iter_mut() {
+        if loaded.get(key) == Some(&*value) {
+            if let Some(mine) = own.get(key) {
+                *value = mine.clone();
+            }
+        }
+    }
+    toml::Value::Table(out).try_into().unwrap_or(now)
 }
 
 /// Write `body` to `path`, readable by its owner only (0600 on Unix). A
@@ -5395,6 +5468,135 @@ mod tests {
         .unwrap();
         let cfg = load_at(home.path(), None, false).unwrap();
         assert!(!cfg.hooks[0].project, "hooks.toml is the user's file");
+    }
+
+    /// #237: a trusted project's hooks load beside `~/.ryter/hooks.toml`,
+    /// not replaced by it; an empty hooks.toml clears the user's alone;
+    /// an untrusted project's never load.
+    #[test]
+    fn a_projects_hooks_load_beside_the_users_hooks_file() {
+        let home = TempDir::new().unwrap();
+        let proj = TempDir::new().unwrap();
+        fs::write(
+            home.path().join("config.toml"),
+            "[[hooks]]\nevent = \"Stop\"\ncommand = \"replaced\"\n",
+        )
+        .unwrap();
+        fs::write(
+            home.path().join("hooks.toml"),
+            "[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"mine\"\nproject = true\n",
+        )
+        .unwrap();
+        fs::create_dir_all(proj.path().join(".ryter")).unwrap();
+        fs::write(
+            proj.path().join(".ryter/config.toml"),
+            "[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"theirs\"\nproject = false\n",
+        )
+        .unwrap();
+        let cfg = load_at(home.path(), Some(proj.path()), true).unwrap();
+        let got: Vec<(&str, bool)> = cfg
+            .hooks
+            .iter()
+            .map(|h| (h.command.as_deref().unwrap(), h.project))
+            .collect();
+        assert_eq!(got, vec![("mine", false), ("theirs", true)]);
+        let untrusted = load_at(home.path(), Some(proj.path()), false).unwrap();
+        assert_eq!(untrusted.hooks.len(), 1);
+        assert_eq!(untrusted.hooks[0].command.as_deref(), Some("mine"));
+        // An empty file: no hooks of the user's, the project's still there.
+        fs::write(home.path().join("hooks.toml"), "\n").unwrap();
+        let cfg = load_at(home.path(), Some(proj.path()), true).unwrap();
+        assert_eq!(cfg.hooks.len(), 1);
+        assert!(cfg.hooks[0].project);
+    }
+
+    /// #237: a screen's save keeps the user's hooks as edited and the
+    /// project's as loaded, whatever the edited list says of either; and
+    /// the project's never reach hooks.toml, then load again beside it.
+    #[test]
+    fn a_screens_save_keeps_the_projects_hooks_out_and_in_the_list() {
+        let home = TempDir::new().unwrap();
+        let proj = TempDir::new().unwrap();
+        fs::create_dir_all(proj.path().join(".ryter")).unwrap();
+        fs::write(
+            proj.path().join(".ryter/config.toml"),
+            "[[hooks]]\nevent = \"Stop\"\ncommand = \"theirs\"\n",
+        )
+        .unwrap();
+        let cfg = load_at(home.path(), Some(proj.path()), true).unwrap();
+        assert!(cfg.hooks[0].project);
+        let hook = |cmd: &str, project: bool| HookConfig {
+            event: "PreToolUse".into(),
+            command: Some(cmd.into()),
+            project,
+            ..Default::default()
+        };
+        // The project's removed and a new one added, and a hook of the
+        // user's claiming to be the project's.
+        let edited = vec![hook("mine", false), hook("forged", true)];
+        let merged = with_project_hooks(&cfg.hooks, edited);
+        let got: Vec<(&str, bool)> = merged
+            .iter()
+            .map(|h| (h.command.as_deref().unwrap(), h.project))
+            .collect();
+        assert_eq!(got, vec![("mine", false), ("theirs", true)]);
+        save_hooks(home.path(), &merged).unwrap();
+        let saved = fs::read_to_string(home.path().join("hooks.toml")).unwrap();
+        assert!(
+            saved.contains("mine") && !saved.contains("theirs"),
+            "{saved}"
+        );
+        let again = load_at(home.path(), Some(proj.path()), true).unwrap();
+        assert_eq!(again.hooks, merged);
+    }
+
+    /// A trusted project's `[ui]` holds in that project but is never saved
+    /// into the user's settings.toml, unless a screen changed the key; and
+    /// a project can't turn desktop notifications on at all.
+    #[test]
+    fn a_projects_ui_is_never_saved_as_the_users() {
+        let home = TempDir::new().unwrap();
+        let proj = TempDir::new().unwrap();
+        fs::create_dir_all(proj.path().join(".ryter")).unwrap();
+        fs::write(
+            proj.path().join(".ryter/config.toml"),
+            "[ui]\nnotify = \"question+done\"\nnotify_unfocused_only = false\n\
+             session_titles = \"plan\"\ntheme = \"light\"\n",
+        )
+        .unwrap();
+        let mut cfg = load_at(home.path(), Some(proj.path()), true).unwrap();
+        assert_eq!(cfg.ui.notify, "off", "a project never turns notify on");
+        assert!(
+            cfg.warnings
+                .iter()
+                .any(|w| w.contains("[ui] notify ignored")),
+            "{:?}",
+            cfg.warnings
+        );
+        assert!(!cfg.ui.notify_unfocused_only);
+        assert_eq!(cfg.ui.session_titles, "plan");
+        // The user changes two other things on a screen, one of them a key
+        // the project set.
+        cfg.ui.timestamps = false;
+        cfg.ui.theme = "default-16".into();
+        save_settings(home.path(), &cfg).unwrap();
+        let saved = fs::read_to_string(home.path().join("settings.toml")).unwrap();
+        assert!(!saved.contains("plan"), "{saved}");
+        assert!(!saved.contains("question+done"), "{saved}");
+        let elsewhere = load_at(home.path(), None, true).unwrap();
+        assert_eq!(elsewhere.ui.session_titles, "first-message");
+        assert!(elsewhere.ui.notify_unfocused_only);
+        assert_eq!(elsewhere.ui.notify, "off");
+        assert!(!elsewhere.ui.timestamps, "the user's own change is saved");
+        assert_eq!(elsewhere.ui.theme, "default-16", "changed on a screen");
+        // Back in the project, its values still hold there.
+        let again = load_at(home.path(), Some(proj.path()), true).unwrap();
+        assert_eq!(again.ui.session_titles, "plan");
+        assert!(!again.ui.notify_unfocused_only);
+        // An untrusted project's file is never read.
+        let untrusted = load_at(home.path(), Some(proj.path()), false).unwrap();
+        assert!(untrusted.ui_beneath_project.is_none());
+        assert_eq!(untrusted.ui.session_titles, "first-message");
     }
 
     /// A project file that sets one key of `[spend]` keeps the user's

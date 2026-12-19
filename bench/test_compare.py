@@ -163,8 +163,15 @@ class Charges(unittest.TestCase):
         report = {'runs': ['ryter=c:m', 'claude=s'],
                   'tasks': {'a': {'results': {'ryter=c:m': {'solved': True, 'usd': 0.03, 'seconds': 60, 'charge': c},
                                               'claude=s': {'solved': True, 'usd': 0.03, 'seconds': 60,
-                                                           'charge': {'calls': 1}}}}}}
+                                                           'charge': {'calls': 1}}}},
+                            # A task that never finished: no `solved`, so its calls
+                            # count in no column, the speed ones included.
+                            'b': {'results': {'ryter=c:m': {'error': 'gone', 'seconds': 5,
+                                                            'charge': {'ttft_ms': [9000],
+                                                                       'generated_tokens': 10,
+                                                                       'generating_ms': 1000}}}}}}
         rows = {s['run']: s for s in summarize(report)}
+        self.assertEqual(rows['ryter=c:m']['tasks'], 1)
         self.assertEqual(rows['ryter=c:m']['median_ttft_ms'], 600)
         self.assertAlmostEqual(rows['ryter=c:m']['tokens_per_second'], 50.0)
         self.assertIsNone(rows['claude=s']['median_ttft_ms'])

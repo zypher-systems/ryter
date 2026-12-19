@@ -502,6 +502,10 @@ pub fn act(s: &mut Session, app: &AppHandle, v: &Value) {
             if let Err(why) = ryter_core::hooks::check_new_hooks(&s.cfg.hooks, &h) {
                 return notice(app, &format!("That hook wasn't saved: {why}."));
             }
+            // The user's hooks as the page left them, the trusted
+            // project's as they were loaded (#237): the page lists both,
+            // but a project's hook is never saved, and never dropped here.
+            let h = config::with_project_hooks(&s.cfg.hooks, h);
             if let Err(e) = config::save_hooks(&s.home, &h) {
                 return notice(app, &e.to_string());
             }
@@ -1779,7 +1783,15 @@ mod tests {
         assert!(form.contains("field(\"Timeout\""), "{form}");
         assert!(form.contains("hook.timeout_secs = time.secs"), "{form}");
         assert!(form.contains("x.project"), "{form}");
+        // A project's hook (#237) is tagged in the TUI's words, and its
+        // Remove refuses it, as the TUI's /hooks refuses `d` on one.
+        assert!(form.contains("S.wording.project_hook"), "{form}");
+        assert!(
+            form.contains("if (x.project) { toast(pw.kept); return; }"),
+            "{form}"
+        );
         let snapshot = include_str!("settings.rs");
+        assert!(snapshot.contains("let h = config::with_project_hooks(&s.cfg.hooks, h);"));
         assert!(snapshot.contains("ryter_core::HookEvent::all()"));
         assert!(snapshot.contains("ryter_core::hooks::timeout_fault()"));
     }

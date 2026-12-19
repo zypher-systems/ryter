@@ -211,20 +211,30 @@ fn mcp_prompt(cmd: &str, rest: &str) -> Option<McpPromptCall> {
 /// Bind the words after an MCP prompt's command to its arguments:
 /// `name=value` to the argument of that name, then the other words in
 /// order to the arguments not yet given, the last of them taking the rest
-/// of the line. `"two words"` is one word. Refused, with what to say, when
-/// one the prompt needs has no value.
+/// of the line. `"two words"` is one word, and an `=` inside quotes is
+/// part of the word. Refused, with what to say, when one the prompt needs
+/// has no value, when a `name=value` names no argument of the prompt's,
+/// or when words are left that no argument takes.
 pub fn bind_prompt_args(
     call: &McpPromptCall,
     declared: &[ryter_core::mcp::McpPromptArg],
 ) -> Result<BTreeMap<String, String>, String> {
+    let command = || ryter_core::mcp::prompt_command(&call.server, &call.prompt);
     let mut out = BTreeMap::new();
     let mut loose = Vec::new();
-    for word in split_words(&call.args) {
-        match word.split_once('=') {
-            Some((k, v)) if declared.iter().any(|a| a.name == k) => {
+    for (word, eq) in split_words(&call.args) {
+        match eq {
+            Some(at) => {
+                let (k, v) = (&word[..at], &word[at + 1..]);
+                if !declared.iter().any(|a| a.name == k) {
+                    return Err(format!(
+                        "/{}: {k} isn't one of this prompt's arguments",
+                        command()
+                    ));
+                }
                 out.insert(k.to_string(), v.to_string());
             }
-            _ => loose.push(word),
+            None => loose.push(word),
         }
     }
     let open: Vec<&str> = declared
@@ -243,6 +253,14 @@ pub fn bind_prompt_args(
             out.insert((*name).to_string(), value);
         }
     }
+    let left: Vec<String> = words.collect();
+    if !left.is_empty() {
+        return Err(format!(
+            "/{}: no argument is left to take \"{}\"",
+            command(),
+            left.join(" ")
+        ));
+    }
     let missing: Vec<String> = declared
         .iter()
         .filter(|a| a.required && !out.contains_key(&a.name))
@@ -251,17 +269,20 @@ pub fn bind_prompt_args(
     if !missing.is_empty() {
         return Err(format!(
             "/{}: no value for {}",
-            ryter_core::mcp::prompt_command(&call.server, &call.prompt),
+            command(),
             missing.join(" ")
         ));
     }
     Ok(out)
 }
 
-/// Words split at spaces, `"…"` or `'…'` holding one together.
-fn split_words(s: &str) -> Vec<String> {
+/// Words split at spaces, `"…"` or `'…'` holding one together, each with
+/// where its first `=` outside quotes is, when it has one and something
+/// before it: `name=value`.
+fn split_words(s: &str) -> Vec<(String, Option<usize>)> {
     let mut words = Vec::new();
     let mut cur = String::new();
+    let mut eq: Option<usize> = None;
     let mut quote: Option<char> = None;
     let mut any = false;
     for c in s.chars() {
@@ -274,15 +295,19 @@ fn split_words(s: &str) -> Vec<String> {
             }
             (None, c) if c.is_whitespace() => {
                 if any || !cur.is_empty() {
-                    words.push(std::mem::take(&mut cur));
+                    words.push((std::mem::take(&mut cur), eq.take()));
                 }
                 any = false;
+            }
+            (None, '=') if eq.is_none() && !cur.is_empty() && !any => {
+                eq = Some(cur.len());
+                cur.push('=');
             }
             (None, c) => cur.push(c),
         }
     }
     if any || !cur.is_empty() {
-        words.push(cur);
+        words.push((cur, eq));
     }
     words
 }
@@ -568,6 +593,36 @@ mod tests {
         assert_eq!(
             bind_prompt_args(&bare, &declared),
             Err("/mcp__github__review: no value for <pr>".into())
+        );
+        // Every argument given by name: the words left are refused, not
+        // dropped.
+        let Slash::McpPrompt(named) =
+            resolve(&cat, "/mcp__github__review pr=42 focus=x tone=y and more")
+        else {
+            panic!()
+        };
+        assert_eq!(
+            bind_prompt_args(&named, &declared),
+            Err("/mcp__github__review: no argument is left to take \"and more\"".into())
+        );
+        // A name the prompt doesn't declare is refused, not bound by place.
+        let Slash::McpPrompt(stranger) = resolve(&cat, "/mcp__github__review 42 colour=red") else {
+            panic!()
+        };
+        assert_eq!(
+            bind_prompt_args(&stranger, &declared),
+            Err("/mcp__github__review: colour isn't one of this prompt's arguments".into())
+        );
+        // An `=` inside quotes is part of a word.
+        let Slash::McpPrompt(quoted) = resolve(&cat, "/mcp__github__review 42 \"a=b\"") else {
+            panic!()
+        };
+        let bound = bind_prompt_args(&quoted, &declared).unwrap();
+        assert_eq!(bound["focus"], "a=b");
+        // A prompt with no arguments takes no words.
+        assert_eq!(
+            bind_prompt_args(&named, &[]),
+            Err("/mcp__github__review: pr isn't one of this prompt's arguments".into())
         );
         assert_eq!(
             headless(&cat, "/mcp__github__review"),

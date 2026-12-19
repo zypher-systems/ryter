@@ -622,6 +622,10 @@ pub fn perform(view: &mut View, cx: &mut Ctx, action: Action) {
         }
         Action::Clipboard(text) => cx.clip = Some(text),
         Action::SaveHooks => {
+            // The user's hooks as the panel left them, the trusted
+            // project's as they were loaded (#237): never saved, never
+            // dropped from the list.
+            view.hooks = config::with_project_hooks(&cx.cfg.hooks, view.hooks.clone());
             match config::save_hooks(&cx.home, &view.hooks) {
                 Ok(()) => view.system(format!(
                     "hooks saved · {}",

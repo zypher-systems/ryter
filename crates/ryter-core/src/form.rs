@@ -489,16 +489,30 @@ impl FieldKind {
                 if *integer && n.fract() != 0.0 {
                     return Err("needs a whole number".into());
                 }
+                // A whole number is sent as one: read exactly, and refused
+                // past i64 rather than clamped to its end.
+                let whole = if *integer {
+                    let exact = match v {
+                        Value::Number(n) => n.as_i64(),
+                        Value::String(s) => s.trim().parse::<i64>().ok(),
+                        _ => None,
+                    };
+                    let in_range =
+                        (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&n);
+                    #[allow(clippy::cast_possible_truncation)]
+                    let w = exact.or_else(|| in_range.then_some(n as i64));
+                    Some(w.ok_or_else(|| "is out of range".to_string())?)
+                } else {
+                    None
+                };
                 if let Some(min) = minimum.filter(|m| n < *m) {
                     return Err(format!("is at least {}", show(min)));
                 }
                 if let Some(max) = maximum.filter(|m| n > *m) {
                     return Err(format!("is at most {}", show(max)));
                 }
-                if *integer {
-                    // Whole and finite: `as` keeps it exactly within i64.
-                    #[allow(clippy::cast_possible_truncation)]
-                    return Ok(Value::from(n as i64));
+                if let Some(w) = whole {
+                    return Ok(Value::from(w));
                 }
                 Ok(serde_json::Number::from_f64(n).map_or(Value::Null, Value::Number))
             }
@@ -625,6 +639,34 @@ mod tests {
                 ("count".to_string(), "needs a whole number".to_string()),
             ]
         );
+    }
+
+    /// A whole number past i64 is refused, not clamped to its end; one at
+    /// the end is read exactly.
+    #[test]
+    fn a_whole_number_out_of_range_is_refused() {
+        let form = Form::from_schema(&json!({
+            "type": "object",
+            "properties": {"n": {"type": "integer"}}
+        }))
+        .unwrap();
+        let check = |v: Value| form.check(json!({ "n": v }).as_object().unwrap());
+        for big in [
+            json!(1e30),
+            json!("1e30"),
+            json!(-1e19),
+            json!(u64::MAX),
+            json!("99999999999999999999"),
+        ] {
+            assert_eq!(
+                check(big.clone()).unwrap_err(),
+                vec![("n".to_string(), "is out of range".to_string())],
+                "{big}"
+            );
+        }
+        let at_end = check(json!(i64::MAX.to_string())).unwrap();
+        assert_eq!(at_end["n"], json!(i64::MAX));
+        assert_eq!(check(json!(i64::MIN)).unwrap()["n"], json!(i64::MIN));
     }
 
     #[test]

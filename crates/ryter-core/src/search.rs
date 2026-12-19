@@ -152,9 +152,63 @@ struct Entry {
     messages: Arc<Vec<Indexed>>,
 }
 
-fn cache() -> &'static Mutex<HashMap<PathBuf, Entry>> {
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Entry>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+/// How many sessions' text the cache keeps: past it, the one least
+/// recently searched goes, so a long-running window that searches many
+/// projects doesn't hold every session it ever read.
+const CACHE_CAP: usize = 256;
+
+/// The cache, bounded: each entry stamped with when it was last used.
+#[derive(Debug)]
+struct Lru<V> {
+    cap: usize,
+    clock: u64,
+    map: HashMap<PathBuf, (u64, V)>,
+}
+
+impl<V> Lru<V> {
+    fn new(cap: usize) -> Self {
+        Self {
+            cap,
+            clock: 0,
+            map: HashMap::new(),
+        }
+    }
+
+    fn tick(&mut self) -> u64 {
+        self.clock += 1;
+        self.clock
+    }
+
+    /// The entry for `key`, marked as just used.
+    fn get(&mut self, key: &Path) -> Option<&V> {
+        let now = self.tick();
+        let (used, v) = self.map.get_mut(key)?;
+        *used = now;
+        Some(v)
+    }
+
+    /// Keep `v` for `key`; the least recently used go while there are more
+    /// than the cap.
+    fn insert(&mut self, key: PathBuf, v: V) {
+        let now = self.tick();
+        self.map.insert(key, (now, v));
+        while self.map.len() > self.cap {
+            let Some(oldest) = self
+                .map
+                .iter()
+                .min_by_key(|(_, (used, _))| *used)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            self.map.remove(&oldest);
+        }
+    }
+}
+
+fn cache() -> &'static Mutex<Lru<Entry>> {
+    static CACHE: OnceLock<Mutex<Lru<Entry>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(Lru::new(CACHE_CAP)))
 }
 
 /// The searchable messages of `transcript`, numbered by turn as
@@ -277,7 +331,7 @@ fn read(dir: &Path) -> Option<(crate::session::Meta, String, Arc<Vec<Indexed>>)>
     let stat = std::fs::metadata(dir.join("transcript.jsonl")).ok();
     let len = stat.as_ref().map_or(0, std::fs::Metadata::len);
     let modified = stat.as_ref().and_then(|m| m.modified().ok());
-    if let (Some(modified), Ok(c)) = (modified, cache().lock()) {
+    if let (Some(modified), Ok(mut c)) = (modified, cache().lock()) {
         if let Some(e) = c.get(dir) {
             if e.len == len && e.modified == modified && e.updated_at == meta.updated_at {
                 let t = title(&e.first);
@@ -456,6 +510,25 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    /// The cache holds at most its cap, and what goes is what was used
+    /// longest ago.
+    #[test]
+    fn the_cache_forgets_the_least_recently_used() {
+        let mut lru = Lru::new(2);
+        lru.insert(PathBuf::from("a"), 1);
+        lru.insert(PathBuf::from("b"), 2);
+        assert_eq!(lru.get(Path::new("a")), Some(&1));
+        lru.insert(PathBuf::from("c"), 3);
+        assert_eq!(lru.map.len(), 2);
+        assert_eq!(lru.get(Path::new("b")), None, "b was used longest ago");
+        assert_eq!(lru.get(Path::new("a")), Some(&1));
+        assert_eq!(lru.get(Path::new("c")), Some(&3));
+        lru.insert(PathBuf::from("c"), 4);
+        assert_eq!(lru.map.len(), 2, "a key put again isn't a second entry");
+        assert_eq!(lru.get(Path::new("c")), Some(&4));
+        const { assert!(CACHE_CAP > 0) };
     }
 
     /// A session that changes is read again: the cache never answers with

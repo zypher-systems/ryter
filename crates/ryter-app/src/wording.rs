@@ -164,6 +164,15 @@ pub fn no_reply_to_copy(back: usize, have: usize) -> String {
     }
 }
 
+/// What a hook from a trusted project's `.ryter/config.toml` is tagged in
+/// both screens' hook lists (#237).
+pub const PROJECT_HOOK_TAG: &str = "project";
+/// What that tag means.
+pub const PROJECT_HOOK_ABOUT: &str = "From this project's .ryter/config.toml: its approve is never taken, and it isn't saved to your hooks.";
+/// What both screens say to removing a project's hook: nothing is removed.
+pub const PROJECT_HOOK_KEPT: &str =
+    "That hook is the project's: change or remove it in the project's .ryter/config.toml.";
+
 /// All of it, for a screen that takes its words as data (the window).
 pub fn all() -> serde_json::Value {
     serde_json::json!({
@@ -184,6 +193,12 @@ pub fn all() -> serde_json::Value {
         "prompt_file_title": PROMPT_FILE_TITLE,
         "prompt_file_note": PROMPT_FILE_NOTE,
         "context_parts_head": CONTEXT_PARTS_HEAD,
+        // #237: a trusted project's hooks.
+        "project_hook": {
+            "tag": PROJECT_HOOK_TAG,
+            "about": PROJECT_HOOK_ABOUT,
+            "kept": PROJECT_HOOK_KEPT,
+        },
         "runtime_mark": ryter_core::llm::runtime::RUNTIME_MARK,
         // 0.77.0: `/effort`, and the prompt cache's rows.
         "effort": {
