@@ -352,7 +352,8 @@ pub fn proxy_secrets(proxy: Option<&str>, env: &ProcessEnv) -> Vec<String> {
 #[derive(Clone)]
 enum ProxyPlan {
     /// No proxy set here or in the environment's variables: reqwest's own
-    /// reading (the system's settings, where it has them).
+    /// reading, which is of those same proxy variables alone (`HTTPS_PROXY`,
+    /// `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY`), so the requests go direct.
     Environment,
     /// `none`: every request goes direct.
     Off,
