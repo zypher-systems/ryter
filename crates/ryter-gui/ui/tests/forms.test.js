@@ -4,7 +4,7 @@
 "use strict";
 const assert = require("assert");
 const path = require("path");
-const { flagValue, flagAsList, listFlag, startValue, formValues, fieldWords, typedModelId, MODEL_ID_MAX, FORMAT_CHARS, WHITE_SPACE } = require(path.join(__dirname, "..", "forms.js"));
+const { flagValue, flagAsList, listFlag, startValue, formValues, fieldWords, typedModelId, typedIdRefusal, MODEL_ID_MAX, FORMAT_CHARS, WHITE_SPACE } = require(path.join(__dirname, "..", "forms.js"));
 
 const tests = [];
 const test = (name, fn) => tests.push([name, fn]);
@@ -82,6 +82,19 @@ test("a typed model id refuses format characters and trims as ryter-app", () => 
   assert.deepStrictEqual(typedModelId("gpt\u00855"), printable);
   assert.deepStrictEqual(typedModelId("Qwen 3 8B\u00A0"), { id: "Qwen 3 8B" });
   assert.deepStrictEqual(typedModelId(" Qwen 3 8B "), { id: "Qwen 3 8B" });
+});
+
+// As ryter-app's typed_id_refusal: the model menu says why a filter gets
+// no "Use model id" row, and says nothing while it is blank or an id.
+test("a refused filter says why", () => {
+  assert.strictEqual(typedIdRefusal(""), null);
+  assert.strictEqual(typedIdRefusal("   "), null);
+  assert.strictEqual(typedIdRefusal("gpt"), null);
+  assert.strictEqual(typedIdRefusal("Qwen 3 8B"), null);
+  assert.strictEqual(typedIdRefusal("openai/gpt-5\u200B"), "can't use the filter as a model id: a model id is printable characters only");
+  // U+FEFF isn't White_Space to Rust: not blank, so refused, as there.
+  assert.strictEqual(typedIdRefusal("\uFEFF"), "can't use the filter as a model id: a model id is printable characters only");
+  assert.ok(typedIdRefusal("x".repeat(MODEL_ID_MAX + 1)).includes("at most 200"));
 });
 
 // The tables match Unicode as Node knows it, so they match ryter-app's.

@@ -99,7 +99,14 @@ function typedModelId(text) {
   if (/[\u0000-\u001f\u007f-\u009f]/.test(id) || [...id].some((ch) => inRanges(FORMAT_CHARS, ch))) return { error: "a model id is printable characters only" };
   return { id };
 }
+// ryter-app's typed_id_refusal: why the model menu's filter gets no
+// "Use model id" row, or null while it is blank or an id typedModelId takes.
+function typedIdRefusal(text) {
+  if (!trimWhiteSpace(String(text == null ? "" : text))) return null;
+  const r = typedModelId(text);
+  return r.error ? "can't use the filter as a model id: " + r.error : null;
+}
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { flagValue, flagAsList, listFlag, startValue, formValues, fieldWords, typedModelId, MODEL_ID_MAX, FORMAT_CHARS, WHITE_SPACE };
+  module.exports = { flagValue, flagAsList, listFlag, startValue, formValues, fieldWords, typedModelId, typedIdRefusal, MODEL_ID_MAX, FORMAT_CHARS, WHITE_SPACE };
 }

@@ -1410,6 +1410,21 @@ mod tests {
             .collect();
         assert!(drawn.contains("the calling mode's model"), "{drawn}");
         assert!(drawn.contains("cheap/reader"), "{drawn}");
+        // An id pasted with a zero-width space isn't offered as typed, and
+        // the picker says why.
+        v.composer.set_text("cheap/reader:nitro\u{200B}");
+        let drawn: String = picker
+            .render(&v, 72, 12, Theme::truecolor_dark())
+            .lines
+            .iter()
+            .flat_map(|l| l.spans.iter().map(|sp| sp.content.to_string()))
+            .collect();
+        assert!(!drawn.contains("use cheap"), "{drawn}");
+        assert!(
+            drawn.contains("can't use the filter as a model id"),
+            "{drawn}"
+        );
+        v.composer.clear();
         // Filter to the cheap one and take it.
         for c in "cheap".chars() {
             picker.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE), &mut v);

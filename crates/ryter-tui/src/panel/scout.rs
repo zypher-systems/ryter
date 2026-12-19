@@ -109,8 +109,13 @@ impl Panel for ScoutPicker {
         let h = usize::from(height).max(2);
         let rows = self.rows(view);
         let typed = self.typed(view);
+        // A filter refused as an id says why, on a line under the rows.
+        let refused = typed
+            .is_none()
+            .then(|| ryter_app::typed_id_refusal(view.composer.text()))
+            .flatten();
         let total = rows.len() + usize::from(typed.is_some());
-        let list_h = h.saturating_sub(1).max(1);
+        let list_h = h.saturating_sub(1 + usize::from(refused.is_some())).max(1);
         let sel = self.selected.min(total.saturating_sub(1));
         let first = super::window(sel, total, list_h);
         let mut lines = Vec::new();
@@ -151,6 +156,12 @@ impl Panel for ScoutPicker {
         }
         while lines.len() < list_h {
             lines.push(widgets::blank(theme));
+        }
+        if let Some(why) = &refused {
+            lines.push(Line::from(Span::styled(
+                wrap::truncate(&format!(" {why}"), w),
+                Style::default().fg(theme.warn).bg(theme.panel_bg),
+            )));
         }
         lines.push(widgets::note(
             "The scout answers questions with the read tools alone: a cheap model does.",

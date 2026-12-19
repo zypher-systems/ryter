@@ -62,9 +62,42 @@ pub fn typed_model_id(text: &str) -> Result<String, String> {
     Ok(id.to_string())
 }
 
+/// Why a picker's filter isn't offered as a typed id, in the words both
+/// screens show under the list: `None` while the filter is blank (it is
+/// only a search then) or is an id [`typed_model_id`] takes. A pasted id
+/// carrying a zero-width space or another character that draws as
+/// nothing would otherwise just get no "use model id" row, with no reason.
+pub fn typed_id_refusal(text: &str) -> Option<String> {
+    if text.trim().is_empty() {
+        return None;
+    }
+    typed_model_id(text)
+        .err()
+        .map(|e| format!("can't use the filter as a model id: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_filter_says_why() {
+        assert_eq!(typed_id_refusal(""), None);
+        assert_eq!(typed_id_refusal("   "), None);
+        assert_eq!(typed_id_refusal("gpt"), None);
+        assert_eq!(typed_id_refusal("Qwen 3 8B"), None);
+        // U+FEFF isn't White_Space: not blank, so refused, as in the window.
+        assert!(typed_id_refusal("\u{FEFF}").is_some());
+        assert_eq!(
+            typed_id_refusal("openai/gpt-5\u{200B}").as_deref(),
+            Some("can't use the filter as a model id: a model id is printable characters only")
+        );
+        assert!(
+            typed_id_refusal(&"x".repeat(MAX_TYPED_ID + 1))
+                .unwrap()
+                .contains("at most 200")
+        );
+    }
 
     #[test]
     fn a_typed_id_is_trimmed_at_the_ends_only() {

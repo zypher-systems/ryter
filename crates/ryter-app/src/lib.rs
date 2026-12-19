@@ -35,7 +35,7 @@ pub use host::{InboundTurn, Listening, SessionHost, start_inbound};
 pub use launch::{
     Engine, Prepared, Spawn, StartOpts, prepare, spawn, start_tools_mode, worker_config,
 };
-pub use models::typed_model_id;
+pub use models::{typed_id_refusal, typed_model_id};
 pub use queue::{MessageQueue, Route, TurnState};
 pub use rules::rule_draft;
 pub use sidecar_settings::SidecarSettings;

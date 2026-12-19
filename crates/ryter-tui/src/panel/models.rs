@@ -612,7 +612,13 @@ impl Panel for Models {
         // The right side: the search (drawn over its first row), the table,
         // the highlighted model's facts, then its keys.
         let typed = self.typed_id(view);
-        let rows_h = h.saturating_sub(4 + usize::from(typed.is_some())).max(1);
+        // A filter refused as an id says why on the typed row's line.
+        let refused = typed
+            .is_none()
+            .then(|| ryter_app::typed_id_refusal(view.composer.text()))
+            .flatten();
+        let under = usize::from(typed.is_some() || refused.is_some());
+        let rows_h = h.saturating_sub(4 + under).max(1);
         let list = self.filtered(view);
         let n = list.len();
         let total = n + usize::from(typed.is_some());
@@ -757,6 +763,9 @@ impl Panel for Models {
                 theme.on_panel(theme.accent)
             };
             right.push(Line::from(Span::styled(text, style)));
+        } else if let Some(why) = &refused {
+            let text = wrap::truncate(&format!(" {why} "), right_w);
+            right.push(Line::from(Span::styled(text, theme.on_panel(theme.warn))));
         }
         while right.len() < h.saturating_sub(2) {
             right.push(widgets::blank(theme));
@@ -1354,6 +1363,34 @@ mod tests {
             key(&mut p, &mut v, KeyCode::Char(c));
         }
         assert!(!text(&p, &v).contains("use model id"));
+    }
+
+    /// An id pasted with a zero-width space gets no typed row, and the
+    /// line under the list says why, in ryter-app's words.
+    #[test]
+    fn a_refused_typed_id_says_why() {
+        let mut v = hats_view();
+        let mut p = Models::new(&mut v, None);
+        p.set_models(&v, &catalog(), &[], &[]);
+        key(&mut p, &mut v, KeyCode::Right);
+        for c in "openai/gpt-5\u{200B}".chars() {
+            key(&mut p, &mut v, KeyCode::Char(c));
+        }
+        let t = text(&p, &v);
+        assert!(!t.contains("use model id"), "{t}");
+        assert!(
+            t.contains("can't use the filter as a model id: a model id is printable"),
+            "{t}"
+        );
+        // A plain search says nothing of the sort.
+        v.composer.clear();
+        let mut p = Models::new(&mut v, None);
+        p.set_models(&v, &catalog(), &[], &[]);
+        key(&mut p, &mut v, KeyCode::Right);
+        for c in "grok".chars() {
+            key(&mut p, &mut v, KeyCode::Char(c));
+        }
+        assert!(!text(&p, &v).contains("can't use the filter"));
     }
 
     /// #250: an id with spaces in it is a model like any other: a listed

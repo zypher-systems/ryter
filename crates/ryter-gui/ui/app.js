@@ -1741,9 +1741,12 @@ function openModels() {
   const onTyped = () => !!typedId() && cur === picks.length;
   const paintTyped = () => {
     const t = typedId();
+    // A filter refused as an id (a pasted zero-width space, a control
+    // character, too long) says why, as the TUI's pickers do.
+    const why = t ? null : typedIdRefusal(filter.value);
     typed.replaceChildren(t
       ? el("span", {}, "Use model id “" + t + "” on " + S.connection)
-      : el("span", { class: "muted" }, "Use model id… type it in the filter"));
+      : el("span", { class: "muted" }, why || "Use model id… type it in the filter"));
     typed.classList.toggle("cur", onTyped());
     typed.onclick = () => { const id = typedId(); if (id) choose(S.connection, id); else filter.focus(); };
   };
