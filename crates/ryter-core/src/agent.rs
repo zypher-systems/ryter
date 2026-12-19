@@ -8601,8 +8601,9 @@ mod tests {
                 held.text
                     .starts_with("the read-only sandbox could not be put on `sh app.sh`")
             } else {
-                held.text
-                    .contains("Sandbox: read-only sandbox: the program can't change the project.")
+                held.text.contains(
+                    "Sandbox: read-only sandbox: the program can't write into the project itself",
+                )
             },
             "{held:?}"
         );

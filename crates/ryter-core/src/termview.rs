@@ -11,8 +11,14 @@
 //! which the user approved. What the model chooses is the size, the keys,
 //! and how long to wait. The keys reach the program unjudged, so the
 //! sandbox is the wall: in plan mode the program runs under the read-only
-//! Landlock profile whatever the user's own setting, and can't change the
-//! project ([`plan_hold`]). Where no sandbox is available it runs only on
+//! Landlock profile whatever the user's own setting, and can't write into
+//! the project itself ([`plan_hold`]). Landlock as Ryter puts it on doesn't
+//! hold a Unix socket's connect, so a service of the user's already running
+//! outside it (systemd --user over D-Bus, a tmux server, an ssh or gpg
+//! agent, Docker) can still do what the program asks of it: the card and
+//! the result say so, and the view starts without the variables that point
+//! at those services ([`SERVICE_ENV`], a speed bump, since the program can
+//! find their sockets itself). Where no sandbox is available it runs only on
 //! a yes that says so. The user approves the tool once per project before
 //! its first run (kept in `~/.ryter/terminal-approved.toml`, outside the
 //! project, beside the start command and what held it), and a key script
@@ -61,8 +67,38 @@ pub const SCREEN_END: &str = "──── end of screen ────";
 /// The note the approval card carries, in both screens.
 pub const CARD_NOTE: &str = "runs the approved start command and types the model's keys into it · \
      the key check is a speed bump (:!, :sh, Ctrl+Z…), not a wall: the read-only sandbox is \
-     what holds a program that reaches a shell, and a product that must write into the project \
-     won't run in plan mode · asked once for this project and this sandbox";
+     what stops a program that reaches a shell writing into the project, and a product that \
+     must write there won't run in plan mode · the sandbox doesn't stop it asking a service of \
+     yours that is already running (systemd --user, tmux, an ssh or gpg agent, Docker) to do \
+     it · asked once for this project and this sandbox";
+
+/// The variables that point a program at a service of the user's running
+/// outside the sandbox, which Landlock doesn't stop it connecting to: the
+/// view starts without them. A speed bump, not a wall: a program can find
+/// the sockets without them (`/run/user/<uid>/bus`, `/tmp/tmux-<uid>`).
+pub const SERVICE_ENV: &[&str] = &[
+    "DBUS_SESSION_BUS_ADDRESS",
+    "DBUS_SYSTEM_BUS_ADDRESS",
+    "XDG_RUNTIME_DIR",
+    "SSH_AUTH_SOCK",
+    "SSH_AGENT_PID",
+    "GPG_AGENT_INFO",
+    "TMUX",
+    "TMUX_PANE",
+    "STY",
+    "ZELLIJ",
+    "ZELLIJ_SESSION_NAME",
+    "NVIM",
+    "NVIM_LISTEN_ADDRESS",
+    "KITTY_LISTEN_ON",
+    "WEZTERM_UNIX_SOCKET",
+    "HC_TERMINAL_SOCKET",
+    "DOCKER_HOST",
+    "CONTAINER_HOST",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "XAUTHORITY",
+];
 
 /// What a plan-mode view runs under. The sandbox is the wall, not the key
 /// check: where Landlock can hold it the product runs under the read-only
@@ -91,7 +127,10 @@ impl Hold {
     /// In words for the card and the result, the same on both screens.
     pub fn words(self) -> &'static str {
         match self {
-            Self::ReadOnly => "read-only sandbox: the program can't change the project",
+            Self::ReadOnly => {
+                "read-only sandbox: the program can't write into the project itself, but a \
+                 service of yours it reaches (systemd --user, tmux, an agent, Docker) can"
+            }
             Self::Unavailable => {
                 "no sandbox is available here: the program runs with your full access"
             }
@@ -292,7 +331,8 @@ fn suspend_spelled(text: &str) -> bool {
 /// line (a named key or a newline ends a line, a wait does not), and a
 /// program has other ways to a shell than these. In plan mode the program
 /// runs in the read-only sandbox, and that is what holds a program that
-/// reaches a shell: it can't change the project.
+/// reaches a shell: it can't write into the project itself (a service of
+/// the user's it asks is outside the sandbox: see [`SERVICE_ENV`]).
 pub fn shell_escape(steps: &[Step]) -> Option<String> {
     let mut text = String::new();
     for step in steps {
@@ -825,13 +865,27 @@ impl vt100::Callbacks for Replies {
 }
 
 /// Run `command` (the run file's `start`) under `bash -c` in `root`, in a
-/// terminal of the asked size, and read its screen.
+/// terminal of the asked size, and read its screen. It starts without
+/// [`SERVICE_ENV`].
 #[cfg(unix)]
 pub fn view(
     command: &str,
     root: &std::path::Path,
     req: &Request,
     cancel: &crate::cancel::Cancel,
+) -> Result<Snapshot, Failed> {
+    view_with(command, root, req, cancel, &[])
+}
+
+/// [`view`], with `given` set before what is removed: a test stands in for
+/// what Ryter's own environment holds without changing it.
+#[cfg(unix)]
+fn view_with(
+    command: &str,
+    root: &std::path::Path,
+    req: &Request,
+    cancel: &crate::cancel::Cancel,
+    given: &[(&str, &str)],
 ) -> Result<Snapshot, Failed> {
     use std::io::Write;
 
@@ -847,7 +901,13 @@ pub fn view(
         .env("TERM", "xterm-256color")
         .env("COLUMNS", req.cols.to_string())
         .env("LINES", req.rows.to_string());
+    for (var, value) in given {
+        cmd = cmd.env(var, value);
+    }
     for var in crate::tools::shell::removed_env() {
+        cmd = cmd.env_remove(var);
+    }
+    for var in SERVICE_ENV {
         cmd = cmd.env_remove(var);
     }
     let mut child = cmd
@@ -1306,7 +1366,10 @@ mod tests {
         let ro = with_sandbox("Screen\nrest".into(), Hold::ReadOnly, &settled);
         assert_eq!(
             ro.lines().nth(1),
-            Some("Sandbox: read-only sandbox: the program can't change the project.")
+            Some(
+                "Sandbox: read-only sandbox: the program can't write into the project itself, \
+                 but a service of yours it reaches (systemd --user, tmux, an agent, Docker) can."
+            )
         );
         assert!(!ro.contains(EARLY_EXIT));
         let failed = with_sandbox(
@@ -1330,7 +1393,7 @@ mod tests {
         assert!(!elsewhere.contains(EARLY_EXIT));
         assert!(
             card_summary("sh app.sh", Hold::ReadOnly)
-                .contains("read-only sandbox: the program can't change the project")
+                .contains("read-only sandbox: the program can't write into the project itself")
         );
         assert!(
             card_summary("sh app.sh", Hold::Unavailable)
@@ -1372,6 +1435,36 @@ mod tests {
             .unwrap();
         assert_eq!(snap.lines, vec!["REFUSED"], "{snap:?}");
         assert!(!ws.path().join("wrote").exists());
+    }
+
+    /// Landlock doesn't stop a Unix socket's connect, so the view starts
+    /// without the variables that point at a service of the user's running
+    /// outside the sandbox (a speed bump), and the card and the result say
+    /// that such a service can still write.
+    #[cfg(unix)]
+    #[test]
+    fn the_view_starts_without_the_users_services() {
+        let ws = tempfile::tempdir().unwrap();
+        let mut given: Vec<(&str, &str)> = SERVICE_ENV.iter().map(|v| (*v, "set")).collect();
+        given.push(("RYTER_TEST_KEPT", "kept"));
+        let mut script = String::from("for v in");
+        for var in SERVICE_ENV {
+            script.push(' ');
+            script.push_str(var);
+        }
+        script.push_str(
+            "; do eval \"[ -n \\\"\\${$v+x}\\\" ] && echo LEFT $v\"; done; \
+             echo \"$RYTER_TEST_KEPT\"; echo DONE; sleep 30\n",
+        );
+        std::fs::write(ws.path().join("app.sh"), script).unwrap();
+        let req = Request::from_args(&json!({"settle_ms": 200, "wait_for": "DONE"})).unwrap();
+        let cancel = crate::cancel::Cancel::new();
+        let snap = view_with("sh app.sh", ws.path(), &req, &cancel, &given).unwrap();
+        assert_eq!(snap.lines, vec!["kept", "DONE"], "{snap:?}");
+        for service in ["systemd --user", "tmux", "Docker"] {
+            assert!(CARD_NOTE.contains(service), "{service}");
+            assert!(Hold::ReadOnly.words().contains(service), "{service}");
+        }
     }
 
     #[test]
