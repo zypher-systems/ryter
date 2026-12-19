@@ -464,7 +464,11 @@ pub fn container_tools_in(path: Option<&std::ffi::OsStr>) -> (bool, bool) {
 ///   refused `sudo -n dnf install`, and the model spent fifteen calls
 ///   building around the missing headers. It is told the one spelling that
 ///   asks the user, and that a sandbox profile leaves no way to root.
-pub fn machine((docker, podman): (bool, bool), sandbox: crate::sandbox::SandboxProfile) -> String {
+pub fn machine(
+    (docker, podman): (bool, bool),
+    sandbox: crate::sandbox::SandboxProfile,
+    sockets: bool,
+) -> String {
     use crate::sandbox::SandboxProfile;
     let mut lines = Vec::new();
     match (docker, podman) {
@@ -488,12 +492,20 @@ pub fn machine((docker, podman): (bool, bool), sandbox: crate::sandbox::SandboxP
         } else {
             "They can write the project and the tools' download caches."
         };
+        // #246: with the socket filter on, `docker` can't reach its
+        // daemon's socket, nor anything else a Unix socket away.
+        let services = if sockets {
+            "Commands can't open a Unix socket, so a service already running (the Docker \
+             daemon's socket, systemd --user, tmux, an ssh or gpg agent) can't be reached: \
+             `docker` fails under it with \"Operation not permitted\". The network is open."
+        } else {
+            "Docker's own work is not limited by it."
+        };
         lines.push(format!(
             "- Sandbox: commands and file edits run under the `{sandbox}` profile, which the \
              user chose. {project} `/tmp` is open. The rest of the user's folder is shut: a \
              \"Permission denied\" there is the profile, not a broken or missing tool. If the \
-             work needs more, say so: the user changes the profile in /settings. Docker's own \
-             work is not limited by it."
+             work needs more, say so: the user changes the profile in /settings. {services}"
         ));
     }
     if cfg!(unix) && sandbox == SandboxProfile::Off {
@@ -530,6 +542,7 @@ pub fn machine_for(profile: crate::sandbox::SandboxProfile) -> String {
     machine(
         container_tools_in(std::env::var_os("PATH").as_deref()),
         profile,
+        crate::sandbox::socket_filter(),
     )
 }
 
@@ -579,7 +592,7 @@ mod tests {
     #[test]
     fn the_model_is_told_about_containers_and_the_sandbox() {
         use crate::sandbox::SandboxProfile;
-        let both = machine((true, true), SandboxProfile::Off);
+        let both = machine((true, true), SandboxProfile::Off, true);
         assert!(
             both.starts_with("\n## This machine\n- Containers: Docker and Podman"),
             "{both}"
@@ -588,11 +601,11 @@ mod tests {
             both.contains("Use Docker") && !both.contains("Sandbox"),
             "{both}"
         );
-        let only_podman = machine((false, true), SandboxProfile::Off);
+        let only_podman = machine((false, true), SandboxProfile::Off, true);
         assert!(only_podman.contains("Podman is installed") && !only_podman.contains("Use Docker"));
-        assert!(machine((true, false), SandboxProfile::Off).contains("Docker is installed"));
+        assert!(machine((true, false), SandboxProfile::Off, true).contains("Docker is installed"));
         // Root is asked for one way, and not at all under a profile.
-        let bare = machine((false, false), SandboxProfile::Off);
+        let bare = machine((false, false), SandboxProfile::Off, true);
         if cfg!(unix) {
             assert!(
                 bare.starts_with("\n## This machine\n- Root: ")
@@ -602,7 +615,7 @@ mod tests {
         } else {
             assert_eq!(bare, "");
         }
-        let boxed = machine((false, false), SandboxProfile::Workspace);
+        let boxed = machine((false, false), SandboxProfile::Workspace, true);
         assert!(
             boxed.contains("under the `workspace` profile")
                 && boxed.contains("`/tmp` is open. The rest of the user's folder is shut")
@@ -615,10 +628,22 @@ mod tests {
                 "{boxed}"
             );
         }
-        let ro = machine((false, false), SandboxProfile::ReadOnly);
+        let ro = machine((false, false), SandboxProfile::ReadOnly, true);
         assert!(
             ro.contains("can't write it") && ro.contains("`/tmp` is open"),
             "{ro}"
+        );
+        // #246: with the socket filter on, Docker's socket is out of reach,
+        // and the model is told so; without it, as before.
+        assert!(
+            ro.contains("can't open a Unix socket") && ro.contains("`docker` fails under it"),
+            "{ro}"
+        );
+        let unfiltered = machine((true, false), SandboxProfile::Workspace, false);
+        assert!(
+            unfiltered.contains("Docker's own work is not limited by it")
+                && !unfiltered.contains("Unix socket"),
+            "{unfiltered}"
         );
     }
 

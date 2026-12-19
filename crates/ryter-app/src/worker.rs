@@ -674,7 +674,9 @@ pub fn run(init: WorkerInit) {
             }
             Ok(Work::Resume(id)) => {
                 if let Some(a) = &mut agent {
-                    match Session::find(&home, Some(&cwd), &id) {
+                    // Only this project's: `find` falls back to every
+                    // project's, as fork and export no longer do (#247).
+                    match Session::find_here(&home, &cwd, &id) {
                         Ok(s) => {
                             go_on_in(a, s, &ev_tx, &live_status, &live_spend, &live_transcript);
                         }
@@ -2809,6 +2811,85 @@ mod tests {
             })
             .unwrap();
         assert_eq!(effort(), (Some("low".into()), Some("high".into())));
+        work_tx.send(Work::Shutdown).unwrap();
+        worker.join().unwrap();
+    }
+
+    /// A resume opens only this project's sessions: another project's,
+    /// named by its id, is refused, and the open session stays (#247's
+    /// sibling, as fork and export).
+    #[test]
+    fn a_resume_opens_only_this_projects_sessions() {
+        let home = tempfile::TempDir::new().unwrap();
+        let cwd = tempfile::TempDir::new().unwrap();
+        let elsewhere = tempfile::TempDir::new().unwrap();
+        let cfg = Config::default();
+        let conn = cfg.connections["openrouter"].clone();
+        let session =
+            Session::create(home.path(), cwd.path(), "openrouter".into(), "m".into()).unwrap();
+        let ours =
+            Session::create(home.path(), cwd.path(), "openrouter".into(), "m".into()).unwrap();
+        let ours = ours.meta.id.to_string();
+        let theirs = Session::create(
+            home.path(),
+            elsewhere.path(),
+            "openrouter".into(),
+            "m".into(),
+        )
+        .unwrap();
+        let theirs = theirs.meta.id.to_string();
+        let (work_tx, work_rx) = mpsc::channel();
+        let (ev_tx, events) = mpsc::channel();
+        let (user_io, _asks) = UserIo::pair();
+        let worker = std::thread::spawn({
+            let home = home.path().to_path_buf();
+            let cwd = cwd.path().to_path_buf();
+            move || {
+                run(WorkerInit {
+                    cfg,
+                    conn,
+                    key: Some("k".into()),
+                    session,
+                    cwd,
+                    home,
+                    trusted: false,
+                    conn_name: "openrouter".into(),
+                    model: "m".into(),
+                    always_approve: false,
+                    yolo: false,
+                    profile: SandboxProfile::Off,
+                    work_rx,
+                    ev_tx,
+                    cancel: Cancel::new(),
+                    steer: Default::default(),
+                    live_status: Default::default(),
+                    live_spend: Default::default(),
+                    live_transcript: Default::default(),
+                    user_io,
+                })
+            }
+        });
+        let next = |want: fn(&AgentEvent) -> bool| loop {
+            let ev = events.recv_timeout(Duration::from_secs(10)).unwrap();
+            if want(&ev) {
+                return ev;
+            }
+        };
+        work_tx.send(Work::Resume(theirs)).unwrap();
+        let AgentEvent::Error { message, .. } = next(|e| matches!(e, AgentEvent::Error { .. }))
+        else {
+            unreachable!()
+        };
+        assert!(
+            message.contains("belongs to another directory"),
+            "{message}"
+        );
+        work_tx.send(Work::Resume(ours.clone())).unwrap();
+        let AgentEvent::Session { id, .. } = next(|e| matches!(e, AgentEvent::Session { .. }))
+        else {
+            unreachable!()
+        };
+        assert_eq!(id, ours);
         work_tx.send(Work::Shutdown).unwrap();
         worker.join().unwrap();
     }

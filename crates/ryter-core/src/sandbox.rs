@@ -25,8 +25,13 @@
 //! Landlock has no "all but this" rule, so each is a list of what is
 //! granted, never a parent with exceptions.
 //!
-//! The sandbox is the filesystem only. It doesn't limit the network, and a
-//! command that can reach the Docker socket can reach the whole machine.
+//! Beside the files, a profile shuts Unix sockets and io_uring where the
+//! system can put a seccomp filter on ([`socket_filter`]): Landlock doesn't
+//! stop a Unix socket's connect, and through one a command could ask a
+//! service of the user's already running outside the sandbox (systemd
+//! --user, tmux, an ssh or gpg agent, Docker) to act for it (#246). It
+//! doesn't limit the network: a service listening there (Docker on
+//! `tcp://`, a local HTTP API) can still be asked.
 
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -266,11 +271,13 @@ thread_local! {
 /// What `profile` does and does not stand in front of, for `ryter doctor`:
 /// a line of what it covers, and a line of what it leaves, `None` when it
 /// covers nothing. `enforced` is whether this machine can hold it to that,
-/// `signals` whether its kernel also scopes signals.
+/// `signals` whether its kernel also scopes signals, `sockets` whether it
+/// can shut Unix sockets ([`socket_filter`]).
 pub fn coverage(
     profile: SandboxProfile,
     enforced: bool,
     signals: bool,
+    sockets: bool,
 ) -> (String, Option<String>) {
     let files = match profile {
         SandboxProfile::Off => {
@@ -290,14 +297,35 @@ pub fn coverage(
     } else {
         "signals: not on this kernel (Linux 6.12 and later)"
     };
-    (
-        format!("{files}, the home folder and keys are shut; {signals}"),
-        Some(
-            "the network; Docker, whose socket reaches the whole machine; outbound MCP \
-             servers, which run with their own permissions; rootless Podman can't run under it"
-                .into(),
-        ),
-    )
+    if sockets {
+        (
+            format!(
+                "{files}, the home folder and keys are shut; Unix sockets: shut, so no service \
+                 already running (systemd --user, tmux, an ssh or gpg agent, Docker's socket) \
+                 can be asked; {signals}"
+            ),
+            Some(
+                "the network, and a service listening on it (Docker on tcp://, a local HTTP \
+                 API); outbound MCP servers, which run with their own permissions; Docker over \
+                 its socket and rootless Podman can't run under it"
+                    .into(),
+            ),
+        )
+    } else {
+        (
+            format!(
+                "{files}, the home folder and keys are shut; Unix sockets: not on this system; \
+                 {signals}"
+            ),
+            Some(
+                "the network; a service already running on a Unix socket (systemd --user, \
+                 tmux, an ssh or gpg agent), which can act for a command; Docker, whose socket \
+                 reaches the whole machine; outbound MCP servers, which run with their own \
+                 permissions; rootless Podman can't run under it"
+                    .into(),
+            ),
+        )
+    }
 }
 
 /// The profile [`apply`] put on this thread, `Off` when none. Landlock binds
@@ -550,6 +578,11 @@ fn apply_scoped(
         // sandbox, and it has to exist before there is one.
         crate::outside::start();
         apply_linux(profile, workspace, home, machine, writable, readable)?;
+        // The sockets (#246), where this system can shut them. Where it
+        // can't, the files still hold, as they did before there was a
+        // filter: `ryter doctor` and the terminal view say which.
+        let sockets = sockets::shut().is_ok();
+        SOCKETS.with(|s| s.set(sockets));
         ACTIVE.with(|a| a.set(profile));
         Ok(())
     }
@@ -730,6 +763,229 @@ fn existing(paths: &[&str]) -> Vec<std::path::PathBuf> {
         .collect()
 }
 
+/// Whether this machine can shut a sandboxed command's Unix sockets and
+/// io_uring ([`sockets`]): asked once, by putting the filter on a thread of
+/// its own that ends straight after. `false` off Linux, on a kernel without
+/// seccomp filters, and on a processor the filter isn't written for.
+pub fn socket_filter() -> bool {
+    #[cfg(test)]
+    if let Some(v) = TEST_SOCKETS.with(std::cell::Cell::get) {
+        return v;
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+    #[cfg(target_os = "linux")]
+    {
+        static HERE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *HERE.get_or_init(|| {
+            std::thread::spawn(sockets::shut)
+                .join()
+                .is_ok_and(|r| r.is_ok())
+        })
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Whether the socket filter can be put on, as a test says: tests must
+    /// not depend on the machine's kernel.
+    pub static TEST_SOCKETS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether [`apply`] shut this thread's Unix sockets and io_uring as well
+/// as its files: `false` where the profile is on but the filter could not
+/// be ([`socket_filter`]), and where no profile is.
+pub fn sockets_shut() -> bool {
+    SOCKETS.with(std::cell::Cell::get)
+}
+
+thread_local! {
+    static SOCKETS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The second half of a profile (#246): a seccomp filter, put on the
+/// sandboxed thread beside Landlock and inherited by everything it starts.
+///
+/// Landlock limits the files a command opens, not the Unix sockets it
+/// connects to, so a command could ask a service of the user's already
+/// running outside the sandbox to act for it: the systemd user manager
+/// over D-Bus (`systemd-run --user` runs anything as the user), a tmux
+/// server, ssh-agent or gpg-agent, Docker's socket. Every one of those is
+/// reached through `socket(AF_UNIX, …)` and then `connect`, so the filter
+/// refuses that `socket` call. Abstract-namespace sockets (`@/tmp/.X11-…`)
+/// need it too, so they are shut with the rest.
+///
+/// - `socket(AF_UNIX, …)` fails with `EPERM`. Any other family (TCP, UDP,
+///   netlink) is let through: the network is not the sandbox's, and a
+///   service listening on it (Docker on `tcp://`, a local HTTP API) can
+///   still be asked.
+/// - `socketpair(AF_UNIX, …)` is let through: it makes a connected pair
+///   inside one process, reaches nothing outside it, and Python's and
+///   Node's subprocesses use it.
+/// - `io_uring_setup`, `io_uring_enter` and `io_uring_register` fail with
+///   `EPERM`: a ring's operations are not seen by seccomp, so one could
+///   open the socket the filter refuses.
+/// - Everything else is allowed. Nothing is killed: a refused call returns
+///   an error the program can report.
+///
+/// The filter is compiled by `seccompiler` for the processor's own calls.
+/// Its compiled check of the calling convention kills a process making a
+/// call in another one, and on x86-64 a program can make calls the 32-bit
+/// way (`int 0x80`) or the x32 way, which would pass a filter that only
+/// knows the 64-bit numbers. So: the x32 numbers of the same calls are
+/// refused beside the 64-bit ones; 32-bit calls go to a second filter,
+/// compiled the same way for their numbers, that refuses `socket(AF_UNIX)`,
+/// `socketcall`'s `socket` (whose arguments seccomp can't read: a 32-bit
+/// program made that way gets no socket at all) and io_uring; and any
+/// other convention is refused, never killed.
+#[cfg(target_os = "linux")]
+mod sockets {
+    use std::collections::BTreeMap;
+
+    use seccompiler::{
+        BackendError, BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition,
+        SeccompFilter, SeccompRule, TargetArch, sock_filter,
+    };
+
+    /// What a refused call returns.
+    pub(super) const REFUSED: u32 = libc::EPERM as u32;
+    /// `AF_UNIX`, as `socket`'s first argument carries it.
+    const AF_UNIX: u64 = libc::AF_UNIX as u64;
+    /// The bit an x32 call's number carries.
+    const X32: i64 = 0x4000_0000;
+    /// `AUDIT_ARCH_I386`: `EM_386 | __AUDIT_ARCH_LE`.
+    pub(super) const AUDIT_ARCH_I386: u32 = 3 | 0x4000_0000;
+    /// 32-bit x86's numbers: `socket` itself (Linux 4.3 and later),
+    /// `socketcall`, its `SYS_SOCKET`, and the three io_uring calls.
+    const I386_SOCKET: i64 = 359;
+    const I386_SOCKETCALL: i64 = 102;
+    const SYS_SOCKET: u64 = 1;
+    const I386_URING: [i64; 3] = [425, 426, 427];
+    /// Classic BPF's unconditional jump and return.
+    const BPF_JA: u16 = 0x05;
+    const BPF_RET_K: u16 = 0x06;
+
+    /// The processor the filter is compiled for, where it is one
+    /// `seccompiler` knows.
+    fn native() -> Option<TargetArch> {
+        if cfg!(target_arch = "x86_64") {
+            Some(TargetArch::x86_64)
+        } else if cfg!(target_arch = "aarch64") {
+            Some(TargetArch::aarch64)
+        } else if cfg!(target_arch = "riscv64") {
+            Some(TargetArch::riscv64)
+        } else {
+            None
+        }
+    }
+
+    /// `socket`'s rule: its first argument is `AF_UNIX`.
+    fn unix_socket() -> Result<Vec<SeccompRule>, BackendError> {
+        first_is(AF_UNIX)
+    }
+
+    fn first_is(value: u64) -> Result<Vec<SeccompRule>, BackendError> {
+        Ok(vec![SeccompRule::new(vec![SeccompCondition::new(
+            0,
+            SeccompCmpArgLen::Dword,
+            SeccompCmpOp::Eq,
+            value,
+        )?])?])
+    }
+
+    fn compile(
+        rules: BTreeMap<i64, Vec<SeccompRule>>,
+        arch: TargetArch,
+    ) -> Result<BpfProgram, BackendError> {
+        SeccompFilter::new(
+            rules,
+            SeccompAction::Allow,
+            SeccompAction::Errno(REFUSED),
+            arch,
+        )?
+        .try_into()
+    }
+
+    /// The return that refuses a call.
+    fn refuse() -> sock_filter {
+        sock_filter {
+            code: BPF_RET_K,
+            jt: 0,
+            jf: 0,
+            k: u32::from(SeccompAction::Errno(REFUSED)),
+        }
+    }
+
+    /// The whole program, for this processor. `None` where there is none.
+    pub(super) fn program() -> Option<BpfProgram> {
+        let arch = native()?;
+        let mut rules = BTreeMap::new();
+        rules.insert(libc::SYS_socket, unix_socket().ok()?);
+        for nr in [
+            libc::SYS_io_uring_setup,
+            libc::SYS_io_uring_enter,
+            libc::SYS_io_uring_register,
+        ] {
+            rules.insert(nr, Vec::new());
+        }
+        if cfg!(target_arch = "x86_64") {
+            rules.insert(X32 | libc::SYS_socket, unix_socket().ok()?);
+            for nr in [
+                libc::SYS_io_uring_setup,
+                libc::SYS_io_uring_enter,
+                libc::SYS_io_uring_register,
+            ] {
+                rules.insert(X32 | nr, Vec::new());
+            }
+        }
+        let mut prog = compile(rules, arch).ok()?;
+        // `seccompiler` starts with [load arch, if it's ours skip one,
+        // kill the process]. The kill is replaced.
+        if prog.len() < 3 || prog[2].code != BPF_RET_K {
+            return None;
+        }
+        if !cfg!(target_arch = "x86_64") {
+            prog[2] = refuse();
+            return Some(prog);
+        }
+        // On x86-64, another convention goes on to the 32-bit filter,
+        // which starts after this one ends.
+        prog[2] = sock_filter {
+            code: BPF_JA,
+            jt: 0,
+            jf: 0,
+            k: u32::try_from(prog.len() - 3).ok()?,
+        };
+        let mut i386 = BTreeMap::new();
+        i386.insert(I386_SOCKET, unix_socket().ok()?);
+        i386.insert(I386_SOCKETCALL, first_is(SYS_SOCKET).ok()?);
+        for nr in I386_URING {
+            i386.insert(nr, Vec::new());
+        }
+        // Compiled as for x86-64 (the checks of the call's number and
+        // arguments don't depend on it), then pointed at 32-bit calls:
+        // the convention it checks for is changed, and anything that is
+        // neither is refused in place of killed.
+        let mut tail = compile(i386, TargetArch::x86_64).ok()?;
+        if tail.len() < 3 || tail[2].code != BPF_RET_K {
+            return None;
+        }
+        tail[1].k = AUDIT_ARCH_I386;
+        tail[2] = refuse();
+        prog.extend(tail);
+        Some(prog)
+    }
+
+    /// Put the filter on the calling thread. It sets `no_new_privs`, which
+    /// Landlock has already set where it went first.
+    pub(super) fn shut() -> Result<(), String> {
+        let prog = program().ok_or("no seccomp filter for this processor")?;
+        seccompiler::apply_filter(&prog).map_err(|e| e.to_string())
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -765,26 +1021,37 @@ pub(crate) mod tests {
 
     #[test]
     fn coverage_says_what_a_profile_leaves() {
-        let (covers, leaves) = coverage(SandboxProfile::Off, true, true);
+        let (covers, leaves) = coverage(SandboxProfile::Off, true, true, true);
         assert!(covers.starts_with("nothing"), "{covers}");
         assert_eq!(leaves, None);
 
-        let (covers, leaves) = coverage(SandboxProfile::Workspace, false, false);
+        let (covers, leaves) = coverage(SandboxProfile::Workspace, false, false, false);
         assert!(covers.starts_with("nothing"), "{covers}");
         assert_eq!(
             leaves, None,
             "a profile that can't hold leaves nothing to list"
         );
 
-        let (covers, leaves) = coverage(SandboxProfile::Workspace, true, true);
+        let (covers, leaves) = coverage(SandboxProfile::Workspace, true, true, true);
         assert!(covers.contains("project is writable"), "{covers}");
         assert!(covers.contains("only what it started"), "{covers}");
+        assert!(covers.contains("Unix sockets: shut"), "{covers}");
         let leaves = leaves.unwrap();
-        for gap in ["network", "Docker", "MCP", "Podman"] {
+        for gap in ["network", "tcp://", "Docker", "MCP", "Podman"] {
+            assert!(leaves.contains(gap), "{leaves}");
+        }
+        // Where the socket filter can't be put on, the services are left.
+        let (covers, leaves) = coverage(SandboxProfile::Workspace, true, true, false);
+        assert!(
+            covers.contains("Unix sockets: not on this system"),
+            "{covers}"
+        );
+        let leaves = leaves.unwrap();
+        for gap in ["network", "systemd --user", "Docker", "MCP", "Podman"] {
             assert!(leaves.contains(gap), "{leaves}");
         }
 
-        let (covers, _) = coverage(SandboxProfile::ReadOnly, true, false);
+        let (covers, _) = coverage(SandboxProfile::ReadOnly, true, false, true);
         assert!(covers.contains("read-only"), "{covers}");
         assert!(covers.contains("not on this kernel"), "{covers}");
     }
@@ -1032,6 +1299,214 @@ pub(crate) mod tests {
             std::fs::read_to_string(outside.path().join("secret.txt")).unwrap(),
             "nope"
         );
+    }
+
+    /// What the socket filter returns for a call, worked out by running
+    /// its program the way the kernel does: tests must not depend on the
+    /// kernel, and io_uring can't be called without `unsafe`.
+    #[cfg(target_os = "linux")]
+    fn verdict(prog: &[seccompiler::sock_filter], arch: u32, nr: u32, args: [u64; 6]) -> u32 {
+        // `struct seccomp_data`: nr, arch, instruction pointer, args.
+        let mut data = Vec::new();
+        data.extend_from_slice(&nr.to_le_bytes());
+        data.extend_from_slice(&arch.to_le_bytes());
+        data.extend_from_slice(&0u64.to_le_bytes());
+        for a in args {
+            data.extend_from_slice(&a.to_le_bytes());
+        }
+        let (mut a, mut pc) = (0u32, 0usize);
+        loop {
+            let i = &prog[pc];
+            pc += 1;
+            match i.code {
+                // ld w abs
+                0x20 => {
+                    let k = i.k as usize;
+                    a = u32::from_le_bytes(data[k..k + 4].try_into().unwrap());
+                }
+                // and k
+                0x54 => a &= i.k,
+                // ja
+                0x05 => pc += i.k as usize,
+                // jeq, jgt, jge, jset k
+                0x15 | 0x25 | 0x35 | 0x45 => {
+                    let hit = match i.code {
+                        0x15 => a == i.k,
+                        0x25 => a > i.k,
+                        0x35 => a >= i.k,
+                        _ => a & i.k != 0,
+                    };
+                    pc += usize::from(if hit { i.jt } else { i.jf });
+                }
+                // ret k
+                0x06 => return i.k,
+                other => panic!("an instruction the test doesn't know: {other:#x}"),
+            }
+        }
+    }
+
+    /// The filter refuses `socket(AF_UNIX)` and io_uring with `EPERM`, in
+    /// every calling convention a process here can use, lets every other
+    /// call through (`socketpair` and TCP included), and kills nothing.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_socket_filter_refuses_unix_sockets_and_io_uring_only() {
+        let Some(prog) = sockets::program() else {
+            eprintln!("no seccomp filter for this processor: skipped");
+            return;
+        };
+        let refused = libc::SECCOMP_RET_ERRNO | sockets::REFUSED;
+        let allowed = libc::SECCOMP_RET_ALLOW;
+        let ret_k = prog.iter().filter(|i| i.code == 0x06);
+        for i in ret_k {
+            assert!(i.k == refused || i.k == allowed, "a return of {:#x}", i.k);
+        }
+        let native = if cfg!(target_arch = "x86_64") {
+            0xc000_003e
+        } else if cfg!(target_arch = "aarch64") {
+            0xc000_00b7
+        } else {
+            0xc000_00f3
+        };
+        let unix = libc::AF_UNIX as u64;
+        let inet = libc::AF_INET as u64;
+        let call =
+            |arch, nr: i64, first: u64| verdict(&prog, arch, nr as u32, [first, 1, 0, 0, 0, 0]);
+        assert_eq!(call(native, libc::SYS_socket, unix), refused);
+        assert_eq!(call(native, libc::SYS_socket, inet), allowed);
+        assert_eq!(call(native, libc::SYS_socketpair, unix), allowed);
+        assert_eq!(call(native, libc::SYS_connect, 3), allowed);
+        assert_eq!(call(native, libc::SYS_read, 0), allowed);
+        for nr in [
+            libc::SYS_io_uring_setup,
+            libc::SYS_io_uring_enter,
+            libc::SYS_io_uring_register,
+        ] {
+            assert_eq!(call(native, nr, 0), refused, "{nr}");
+        }
+        // Another convention is refused, not killed.
+        assert_eq!(call(0xdead_beef, libc::SYS_read, 0), refused);
+        if cfg!(target_arch = "x86_64") {
+            // x32's numbers carry a bit of their own.
+            let x32 = 0x4000_0000;
+            assert_eq!(call(native, x32 | libc::SYS_socket, unix), refused);
+            assert_eq!(call(native, x32 | libc::SYS_socket, inet), allowed);
+            assert_eq!(call(native, x32 | libc::SYS_io_uring_setup, 0), refused);
+            assert_eq!(call(native, x32 | libc::SYS_read, 0), allowed);
+            // 32-bit calls: socket, socketcall's socket, io_uring.
+            let i386 = sockets::AUDIT_ARCH_I386;
+            assert_eq!(call(i386, 359, unix), refused);
+            assert_eq!(call(i386, 359, inet), allowed);
+            assert_eq!(call(i386, 102, 1), refused, "socketcall(SYS_SOCKET)");
+            assert_eq!(call(i386, 102, 3), allowed, "socketcall(SYS_CONNECT)");
+            assert_eq!(call(i386, 360, unix), allowed, "socketpair");
+            for nr in [425, 426, 427] {
+                assert_eq!(call(i386, nr, 0), refused, "{nr}");
+            }
+            assert_eq!(call(i386, 3, 0), allowed, "read");
+        }
+    }
+
+    /// Run as a program the sandbox started: connect to the socket named
+    /// in `RYTER_TEST_CONNECT`, and say what happened. Does nothing as a
+    /// test of its own.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn unix_connect_helper() {
+        let Some(path) = std::env::var_os("RYTER_TEST_CONNECT") else {
+            return;
+        };
+        match std::os::unix::net::UnixStream::connect(path) {
+            Ok(_) => println!("HELPER CONNECTED"),
+            Err(e) => println!("HELPER REFUSED {e}"),
+        }
+    }
+
+    /// #246: a program in the sandbox could ask a service of the user's
+    /// already running outside it (`systemd-run --user touch x`, over
+    /// D-Bus) to write what the sandbox shuts. Each such service is
+    /// reached over a Unix socket: here a listener the test opened outside
+    /// the sandbox stands in for it (no real service is asked). Inside,
+    /// neither the thread nor a program it starts can open one, by path
+    /// or abstract name; an in-process pair and TCP still work, and so do
+    /// ordinary commands. A thread beside it is not held.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sandboxed_programs_cant_reach_a_service_on_a_unix_socket() {
+        use std::io::{Read, Write};
+        use std::os::linux::net::SocketAddrExt;
+        use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("service.sock");
+        let _service = UnixListener::bind(&path).unwrap();
+        let name = format!("ryter-test-{}", uuid::Uuid::now_v7());
+        let abstract_addr = SocketAddr::from_abstract_name(name.as_bytes()).unwrap();
+        let _abstract_service = UnixListener::bind_addr(&abstract_addr).unwrap();
+        let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let tcp_addr = tcp.local_addr().unwrap();
+        UnixStream::connect(&path).expect("reached outside the sandbox");
+        UnixStream::connect_addr(&abstract_addr).expect("reached outside the sandbox");
+        // The program it starts is this test binary, so its folder is the
+        // read-only project.
+        let exe = std::env::current_exe().unwrap();
+        let project = exe.parent().unwrap().to_path_buf();
+        let home = outside_scratch();
+        let home_p = home.path().to_path_buf();
+        let inner = path.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = apply_on(
+                SandboxProfile::ReadOnly,
+                &project,
+                &home_p,
+                &Machine::default(),
+            ) {
+                eprintln!("sandbox apply skipped: {e}");
+                return;
+            }
+            if !sockets_shut() {
+                eprintln!("this kernel can't filter system calls: skipped");
+                return;
+            }
+            let refused = UnixStream::connect(&inner).unwrap_err();
+            assert_eq!(refused.raw_os_error(), Some(libc::EPERM), "{refused}");
+            assert!(UnixStream::connect_addr(&abstract_addr).is_err());
+            // A pair inside one process reaches nothing outside it.
+            let (mut a, mut b) = UnixStream::pair().expect("socketpair still works");
+            a.write_all(b"x").unwrap();
+            let mut got = [0u8; 1];
+            b.read_exact(&mut got).unwrap();
+            assert_eq!(&got, b"x");
+            // The network is not the sandbox's.
+            std::net::TcpStream::connect(tcp_addr).expect("TCP is still reachable");
+            // A program it starts inherits the filter.
+            let out = std::process::Command::new(&exe)
+                .args([
+                    "--exact",
+                    "sandbox::tests::unix_connect_helper",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env("RYTER_TEST_CONNECT", &inner)
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(said.contains("HELPER REFUSED"), "{said}");
+            assert!(!said.contains("HELPER CONNECTED"), "{said}");
+            // Ordinary commands still run.
+            let ls = std::process::Command::new("sh")
+                .args(["-c", "ls /usr >/dev/null && echo ok"])
+                .output()
+                .unwrap();
+            assert_eq!(String::from_utf8_lossy(&ls.stdout).trim(), "ok", "{ls:?}");
+            let git = std::process::Command::new("git")
+                .arg("--version")
+                .output()
+                .unwrap();
+            assert!(git.status.success(), "{git:?}");
+        })
+        .join()
+        .expect("sandbox thread");
+        UnixStream::connect(&path).expect("a thread beside it is not held");
     }
 
     /// Pages and skills work under the sandbox, and keys stay shut: the

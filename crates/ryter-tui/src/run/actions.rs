@@ -839,7 +839,8 @@ fn resume(view: &mut View, cx: &mut Ctx, id: &str) {
         view.warn("cancel the running turn first");
         return;
     }
-    match Session::find(&cx.home, Some(&cx.workspace), id) {
+    // Only this project's (#247): `find` falls back to every project's.
+    match Session::find_here(&cx.home, &cx.workspace, id) {
         Ok(s) => {
             view.panels.clear();
             panel::sync_composer(view);

@@ -12,13 +12,17 @@
 //! and how long to wait. The keys reach the program unjudged, so the
 //! sandbox is the wall: in plan mode the program runs under the read-only
 //! Landlock profile whatever the user's own setting, and can't write into
-//! the project itself ([`plan_hold`]). Landlock as Ryter puts it on doesn't
-//! hold a Unix socket's connect, so a service of the user's already running
-//! outside it (systemd --user over D-Bus, a tmux server, an ssh or gpg
-//! agent, Docker) can still do what the program asks of it: the card and
-//! the result say so, and the view starts without the variables that point
-//! at those services ([`SERVICE_ENV`], a speed bump, since the program can
-//! find their sockets itself). Where no sandbox is available it runs only on
+//! the project itself ([`plan_hold`]). Landlock doesn't hold a Unix
+//! socket's connect, so the sandbox also refuses the program a Unix socket
+//! (a seccomp filter, [`crate::sandbox::socket_filter`]): a service of the
+//! user's already running outside it (systemd --user over D-Bus, a tmux
+//! server, an ssh or gpg agent, Docker's socket) can't be asked to act for
+//! it. One listening on the network (Docker on `tcp://`, a local HTTP API)
+//! still can, and the card and the result say so. Where this system can't
+//! put the filter on, the files are held and the sockets aren't
+//! ([`Hold::ReadOnlyFiles`]), and the card and the result say that. The
+//! view also starts without the variables that point at those services
+//! ([`SERVICE_ENV`], a speed bump). Where no sandbox is available it runs only on
 //! a yes that says so. The user approves the tool once per project before
 //! its first run (kept in `~/.ryter/terminal-approved.toml`, outside the
 //! project, beside the start command and what held it), and a key script
@@ -72,14 +76,17 @@ pub const SCREEN_END: &str = "──── end of screen ────";
 pub const CARD_NOTE: &str = "runs the approved start command and types the model's keys into it · \
      the key check is a speed bump (:!, :sh, Ctrl+Z…), not a wall: the read-only sandbox is \
      what stops a program that reaches a shell writing into the project, and a product that \
-     must write there won't run in plan mode · the sandbox doesn't stop it asking a service of \
-     yours that is already running (systemd --user, tmux, an ssh or gpg agent, Docker) to do \
-     it · asked once for this project and this sandbox";
+     must write there won't run in plan mode · where this system can, the sandbox also shuts \
+     Unix sockets (the card says whether), so the program can't open a Unix socket to ask a \
+     service of yours that is already running (systemd --user, tmux, an ssh or gpg agent, \
+     Docker's socket) to do it; one on the network (Docker on tcp://, a local HTTP API) it \
+     still can · asked once for this project and this sandbox";
 
 /// The variables that point a program at a service of the user's running
-/// outside the sandbox, which Landlock doesn't stop it connecting to: the
-/// view starts without them. A speed bump, not a wall: a program can find
-/// the sockets without them (`/run/user/<uid>/bus`, `/tmp/tmux-<uid>`).
+/// outside the sandbox: the view starts without them. The sandbox's socket
+/// filter is what keeps the program from a Unix socket; these are a speed
+/// bump for where it can't be put on ([`Hold::ReadOnlyFiles`]), and for a
+/// service on the network (`DOCKER_HOST=tcp://…`), which it doesn't stop.
 pub const SERVICE_ENV: &[&str] = &[
     "DBUS_SESSION_BUS_ADDRESS",
     "DBUS_SYSTEM_BUS_ADDRESS",
@@ -112,8 +119,13 @@ pub const SERVICE_ENV: &[&str] = &[
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hold {
     /// The read-only profile ([`crate::sandbox::SandboxProfile::ReadOnly`]):
-    /// the project can be read, not changed.
+    /// the project can be read, not changed, and no Unix socket opened.
     ReadOnly,
+    /// The read-only profile's files without its socket filter: this
+    /// system can't put a seccomp filter on, so a service of the user's
+    /// on a Unix socket can still be asked. Kept apart in the approval
+    /// file: a yes given with the whole sandbox is not a yes for this.
+    ReadOnlyFiles,
     /// No sandbox can be put on here (not Linux, an old kernel, Landlock
     /// turned off): the program runs with the user's full access.
     Unavailable,
@@ -124,6 +136,7 @@ impl Hold {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::ReadOnly => "read-only",
+            Self::ReadOnlyFiles => "read-only-files",
             Self::Unavailable => "unavailable",
         }
     }
@@ -132,8 +145,15 @@ impl Hold {
     pub fn words(self) -> &'static str {
         match self {
             Self::ReadOnly => {
-                "read-only sandbox: the program can't write into the project itself, but a \
-                 service of yours it reaches (systemd --user, tmux, an agent, Docker) can"
+                "read-only sandbox: the program can't write into the project itself, or open \
+                 a Unix socket to ask a service of yours (systemd --user, tmux, an agent, \
+                 Docker's socket); one on the network (Docker on tcp://, a local HTTP API) \
+                 it still can"
+            }
+            Self::ReadOnlyFiles => {
+                "read-only sandbox, files only: the program can't write into the project \
+                 itself, but this system can't shut its Unix sockets, so a service of yours \
+                 it reaches (systemd --user, tmux, an agent, Docker) can"
             }
             Self::Unavailable => {
                 "no sandbox is available here: the program runs with your full access; a \
@@ -145,17 +165,35 @@ impl Hold {
 
 /// What a view in plan mode runs under: the read-only profile where
 /// Landlock is `available`, whatever the user's own setting (`read-only`
-/// stays it; `workspace` and `off` become it for the view), and
-/// [`Hold::Unavailable`] where it isn't, or where the project is in
-/// scratch space (`scratch`: `/tmp`, `/var/tmp`), which every profile
-/// leaves writable, so no sandbox can keep the program out of it.
-pub fn plan_hold(user: crate::sandbox::SandboxProfile, available: bool, scratch: bool) -> Hold {
+/// stays it; `workspace` and `off` become it for the view), its files
+/// alone ([`Hold::ReadOnlyFiles`]) where the socket filter isn't
+/// (`sockets`), and [`Hold::Unavailable`] where Landlock isn't, or where
+/// the project is in scratch space (`scratch`: `/tmp`, `/var/tmp`), which
+/// every profile leaves writable, so no sandbox can keep the program out
+/// of it.
+pub fn plan_hold(
+    user: crate::sandbox::SandboxProfile,
+    available: bool,
+    sockets: bool,
+    scratch: bool,
+) -> Hold {
     use crate::sandbox::SandboxProfile;
     match (available && !scratch, user) {
         (false, _) => Hold::Unavailable,
         (true, SandboxProfile::ReadOnly | SandboxProfile::Workspace | SandboxProfile::Off) => {
-            Hold::ReadOnly
+            if sockets {
+                Hold::ReadOnly
+            } else {
+                Hold::ReadOnlyFiles
+            }
         }
+    }
+}
+
+impl Hold {
+    /// Whether the read-only profile's files hold the program.
+    pub fn sandboxed(self) -> bool {
+        matches!(self, Self::ReadOnly | Self::ReadOnlyFiles)
     }
 }
 
@@ -188,6 +226,12 @@ pub fn scratch_here(root: &Path) -> bool {
 /// screens.
 pub const IN_SCRATCH: &str = "the project is in /tmp (or /var/tmp), where no sandbox can hold \
      it: scratch space is writable under every profile";
+
+/// Whether this machine can shut a sandboxed program's Unix sockets
+/// ([`crate::sandbox::socket_filter`]).
+pub fn sockets_here() -> bool {
+    crate::sandbox::socket_filter()
+}
 
 /// Whether this machine can put a Landlock profile on a program.
 pub fn landlock_here() -> bool {
@@ -245,7 +289,7 @@ pub fn with_sandbox(text: String, hold: Hold, scratch: bool, ended: &Ended) -> S
         why[..1].make_ascii_uppercase();
         line.push_str(&format!("{why}.\n"));
     }
-    if hold == Hold::ReadOnly && matches!(ended, Ended::Exited(code) if *code != Some(0)) {
+    if hold.sandboxed() && matches!(ended, Ended::Exited(code) if *code != Some(0)) {
         line.push_str(EARLY_EXIT);
         line.push('\n');
     }
@@ -391,8 +435,9 @@ fn suspend_spelled(text: &str) -> bool {
 /// line (a named key or a newline ends a line, a wait does not), and a
 /// program has other ways to a shell than these. In plan mode the program
 /// runs in the read-only sandbox, and that is what holds a program that
-/// reaches a shell: it can't write into the project itself (a service of
-/// the user's it asks is outside the sandbox: see [`SERVICE_ENV`]).
+/// reaches a shell: it can't write into the project itself, or open a Unix
+/// socket to ask a service of the user's to (a service on the network is
+/// outside the sandbox: see [`SERVICE_ENV`]).
 pub fn shell_escape(steps: &[Step]) -> Option<String> {
     let mut text = String::new();
     for step in steps {
@@ -447,7 +492,7 @@ fn refusal(shape: Shape) -> String {
 /// Neither is a wall. `None`: the keys go to the program.
 pub fn keys_refused(steps: &[Step], hold: Hold) -> Option<String> {
     shell_escape(steps).or_else(|| match hold {
-        Hold::ReadOnly => None,
+        Hold::ReadOnly | Hold::ReadOnlyFiles => None,
         Hold::Unavailable => shell_escape_strict(steps),
     })
 }
@@ -1808,12 +1853,26 @@ mod tests {
     fn plan_mode_holds_the_program_read_only() {
         use crate::sandbox::SandboxProfile::{Off, ReadOnly, Workspace};
         for user in [Off, Workspace, ReadOnly] {
-            assert_eq!(plan_hold(user, true, false), Hold::ReadOnly, "{user}");
-            assert_eq!(plan_hold(user, false, false), Hold::Unavailable, "{user}");
+            assert_eq!(plan_hold(user, true, true, false), Hold::ReadOnly, "{user}");
+            assert_eq!(
+                plan_hold(user, false, true, false),
+                Hold::Unavailable,
+                "{user}"
+            );
+            // Without the socket filter the files still hold: the hold is
+            // partial, not refused.
+            assert_eq!(
+                plan_hold(user, true, false, false),
+                Hold::ReadOnlyFiles,
+                "{user}"
+            );
+            assert_eq!(plan_hold(user, false, false, false), Hold::Unavailable);
             // A project in scratch space is writable under every profile:
             // no sandbox holds it, Landlock or not.
-            assert_eq!(plan_hold(user, true, true), Hold::Unavailable, "{user}");
-            assert_eq!(plan_hold(user, false, true), Hold::Unavailable, "{user}");
+            for sockets in [true, false] {
+                assert_eq!(plan_hold(user, true, sockets, true), Hold::Unavailable);
+                assert_eq!(plan_hold(user, false, sockets, true), Hold::Unavailable);
+            }
         }
         TEST_SCRATCH.with(|c| c.set(Some(true)));
         assert!(scratch_here(Path::new("/srv/project")));
@@ -1842,8 +1901,14 @@ mod tests {
         assert!(!approved(home.path(), b.path(), "cargo run", ReadOnly));
         assert!(!approved(home.path(), a.path(), "sh", ReadOnly));
         // The card named the sandbox: a yes with the read-only sandbox is
-        // not one with no sandbox at all.
+        // not one with no sandbox at all, nor with its files alone.
         assert!(!approved(home.path(), a.path(), "cargo run", Unavailable));
+        assert!(!approved(
+            home.path(),
+            a.path(),
+            "cargo run",
+            Hold::ReadOnlyFiles
+        ));
         assert!(home.path().join("terminal-approved.toml").exists());
         assert!(!a.path().join(".ryter").exists());
         // An entry in an older shape (a path's command alone, or a yes
@@ -1892,10 +1957,29 @@ mod tests {
             ro.lines().nth(1),
             Some(
                 "Sandbox: read-only sandbox: the program can't write into the project itself, \
-                 but a service of yours it reaches (systemd --user, tmux, an agent, Docker) can."
+                 or open a Unix socket to ask a service of yours (systemd --user, tmux, an \
+                 agent, Docker's socket); one on the network (Docker on tcp://, a local HTTP \
+                 API) it still can."
             )
         );
         assert!(!ro.contains(EARLY_EXIT));
+        // Where the socket filter can't be put on, the hold is partial,
+        // and the result says the services are still reached.
+        let files = with_sandbox(
+            "Screen\nrest".into(),
+            Hold::ReadOnlyFiles,
+            false,
+            &Ended::Exited(Some(1)),
+        );
+        assert_eq!(
+            files.lines().nth(1),
+            Some(
+                "Sandbox: read-only sandbox, files only: the program can't write into the \
+                 project itself, but this system can't shut its Unix sockets, so a service of \
+                 yours it reaches (systemd --user, tmux, an agent, Docker) can."
+            )
+        );
+        assert_eq!(files.lines().nth(2), Some(EARLY_EXIT));
         let failed = with_sandbox(
             "Screen\nrest".into(),
             Hold::ReadOnly,
@@ -1954,7 +2038,12 @@ mod tests {
     /// program: Landlock as the test says.
     fn checked(keys: &str, landlock: bool) -> Option<String> {
         TEST_LANDLOCK.with(|c| c.set(Some(landlock)));
-        let hold = plan_hold(crate::sandbox::SandboxProfile::Off, landlock_here(), false);
+        let hold = plan_hold(
+            crate::sandbox::SandboxProfile::Off,
+            landlock_here(),
+            true,
+            false,
+        );
         TEST_LANDLOCK.with(|c| c.set(None));
         keys_refused(&parse_keys(keys).unwrap(), hold)
     }
@@ -2140,10 +2229,11 @@ mod tests {
         assert!(!ws.path().join("wrote").exists());
     }
 
-    /// Landlock doesn't stop a Unix socket's connect, so the view starts
-    /// without the variables that point at a service of the user's running
-    /// outside the sandbox (a speed bump), and the card and the result say
-    /// that such a service can still write.
+    /// The view starts without the variables that point at a service of
+    /// the user's running outside the sandbox (a speed bump), and the card
+    /// and the result say what the sandbox does about such a service: no
+    /// Unix socket to reach one, the network still open, and, where the
+    /// socket filter can't be put on, that one can still be asked.
     #[cfg(unix)]
     #[test]
     fn the_view_starts_without_the_users_services() {
@@ -2167,7 +2257,17 @@ mod tests {
         for service in ["systemd --user", "tmux", "Docker"] {
             assert!(CARD_NOTE.contains(service), "{service}");
             assert!(Hold::ReadOnly.words().contains(service), "{service}");
+            assert!(Hold::ReadOnlyFiles.words().contains(service), "{service}");
         }
+        for said in [CARD_NOTE, Hold::ReadOnly.words()] {
+            assert!(said.contains("open a Unix socket"), "{said}");
+            assert!(said.contains("tcp://"), "{said}");
+        }
+        assert!(
+            Hold::ReadOnlyFiles
+                .words()
+                .contains("can't shut its Unix sockets")
+        );
     }
 
     #[test]

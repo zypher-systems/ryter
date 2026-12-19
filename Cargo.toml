@@ -52,6 +52,10 @@ crossterm = { version = "0.29", features = ["bracketed-paste"] }
 # Post-draw motion on the workspace: a card fading in, a hat switch sweeping.
 tachyonfx = "0.25"
 landlock = "0.4"
+# Linux: a sandboxed command can't open a Unix socket or io_uring (#246).
+# Firecracker's; its unsafe stays inside it.
+seccompiler = "0.5"
+libc = "0.2"
 # Pure-Rust highlighting: fancy-regex backend, no oniguruma C dependency.
 syntect = { version = "5", default-features = false, features = ["parsing", "regex-fancy"] }
 two-face = { version = "0.4", default-features = false, features = ["syntect-fancy"] }

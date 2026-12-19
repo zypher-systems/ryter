@@ -122,7 +122,8 @@ pub fn prepare(opts: &StartOpts) -> ryter_core::Result<Prepared> {
                 false,
             ),
         },
-        Some(id) => (Session::find(&home, Some(&cwd), id)?, true),
+        // Only this project's (#247): `find` falls back to every project's.
+        Some(id) => (Session::find_here(&home, &cwd, id)?, true),
         None => (
             Session::create(&home, &cwd, conn_name.clone(), model.clone())?,
             false,

@@ -4376,7 +4376,12 @@ impl Agent {
         // every profile, so no sandbox holds the program there either.
         let scratch = crate::termview::scratch_here(&self.ctx.workspace)
             || crate::termview::scratch_here(&root);
-        let hold = crate::termview::plan_hold(user, crate::termview::landlock_here(), scratch);
+        let hold = crate::termview::plan_hold(
+            user,
+            crate::termview::landlock_here(),
+            crate::termview::sockets_here(),
+            scratch,
+        );
         // Where no sandbox holds the program, a broader key check applies
         // before anything is asked or run: still not a wall.
         if let Some(why) = crate::termview::keys_refused(&req.keys, hold) {
@@ -4392,8 +4397,12 @@ impl Agent {
         }
         let cancel = self.ctx.cancel.clone();
         let view = || Ok(crate::termview::view(&command, &root, &req, &cancel));
+        // What the result says held it: the socket filter is put on as
+        // the thread is held, and where that failed after all, the result
+        // says the hold was the files alone.
+        let mut held = hold;
         let seen = match hold {
-            crate::termview::Hold::ReadOnly => {
+            crate::termview::Hold::ReadOnly | crate::termview::Hold::ReadOnlyFiles => {
                 // As bash's tools are held (`ToolCtx::sandboxed`), with the
                 // read-only profile in place of the user's: a fresh thread
                 // under Landlock, which the program inherits.
@@ -4402,8 +4411,14 @@ impl Agent {
                     &self.home,
                 )
                 .expect("a profile that is not off has a scope");
+                let view = || view().map(|seen| (seen, crate::sandbox::sockets_shut()));
                 match scope.run(&self.ctx.workspace, &self.ctx.notes_dir, view) {
-                    Ok(seen) => seen,
+                    Ok((seen, sockets)) => {
+                        if !sockets {
+                            held = crate::termview::Hold::ReadOnlyFiles;
+                        }
+                        seen
+                    }
                     Err(Error::Cancelled) => return Err(Error::Cancelled),
                     Err(e) => {
                         return Ok(ToolOutput::err(format!(
@@ -4418,7 +4433,7 @@ impl Agent {
         match seen {
             Ok(snap) => Ok(ToolOutput::ok(crate::termview::with_sandbox(
                 snap.text(&command, &req),
-                hold,
+                held,
                 scratch,
                 &snap.ended,
             ))),
@@ -9728,6 +9743,7 @@ mod tests {
         // keep apart) not at all.
         assert!(agent.ctx.sandbox.is_none());
         crate::termview::TEST_LANDLOCK.with(|c| c.set(Some(true)));
+        crate::sandbox::TEST_SOCKETS.with(|c| c.set(Some(true)));
         let held = agent
             .view_terminal_app(&serde_json::json!({"settle_ms": 100, "wait_for": "Hello"}))
             .unwrap();
@@ -9750,6 +9766,7 @@ mod tests {
             crate::termview::Hold::ReadOnly
         ));
         crate::termview::TEST_LANDLOCK.with(|c| c.set(Some(false)));
+        crate::sandbox::TEST_SOCKETS.with(|c| c.set(None));
         // Not the build mode's: refused before anything runs.
         agent.role = Role::Build;
         agent.ctx.role = Role::Build;
@@ -9867,6 +9884,28 @@ mod tests {
         let (asked, again) = ask(&mut agent, Permission::Deny(None));
         assert!(asked.is_empty(), "{asked:?}");
         assert!(!again.is_error, "{again:?}");
+        // Where Landlock is there but the socket filter can't be put on,
+        // the hold is the files alone: a yes given with the whole sandbox
+        // is no yes for that, and the card says a service of the user's is
+        // still reached.
+        crate::termview::approve(&agent.home, cwd.path(), "sh app.sh", Hold::ReadOnly).unwrap();
+        crate::termview::TEST_LANDLOCK.with(|c| c.set(Some(true)));
+        crate::sandbox::TEST_SOCKETS.with(|c| c.set(Some(false)));
+        let (asked, no) = ask(&mut agent, Permission::Deny(None));
+        crate::termview::TEST_LANDLOCK.with(|c| c.set(Some(false)));
+        crate::sandbox::TEST_SOCKETS.with(|c| c.set(None));
+        assert_eq!(
+            asked,
+            [format!(
+                "view_terminal_app: {}",
+                crate::termview::card_summary("sh app.sh", Hold::ReadOnlyFiles, false)
+            )]
+        );
+        assert!(
+            asked[0].contains("files only") && asked[0].contains("can't shut its Unix sockets"),
+            "{asked:?}"
+        );
+        assert!(no.is_error && no.text.contains("denied by user"), "{no:?}");
     }
 
     #[cfg(unix)]

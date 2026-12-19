@@ -407,7 +407,12 @@ fn landlock_checks(checks: &mut Vec<Check>, profile: SandboxProfile) {
         },
         detail: profile.as_str().into(),
     });
-    let (covers, leaves) = sandbox::coverage(profile, available, sandbox::signal_scoping());
+    let (covers, leaves) = sandbox::coverage(
+        profile,
+        available,
+        sandbox::signal_scoping(),
+        sandbox::socket_filter(),
+    );
     checks.push(Check {
         name: "sandbox covers".into(),
         status: CheckStatus::Ok,

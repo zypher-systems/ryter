@@ -1227,9 +1227,12 @@ fn spec(name: &str) -> Option<ToolSpec> {
                  or delete. It runs in the read-only sandbox (where this machine has none, \
                  or the project is in /tmp, only on the user's yes that says so): the program can't write into the \
                  project itself, so a product that must write into the project as it runs \
-                 won't run here. The sandbox doesn't stop it asking a service of the user's \
-                 that is already running (systemd --user, tmux, an ssh or gpg agent, Docker) \
-                 to write: never send keys that reach one. Keys in the obvious shapes of a shell escape are refused (`:!`, a `!` \
+                 won't run here. Where the system allows, the sandbox also refuses it a Unix \
+                 socket, so it can't ask a service of the user's that is already running \
+                 (systemd --user, tmux, an ssh or gpg agent, Docker's socket) to write; one on \
+                 the network (Docker on tcp://, a local HTTP API) it still could, and where the \
+                 result's Sandbox line says files only, so could those: never send keys that \
+                 reach one. Keys in the obvious shapes of a shell escape are refused (`:!`, a `!` \
                  at a line's start, `:sh`, `:terminal`, `system(`, Ctrl+Z), and where there is no \
                  sandbox a broader check refuses any other `!` but `:q!`'s, `:exe`, \
                  `:call`, `:py`, `:so`, Ex mode, backticks, any `|` (a pager's pipe to a \

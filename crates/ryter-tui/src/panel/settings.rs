@@ -584,7 +584,8 @@ const SANDBOX_ROWS: &[(&str, [&str; 3])] = &[
     ("your keys", ["rule only †", "never", "never"]),
     ("/tmp", ["read, write", "read, write", "read, write"]),
     ("network", ["yes", "yes", "yes"]),
-    ("docker", ["yes", "yes *", "yes *"]),
+    ("unix sockets", ["yes", "no *", "no *"]),
+    ("docker", ["yes", "tcp:// only *", "tcp:// only *"]),
 ];
 
 /// When each profile is the one to use, in two short lines.
@@ -654,8 +655,10 @@ fn sandbox_table(chosen: &str, width: usize, theme: Theme) -> Vec<Line<'static>>
     }
     out.push(blank());
     out.extend(note(
-        "* docker can reach the whole machine; the sandbox does not stop it. \
-         Rootless podman can't run under workspace or read-only.",
+        "* no Unix sockets, where the system allows (/doctor says): a service already \
+         running (systemd --user, tmux, an agent, docker's socket) can't be asked. Docker on \
+         tcp:// can, and reaches the whole machine. Rootless podman can't run under \
+         workspace or read-only.",
     ));
     out.extend(note(
         "† Ryter refuses to read your keys, but nothing stops a command that tries.",
@@ -1474,12 +1477,16 @@ mod tests {
             (6, "your keys       rule only †   never         never"),
             (7, "/tmp            read, write   read, write   read, write"),
             (8, "network         yes           yes           yes"),
-            (9, "docker          yes           yes *         yes *"),
+            (9, "unix sockets    yes           no *          no *"),
             (
-                11,
+                10,
+                "docker          yes           tcp:// only * tcp:// only *",
+            ),
+            (
+                12,
                 "use it when     you watch     tools run     you only want",
             ),
-            (12, "each step     unasked       a review"),
+            (13, "each step     unasked       a review"),
         ] {
             assert!(
                 shown[field + below].contains(want),
@@ -1488,7 +1495,7 @@ mod tests {
             );
         }
         assert!(
-            all.contains("* docker can reach the whole machine"),
+            all.contains("* no Unix sockets, where the system allows"),
             "{all}"
         );
         assert!(all.contains("† Ryter refuses to read your keys"), "{all}");
