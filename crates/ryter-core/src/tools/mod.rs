@@ -981,8 +981,10 @@ fn spec(name: &str) -> Option<ToolSpec> {
                  won't run here. The sandbox doesn't stop it asking a service of the user's \
                  that is already running (systemd --user, tmux, an ssh or gpg agent, Docker) \
                  to write: never send keys that reach one. Keys in the obvious shapes of a shell escape are refused (`:!`, a `!` \
-                 at a line's start, `:sh`, `:terminal`, `system(`, Ctrl+Z); that check is a \
-                 speed bump, not every way to a shell, so never look for one. The result \
+                 at a line's start, `:sh`, `:terminal`, `system(`, Ctrl+Z), and where there is no \
+                 sandbox a broader check refuses any other `!` but `:q!`'s, `:exe`, \
+                 `:call`, `:py`, `:so`, Ex mode, backticks, `@` and Ctrl+R too; neither is \
+                 every way to a shell, so never look for one. The result \
                  says what held the program. Not while the product Ryter started is \
                  running. ",
                 "Text is typed as it is. Keys go in braces: {Enter}, {Tab}, \

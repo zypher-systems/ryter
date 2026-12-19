@@ -4015,6 +4015,11 @@ impl Agent {
         // profile whatever the user's own setting, or, where none can be
         // put on, only on a yes that said so.
         let hold = crate::termview::plan_hold(user, crate::termview::landlock_here());
+        // Where no sandbox holds the program, a broader key check applies
+        // before anything is asked or run: still not a wall.
+        if let Some(why) = crate::termview::keys_refused(&req.keys, hold) {
+            return Ok(ToolOutput::err(why));
+        }
         // The keys go to the program unjudged: the user says yes to that
         // once for the project, its start command and what holds it,
         // before the first. A change of either asks again.
@@ -8559,6 +8564,18 @@ mod tests {
             "{escape:?}"
         );
         assert!(!cwd.path().join("ran").exists());
+        // With no sandbox, the broader key check refuses what the light
+        // one lets by, before anything starts.
+        for keys in [":%!sort{Enter}", ":silent sh{Enter}", "Q{Enter}sh{Enter}"] {
+            let broad = agent
+                .view_terminal_app(&serde_json::json!({ "keys": keys }))
+                .unwrap();
+            assert!(
+                broad.is_error && broad.text.contains("a broader key check applies"),
+                "{keys}: {broad:?}"
+            );
+        }
+        assert!(!cwd.path().join("ran").exists());
         let out = agent
             .view_terminal_app(
                 &serde_json::json!({"cols": 40, "rows": 10, "settle_ms": 200, "wait_for": "Hello"}),
@@ -8572,7 +8589,8 @@ mod tests {
         );
         assert!(
             out.text.contains(
-                "Sandbox: no sandbox is available here: the program runs with your full access."
+                "Sandbox: no sandbox is available here: the program runs with your full \
+                 access; a broader key check applies, but it isn't a wall."
             ),
             "{}",
             out.text

@@ -24,7 +24,9 @@
 //! project, beside the start command and what held it), and a key script
 //! in the obvious shapes of a shell escape (`:!`, `:sh`, Ctrl+Z…) is
 //! refused before anything starts ([`shell_escape`]): a speed bump, not
-//! the wall.
+//! the wall. Where no sandbox is available the key check is the only
+//! barrier, so a broader one applies too ([`shell_escape_strict`]), and the
+//! card and the result say so: still not a wall.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -132,7 +134,8 @@ impl Hold {
                  service of yours it reaches (systemd --user, tmux, an agent, Docker) can"
             }
             Self::Unavailable => {
-                "no sandbox is available here: the program runs with your full access"
+                "no sandbox is available here: the program runs with your full access; a \
+                 broader key check applies, but it isn't a wall"
             }
         }
     }
@@ -373,6 +376,448 @@ fn refusal(shape: Shape) -> String {
     format!(
         "refused: these keys hold {what}, the shape of a shell escape, so nothing ran. Send \
          only keys that look: move, open, switch, quit (`:q!` is fine)."
+    )
+}
+
+// ---------------------------------------------------------------------------
+// The broader key check, where no sandbox holds the program
+// ---------------------------------------------------------------------------
+
+/// What refuses a key script before anything runs, held as `hold`: the
+/// light check ([`shell_escape`]) always, and where no sandbox is available
+/// ([`Hold::Unavailable`]) the broader one ([`shell_escape_strict`]) too,
+/// since then nothing else stands between the keys and the user's files.
+/// Neither is a wall. `None`: the keys go to the program.
+pub fn keys_refused(steps: &[Step], hold: Hold) -> Option<String> {
+    shell_escape(steps).or_else(|| match hold {
+        Hold::ReadOnly => None,
+        Hold::Unavailable => shell_escape_strict(steps),
+    })
+}
+
+/// The ex commands a `!` may follow as a force (`:q!`, `:w!`), when
+/// nothing comes after it but Enter or the end.
+const FORCES: &[&str] = &[
+    "q", "qa", "qall", "quit", "quita", "quitall", "wq", "wqa", "wqall", "x", "xa", "xall", "xit",
+    "exi", "exit", "w", "write", "e", "edit",
+];
+
+/// Ex commands that reach a shell, run code, or run commands from a file
+/// or another program: each as its full name and the shortest form vim
+/// takes, so `:sh`, `:she`, `:shel` and `:shell` are all `shell`, and a
+/// longer word (`:shx`, `:sort`) or a shorter one (`:te`) is not.
+const EX_CODE: &[(&str, &str)] = &[
+    ("shell", "sh"),
+    ("terminal", "ter"),
+    ("execute", "exe"),
+    ("call", "cal"),
+    ("python", "py"),
+    ("py3", "py3"),
+    ("python3", "python3"),
+    ("pyx", "pyx"),
+    ("pythonx", "pythonx"),
+    ("pydo", "pyd"),
+    ("py3do", "py3d"),
+    ("pyxdo", "pyxd"),
+    ("pyfile", "pyf"),
+    ("py3file", "py3f"),
+    ("pyxfile", "pyxf"),
+    ("lua", "lua"),
+    ("luado", "luad"),
+    ("luafile", "luaf"),
+    ("perl", "pe"),
+    ("perldo", "perld"),
+    ("ruby", "rub"),
+    ("rubydo", "rubyd"),
+    ("rubyfile", "rubyf"),
+    ("tcl", "tc"),
+    ("tcldo", "tcld"),
+    ("tclfile", "tclf"),
+    ("mzscheme", "mz"),
+    ("mzfile", "mzf"),
+    ("source", "so"),
+    ("runtime", "ru"),
+    ("make", "mak"),
+    ("lmake", "lmak"),
+    ("grep", "gr"),
+    ("grepadd", "grepa"),
+    ("lgrep", "lgr"),
+    ("lgrepadd", "lgrepa"),
+    ("cscope", "cs"),
+    ("lcscope", "lcs"),
+    ("scscope", "scs"),
+    ("diffpatch", "diffp"),
+    ("hardcopy", "ha"),
+    ("stop", "st"),
+    ("suspend", "sus"),
+    // Commands that keep a command or keys to run later, or set what an
+    // expression or a key runs.
+    ("autocmd", "au"),
+    ("command", "com"),
+    ("let", "let"),
+    ("const", "cons"),
+    ("map", "map"),
+    ("nmap", "nm"),
+    ("vmap", "vm"),
+    ("xmap", "xm"),
+    ("smap", "smap"),
+    ("omap", "om"),
+    ("imap", "im"),
+    ("lmap", "lm"),
+    ("cmap", "cm"),
+    ("tmap", "tma"),
+    ("noremap", "no"),
+    ("nnoremap", "nn"),
+    ("vnoremap", "vn"),
+    ("xnoremap", "xn"),
+    ("snoremap", "snor"),
+    ("onoremap", "ono"),
+    ("inoremap", "ino"),
+    ("lnoremap", "ln"),
+    ("cnoremap", "cno"),
+    ("tnoremap", "tno"),
+];
+
+/// Ex commands whose rest is another command, judged in turn:
+/// `:silent sh`, `:vert ter`, `:windo sh`.
+const EX_MODIFIERS: &[(&str, &str)] = &[
+    ("silent", "sil"),
+    ("unsilent", "uns"),
+    ("vertical", "vert"),
+    ("horizontal", "hor"),
+    ("tab", "tab"),
+    ("botright", "bo"),
+    ("topleft", "to"),
+    ("aboveleft", "abo"),
+    ("belowright", "bel"),
+    ("leftabove", "lefta"),
+    ("rightbelow", "rightb"),
+    ("keepalt", "keepa"),
+    ("keepjumps", "keepj"),
+    ("keepmarks", "kee"),
+    ("keeppatterns", "keepp"),
+    ("lockmarks", "loc"),
+    ("noautocmd", "noa"),
+    ("noswapfile", "nos"),
+    ("hide", "hid"),
+    ("verbose", "verb"),
+    ("confirm", "conf"),
+    ("browse", "bro"),
+    ("sandbox", "san"),
+    ("legacy", "leg"),
+    ("vim9cmd", "vim9"),
+    ("debug", "deb"),
+    ("windo", "windo"),
+    ("bufdo", "bufdo"),
+    ("tabdo", "tabd"),
+    ("argdo", "argdo"),
+    ("cdo", "cdo"),
+    ("ldo", "ld"),
+    ("cfdo", "cfd"),
+    ("lfdo", "lfdo"),
+];
+
+/// Ex commands that run other commands named somewhere in their rest (a
+/// `:g` pattern's): every word of the rest is judged as a command's name.
+const EX_HOLDING: &[(&str, &str)] = &[("global", "g"), ("vglobal", "v"), ("filter", "filt")];
+
+/// Ex commands that set options: an option's value may name a program or
+/// an expression (`keywordprg`, `equalprg`, `foldexpr`…), so only a plain
+/// switch (`:set number`) passes.
+const EX_SET: &[(&str, &str)] = &[("set", "se"), ("setlocal", "setl"), ("setglobal", "setg")];
+
+/// Functions that run a shell or code, in vim script and most REPLs.
+const CODE_FUNCS: &[&str] = &[
+    "system",
+    "systemlist",
+    "execute",
+    "libcall",
+    "libcallnr",
+    "job_start",
+    "jobstart",
+    "term_start",
+    "termopen",
+    "pyeval",
+    "py3eval",
+    "pyxeval",
+    "luaeval",
+    "perleval",
+    "rubyeval",
+    "mzeval",
+    "call",
+    "function",
+    "funcref",
+    "eval",
+    "exec",
+    "execfile",
+    "popen",
+    "spawn",
+    "spawnsync",
+    "execsync",
+    "execfilesync",
+    "__import__",
+];
+
+/// Names that reach a shell wherever they're written.
+const CODE_WORDS: &[&str] = &["child_process", "subprocess"];
+
+/// Whether `word` (lowercase) names one of `table`'s commands: a prefix of
+/// its full name no shorter than its shortest form.
+fn names(table: &[(&str, &str)], word: &str) -> bool {
+    table
+        .iter()
+        .any(|(full, min)| full.starts_with(word) && word.starts_with(min))
+}
+
+/// What follows a line range at the start of `text` (`:1,5`, `:%`,
+/// `:.,$`, `:.+1`, `:'a,'b`, `:'<,'>`, `:/pat/`, `:?pat?`, `:\/`), and the
+/// spaces and colons around it.
+fn skip_range(text: &str) -> &str {
+    let mut rest = text;
+    loop {
+        let t = rest.trim_start_matches(|c: char| {
+            c.is_whitespace() || c.is_ascii_digit() || ":,.;$%+-".contains(c)
+        });
+        let mut chars = t.chars();
+        rest = match chars.next() {
+            // A mark: the quote and one character.
+            Some('\'') => {
+                chars.next();
+                chars.as_str()
+            }
+            // A pattern, to its closing mark (or the end).
+            Some(close @ ('/' | '?')) => {
+                let body = chars.as_str();
+                let mut end = body.len();
+                let mut escaped = false;
+                for (i, c) in body.char_indices() {
+                    if escaped {
+                        escaped = false;
+                    } else if c == '\\' {
+                        escaped = true;
+                    } else if c == close {
+                        end = i + 1;
+                        break;
+                    }
+                }
+                &body[end..]
+            }
+            Some('\\') if matches!(chars.next(), Some('/' | '?' | '&')) => chars.as_str(),
+            _ => return t,
+        };
+    }
+}
+
+/// The command word at the start of `text`, after spaces, colons and a
+/// line range, lowercase, and what follows it.
+fn ex_word(text: &str) -> (String, &str) {
+    let rest = skip_range(text);
+    let len = rest
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(rest.len());
+    (rest[..len].to_ascii_lowercase(), &rest[len..])
+}
+
+/// What the check may still spend on commands nested in commands, so a
+/// script built to nest deep is refused rather than read for long.
+struct Fuel(u32);
+
+impl Fuel {
+    fn burn(&mut self) -> bool {
+        self.0 = self.0.saturating_sub(1);
+        self.0 > 0
+    }
+}
+
+/// Whether the ex command text `text` (what follows a `:`, or a line in Ex
+/// mode) runs a shell or code: each command of it, split at `|`.
+fn ex_runs_code(text: &str, fuel: &mut Fuel) -> bool {
+    text.split('|').any(|seg| ex_one(seg, fuel))
+}
+
+fn ex_one(seg: &str, fuel: &mut Fuel) -> bool {
+    if !fuel.burn() {
+        return true;
+    }
+    let (word, after) = ex_word(seg);
+    if word.is_empty() {
+        // nvim's `:=` evaluates Lua; `:*` and `:@` run a register.
+        return after.trim_start().starts_with(['=', '*', '@']);
+    }
+    if names(EX_CODE, &word) {
+        return true;
+    }
+    let after_bang = after.trim_start_matches('!');
+    if names(EX_MODIFIERS, &word) {
+        return ex_one(after_bang, fuel);
+    }
+    if names(&[("normal", "norm")], &word) {
+        return line_runs_code(after_bang.trim_start(), fuel);
+    }
+    if names(EX_SET, &word) {
+        return after.contains(['=', ':', '^', '+', '-']);
+    }
+    if names(EX_HOLDING, &word) {
+        let bytes = after.as_bytes();
+        return (0..after.len()).any(|i| {
+            let starts = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+            (starts || bytes[i - 1] == b'Q')
+                && after.is_char_boundary(i)
+                && ex_one(&after[i..], fuel)
+        });
+    }
+    false
+}
+
+/// Whether a line of typed text runs a shell or code: as an ex command
+/// after any `:` in it, or after any `Q` (Ex mode, `gQ` too). A `:` or `Q`
+/// in the middle of a line opens a command line as well (`x: sh`), so a
+/// word after one is read as a command's name.
+fn line_runs_code(line: &str, fuel: &mut Fuel) -> bool {
+    line.char_indices()
+        .any(|(i, c)| (c == ':' || c == 'Q') && ex_runs_code(&line[i + 1..], fuel))
+}
+
+/// Whether `text` calls one of [`CODE_FUNCS`] (the name, not inside a
+/// longer word, then `(`, spaces allowed between), names one in quotes
+/// (`call('system', …)`), or holds one of [`CODE_WORDS`].
+fn calls_code(text: &str) -> bool {
+    let low = text.to_ascii_lowercase();
+    let b = low.as_bytes();
+    CODE_WORDS.iter().any(|w| low.contains(w))
+        || CODE_FUNCS.iter().any(|f| {
+            low.match_indices(f).any(|(i, _)| {
+                let end = i + f.len();
+                let word_start = i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_');
+                let word_end =
+                    end == b.len() || !(b[end].is_ascii_alphanumeric() || b[end] == b'_');
+                let quoted = i > 0 && matches!(b[i - 1], b'\'' | b'"');
+                word_start && word_end && (quoted || low[end..].trim_start().starts_with('('))
+            })
+        })
+}
+
+/// Whether `line` holds a `!` other than the force of `:q!`, `:wq!`,
+/// `:w!`, `:x!`, `:e!` and their kin at its end.
+fn bangs(line: &str) -> bool {
+    line.char_indices().any(|(i, c)| {
+        if c != '!' {
+            return false;
+        }
+        let before = &line[..i];
+        let at_end = i + 1 == line.len();
+        let forced = before.rfind(':').is_some_and(|c| {
+            let word = before[c + 1..].trim_start().to_ascii_lowercase();
+            FORCES.contains(&word.as_str())
+        });
+        !(at_end && forced)
+    })
+}
+
+/// Stands in the strict check's text for a key that moves or edits within
+/// a line (Tab, the arrows, Backspace, Ctrl and a letter…): a command line
+/// edited with one isn't the text as typed, so it isn't read.
+const EDITED: char = '\u{1}';
+
+/// What the broader check refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Strict {
+    Bang,
+    Ex,
+    Code,
+    Register,
+    Backtick,
+    Unread,
+}
+
+/// The broader key check, for a program no sandbox holds
+/// ([`Hold::Unavailable`]): on top of [`shell_escape`]'s shapes it refuses
+/// any `!` but the force at the end of `:q!`, `:wq!`, `:x!`, `:w!`, `:e!`
+/// (so `:%!sort`, `:r !cmd`, `:w !cmd`, `!!sh`); ex commands that reach a
+/// shell or run code, after a range, a modifier (`:silent sh`, `:vert
+/// ter`) or a `|`, as whole words (`:exe`, `:call`, `:py`, `:lua`, `:perl`,
+/// `:ruby`, `:tcl`, `:mz`, `:so`, `:ru`, `:make`…), and `:set` with a
+/// value; Ex mode's lines (`Q`, `gQ`) read the same way; backticks; `@`,
+/// `"=`, `q:` and Ctrl+R; calls that run code (`eval(`, `exec(`…); and a
+/// command line edited with keys it can't follow (Tab, arrows, Backspace,
+/// Ctrl and a letter after a `:`).
+///
+/// Still not a wall: a program has other ways to a shell than vim's.
+pub fn shell_escape_strict(steps: &[Step]) -> Option<String> {
+    let mut text = String::new();
+    for step in steps {
+        match step {
+            Step::Text(t) => {
+                for c in t.chars() {
+                    match c {
+                        '\u{12}' => return Some(strict_refusal(Strict::Register)),
+                        '\n' | '\r' | '\u{3}' => text.push('\n'),
+                        '\t' => text.push(EDITED),
+                        c if c.is_control() => text.push(EDITED),
+                        c => text.push(c),
+                    }
+                }
+            }
+            Step::Key(Key::Ctrl(0x12)) => return Some(strict_refusal(Strict::Register)),
+            Step::Key(Key::Enter | Key::Esc | Key::Ctrl(0x03 | 0x0a | 0x0d)) => text.push('\n'),
+            Step::Key(_) => text.push(EDITED),
+            Step::Wait(_) => {}
+        }
+    }
+    if text.contains('`') {
+        return Some(strict_refusal(Strict::Backtick));
+    }
+    let low = text.to_ascii_lowercase();
+    if text.contains('@') || low.contains("\"=") || low.contains("q:") {
+        return Some(strict_refusal(Strict::Register));
+    }
+    if calls_code(&text) {
+        return Some(strict_refusal(Strict::Code));
+    }
+    let mut fuel = Fuel(256);
+    // After a `Q` (Ex mode), every line is an ex command.
+    let mut ex_mode = false;
+    for line in text.split('\n') {
+        if bangs(line) {
+            return Some(strict_refusal(Strict::Bang));
+        }
+        if (ex_mode && ex_runs_code(line, &mut fuel)) || line_runs_code(line, &mut fuel) {
+            return Some(strict_refusal(Strict::Ex));
+        }
+        let opened = if ex_mode {
+            Some(0)
+        } else {
+            line.find([':', 'Q'])
+        };
+        if opened.is_some_and(|i| line[i..].contains(EDITED)) {
+            return Some(strict_refusal(Strict::Unread));
+        }
+        ex_mode |= line.contains('Q');
+    }
+    None
+}
+
+fn strict_refusal(shape: Strict) -> String {
+    let what = match shape {
+        Strict::Bang => {
+            "a `!` other than the force at the end of `:q!`, `:wq!`, `:x!`, `:w!`, `:e!`"
+        }
+        Strict::Ex => {
+            "an ex command that reaches a shell or runs code (`:sh`, `:ter`, `:exe`, `:call`, \
+             `:py`, `:lua`, `:so`, `:make`, `:set` with a value…, or the same in Ex mode)"
+        }
+        Strict::Code => "a call that runs code (`eval(`, `exec(`, `call(`…)",
+        Strict::Register => "a register or the expression register (`@`, `\"=`, `q:`, Ctrl+R)",
+        Strict::Backtick => "a backtick",
+        Strict::Unread => {
+            "a command line edited with keys the check can't follow (Tab, an arrow, Backspace, \
+             Ctrl and a letter after a `:`)"
+        }
+    };
+    format!(
+        "refused: no sandbox is available here, so a broader key check applies, and these keys \
+         hold {what}, the shape of a shell escape, so nothing ran. Send only keys that look: \
+         move, open, switch, quit (`:q!` is fine)."
     )
 }
 
@@ -1360,7 +1805,10 @@ mod tests {
         );
         assert_eq!(
             none.lines().nth(1),
-            Some("Sandbox: no sandbox is available here: the program runs with your full access.")
+            Some(
+                "Sandbox: no sandbox is available here: the program runs with your full access; \
+                 a broader key check applies, but it isn't a wall."
+            )
         );
         assert!(none.starts_with("Screen 80×24") && none.ends_with("rest"));
         let ro = with_sandbox("Screen\nrest".into(), Hold::ReadOnly, &settled);
@@ -1399,6 +1847,155 @@ mod tests {
             card_summary("sh app.sh", Hold::Unavailable)
                 .contains("no sandbox is available here: the program runs with your full access")
         );
+        assert!(
+            card_summary("sh app.sh", Hold::Unavailable)
+                .contains("a broader key check applies, but it isn't a wall")
+        );
+        assert!(!card_summary("sh app.sh", Hold::ReadOnly).contains("broader"));
+    }
+
+    /// The check a call's keys get, held as this machine holds the
+    /// program: Landlock as the test says.
+    fn checked(keys: &str, landlock: bool) -> Option<String> {
+        TEST_LANDLOCK.with(|c| c.set(Some(landlock)));
+        let hold = plan_hold(crate::sandbox::SandboxProfile::Off, landlock_here());
+        TEST_LANDLOCK.with(|c| c.set(None));
+        keys_refused(&parse_keys(keys).unwrap(), hold)
+    }
+
+    /// Where no sandbox is available the key check is the only barrier,
+    /// so a broader one applies: filters and reads through a command, any
+    /// `!` but a force, modifiers, code-running ex commands (after a range
+    /// or a `|` too), Ex mode, backticks, registers and Ctrl+R. Where the
+    /// read-only sandbox holds the program the check stays a speed bump.
+    #[test]
+    fn with_no_sandbox_a_broader_key_check_applies() {
+        let broad = [
+            ":%!sort{Enter}",
+            ":r !id{Enter}",
+            ":r!id{Enter}",
+            ":w !sh{Enter}",
+            ":w!sh{Enter}",
+            "j!!sh{Enter}",
+            "!!sh",
+            "Hello!{Enter}",
+            ":silent sh{Enter}",
+            ":sil! sh{Enter}",
+            ":vert ter{Enter}",
+            ":vertical terminal{Enter}",
+            ":q! sh{Enter}",
+            ":exe \"x\"{Enter}",
+            ":execute 'x'{Enter}",
+            ":call Foo(){Enter}",
+            ":py print(1){Enter}",
+            ":py3 x{Enter}",
+            ":pyx x{Enter}",
+            ":python x{Enter}",
+            ":lua x{Enter}",
+            ":perl x{Enter}",
+            ":ruby x{Enter}",
+            ":tcl x{Enter}",
+            ":mz x{Enter}",
+            ":so x.vim{Enter}",
+            ":source x.vim{Enter}",
+            ":ru x.vim{Enter}",
+            ":runtime x.vim{Enter}",
+            ":make{Enter}",
+            ":1,5py3 x{Enter}",
+            ":%lua x{Enter}",
+            ":'<,'>py x{Enter}",
+            ":set nu | sh{Enter}",
+            ":set nu|call Foo(){Enter}",
+            ":echo 1 | so x{Enter}",
+            ":set shell=/bin/sh{Enter}",
+            "Q!sh{Enter}",
+            "gQshell{Enter}",
+            "Q{Enter}sh{Enter}",
+            "Q{Enter}visual{Enter}py x{Enter}",
+            "i`id`{Esc}",
+            "@q",
+            "{Ctrl+R}=",
+            "i\u{12}=x",
+            "\"=x{Enter}p",
+            "q:",
+            ":h{Left}s{Enter}",
+            ":te{Tab}{Enter}",
+            ":s{Backspace}sh{Enter}",
+        ];
+        for keys in broad {
+            let err = checked(keys, false).unwrap_or_else(|| panic!("{keys} passed"));
+            assert!(
+                err.starts_with("refused:") && err.contains("shell escape"),
+                "{keys}: {err}"
+            );
+        }
+        // Under the read-only sandbox the light check stays light: what
+        // only the broader check refuses passes there.
+        for keys in [
+            ":%!sort{Enter}",
+            ":r !id{Enter}",
+            ":w !sh{Enter}",
+            "j!!sh{Enter}",
+            "Hello!{Enter}",
+            ":silent sh{Enter}",
+            ":vert ter{Enter}",
+            ":exe \"x\"{Enter}",
+            ":py3 x{Enter}",
+            ":so x.vim{Enter}",
+            ":make{Enter}",
+            "Q{Enter}sh{Enter}",
+            "i`id`{Esc}",
+            "@q",
+            "{Ctrl+R}=",
+            ":h{Left}s{Enter}",
+        ] {
+            assert_eq!(checked(keys, true), None, "{keys}");
+            assert!(checked(keys, false).is_some(), "{keys}");
+        }
+        // The broader refusal says so.
+        assert!(
+            checked(":%!sort{Enter}", false)
+                .unwrap()
+                .contains("no sandbox is available here, so a broader key check applies")
+        );
+        // Light refusals hold under both.
+        for keys in [":!sh{Enter}", ":sh{Enter}", "{Ctrl+Z}", "system('id')"] {
+            assert!(checked(keys, true).is_some(), "{keys}");
+            assert!(checked(keys, false).is_some(), "{keys}");
+        }
+        // Ordinary keys pass under both.
+        for keys in [
+            "",
+            "j{Down}{Enter}",
+            "q",
+            ":q{Enter}",
+            "{Ctrl+C}",
+            ":wq",
+            ":q!{Enter}",
+            "{Esc}:qa!",
+            "jj:wq!{Enter}",
+            ":x!{Enter}",
+            ":w!{Enter}",
+            ":e!{Enter}",
+            "{Esc}dd",
+            ":te{Enter}",
+            ":sort{Enter}",
+            ":set number{Enter}",
+            ":set nonumber{Enter}",
+            "Note: ship it",
+            "see: docs",
+            "http://localhost:8080{Enter}",
+            "quit{Enter}",
+            "/needle{Enter}n",
+            ":help shell{Enter}",
+            "{Down}{Down}:q{Enter}",
+            "j{Up}{Down}{Tab}{Enter}",
+            "hello{Tab}world{F2}",
+            "{PageDown}gg",
+        ] {
+            assert_eq!(checked(keys, true), None, "{keys}");
+            assert_eq!(checked(keys, false), None, "{keys}");
+        }
     }
 
     /// Where Landlock holds, a product started under the read-only profile
