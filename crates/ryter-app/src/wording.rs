@@ -329,6 +329,13 @@ pub fn all() -> serde_json::Value {
             "on": crate::sidecar_settings::redact_note(true),
             "off": crate::sidecar_settings::redact_note(false),
         },
+        // 0.80.0: how much saved output a session keeps.
+        "saved_output": {
+            "row": crate::sidecar_settings::SAVED_OUTPUT_ROW,
+            "on": crate::sidecar_settings::saved_output_note(true),
+            "off": crate::sidecar_settings::saved_output_note(false),
+            "max": crate::sidecar_settings::MAX_SAVED_OUTPUT_MB,
+        },
     })
 }
 

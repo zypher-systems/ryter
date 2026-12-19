@@ -15,7 +15,10 @@
                        rounds a turn (0 = off)  ‹ 150 ›                                  default ┃                  ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
                        check rounds (0 = off)   ‹ 3 ›                                    default ┆                  ┊ Context
                        map chars (0 = off)      ‹ 12000 ›                                default ┆                  ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-                                                                                                 ┆                  ┊ 12k of 256k                           5%
+                       saved output (MB)        ‹ 1024 ›                                 default ┆                  ┊ 12k of 256k                           5%
+                         a cut tool result is kept whole in the session's out/ folder, up to     ┆                  ┊
+                         this much a session; past it the oldest go first                        ┆                  ┊
+                                                                                                 ┆                  ┊
                       REASONING EFFORT                                                           ┆                  ┊
                        plan                     ‹ auto ›                                 default ┆                  ┊
                        build                    ‹ auto ›                                 default ┆                  ┊
@@ -30,9 +33,6 @@
                        read ~/.claude files     [ on ]                                   default ┆                  ┊
                        mask secret values       [ on ]                                   default ┆                  ┊
                          secrets in tool output are sent and kept as «secret:NAME»; file edits   ┆                  ┊
-                         put the real value back                                                 ┆                  ┊
-                       browser                                                           default ┆                  ┊
-                                                                                                 ┆                  ┊
                       ↑↓ move   space/←→ change   enter edit   esc done                          ┆                  ┊
                     ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘                  ┊
                                                                                                                     ┊

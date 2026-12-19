@@ -108,6 +108,17 @@ impl Capture {
         (self.render(), whole)
     }
 
+    /// Stop spilling: let go of the spill file, so a reader that goes on
+    /// (a pipe a detached process holds open) neither writes to it nor
+    /// keeps it, and its disk, past the output that was taken. What was
+    /// taken holds the file as long as it needs it. Bytes dropped from
+    /// memory after this are gone, as for a capture that never spilled.
+    pub fn stop_spilling(&mut self) {
+        if !matches!(self.spill, Spill::Off) {
+            self.spill = Spill::Lost;
+        }
+    }
+
     pub fn recent(&self, n: usize) -> Vec<u8> {
         self.head
             .iter()
@@ -275,6 +286,57 @@ mod tests {
         let mut plain = Capture::new(1024);
         plain.push(&input);
         assert!(matches!(plain.snapshot().1, Whole::Lost));
+    }
+
+    /// The whole of an output is copied from its spill file by position
+    /// (#242): a drain thread still appending to the file (a detached
+    /// process held the pipe) keeps writing at the end, never over what
+    /// was taken.
+    #[test]
+    fn copying_the_whole_leaves_the_spill_files_offset_alone() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let file = Arc::new(super::super::open_spill(dir.path()).unwrap());
+        (&*file).write_all(b"0123456789").unwrap();
+        let whole = WholeOutput(vec![OutputPiece::Spilled(file.clone(), 5)]);
+        let mut got = Vec::new();
+        whole.write_to(&mut got).unwrap();
+        assert_eq!(got, b"01234");
+        // The writer goes on where it was.
+        (&*file).write_all(b"X").unwrap();
+        let full = WholeOutput(vec![OutputPiece::Spilled(file.clone(), 11)]);
+        let mut every = Vec::new();
+        full.write_to(&mut every).unwrap();
+        assert_eq!(every, b"0123456789X");
+    }
+
+    /// Once its output is taken, a capture lets go of its spill file
+    /// (#242): what it reads after (a pipe held open forever) neither goes
+    /// to the file nor keeps it; the output taken still holds it whole.
+    #[test]
+    fn a_capture_lets_go_of_its_spill_file_once_taken() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut capture = Capture::spilling(1024, dir.path().join("out"));
+        let input = vec![b'x'; 10_000];
+        capture.push(&input);
+        let (_, whole) = capture.snapshot();
+        capture.stop_spilling();
+        let Whole::Spilled(whole) = whole else {
+            panic!("not spilled");
+        };
+        let OutputPiece::Spilled(file, n) = &whole.0[1] else {
+            panic!("no spilled piece");
+        };
+        assert_eq!(Arc::strong_count(file), 1, "the capture still holds it");
+        capture.push(&input);
+        assert_eq!(
+            file.metadata().unwrap().len(),
+            *n,
+            "written after it was taken"
+        );
+        let mut got = Vec::new();
+        whole.write_to(&mut got).unwrap();
+        assert_eq!(got, input);
+        assert!(matches!(capture.snapshot().1, Whole::Lost));
     }
 
     #[test]

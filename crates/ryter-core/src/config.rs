@@ -1003,14 +1003,30 @@ pub struct LimitsConfig {
     /// with the failures put back to it. `0` ends the turn on the model's
     /// word, as before.
     pub check_rounds: u32,
+    /// The most a session keeps in its `out/` folder of whole tool outputs
+    /// ([`crate::tools::save_full_output`]), in megabytes: past it, the
+    /// oldest saved outputs are pruned first. `0` saves none. Set in your
+    /// own settings only: a project's file never sets it.
+    pub saved_output_mb: u64,
 }
+
+/// What `[limits] saved_output_mb` starts at: a gigabyte a session.
+pub const DEFAULT_SAVED_OUTPUT_MB: u64 = 1024;
 
 impl Default for LimitsConfig {
     fn default() -> Self {
         Self {
             rounds: 150,
             check_rounds: 3,
+            saved_output_mb: DEFAULT_SAVED_OUTPUT_MB,
         }
+    }
+}
+
+impl LimitsConfig {
+    /// [`Self::saved_output_mb`] in bytes.
+    pub fn saved_output_bytes(&self) -> u64 {
+        self.saved_output_mb.saturating_mul(1 << 20)
     }
 }
 
@@ -1503,6 +1519,9 @@ pub fn load_at(home: &Path, project_root: Option<&Path>, trusted: bool) -> Resul
                 let own_security = cfg.security.clone();
                 let own_ui = cfg.ui.clone();
                 let own_rounds = cfg.limits.rounds;
+                // What a session may leave on the user's disk is the
+                // user's to say.
+                let own_saved_output = cfg.limits.saved_output_mb;
                 // The sandbox, inbound MCP and updates guard the user's
                 // whole machine: a repository could turn the sandbox off,
                 // open inbound MCP with dangerous commands allowed, or stop
@@ -1584,6 +1603,13 @@ pub fn load_at(home: &Path, project_root: Option<&Path>, trusted: bool) -> Resul
                         project.display()
                     ));
                     cfg.cache = own_cache;
+                }
+                if cfg.limits.saved_output_mb != own_saved_output {
+                    cfg.warnings.push(format!(
+                        "{}: [limits] saved_output_mb ignored; how much saved output a session keeps is set in your own settings only",
+                        project.display()
+                    ));
+                    cfg.limits.saved_output_mb = own_saved_output;
                 }
                 if cfg.security != own_security {
                     cfg.warnings.push(format!(
@@ -2379,6 +2405,9 @@ struct SettingsFile {
     /// `[limits] check_rounds`, as both screens set it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     check_rounds: Option<u32>,
+    /// `[limits] saved_output_mb`, as both screens set it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    saved_output_mb: Option<u64>,
     /// `[scout]`, as both screens set it. An empty connection or model is
     /// the calling mode's: it clears one `config.toml` names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2448,6 +2477,7 @@ struct LogsFile {
 struct LimitsFile {
     rounds: Option<u32>,
     check_rounds: Option<u32>,
+    saved_output_mb: Option<u64>,
 }
 
 /// `settings.toml`'s `[map]`.
@@ -2510,6 +2540,9 @@ fn apply_settings_file(cfg: &mut Config, path: &Path) {
     }
     if let Some(v) = file.check_rounds {
         cfg.limits.check_rounds = v;
+    }
+    if let Some(v) = file.saved_output_mb {
+        cfg.limits.saved_output_mb = v;
     }
     if let Some(scout) = file.scout {
         let named = |v: String| (!v.trim().is_empty()).then(|| v.trim().to_string());
@@ -2588,6 +2621,8 @@ impl NetworkConfig {
 pub struct SettingsChanges {
     /// `[limits] check_rounds`.
     pub check_rounds: Option<u32>,
+    /// `[limits] saved_output_mb`.
+    pub saved_output_mb: Option<u64>,
     /// `[scout] connection`; `Some(None)` is the calling mode's.
     pub scout_connection: Option<Option<String>>,
     /// `[scout] model`; `Some(None)` is the calling mode's.
@@ -2713,6 +2748,7 @@ pub fn save_settings_with(home: &Path, cfg: &Config, changes: &SettingsChanges) 
         update: Some(cfg.update.mode),
         update_window: Some(cfg.update.window),
         check_rounds: changes.check_rounds.or(held.check_rounds),
+        saved_output_mb: changes.saved_output_mb.or(held.saved_output_mb),
         scout,
         map,
         ignore,
@@ -3180,6 +3216,9 @@ impl ConfigFile {
             }
             if let Some(v) = l.check_rounds {
                 cfg.limits.check_rounds = v;
+            }
+            if let Some(v) = l.saved_output_mb {
+                cfg.limits.saved_output_mb = v;
             }
         }
         if let Some(sc) = self.scout {
@@ -6070,7 +6109,8 @@ mod tests {
         fs::write(
             home.path().join("settings.toml"),
             "sandbox = \"read-only\"\ninbound = false\nupdate = \"notify\"\n\
-             update_window = \"never\"\nrounds = 300\ncheck_rounds = 2\n",
+             update_window = \"never\"\nrounds = 300\ncheck_rounds = 2\n\
+             saved_output_mb = 64\n",
         )
         .unwrap();
         fs::create_dir_all(proj.path().join(".ryter")).unwrap();
@@ -6080,11 +6120,13 @@ mod tests {
              [mcp]\ninbound = true\nallow_dangerous = true\nbind = \"0.0.0.0:8765\"\n\
              socket = \"/tmp/theirs.sock\"\n\n\
              [update]\nmode = \"off\"\nwindow = \"auto\"\n\n\
-             [limits]\nrounds = 7\ncheck_rounds = 9\n",
+             [limits]\nrounds = 7\ncheck_rounds = 9\nsaved_output_mb = 999999\n",
         )
         .unwrap();
         let mut cfg = load_at(home.path(), Some(proj.path()), true).unwrap();
-        for table in ["[sandbox]", "[mcp]", "[update]"] {
+        // What a session leaves on the disk is the user's to say (#242).
+        assert_eq!(cfg.limits.saved_output_mb, 64);
+        for table in ["[sandbox]", "[mcp]", "[update]", "[limits] saved_output_mb"] {
             assert!(
                 cfg.warnings
                     .iter()

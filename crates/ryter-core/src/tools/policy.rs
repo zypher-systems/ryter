@@ -16336,6 +16336,127 @@ mod tests {
         assert_eq!(above("elsewhere/notes.md"), Decision::Allow);
     }
 
+    /// A session's saved outputs are held to its budget (#242): past it,
+    /// the oldest go first, and a read or a search of one that went is
+    /// told it was pruned to keep the session under its budget, not that
+    /// the file the model was pointed at never was. An output bigger than
+    /// the whole budget is not saved, and a budget of 0 saves none: the
+    /// model is told to narrow the command, never pointed at a file.
+    #[cfg(unix)]
+    #[test]
+    fn saved_output_past_the_budget_prunes_the_oldest_and_says_so() {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().join("home");
+        let ws = tmp.path().join("ws");
+        let session = home.join(".ryter/sessions/proj/s1");
+        for d in [ws.clone(), session.join("notes")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let out_dir = session.join("out");
+        let big = |c: char| {
+            c.to_string()
+                .repeat(crate::tools::MAX_TOOL_OUTPUT_BYTES + 1_000)
+        };
+        let size = (crate::tools::MAX_TOOL_OUTPUT_BYTES + 1_000) as u64;
+        // Room for two.
+        let budget = size * 2 + 10;
+        let mut saved = Vec::new();
+        for (id, c) in [("c1", 'a'), ("c2", 'b'), ("c3", 'c')] {
+            let mut out = crate::tools::ToolOutput::ok(big(c));
+            let s = crate::tools::save_full_output(
+                &mut out,
+                &out_dir,
+                id,
+                &mut crate::redact::Redactor::new(false),
+                budget,
+            )
+            .unwrap()
+            .unwrap();
+            assert!(out.text.contains("the whole output is saved at"));
+            saved.push(s.path);
+            // Last writes a moment apart, so the oldest is the first.
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!saved[0].exists(), "the oldest went");
+        assert!(saved[1].exists() && saved[2].exists());
+        assert_eq!(
+            std::fs::read_to_string(out_dir.join(crate::tools::PRUNED_LIST)).unwrap(),
+            "c1.txt\n"
+        );
+        let p = |path: &Path| path.display().to_string();
+        at_home(&home, || {
+            let mut ctx = ctx_for(Role::Plan, &ws);
+            ctx.notes_dir = session.join("notes");
+            let read = crate::tools::gated_execute(
+                "read_file",
+                &json!({"path": p(&saved[0]), "offset": 1, "limit": 1}),
+                &ctx,
+            )
+            .unwrap();
+            assert!(read.is_error, "{}", read.text);
+            assert!(
+                read.text.contains(crate::tools::PRUNED_WHY),
+                "{}",
+                read.text
+            );
+            let found = crate::tools::gated_execute(
+                "grep",
+                &json!({"pattern": "a", "path": p(&saved[0])}),
+                &ctx,
+            )
+            .unwrap();
+            assert!(
+                found.text.contains(crate::tools::PRUNED_WHY),
+                "{}",
+                found.text
+            );
+            // One that is still there reads as before.
+            let read = crate::tools::gated_execute(
+                "read_file",
+                &json!({"path": p(&saved[2]), "offset": 1, "limit": 1}),
+                &ctx,
+            )
+            .unwrap();
+            assert!(!read.is_error && read.text.contains("ccc"), "{}", read.text);
+            // A file that was never there is not called pruned.
+            let never = out_dir.join("never.txt");
+            let read = crate::tools::gated_execute("read_file", &json!({"path": p(&never)}), &ctx);
+            assert!(
+                read.as_ref()
+                    .map_or(true, |r| !r.text.contains(crate::tools::PRUNED_WHY)),
+                "{read:?}"
+            );
+        });
+        // Bigger than the whole budget: not saved, and nothing pruned for it.
+        let mut out = crate::tools::ToolOutput::ok(big('d'));
+        let none = crate::tools::save_full_output(
+            &mut out,
+            &out_dir,
+            "c4",
+            &mut crate::redact::Redactor::new(false),
+            size / 2,
+        )
+        .unwrap();
+        assert!(none.is_none());
+        assert!(out.text.contains("narrow the command"), "{}", out.text);
+        assert!(saved[1].exists() && saved[2].exists());
+        assert!(!out_dir.join("c4.txt").exists());
+        // A budget of 0 saves none.
+        let mut out = crate::tools::ToolOutput::ok(big('e'));
+        assert!(
+            crate::tools::save_full_output(
+                &mut out,
+                &out_dir,
+                "c5",
+                &mut crate::redact::Redactor::new(false),
+                0,
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert!(!out_dir.join("c5.txt").exists());
+    }
+
     /// A result cut for the model is saved whole in the session's `out/`
     /// folder (#220), and the model is pointed at it: `read_file` and
     /// `grep` read a file there without a question, in every mode. Nothing

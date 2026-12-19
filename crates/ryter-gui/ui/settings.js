@@ -120,6 +120,19 @@ function redactRows(s, sc) {
   const on = toggle(sc.redact, (b) => { sc.redact = b; note.textContent = b ? r.on : r.off; });
   return [el("label", { class: "field" }, el("span", { class: "field-label" }, cap(r.row)), on, note)];
 }
+// How much saved output a session keeps (0.80.0), as /settings has it: a
+// gigabyte unless it is changed; 0 saves none. The row's name and notes are
+// ryter-app's (sidecar_settings).
+function savedOutputRow(s, sc) {
+  const o = s.saved_output || { row: "saved output (MB)", max: 1048576 };
+  const cap = (w) => (w ? w[0].toUpperCase() + w.slice(1) : "");
+  const note = el("span", { class: "field-note" }, sc.saved_output_mb > 0 ? o.on : o.off);
+  const input = text(String(sc.saved_output_mb), "", { type: "number", min: "0", max: String(o.max), step: "256", onchange: (e) => {
+    sc.saved_output_mb = Math.min(o.max, Math.max(0, parseInt(e.target.value || "0", 10)));
+    note.textContent = sc.saved_output_mb > 0 ? o.on : o.off;
+  } });
+  return el("label", { class: "field" }, el("span", { class: "field-label" }, cap(o.row)), input, note);
+}
 function h(title, sub) { return el("div", { class: "set-h" }, el("h3", {}, title), sub ? el("p", { class: "muted" }, sub) : null); }
 
 function drawSettings() {
@@ -380,7 +393,8 @@ const DRAW = {
         field("Sandbox", select([["off", "Off"], ["workspace", "Workspace"], ["read-only", "Read-only"]], v.sandbox, (x) => { v.sandbox = x; }), "Linux's Landlock; takes effect at the next start"),
         field("Check rounds", text(String(sc.check_rounds), "", { type: "number", min: "0", onchange: (e) => { sc.check_rounds = Math.max(0, parseInt(e.target.value || "0", 10)); } }), "Rounds a build turn goes on while the project's check fails; 0 ends it on the model's word"),
         field("Project map", text(String(sc.map_chars), "", { type: "number", min: "0", step: "1000", onchange: (e) => { sc.map_chars = Math.max(0, parseInt(e.target.value || "0", 10)); } }), "Characters at most, put before the model at a session's start; 0 leaves it out"),
-        titlesRow(s, sc)),
+        titlesRow(s, sc),
+        savedOutputRow(s, sc)),
       h("Prompt cache", "Saved to ~/.ryter/settings.toml."),
       el("div", { class: "grid2" }, ...cacheRows(s, sc)),
       h("Notifications", "Saved to ~/.ryter/settings.toml, the same rows as /settings in the terminal."),
@@ -670,6 +684,7 @@ const DRAW = {
     if (st.error) return [h("Storage"), el("div", { class: "sys err" }, st.error)];
     return [
       h("Storage", `This project: ${st.sessions} sessions, ${st.session_bytes}` + (st.checkpoints != null ? `; ${st.checkpoints} checkpoints${st.checkpoint_bytes ? ", " + st.checkpoint_bytes : ""}` : "") + `. Every project: ${st.all_sessions} sessions, ${st.all_bytes}.`),
+      st.saved_output ? el("div", { class: "muted" }, `Saved output: ${st.saved_output}. Settings → Session sets how much a session keeps.`) : null,
       el("div", { class: "table" }, st.plans.map((p) => el("div", { class: "tr" },
         el("span", { class: "grow" }, p.label), el("span", { class: "muted" }, p.empty ? "nothing" : `${p.sessions} sessions · ${p.checkpoints} checkpoints · ${p.copies} copies · ${p.bytes}`),
         el("button", { type: "button", class: "btn btn-sm btn-no", disabled: p.empty || null, onclick: () => confirmDialog("Clean up?", p.label + ": " + `${p.sessions} sessions, ${p.checkpoints} checkpoints and ${p.copies} copies go (${p.bytes}). The open session stays.`, "Clean up", true, () => act({ do: "storage_clean", cleanup: p.key, days: p.days })) }, "Clean up")))),

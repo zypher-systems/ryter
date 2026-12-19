@@ -81,7 +81,10 @@ fn edit_text(path: &std::path::Path) -> Result<Option<String>> {
 
 pub fn read_file(args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
     let path = require_path(args, ctx)?;
-    let file = open_for_read(&path, ctx).map_err(|e| Error::Config(e.to_string()))?;
+    let file = match open_for_read(&path, ctx) {
+        Ok(file) => file,
+        Err(e) => return pruned_or(&path, ctx, e.to_string()),
+    };
     let mut reader = BufReader::new(file);
     // A PNG, JPEG, GIF, WebP or PDF goes to the model as itself (0.70.0).
     let head = reader
@@ -818,11 +821,21 @@ pub fn grep(args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
             .ok_or_else(|| Error::Config(format!("grep: {p} is outside the workspace")))?,
         _ => ctx.workspace.clone(),
     };
+    // A saved output an elision line named, pruned since: say why.
+    if !root.exists() && crate::tools::policy::own_output(&root, ctx) {
+        return pruned_or(
+            &root,
+            ctx,
+            format!("grep: {} does not exist", root.display()),
+        );
+    }
     let mut builder = ignore::WalkBuilder::new(&root);
     // What .gitignore names is out whether or not the project is a git
-    // repository, as for glob and the @ list. Links are not followed (the
+    // repository, as for glob and the @ list: the project's own files,
+    // never one in a folder above it. Links are not followed (the
     // walker's default), so the `out/` folder's walk stays in it.
     builder.hidden(false).git_ignore(true).require_git(false);
+    crate::ryterignore::project_only(&mut builder, &ctx.workspace, &root, true, ctx.ignores);
     // `.ryterignore` narrows the search too (not a security boundary: a
     // file it names is still read when asked for by name).
     ctx.ignores.apply(&mut builder);
@@ -1166,12 +1179,20 @@ pub fn glob_files(args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
         builder
             .hidden(false)
             .git_ignore(ignored)
-            // In a git repository or not, as grep and the @ list read it.
+            // In a git repository or not, as grep and the @ list read it:
+            // the project's own files, never one above it.
             .require_git(false)
             .sort_by_file_name(|a, b| a.cmp(b));
         if !ignored {
             builder.ignore(false).git_exclude(false).git_global(false);
         }
+        crate::ryterignore::project_only(
+            &mut builder,
+            &ctx.workspace,
+            &start,
+            ignored,
+            ctx.ignores,
+        );
         // What `.ryterignore` names stays out of both walks: the user left
         // it out of what the model is shown, so it isn't offered as what
         // `.gitignore` hides either.
@@ -1227,6 +1248,19 @@ pub fn glob_files(args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
         out.push(format!("… first {MAX_GLOB} matches; narrow the pattern"));
     }
     Ok(ToolOutput::ok(out.join("\n")))
+}
+
+/// A read of a saved output that is not there: told it was pruned to keep
+/// the session under its budget, when it was ([`crate::tools::pruned_note`]),
+/// so the elision line that named it is not taken for a lie; otherwise
+/// the error as it was.
+fn pruned_or(path: &std::path::Path, ctx: &ToolContext, why: String) -> Result<ToolOutput> {
+    if crate::tools::policy::own_output(path, ctx) {
+        if let Some(note) = crate::tools::pruned_note(path) {
+            return Ok(ToolOutput::err(note));
+        }
+    }
+    Err(Error::Config(why))
 }
 
 fn require_path(args: &Value, ctx: &ToolContext) -> Result<std::path::PathBuf> {

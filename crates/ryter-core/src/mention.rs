@@ -215,9 +215,12 @@ pub fn index(root: &Path) -> Vec<String> {
 /// whole walk, and nothing outside the project (`..`, a link) is reached.
 fn walk(root: &Path, under: Option<&str>, cap: usize) -> (Vec<String>, bool) {
     let mut walk = ignore::WalkBuilder::new(root);
+    // The project's own `.gitignore` files only: never one in a folder
+    // above the project, which `require_git(false)` would read too.
     walk.hidden(false)
         .git_ignore(true)
         .require_git(false)
+        .parents(false)
         .sort_by_file_name(|a, b| a.cmp(b));
     let keep_root = root.to_path_buf();
     let under = under.map(|u| std::path::PathBuf::from(u.trim_matches('/')));

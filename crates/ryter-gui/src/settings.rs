@@ -244,6 +244,7 @@ pub fn snapshot(s: &Session) -> Value {
         // Masking secret values (0.80.0): the row's name and its notes,
         // as /settings words them.
         "redact": ryter_app::wording::all()["redact"].clone(),
+        "saved_output": ryter_app::wording::all()["saved_output"].clone(),
         // The log level and the bug report (Settings > Doctor), in the
         // words /settings and /doctor use.
         "diag": {
@@ -1223,6 +1224,9 @@ fn read_sidecar(cfg: &config::Config, v: &Value) -> ryter_app::SidecarSettings {
     if let Some(n) = num("map_chars") {
         out.map_chars = usize::try_from(n).unwrap_or(usize::MAX);
     }
+    if let Some(n) = num("saved_output_mb") {
+        out.saved_output_mb = n;
+    }
     if let Some(e) = x.get("reasoning_effort").and_then(Value::as_object) {
         for (mode, level) in e {
             if let Some(l) = level.as_str() {
@@ -1367,6 +1371,13 @@ fn storage_view(s: &Session) -> Value {
         "copies": report.copies.len(),
         "all_sessions": report.all_sessions,
         "all_bytes": storage::format_bytes(report.all_bytes),
+        // What the sessions keep of whole tool outputs, and the budget,
+        // as /storage words it.
+        "saved_output": ryter_app::sidecar_settings::saved_output_storage(
+            report.out_bytes,
+            report.out_files,
+            s.cfg.limits.saved_output_mb,
+        ),
         "plans": plans,
     })
 }

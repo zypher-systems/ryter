@@ -147,6 +147,18 @@ impl Settings {
                 true,
                 sd.map_chars as f64,
             ),
+            // How much a session keeps of whole tool outputs (0.80.0); 0
+            // saves none.
+            num(
+                "saved_output_mb",
+                ryter_app::sidecar_settings::SAVED_OUTPUT_ROW,
+                sc.saved_output_mb as f64,
+                0.0,
+                ryter_app::sidecar_settings::MAX_SAVED_OUTPUT_MB as f64,
+                256.0,
+                true,
+                sd.saved_output_mb as f64,
+            ),
             Field::new("g_reasoning", "reasoning effort", Kind::Header),
             select("effort_plan", "plan", &efforts, sc.effort("plan"), "auto"),
             select(
@@ -472,6 +484,9 @@ impl Settings {
         if let Some(v) = number("map_chars") {
             sc.map_chars = v.max(0.0) as usize;
         }
+        if let Some(v) = number("saved_output_mb") {
+            sc.saved_output_mb = v.max(0.0) as u64;
+        }
         for (id, mode) in [("effort_plan", "plan"), ("effort_build", "build")] {
             if let Some(v) = sel(id) {
                 sc.reasoning_effort.insert(mode.to_string(), v);
@@ -762,6 +777,10 @@ impl Panel for Settings {
         if let Some(i) = at("redact") {
             let on = matches!(self.form.fields[i].kind, Kind::Toggle(true));
             inserts.push((i, notes(ryter_app::sidecar_settings::redact_note(on))));
+        }
+        if let Some(i) = at("saved_output_mb") {
+            let on = self.form.fields[i].value_text() != "0";
+            inserts.push((i, notes(ryter_app::sidecar_settings::saved_output_note(on))));
         }
         inserts.sort_by_key(|(i, _)| *i);
         // Each field given rows, with how many rows were added up to and
@@ -1224,6 +1243,41 @@ mod tests {
         ));
     }
 
+    /// How much saved output a session keeps (0.80.0): a gigabyte by
+    /// default, with what it does under it in the window's words, changed
+    /// and saved through the sidecar (settings.toml); 0 says none is kept.
+    #[test]
+    fn the_saved_output_row_is_a_gigabyte_by_default_and_saved() {
+        use ryter_app::sidecar_settings::{SAVED_OUTPUT_ROW, saved_output_note};
+        let mut v = view();
+        assert_eq!(v.sidecar.saved_output_mb, 1024);
+        let mut s = Settings::new(&v);
+        s.form.selected = at(&s, "saved_output_mb");
+        let shown = rows(&s, &v, 90, 40).join("\n");
+        assert!(shown.contains(SAVED_OUTPUT_ROW), "{shown}");
+        assert!(shown.contains("out/ folder"), "{shown}");
+        s.form.adjust(1);
+        assert!(matches!(
+            s.key(ctrl_s(), &mut v),
+            Outcome::Act(Action::SaveSettings)
+        ));
+        assert_eq!(v.sidecar.saved_output_mb, 1280);
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join("config.toml"), "").unwrap();
+        let mut cfg = ryter_core::config::load_at(home.path(), None, false).unwrap();
+        ryter_app::sidecar_settings::save(home.path(), &mut cfg, &v.sidecar).unwrap();
+        let cfg = ryter_core::config::load_at(home.path(), None, false).unwrap();
+        assert_eq!(cfg.limits.saved_output_mb, 1280);
+        v.sidecar.saved_output_mb = 0;
+        let s = Settings::new(&v);
+        assert_eq!(s.form.fields[at(&s, "saved_output_mb")].value_text(), "0");
+        let shown = rows(&s, &v, 90, 40).join("\n");
+        assert!(
+            shown.contains(saved_output_note(false).split(';').next().unwrap()),
+            "{shown}"
+        );
+    }
+
     fn at(s: &Settings, id: &str) -> usize {
         s.form.fields.iter().position(|f| f.id == id).unwrap()
     }
@@ -1236,7 +1290,7 @@ mod tests {
     fn the_config_only_rows_are_changed_and_saved() {
         let mut v = view();
         let mut s = Settings::new(&v);
-        let shown = rows(&s, &v, 72, 70).join("\n");
+        let shown = rows(&s, &v, 72, 80).join("\n");
         for want in [
             "check rounds (0 = off)",
             "map chars (0 = off)",

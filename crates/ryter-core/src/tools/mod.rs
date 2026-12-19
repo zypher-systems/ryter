@@ -413,23 +413,47 @@ impl WholeOutput {
         self.len() == 0
     }
 
-    /// Write it out, in order.
+    /// Write it out, in order. A spilled piece is read by position, never
+    /// through the file's shared offset: a drain thread still holding the
+    /// file (a detached process kept the pipe open) appends through that
+    /// offset, and a seek here would move its next write over what is
+    /// being copied.
     fn write_to(&self, to: &mut impl std::io::Write) -> std::io::Result<()> {
-        use std::io::{Read, Seek};
         for piece in &self.0 {
             match piece {
                 OutputPiece::Bytes(b) => to.write_all(b)?,
                 OutputPiece::Spilled(file, n) => {
-                    let mut from = &**file;
-                    from.seek(std::io::SeekFrom::Start(0))?;
-                    let copied = std::io::copy(&mut from.take(*n), to)?;
-                    if copied != *n {
-                        return Err(std::io::Error::other("the spilled output is short"));
+                    let mut buf = vec![0u8; 64 << 10];
+                    let mut at = 0u64;
+                    while at < *n {
+                        let want = usize::try_from(*n - at)
+                            .unwrap_or(usize::MAX)
+                            .min(buf.len());
+                        let got = read_at(file, &mut buf[..want], at)?;
+                        if got == 0 {
+                            return Err(std::io::Error::other("the spilled output is short"));
+                        }
+                        to.write_all(&buf[..got])?;
+                        at += got as u64;
                     }
                 }
             }
         }
         Ok(())
+    }
+}
+
+/// Read into `buf` from `file` at `at`, leaving its offset where it is.
+fn read_at(file: &std::fs::File, buf: &mut [u8], at: u64) -> std::io::Result<usize> {
+    loop {
+        #[cfg(unix)]
+        let got = std::os::unix::fs::FileExt::read_at(file, buf, at);
+        #[cfg(windows)]
+        let got = std::os::windows::fs::FileExt::seek_read(file, buf, at);
+        match got {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            other => return other,
+        }
     }
 }
 
@@ -515,15 +539,32 @@ pub fn saved_output_name(call_id: &str) -> String {
 /// a time with an overlap, so a value cut across two pieces is masked
 /// whole too. What the middle had masked is not added to `out.masked`:
 /// the row counts what the model's copy held.
+///
+/// The folder is kept under `budget` bytes (`[limits] saved_output_mb`):
+/// the oldest saved outputs are pruned first to make room, and their
+/// names are listed in [`PRUNED_LIST`], so a read of one later is told
+/// why it is gone ([`pruned_note`]). An output bigger than the whole
+/// budget is not saved (a `0` budget saves none): the model is told to
+/// narrow the command, as when nothing was saved.
 pub fn save_full_output(
     out: &mut ToolOutput,
     dir: &std::path::Path,
     call_id: &str,
     redact: &mut crate::redact::Redactor,
+    budget: u64,
 ) -> std::io::Result<Option<SavedOutput>> {
     let Some(full) = out.full.as_deref() else {
         return Ok(None);
     };
+    let size = out
+        .whole
+        .as_ref()
+        .map_or(full.len() as u64, WholeOutput::len);
+    // Masking changes the size a little; the check after the write is
+    // the exact one.
+    if size > budget.saturating_add(budget / 8) {
+        return Ok(None);
+    }
     prepare_out_dir(dir)?;
     // Call ids are not unique within a session (a provider that sends
     // none gets `call_1` from Ryter every round), so a name already taken
@@ -572,6 +613,11 @@ pub fn save_full_output(
             return Err(e);
         }
     };
+    if bytes > budget {
+        let _ = std::fs::remove_file(&path);
+        return Ok(None);
+    }
+    prune_out_dir(dir, &path, budget);
     let path = std::fs::canonicalize(&path).unwrap_or(path);
     let capped = cap_saying(full, None, 0);
     // What the text in memory had already lost while it was read is part
@@ -588,6 +634,86 @@ pub fn save_full_output(
         ),
     };
     Ok(Some(SavedOutput { path, bytes }))
+}
+
+/// The file in a session's `out/` folder that names, a line each, the
+/// saved outputs pruned to keep the session under its budget. Not a
+/// `.txt`: the model's tools never read it.
+pub const PRUNED_LIST: &str = ".pruned";
+
+/// What a read of a pruned saved output is told.
+pub const PRUNED_WHY: &str = "pruned to keep the session under its budget of saved output                               ([limits] saved_output_mb); run the command again, narrowed";
+
+/// Remove the oldest saved outputs in `dir` (by last write, then name)
+/// until what is left, `keep` included, is at most `budget` bytes, and
+/// list each one removed in [`PRUNED_LIST`]. `keep`, the output just
+/// saved, is never removed. Best effort: a file that can't be removed is
+/// left, and counted.
+fn prune_out_dir(dir: &std::path::Path, keep: &std::path::Path, budget: u64) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut saved: Vec<(std::time::SystemTime, String, u64)> = Vec::new();
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !meta.file_type().is_file() || !name.ends_with(".txt") {
+            continue;
+        }
+        total = total.saturating_add(meta.len());
+        if entry.path() != keep {
+            let when = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+            saved.push((when, name, meta.len()));
+        }
+    }
+    if total <= budget {
+        return;
+    }
+    saved.sort();
+    let mut pruned = Vec::new();
+    for (_, name, len) in saved {
+        if total <= budget {
+            break;
+        }
+        if std::fs::remove_file(dir.join(&name)).is_ok() {
+            total = total.saturating_sub(len);
+            pruned.push(name);
+        }
+    }
+    if pruned.is_empty() {
+        return;
+    }
+    let list = dir.join(PRUNED_LIST);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.append(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600)
+            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+    }
+    if let Ok(mut file) = opts.open(&list) {
+        use std::io::Write;
+        let mut lines = pruned.join("\n");
+        lines.push('\n');
+        let _ = file.write_all(lines.as_bytes());
+    }
+}
+
+/// Why the saved output at `path` is not there, when it was pruned to
+/// keep its session under budget ([`PRUNED_LIST`] names it).
+pub fn pruned_note(path: &std::path::Path) -> Option<String> {
+    if path.exists() {
+        return None;
+    }
+    let name = path.file_name()?.to_str()?;
+    let list = std::fs::read_to_string(path.parent()?.join(PRUNED_LIST)).ok()?;
+    list.lines()
+        .any(|l| l == name)
+        .then(|| format!("{}: {PRUNED_WHY}", path.display()))
 }
 
 /// Make the session's `out/` folder ready to write in: there, a real
@@ -642,7 +768,9 @@ pub(crate) fn open_spill(dir: &std::path::Path) -> std::io::Result<std::fs::File
             let path = dir.join(format!(".spill-{}-{n}.part", std::process::id()));
             match create_private(&path, true) {
                 Ok(file) => {
-                    std::fs::remove_file(&path)?;
+                    // Only the name goes: the file is the handle's either
+                    // way, and one left named is gone with the session.
+                    let _ = std::fs::remove_file(&path);
                     return Ok(file);
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -2962,6 +3090,7 @@ mod tests {
             &out_dir,
             "call/1:x",
             &mut crate::redact::Redactor::new(false),
+            u64::MAX,
         )
         .unwrap()
         .unwrap();
@@ -2995,6 +3124,7 @@ mod tests {
             &out_dir,
             "call/1:x",
             &mut crate::redact::Redactor::new(false),
+            u64::MAX,
         )
         .unwrap()
         .unwrap();
@@ -3016,6 +3146,7 @@ mod tests {
             &out_dir,
             "call/1:x",
             &mut crate::redact::Redactor::new(false),
+            u64::MAX,
         )
         .unwrap()
         .unwrap();
@@ -3028,7 +3159,8 @@ mod tests {
                 &mut small,
                 &dir.path().join("s2/out"),
                 "c",
-                &mut crate::redact::Redactor::new(false)
+                &mut crate::redact::Redactor::new(false),
+                u64::MAX,
             )
             .unwrap()
             .is_none()
@@ -3054,6 +3186,7 @@ mod tests {
             &out_dir,
             "c1",
             &mut crate::redact::Redactor::new(false),
+            u64::MAX,
         )
         .unwrap()
         .unwrap();
@@ -3068,6 +3201,7 @@ mod tests {
             &out_dir,
             "c2",
             &mut crate::redact::Redactor::new(false),
+            u64::MAX,
         )
         .unwrap()
         .unwrap();
@@ -3100,6 +3234,7 @@ mod tests {
             &out_dir,
             "big",
             &mut crate::redact::Redactor::new(false),
+            u64::MAX,
         )
         .unwrap()
         .unwrap();
@@ -3151,7 +3286,7 @@ mod tests {
         let mut r = crate::redact::Redactor::new(true);
         r.learn_env([("DB_PASSWORD".to_string(), known.to_string())]);
         r.mask_output(&mut out);
-        let saved = save_full_output(&mut out, &out_dir, "big", &mut r)
+        let saved = save_full_output(&mut out, &out_dir, "big", &mut r, u64::MAX)
             .unwrap()
             .unwrap();
         let got = std::fs::read_to_string(&saved.path).unwrap();
@@ -3165,6 +3300,58 @@ mod tests {
             .replace("db «secret:DB_PASSWORD»\n", "");
         assert!(without == numbers, "the rest is not as it was printed");
         assert_eq!(saved.bytes, got.len() as u64);
+    }
+
+    /// Only the project's own ignore files count (#242): a `.gitignore`
+    /// in a folder above the project, which the walk once read too even
+    /// outside a git repository, hides nothing from grep, glob or the @
+    /// list. A walk that starts below the project's top still honours the
+    /// files between the top and its start.
+    #[test]
+    fn a_gitignore_above_the_project_hides_nothing() {
+        let dir = TempDir::new().unwrap();
+        let outer = dir.path().join("outer");
+        let proj = outer.join("proj");
+        std::fs::create_dir_all(proj.join("sub/deep")).unwrap();
+        std::fs::write(outer.join(".gitignore"), "*.log\nproj/\n").unwrap();
+        std::fs::write(proj.join(".gitignore"), "*.tmp\n").unwrap();
+        std::fs::write(proj.join("sub/.gitignore"), "skip/\n").unwrap();
+        std::fs::write(proj.join("app.log"), "needle\n").unwrap();
+        std::fs::write(proj.join("sub/deep/x.log"), "needle\n").unwrap();
+        std::fs::write(proj.join("sub/deep/x.tmp"), "needle\n").unwrap();
+        std::fs::create_dir_all(proj.join("sub/deep/skip")).unwrap();
+        std::fs::write(proj.join("sub/deep/skip/y.rs"), "needle\n").unwrap();
+        let c = ctx(Role::Build, &proj);
+        let found = execute("grep", &json!({"pattern": "needle", "output": "files"}), &c).unwrap();
+        assert!(found.text.contains("app.log"), "{}", found.text);
+        assert!(found.text.contains("x.log"), "{}", found.text);
+        assert!(!found.text.contains("x.tmp"), "{}", found.text);
+        // From below the top: the top's and sub's files still count.
+        let found = execute(
+            "grep",
+            &json!({"pattern": "needle", "path": "sub/deep", "output": "files"}),
+            &c,
+        )
+        .unwrap();
+        assert!(found.text.contains("x.log"), "{}", found.text);
+        assert!(!found.text.contains("x.tmp"), "{}", found.text);
+        assert!(!found.text.contains("y.rs"), "{}", found.text);
+        let globbed = execute("glob", &json!({"pattern": "**/*.log"}), &c).unwrap();
+        assert!(globbed.text.contains("app.log"), "{}", globbed.text);
+        assert!(globbed.text.contains("sub/deep/x.log"), "{}", globbed.text);
+        let globbed = execute("glob", &json!({"pattern": "sub/deep/*"}), &c).unwrap();
+        assert!(globbed.text.contains("sub/deep/x.log"), "{}", globbed.text);
+        assert!(
+            !globbed.text.contains("sub/deep/x.tmp\n"),
+            "{}",
+            globbed.text
+        );
+        let listed = crate::mention::index(&proj);
+        assert!(listed.contains(&"app.log".to_string()), "{listed:?}");
+        assert!(
+            !listed.contains(&"sub/deep/x.tmp".to_string()),
+            "{listed:?}"
+        );
     }
 
     /// A multibyte file must not panic the head/tail split.

@@ -40,6 +40,8 @@ pub struct Storage {
     mode: Mode,
     /// What the last cleanup did, shown above the figures.
     last: Option<String>,
+    /// `[limits] saved_output_mb`, for the saved output row.
+    saved_output_mb: u64,
 }
 
 fn wall_ms() -> u64 {
@@ -65,6 +67,7 @@ impl Storage {
                 .unwrap_or(0),
             mode: Mode::Browse,
             last: None,
+            saved_output_mb: view.sidecar.saved_output_mb,
         };
         s.reload();
         s
@@ -125,11 +128,24 @@ impl Storage {
             ),
             theme,
         ));
-        let figures: Vec<Vec<String>> = report
+        let mut figures: Vec<Vec<String>> = report
             .rows()
             .into_iter()
             .map(|(what, value)| vec![what, value])
             .collect();
+        // What the sessions keep of whole tool outputs, and the budget
+        // (/settings → saved output), as the window words it.
+        figures.insert(
+            1,
+            vec![
+                "saved output".into(),
+                ryter_app::sidecar_settings::saved_output_storage(
+                    report.out_bytes,
+                    report.out_files,
+                    self.saved_output_mb,
+                ),
+            ],
+        );
         lines.extend(
             widgets::table(
                 &["kept", ""],
@@ -290,7 +306,8 @@ impl Panel for Storage {
                 listed + said + if p.is_empty() { 0 } else { 2 }
             }
             _ => {
-                let figures = self.report.as_ref().map_or(1, |r| r.rows().len() + 1);
+                // The figures, the saved output row, and the header.
+                let figures = self.report.as_ref().map_or(1, |r| r.rows().len() + 2);
                 figures + usize::from(self.last.is_some()) * 2 + 1 + 1 + self.plans.len()
             }
         };

@@ -7,7 +7,8 @@
 //! session (`[ui] session_titles`, 0.76.0), and the prompt cache's TTL and
 //! keeping it warm (`[cache]`, 0.77.0), and desktop notifications (`[ui]
 //! notify` and `notify_unfocused_only`, 0.78.0), and masking secret values
-//! (`[security] redact`, 0.80.0).
+//! (`[security] redact`, 0.80.0), and how much saved output a session
+//! keeps (`[limits] saved_output_mb`, 0.80.0).
 //!
 //! They go to `~/.ryter/settings.toml` with the rest of `/settings`, never
 //! to `config.toml`. As for the settings already saved there, the saved
@@ -107,6 +108,51 @@ pub struct SidecarSettings {
     /// `[security] redact` (0.80.0): on by default.
     #[serde(default = "yes")]
     pub redact: bool,
+    /// `[limits] saved_output_mb` (0.80.0): the most a session keeps of
+    /// whole tool outputs, in megabytes; `0` saves none.
+    #[serde(default = "saved_output_mb")]
+    pub saved_output_mb: u64,
+}
+
+fn saved_output_mb() -> u64 {
+    config::DEFAULT_SAVED_OUTPUT_MB
+}
+
+/// The most a session's saved output may be set to, in megabytes (a
+/// terabyte).
+pub const MAX_SAVED_OUTPUT_MB: u64 = 1 << 20;
+
+/// The saved output row's name, the same in both screens.
+pub const SAVED_OUTPUT_ROW: &str = "saved output (MB)";
+
+/// What the saved output row does, in the words both screens show beside
+/// it: set (`true`) or `0`.
+pub fn saved_output_note(on: bool) -> &'static str {
+    if on {
+        "a cut tool result is kept whole in the session's out/ folder, up to this much a session; \
+         past it the oldest go first"
+    } else {
+        "0: a cut tool result is not kept whole; the model is told to narrow the command"
+    }
+}
+
+/// The saved output line in `/storage` and the window's Storage: what this
+/// project's sessions keep of whole tool outputs, and the budget each
+/// session is held to.
+pub fn saved_output_storage(bytes: u64, files: usize, mb: u64) -> String {
+    let budget = if mb == 0 {
+        "none saved (budget 0)".to_string()
+    } else {
+        format!(
+            "at most {} a session, oldest pruned first",
+            ryter_core::storage::format_bytes(mb.saturating_mul(1 << 20))
+        )
+    };
+    format!(
+        "{files} file{} · {} · {budget}",
+        if files == 1 { "" } else { "s" },
+        ryter_core::storage::format_bytes(bytes)
+    )
 }
 
 /// The masking row's name, the same in both screens.
@@ -267,6 +313,7 @@ impl SidecarSettings {
                 .to_string(),
             notify_unfocused_only: cfg.ui.notify_unfocused_only,
             redact: cfg.security.redact,
+            saved_output_mb: cfg.limits.saved_output_mb,
         }
     }
 
@@ -315,6 +362,13 @@ impl SidecarSettings {
         }
         if s.check_rounds != cfg.limits.check_rounds && s.check_rounds > MAX_ROUNDS {
             return Err(format!("Check rounds are 0 to {MAX_ROUNDS}."));
+        }
+        if s.saved_output_mb != cfg.limits.saved_output_mb
+            && s.saved_output_mb > MAX_SAVED_OUTPUT_MB
+        {
+            return Err(format!(
+                "Saved output is at most {MAX_SAVED_OUTPUT_MB} MB a session; 0 saves none."
+            ));
         }
         if s.map_chars != cfg.map.chars && s.map_chars > MAX_MAP_CHARS {
             return Err(format!(
@@ -422,6 +476,8 @@ impl SidecarSettings {
         let differs = |a, b| (a != b).then_some(a);
         config::SettingsChanges {
             check_rounds: differs(self.check_rounds, was.check_rounds),
+            saved_output_mb: (self.saved_output_mb != was.saved_output_mb)
+                .then_some(self.saved_output_mb),
             scout_connection: (self.scout_connection != was.scout_connection)
                 .then(|| self.scout_connection.clone()),
             scout_model: (self.scout_model != was.scout_model).then(|| self.scout_model.clone()),
@@ -452,6 +508,7 @@ impl SidecarSettings {
         cfg.scout.model = self.scout_model.clone();
         cfg.scout.rounds = self.scout_rounds;
         cfg.limits.check_rounds = self.check_rounds;
+        cfg.limits.saved_output_mb = self.saved_output_mb;
         cfg.map.chars = self.map_chars;
         for mode in HAT_ROLES {
             cfg.reasoning_effort.insert(
@@ -577,6 +634,39 @@ mod tests {
         let err = save(home.path(), &mut cfg, &wrong).unwrap_err();
         assert!(err.contains("question+done"), "{err}");
         assert_eq!(cfg.ui.notify, "question+done");
+    }
+
+    /// `[limits] saved_output_mb` (#242) is a gigabyte until it is
+    /// changed, saves to `settings.toml`, loads back, and refuses more
+    /// than a terabyte; the storage row says the budget, or that none is
+    /// saved.
+    #[test]
+    fn saved_output_budget_saves_to_settings_toml() {
+        let home = home_with("");
+        let mut cfg = load(home.path());
+        let mut want = SidecarSettings::from_config(&cfg);
+        assert_eq!(want.saved_output_mb, 1024);
+        want.saved_output_mb = 256;
+        save(home.path(), &mut cfg, &want).unwrap();
+        assert_eq!(cfg.limits.saved_output_mb, 256);
+        let file = std::fs::read_to_string(home.path().join("settings.toml")).unwrap();
+        assert!(file.contains("saved_output_mb = 256"), "{file}");
+        assert_eq!(
+            std::fs::read_to_string(home.path().join("config.toml")).unwrap(),
+            ""
+        );
+        assert_eq!(
+            SidecarSettings::from_config(&load(home.path())).saved_output_mb,
+            256
+        );
+        want.saved_output_mb = MAX_SAVED_OUTPUT_MB + 1;
+        assert!(save(home.path(), &mut cfg, &want).is_err());
+        assert_eq!(cfg.limits.saved_output_mb, 256);
+        assert_eq!(
+            saved_output_storage(3 << 20, 2, 1024),
+            "2 files · 3.0 MB · at most 1.0 GB a session, oldest pruned first"
+        );
+        assert!(saved_output_storage(0, 0, 0).contains("none saved"));
     }
 
     /// `[ui] session_titles` saves to `settings.toml`, loads back over

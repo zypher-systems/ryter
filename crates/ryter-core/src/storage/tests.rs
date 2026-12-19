@@ -492,6 +492,7 @@ fn saved_outputs_are_counted_and_go_with_their_session() {
         &s.out_dir(),
         "c1",
         &mut crate::redact::Redactor::new(false),
+        u64::MAX,
     )
     .unwrap();
     let after = f.report();
@@ -502,6 +503,8 @@ fn saved_outputs_are_counted_and_go_with_their_session() {
         .unwrap()
         .bytes;
     assert_eq!(now, mine + 100_000);
+    // Counted as saved output too, for the row both screens show (#242).
+    assert_eq!((after.out_files, after.out_bytes), (1, 100_000));
     assert_eq!(after.all_bytes, before.all_bytes + 100_000);
     let dir = s.dir.clone();
     drop(s);

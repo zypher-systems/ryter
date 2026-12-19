@@ -351,7 +351,9 @@ fn run_command_with(
 }
 
 /// The output of a command as it is put together: the text, and, when
-/// what it printed was more than is kept in memory, the whole of it.
+/// what it printed was more than is kept in memory, the whole of it. The
+/// pieces of the whole are only gathered once something spilled: until
+/// then the text is all of it, and is not copied a second time.
 #[derive(Default)]
 struct Combined {
     text: String,
@@ -363,8 +365,10 @@ struct Combined {
 impl Combined {
     fn push_str(&mut self, s: &str) {
         self.text.push_str(s);
-        self.pieces
-            .push(super::OutputPiece::Bytes(s.as_bytes().to_vec()));
+        if self.spilled {
+            self.pieces
+                .push(super::OutputPiece::Bytes(s.as_bytes().to_vec()));
+        }
     }
 
     fn push_capture(&mut self, text: &str, whole: super::bounded::Whole) {
@@ -372,9 +376,14 @@ impl Combined {
         match whole {
             Whole::Kept => self.push_str(text),
             Whole::Spilled(whole) => {
+                if !self.spilled {
+                    // What came before was kept whole in the text.
+                    self.pieces
+                        .push(super::OutputPiece::Bytes(self.text.as_bytes().to_vec()));
+                    self.spilled = true;
+                }
                 self.text.push_str(text);
                 self.pieces.extend(whole.0);
-                self.spilled = true;
             }
             Whole::Lost => {
                 self.push_str(text);
@@ -585,7 +594,13 @@ impl Drain {
         let (text, whole) = self
             .buf
             .lock()
-            .map(|b| b.snapshot())
+            .map(|mut b| {
+                let taken = b.snapshot();
+                // A pipe still held open keeps this thread reading: it must
+                // not go on filling, or holding, the spill file.
+                b.stop_spilling();
+                taken
+            })
             .unwrap_or_else(|_| (String::new(), super::bounded::Whole::Lost));
         (text, whole, open)
     }

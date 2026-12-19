@@ -4,21 +4,21 @@
  ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ ryter  ⎇ 0.2.0-patch
    settings                                                           ┃ ┊
    STARTUP                                                            ┃ ┊ MODES
-  › start in                 ‹ auto ›                         default ┃ ┊ ● Plan   grok-4.6
+  › start in                 ‹ auto ›                         default ┆ ┊ ● Plan   grok-4.6
       plans and builds on its own                                     ┆ ┊ ┃ Build
                                                                       ┆ ┊   grok-4.6
    TURNS                                                              ┆ ┊   asks when risky
     rounds a turn (0 = off)  ‹ 150 ›                          default ┆ ┊ ◇ Auto  plans and builds
     check rounds (0 = off)   ‹ 3 ›                            default ┆ ┊
     map chars (0 = off)      ‹ 12000 ›                        default ┆ ┊
-                                                                      ┆ ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
-   REASONING EFFORT                                                   ┆ ┊ Context
-    plan                     ‹ auto ›                         default ┆ ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-    build                    ‹ auto ›                         default ┆ ┊ 12k of 256k           5%
+    saved output (MB)        ‹ 1024 ›                         default ┆ ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+      a cut tool result is kept whole in the session's out/ folder,   ┆ ┊ Context
+      up to this much a session; past it the oldest go first          ┆ ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+                                                                      ┆ ┊ 12k of 256k           5%
+   REASONING EFFORT                                                   ┆ ┊
+    plan                     ‹ auto ›                         default ┆ ┊
+    build                    ‹ auto ›                         default ┆ ┊
                                                                       ┆ ┊
-   SCOUT                                                              ┆ ┊
-    model                    the calling mode's model         default ┆ ┊
-    rounds a question        ‹ 12 ›                           default ┆ ┊
    ↑↓ move   space/←→ change   enter edit   esc done                  ┆ ┊
  ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊
                                                                         ┊

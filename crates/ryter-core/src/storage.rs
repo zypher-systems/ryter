@@ -134,6 +134,12 @@ pub struct Report {
     pub all_sessions: usize,
     /// Their bytes, pages included.
     pub all_bytes: u64,
+    /// Whole tool outputs saved in the project's sessions' `out/` folders
+    /// ([`crate::tools::save_full_output`]): how many, and their bytes
+    /// (part of [`Self::session_bytes`]).
+    pub out_files: usize,
+    /// See [`Self::out_files`].
+    pub out_bytes: u64,
     /// The commits each session names, by session id.
     names: BTreeMap<String, BTreeSet<String>>,
     /// A session whose index could not be read, or was written by a newer
@@ -530,6 +536,8 @@ pub fn report(home: &Path, cwd: &Path, now_ms: u64) -> Result<Report> {
         checkpoint_bytes: None,
         all_sessions: 0,
         all_bytes: 0,
+        out_files: 0,
+        out_bytes: 0,
         names: BTreeMap::new(),
         unread: BTreeSet::new(),
     };
@@ -590,6 +598,9 @@ pub fn report(home: &Path, cwd: &Path, now_ms: u64) -> Result<Report> {
             dir: dir.clone(),
         });
         out.copies.extend(copies_in(&dir));
+        let (files, bytes) = saved_outputs(&dir.join(crate::session::OUT_DIR));
+        out.out_files += files;
+        out.out_bytes += bytes;
     }
     out.sessions
         .sort_by(|a, b| b.updated_ms.cmp(&a.updated_ms).then(a.id.cmp(&b.id)));
@@ -854,6 +865,18 @@ fn session_dirs(home: &Path) -> Vec<PathBuf> {
 }
 
 /// Bytes in the files under `dir`; links are not followed.
+/// The saved outputs (`*.txt`) directly in a session's `out/` folder, and
+/// their bytes.
+fn saved_outputs(dir: &Path) -> (usize, u64) {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return (0, 0);
+    };
+    rd.flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".txt"))
+        .filter_map(|e| e.metadata().ok().filter(|m| m.is_file()))
+        .fold((0, 0), |(n, b), m| (n + 1, b + m.len()))
+}
+
 fn dir_bytes(dir: &Path) -> u64 {
     let Ok(rd) = fs::read_dir(dir) else {
         return 0;

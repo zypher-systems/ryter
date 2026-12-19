@@ -6602,11 +6602,15 @@ impl Agent {
     ) -> Option<crate::tools::SavedOutput> {
         out.full.as_ref()?;
         let dir = self.session.out_dir();
+        let budget = self.cfg.as_ref().map_or_else(
+            || crate::config::LimitsConfig::default().saved_output_bytes(),
+            |c| c.limits.saved_output_bytes(),
+        );
         // The spilled middle of a command's output is masked as it is
         // copied, with the session's values.
         let saved = {
             let mut r = self.ctx.redact.lock();
-            crate::tools::save_full_output(out, &dir, id, &mut r)
+            crate::tools::save_full_output(out, &dir, id, &mut r, budget)
         };
         match saved {
             Ok(saved) => saved,

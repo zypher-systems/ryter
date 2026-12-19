@@ -5108,9 +5108,10 @@ fn storage_previews_a_cleanup_before_it_is_done() {
     let press = |v: &mut View, code: KeyCode| {
         crate::run_keys_handle(v, KeyEvent::new(code, KeyModifiers::NONE))
     };
-    let shown = render_to_string(&v, 120, 40);
+    let shown = render_to_string(&v, 120, 44);
     for want in [
         "sessions",
+        "saved output  0 files · 0 B · at most 1.0 GB a session",
         "checkpoints",
         "1 no session reaches",
         "checkpoints no session reaches",
