@@ -23,6 +23,7 @@ ryter-bench.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+crossterm.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true

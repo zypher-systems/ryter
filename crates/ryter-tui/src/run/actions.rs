@@ -322,7 +322,9 @@ pub fn perform(view: &mut View, cx: &mut Ctx, action: Action) {
                 }
             }
             cx.cfg.model_reasoning = view.model_reasoning.clone();
-            if let Err(e) = config::save_model_reasoning(&cx.home, &view.model_reasoning) {
+            // That model's row alone: a trusted project's levels are in
+            // the map, never the user's to save (#249).
+            if let Err(e) = config::save_model_reasoning_for(&cx.home, &model, level.as_deref()) {
                 view.error(e.to_string());
             }
             cx.send(Work::SetModelReasoning(view.model_reasoning.clone()));
@@ -859,15 +861,14 @@ fn resume(view: &mut View, cx: &mut Ctx, id: &str) {
 }
 
 /// The worker's request for a rewind, a fork, an export or the lists
-/// they pick from (0.73.0). The terminal never asks the worker to send the
-/// text again itself: it waits in the prompt, to be edited first.
+/// they pick from (0.73.0). Edit and resend puts the turn's text back in
+/// the prompt, to be edited and sent as any message.
 pub(crate) fn rewind_work(action: &Action) -> Option<Work> {
     Some(match action {
         Action::Rewind { turn, scope, force } => Work::Rewind {
             turn: *turn,
             scope: *scope,
             force: *force,
-            resend: None,
         },
         Action::Fork { id, upto } => Work::Fork {
             id: id.clone(),

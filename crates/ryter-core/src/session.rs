@@ -769,6 +769,24 @@ impl Session {
         }
     }
 
+    /// Open by full id or unique prefix, only if it is one of `cwd`'s
+    /// sessions: [`Self::find`] falls back to every project's, which a
+    /// resume, fork or export from this folder must not reach.
+    pub fn find_here(home: &Path, cwd: &Path, query: &str) -> Result<Self> {
+        let found = Self::find(home, Some(cwd), query)?;
+        if !Self::list(home, cwd)?
+            .iter()
+            .any(|s| s.meta.id == found.meta.id)
+        {
+            return Err(Error::Config(format!(
+                "session {} belongs to another directory; run from there to use it (`ryter \
+                 sessions` lists this one's)",
+                found.meta.id
+            )));
+        }
+        Ok(found)
+    }
+
     /// Set the display title (trimmed, capped): Ryter's own, from the
     /// first message or the approved plan. [`Self::rename`] is the user's,
     /// and once they have named the session this does nothing.
@@ -2714,6 +2732,26 @@ mod tests {
         drop(s2);
         Session::remove(&dir).unwrap();
         assert!(Session::list(home.path(), cwd.path()).unwrap().is_empty());
+    }
+
+    /// `find_here` opens this folder's sessions only: another project's is
+    /// refused, where `find` would open it.
+    #[test]
+    fn find_here_keeps_to_this_folder() {
+        let home = TempDir::new().unwrap();
+        let here = TempDir::new().unwrap();
+        let there = TempDir::new().unwrap();
+        let mine = Session::create(home.path(), here.path(), "c".into(), "m".into()).unwrap();
+        let theirs = Session::create(home.path(), there.path(), "c".into(), "m".into()).unwrap();
+        let got = Session::find_here(home.path(), here.path(), mine.meta.id.as_str()).unwrap();
+        assert_eq!(got.meta.id, mine.meta.id);
+        let id = theirs.meta.id.to_string();
+        assert!(Session::find(home.path(), Some(here.path()), &id).is_ok());
+        let Err(err) = Session::find_here(home.path(), here.path(), &id) else {
+            panic!("another folder's session was opened");
+        };
+        let err = err.to_string();
+        assert!(err.contains("belongs to another directory"), "{err}");
     }
 
     /// A screen shows a saved output of its own session only (#220): a

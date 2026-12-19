@@ -108,13 +108,16 @@ impl Source for StdinSource {
     }
 }
 
+/// Off Unix, a descriptor can't be polled: this process's stdin is read on
+/// a helper thread, and its chunks wait on a channel the run reads with a
+/// timeout, so `-p -`'s quiet holds there too.
 #[cfg(not(unix))]
-pub struct StdinSource(std::io::Stdin);
+pub struct StdinSource(Threaded);
 
 #[cfg(not(unix))]
 impl StdinSource {
     pub fn here() -> Self {
-        Self(std::io::stdin())
+        Self(Threaded::spawn(std::io::stdin()))
     }
 }
 
@@ -127,8 +130,101 @@ impl Read for StdinSource {
 
 #[cfg(not(unix))]
 impl Source for StdinSource {
-    fn ready(&mut self, _within: Duration) -> bool {
-        true
+    fn ready(&mut self, within: Duration) -> bool {
+        self.0.ready(within)
+    }
+}
+
+/// A reader read on a thread of its own: [`Source::ready`] waits on its
+/// channel for at most `within`. Nothing is read until it is asked for,
+/// and the thread is left blocked, not joined, when the run goes on
+/// without the rest. Unix polls the descriptor instead; tests use it there.
+#[cfg(any(not(unix), test))]
+pub struct Threaded {
+    rx: std::sync::mpsc::Receiver<std::io::Result<Vec<u8>>>,
+    /// A chunk taken off the channel and not yet read all through.
+    held: Vec<u8>,
+    /// The reader ended (or failed, said once at the next read).
+    ended: bool,
+    failed: Option<std::io::Error>,
+}
+
+#[cfg(any(not(unix), test))]
+impl Threaded {
+    pub fn spawn<R: Read + Send + 'static>(mut r: R) -> Self {
+        // One chunk at a time: the thread reads the next only once this
+        // one is taken, so nothing more is read than the run asks for.
+        let (tx, rx) = std::sync::mpsc::sync_channel(0);
+        std::thread::spawn(move || {
+            let mut chunk = vec![0u8; 64 * 1024];
+            loop {
+                let got = match r.read(&mut chunk) {
+                    Ok(n) => Ok(chunk[..n].to_vec()),
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => Err(e),
+                };
+                let last = !matches!(&got, Ok(c) if !c.is_empty());
+                if tx.send(got).is_err() || last {
+                    return;
+                }
+            }
+        });
+        Self {
+            rx,
+            held: Vec::new(),
+            ended: false,
+            failed: None,
+        }
+    }
+
+    fn take(&mut self, got: std::io::Result<Vec<u8>>) {
+        match got {
+            Ok(c) if c.is_empty() => self.ended = true,
+            Ok(c) => self.held = c,
+            Err(e) => {
+                self.ended = true;
+                self.failed = Some(e);
+            }
+        }
+    }
+}
+
+#[cfg(any(not(unix), test))]
+impl Read for Threaded {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.held.is_empty() && !self.ended {
+            match self.rx.recv() {
+                Ok(got) => self.take(got),
+                Err(_) => self.ended = true,
+            }
+        }
+        if let Some(e) = self.failed.take() {
+            return Err(e);
+        }
+        let n = self.held.len().min(buf.len());
+        buf[..n].copy_from_slice(&self.held[..n]);
+        self.held.drain(..n);
+        Ok(n)
+    }
+}
+
+#[cfg(any(not(unix), test))]
+impl Source for Threaded {
+    fn ready(&mut self, within: Duration) -> bool {
+        if !self.held.is_empty() || self.ended {
+            return true;
+        }
+        match self.rx.recv_timeout(within) {
+            Ok(got) => {
+                self.take(got);
+                true
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => false,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                self.ended = true;
+                true
+            }
+        }
     }
 }
 
@@ -163,9 +259,12 @@ impl Stdin {
                 _ => Self::Other,
             }
         }
+        // Off Unix a pipe can't be told from a handle left open that
+        // nobody writes to, and can't be waited on: piped context is left
+        // unread there. `-p -` still reads it, through [`StdinSource`].
         #[cfg(not(unix))]
         {
-            Self::Piped
+            Self::Other
         }
     }
 }
@@ -594,6 +693,65 @@ mod tests {
         assert!(err.contains("stdin stayed open with nothing new"), "{err}");
         assert!(started.elapsed() < Duration::from_secs(10));
         drop(writer);
+    }
+
+    /// The source other systems read stdin through: `-p -` on a pipe held
+    /// open is refused after the quiet, as on Unix, and one that closes is
+    /// read whole.
+    #[test]
+    fn a_threaded_stdin_keeps_the_quiet() {
+        use std::io::Write;
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        writer.write_all(b"half a prompt").unwrap();
+        let mut src = Threaded::spawn(reader);
+        let started = std::time::Instant::now();
+        let err = read_prompt(
+            Some("-"),
+            None,
+            Stdin::Other,
+            false,
+            &mut src,
+            Duration::from_millis(50),
+            Duration::from_millis(100),
+        )
+        .unwrap_err();
+        assert!(err.contains("stdin stayed open with nothing new"), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(10));
+        drop(writer);
+
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let big = "x".repeat(200 * 1024);
+        let sent = big.clone();
+        let w = std::thread::spawn(move || {
+            writer.write_all(b"review ").unwrap();
+            writer.write_all(sent.as_bytes()).unwrap();
+        });
+        let got = read_prompt(
+            Some("-"),
+            None,
+            Stdin::Other,
+            false,
+            &mut Threaded::spawn(reader),
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        w.join().unwrap();
+        assert_eq!(got.prompt, format!("review {big}"));
+        // Piped context beside a prompt is left unread when stdin is
+        // `Other`, as it is off Unix: nothing waits on it.
+        let (reader, _writer) = std::io::pipe().unwrap();
+        let got = read_prompt(
+            Some("fix it"),
+            None,
+            Stdin::Other,
+            false,
+            &mut Threaded::spawn(reader),
+            Duration::from_secs(30),
+            Duration::from_secs(30),
+        )
+        .unwrap();
+        assert_eq!((got.piped, got.piped_quiet), (None, false));
     }
 
     #[test]

@@ -3958,6 +3958,7 @@ dependencies = [
  "clap",
  "clap_complete",
  "clap_mangen",
+ "crossterm",
  "rustix",
  "ryter-app",
  "ryter-bench",

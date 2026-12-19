@@ -1593,13 +1593,17 @@ pub fn load_at(home: &Path, project_root: Option<&Path>, trusted: bool) -> Resul
                     cfg.security = own_security;
                 }
                 // Notifications reach the user's desktop: whether they're
-                // sent is the user's to say, never a repository's.
-                if cfg.ui.notify != own_ui.notify {
+                // sent, and whether only while the window is away, is the
+                // user's to say, never a repository's. One warning for both.
+                if cfg.ui.notify != own_ui.notify
+                    || cfg.ui.notify_unfocused_only != own_ui.notify_unfocused_only
+                {
                     cfg.warnings.push(format!(
-                        "{}: [ui] notify ignored; desktop notifications are turned on in your own settings only",
+                        "{}: [ui] notify ignored (and notify_unfocused_only); desktop notifications are set in your own settings only",
                         project.display()
                     ));
                     cfg.ui.notify = own_ui.notify.clone();
+                    cfg.ui.notify_unfocused_only = own_ui.notify_unfocused_only;
                 }
                 if cfg.sandbox != own_sandbox {
                     cfg.warnings.push(format!(
@@ -1760,7 +1764,27 @@ fn apply_model_reasoning_file(cfg: &mut Config, path: &Path) {
     }
 }
 
-/// Save the per-model reasoning levels chosen in the TUI.
+/// Set `model`'s reasoning level in `reasoning.toml`, or clear it
+/// (`None`): that one row, every other as the file has it. A screen's map
+/// holds a trusted project's `[model_reasoning]` too, which is never the
+/// user's to save (#249).
+pub fn save_model_reasoning_for(home: &Path, model: &str, level: Option<&str>) -> Result<()> {
+    let path = model_reasoning_path(home);
+    let mut levels = match fs::read_to_string(&path) {
+        Ok(text) => toml::from_str::<BTreeMap<String, String>>(&text)
+            .map_err(|e| Error::Config(format!("{}: {e}", path.display())))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+        Err(e) => return Err(Error::Config(format!("{}: {e}", path.display()))),
+    };
+    match level {
+        Some(l) => levels.insert(model.to_string(), l.to_string()),
+        None => levels.remove(model),
+    };
+    save_model_reasoning(home, &levels)
+}
+
+/// Save the per-model reasoning levels: the whole file. A screen saves
+/// one model's with [`save_model_reasoning_for`].
 pub fn save_model_reasoning(home: &Path, levels: &BTreeMap<String, String>) -> Result<()> {
     fs::create_dir_all(home).map_err(|e| Error::Config(e.to_string()))?;
     let body = toml::to_string(levels).map_err(|e| Error::Config(e.to_string()))?;
@@ -2164,7 +2188,9 @@ fn apply_hooks_file(cfg: &mut Config, path: &Path) {
         };
         file.hooks
     };
-    // The user's own file, whatever it says of where a hook came from.
+    // The user's own file: every hook in it is the user's, a stray
+    // `project` mark included (taken as the user's, not dropped), since
+    // only the user's hooks are ever saved there.
     let mine = mine
         .into_iter()
         .map(|h| HookConfig {
@@ -2177,10 +2203,10 @@ fn apply_hooks_file(cfg: &mut Config, path: &Path) {
 
 /// The user's hooks as a screen edited them, with the trusted project's
 /// as they were loaded (#237): a screen's list holds both, but only the
-/// user's are its to change. Whatever `edited` says of a hook's origin,
-/// those in it are the user's (`project = false`), and the project's come
-/// from `current` alone, after them, so a screen can neither remove a
-/// project's hook nor make one of its own the project's.
+/// user's are its to change. A hook in `edited` marked the project's is
+/// dropped; the rest are the user's (`project = false`). The project's
+/// come from `current` alone, after them, so a screen can neither remove
+/// nor change a project's hook, nor make one of its own the project's.
 pub fn with_project_hooks(current: &[HookConfig], edited: Vec<HookConfig>) -> Vec<HookConfig> {
     edited
         .into_iter()
@@ -6012,7 +6038,8 @@ mod tests {
 
     /// A trusted project's `[ui]` holds in that project but is never saved
     /// into the user's settings.toml, unless a screen changed the key; and
-    /// a project can't turn desktop notifications on at all.
+    /// a project can't turn desktop notifications on, nor send them while
+    /// the window has focus, at all.
     #[test]
     fn a_projects_ui_is_never_saved_as_the_users() {
         let home = TempDir::new().unwrap();
@@ -6033,7 +6060,16 @@ mod tests {
             "{:?}",
             cfg.warnings
         );
-        assert!(!cfg.ui.notify_unfocused_only);
+        assert_eq!(
+            cfg.warnings
+                .iter()
+                .filter(|w| w.contains("[ui] notify"))
+                .count(),
+            1,
+            "one warning for both: {:?}",
+            cfg.warnings
+        );
+        assert!(cfg.ui.notify_unfocused_only, "the user's own holds");
         assert_eq!(cfg.ui.session_titles, "plan");
         // The user changes two other things on a screen, one of them a key
         // the project set.
@@ -6052,7 +6088,7 @@ mod tests {
         // Back in the project, its values still hold there.
         let again = load_at(home.path(), Some(proj.path()), true).unwrap();
         assert_eq!(again.ui.session_titles, "plan");
-        assert!(!again.ui.notify_unfocused_only);
+        assert!(again.ui.notify_unfocused_only);
         // An untrusted project's file is never read.
         let untrusted = load_at(home.path(), Some(proj.path()), false).unwrap();
         assert!(untrusted.beneath_project.is_none());
@@ -6297,6 +6333,44 @@ mod tests {
         assert_eq!(seen, ["auto", "low", "medium", "high", "model's own"]);
         assert_eq!(c, None, "back to auto");
         assert_eq!(cycle_reasoning(None, false).as_deref(), Some("default"));
+    }
+
+    #[test]
+    fn a_projects_reasoning_is_never_saved_as_the_users() {
+        let home = TempDir::new().unwrap();
+        let proj = TempDir::new().unwrap();
+        fs::create_dir_all(proj.path().join(".ryter")).unwrap();
+        fs::write(
+            proj.path().join(".ryter/config.toml"),
+            "[model_reasoning]\n\"their-model\" = \"high\"\n",
+        )
+        .unwrap();
+        save_model_reasoning(
+            home.path(),
+            &BTreeMap::from([("mine".to_string(), "low".to_string())]),
+        )
+        .unwrap();
+        let cfg = load_at(home.path(), Some(proj.path()), true).unwrap();
+        assert_eq!(cfg.model_reasoning["their-model"], "high");
+        // A screen sets another model's: only that row is written.
+        save_model_reasoning_for(home.path(), "other", Some("medium")).unwrap();
+        let saved = fs::read_to_string(model_reasoning_path(home.path())).unwrap();
+        assert!(!saved.contains("their-model"), "{saved}");
+        let elsewhere = load_at(home.path(), None, false).unwrap();
+        assert_eq!(
+            elsewhere.model_reasoning,
+            BTreeMap::from([
+                ("mine".to_string(), "low".to_string()),
+                ("other".to_string(), "medium".to_string()),
+            ])
+        );
+        // Cleared: the row goes, the rest stay.
+        save_model_reasoning_for(home.path(), "mine", None).unwrap();
+        let elsewhere = load_at(home.path(), None, false).unwrap();
+        assert_eq!(
+            elsewhere.model_reasoning,
+            BTreeMap::from([("other".to_string(), "medium".to_string())])
+        );
     }
 
     #[test]

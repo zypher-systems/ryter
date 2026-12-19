@@ -461,13 +461,16 @@ pub fn act(s: &mut Session, app: &AppHandle, v: &Value) {
         }
         "set_reasoning" => {
             let model = str_of(v, "model").to_string();
-            match opt_str(v, "level") {
+            let level = opt_str(v, "level");
+            // That model's row alone: a trusted project's levels are in
+            // the map, never the user's to save (#249).
+            if let Err(e) = config::save_model_reasoning_for(&s.home, &model, level.as_deref()) {
+                return notice(app, &e.to_string());
+            }
+            match level {
                 Some(l) => s.cfg.model_reasoning.insert(model, l),
                 None => s.cfg.model_reasoning.remove(&model),
             };
-            if let Err(e) = config::save_model_reasoning(&s.home, &s.cfg.model_reasoning) {
-                return notice(app, &e.to_string());
-            }
             let _ = s
                 .engine
                 .work

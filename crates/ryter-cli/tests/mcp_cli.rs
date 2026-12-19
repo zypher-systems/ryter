@@ -14,6 +14,7 @@ fn ryter(home: &Path, user: &Path, args: &[&str]) -> std::process::Output {
         .env("XDG_CONFIG_HOME", user.join(".config"))
         .env("XDG_DATA_HOME", user.join(".local/share"))
         .env_remove("RYTER_SANDBOX")
+        .env_remove("RYTER_TEST_NOT_SET")
         .output()
         .expect("run ryter")
 }
@@ -49,6 +50,12 @@ fn servers_are_added_listed_and_removed() {
         ],
     );
     assert!(ok(&out).contains("added MCP server github"));
+    // KEY=VALUE still works, but says where the value is left.
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("process list"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let file = home.join("mcp.toml");
     #[cfg(unix)]
     {
@@ -69,10 +76,30 @@ fn servers_are_added_listed_and_removed() {
     assert!(String::from_utf8_lossy(&again.stderr).contains("--replace"));
     let bad = ryter(&home, user.path(), &["mcp", "add", "a__b", "--", "true"]);
     assert!(!bad.status.success());
+    // A bare KEY with nothing on stdin and no such variable: refused.
     let bad_env = ryter(
         &home,
         user.path(),
-        &["mcp", "add", "x", "--env", "NOEQUALS", "--", "true"],
+        &[
+            "mcp",
+            "add",
+            "x",
+            "--env",
+            "RYTER_TEST_NOT_SET",
+            "--",
+            "true",
+        ],
+    );
+    assert!(!bad_env.status.success());
+    assert!(
+        String::from_utf8_lossy(&bad_env.stderr).contains("no value came on stdin"),
+        "{}",
+        String::from_utf8_lossy(&bad_env.stderr)
+    );
+    let bad_env = ryter(
+        &home,
+        user.path(),
+        &["mcp", "add", "x", "--env", "=v", "--", "true"],
     );
     assert!(String::from_utf8_lossy(&bad_env.stderr).contains("KEY=VALUE"));
     ok(&ryter(
@@ -141,4 +168,64 @@ fn a_broken_mcp_file_is_left_alone() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
+}
+
+/// A bare `--env KEY` keeps the value off the command line: a line of
+/// stdin per bare KEY, in order, or the variable of that name when it is
+/// set; each says where it came from, and no warning is given.
+#[test]
+fn a_bare_env_key_reads_its_value_off_the_command_line() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let user = tempfile::tempdir().unwrap();
+    let home = user.path().join(".ryter");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ryter"))
+        .args([
+            "mcp",
+            "add",
+            "svc",
+            "--env",
+            "FIRST_TOKEN",
+            "--env",
+            "FROM_ENV",
+            "--env",
+            "SECOND_TOKEN",
+            "--",
+            "svc-server",
+        ])
+        .current_dir(user.path())
+        .env("RYTER_HOME", &home)
+        .env("HOME", user.path())
+        .env("XDG_CONFIG_HOME", user.path().join(".config"))
+        .env("XDG_DATA_HOME", user.path().join(".local/share"))
+        .env_remove("RYTER_SANDBOX")
+        .env_remove("FIRST_TOKEN")
+        .env_remove("SECOND_TOKEN")
+        .env("FROM_ENV", "env-value")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"one-value\ntwo-value\n")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    ok(&out);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!err.contains("process list"), "{err}");
+    assert!(err.contains("FROM_ENV taken from the environment"), "{err}");
+    assert!(err.contains("FIRST_TOKEN read from stdin"), "{err}");
+    assert!(!err.contains("one-value"), "{err}");
+    let saved = std::fs::read_to_string(home.join("mcp.toml")).unwrap();
+    for row in [
+        "FIRST_TOKEN = \"one-value\"",
+        "FROM_ENV = \"env-value\"",
+        "SECOND_TOKEN = \"two-value\"",
+    ] {
+        assert!(saved.contains(row), "{row} in {saved}");
+    }
 }
