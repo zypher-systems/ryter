@@ -58,6 +58,89 @@ fn named() -> &'static [Regex] {
     })
 }
 
+/// Words that say a name's value is secret wherever they stand in it:
+/// `DB_PASSWORD`, `client_secret`, `OPENAI_APIKEY`, `accessToken`.
+const SECRET_INSIDE: &[&str] = &[
+    "password",
+    "passwd",
+    "passphrase",
+    "secret",
+    "credential",
+    "apikey",
+    "accesstoken",
+    "authtoken",
+    "apitoken",
+    "refreshtoken",
+];
+
+/// Words that say a name's value is secret only as a whole part of it:
+/// `X-Api-Key` and `GH_TOKEN`, but not `HOTKEY`, `KEYCLOAK_REALM`,
+/// `GIT_AUTHOR_NAME` or `OAUTH_PROVIDER`.
+const SECRET_PARTS: &[&str] = &[
+    "key",
+    "token",
+    "auth",
+    "authorization",
+    "cookie",
+    "pass",
+    "pwd",
+    "pat",
+    "bearer",
+];
+
+/// A last part that says the name holds something about a secret, not the
+/// secret: `AUTH_MODE`, `token_type`, `PASSWORD_FILE`, `KEY_ID`.
+const NOT_SECRET_LAST: &[&str] = &[
+    "type", "mode", "name", "provider", "method", "kind", "scheme", "url", "uri", "file", "path",
+    "dir", "host", "port", "id", "user", "username", "realm", "endpoint", "header", "env", "var",
+    "expiry", "expires", "ttl", "length", "len", "size", "format", "version",
+];
+
+/// A name's parts, lower case: split where it is not a letter or digit and
+/// where a lower-case letter meets an upper-case one (`apiKey`).
+fn name_parts(name: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut cur = String::new();
+    let mut prev_lower = false;
+    for c in name.chars() {
+        if !c.is_ascii_alphanumeric() {
+            if !cur.is_empty() {
+                parts.push(std::mem::take(&mut cur));
+            }
+            prev_lower = false;
+            continue;
+        }
+        if c.is_ascii_uppercase() && prev_lower && !cur.is_empty() {
+            parts.push(std::mem::take(&mut cur));
+        }
+        prev_lower = c.is_ascii_lowercase() || c.is_ascii_digit();
+        cur.push(c.to_ascii_lowercase());
+    }
+    if !cur.is_empty() {
+        parts.push(cur);
+    }
+    parts
+}
+
+/// Whether a field's name says its value is a secret: `api_key`,
+/// `GITHUB_TOKEN`, `OPENAI_API_KEY`, `DB_PASSWORD`, `Authorization`,
+/// `X-Api-Key`, `apiKey`. Its words are read as whole parts, so
+/// `GIT_AUTHOR_NAME`, `HOTKEY` and `KEYCLOAK_REALM` are not, and a name
+/// that ends in what it says about one (`AUTH_MODE`, `token_type`,
+/// `PASSWORD_FILE`) is not either.
+pub fn secret_name(name: &str) -> bool {
+    let parts = name_parts(name);
+    if parts
+        .last()
+        .is_none_or(|l| NOT_SECRET_LAST.contains(&l.as_str()))
+    {
+        return false;
+    }
+    let joined = parts.concat();
+    SECRET_INSIDE.iter().any(|w| joined.contains(w))
+        || parts.iter().any(|p| SECRET_PARTS.contains(&p.as_str()))
+}
+
 /// A command-line word that names a secret and takes the next word as its
 /// value: `--api-key`, `--token`, `-password`. Not `--token=…`, whose value
 /// is in the same word.
@@ -66,19 +149,98 @@ pub fn secret_flag(word: &str) -> bool {
     if name.len() == word.len() || name.is_empty() || name.contains('=') {
         return false;
     }
-    let n = name.to_ascii_lowercase();
-    [
+    secret_name(name)
+}
+
+/// The shortest value from a field named as a secret ([`secret_name`])
+/// that is taken out where it stands as a word of its own
+/// ([`Scrubber::add_named`]). Shorter ones would take ordinary words out.
+pub const MIN_NAMED: usize = 4;
+
+/// Values that stand in for a key rather than being one, so they are never
+/// taken out of the log: a local server's `ollama`, `none`, `dummy`, a
+/// filled-in example (`sk-xxx`, `your-api-key`, `****`, `<key>`) or a
+/// variable's name (`${OPENAI_API_KEY}`). A small list, kept to what is
+/// written where no key is needed.
+pub fn placeholder(value: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "ollama",
+        "lmstudio",
+        "lm-studio",
+        "none",
+        "null",
+        "nil",
+        "empty",
+        "unset",
+        "unused",
+        "dummy",
+        "test",
+        "example",
+        "changeme",
+        "change-me",
+        "placeholder",
+        "not-needed",
+        "notneeded",
+        "no-key",
+        "nokey",
+        "anything",
         "key",
+        "apikey",
+        "api-key",
+        "api_key",
         "token",
         "secret",
         "password",
-        "passwd",
-        "auth",
-        "cookie",
-        "credential",
-    ]
-    .iter()
-    .any(|w| n.contains(w))
+        "your-key",
+        "your-api-key",
+        "your_api_key",
+        "true",
+        "false",
+    ];
+    let v = value.trim();
+    let low = v.to_ascii_lowercase();
+    if v.is_empty() || WORDS.contains(&low.as_str()) {
+        return true;
+    }
+    // `<key>`, `{{key}}`, `${OPENAI_API_KEY}`, `$OPENAI_API_KEY`.
+    if (v.starts_with('<') && v.ends_with('>'))
+        || (v.starts_with("{{") && v.ends_with("}}"))
+        || (v.starts_with("${") && v.ends_with('}'))
+        || env_var_ref(v)
+    {
+        return true;
+    }
+    // `sk-xxx`, `xxxxxxxx`, `****`, `sk-or-...`: one filler character over
+    // and over, after at most a short prefix of letters (`sk-`, `sk-or-`).
+    // A long value that only ends so (`a8Fz…-000`) is a key.
+    let tail = v.rsplit(['-', '_']).next().unwrap_or(v);
+    let prefix = &v[..v.len() - tail.len()];
+    if prefix.chars().count() > 8
+        || !prefix
+            .chars()
+            .all(|c| c.is_ascii_alphabetic() || c == '-' || c == '_')
+    {
+        return false;
+    }
+    let mut chars = tail.chars();
+    match chars.next() {
+        Some(c) if matches!(c.to_ascii_lowercase(), 'x' | '*' | '.' | '#' | '?' | '0') => {
+            tail.chars().count() >= 3 && chars.all(|d| d.eq_ignore_ascii_case(&c))
+        }
+        _ => false,
+    }
+}
+
+/// `$OPENAI_API_KEY`: a `$` and an environment variable's name, upper
+/// case. `$uperSecret99` is a password that starts with `$`.
+fn env_var_ref(v: &str) -> bool {
+    let Some(name) = v.strip_prefix('$') else {
+        return false;
+    };
+    name.starts_with(|c: char| c.is_ascii_uppercase() || c == '_')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
 }
 
 /// The values a command line gives to secret-naming flags: the word after
@@ -116,6 +278,9 @@ pub struct Scrubber {
     /// Passwords taken out however short ([`Self::add_exact`]): a proxy's,
     /// longest first.
     exact: Vec<String>,
+    /// Short values of fields named as secrets ([`Self::add_named`]),
+    /// taken out where they stand as a word of their own, longest first.
+    words: Vec<String>,
 }
 
 impl Scrubber {
@@ -167,15 +332,46 @@ impl Scrubber {
         self.exact.sort_by_key(|k| std::cmp::Reverse(k.len()));
     }
 
+    /// Know these values of fields named as secrets ([`secret_name`]): a
+    /// connection's key, an MCP server's `*_TOKEN` or `*_KEY`, the word
+    /// after `--api-key`, the search key. One of a key's length or more
+    /// ([`Self::add`]) goes wherever it is; a shorter one, of at least
+    /// [`MIN_NAMED`] characters, where it stands as a word of its own
+    /// ([`replace_word`]), so a key `ab12` leaves `ab123` alone. A
+    /// [`placeholder`] (`ollama`, `none`, `sk-xxx`) is no secret and stays.
+    pub fn add_named<I, S>(&mut self, values: I)
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let mut long = Vec::new();
+        for v in values {
+            let v: String = v.into();
+            let v = v.trim().to_string();
+            if placeholder(&v) {
+                continue;
+            }
+            let n = v.chars().count();
+            if n >= MIN_SECRET {
+                long.push(v);
+            } else if n >= MIN_NAMED && !self.words.contains(&v) {
+                self.words.push(v);
+            }
+        }
+        self.add(long);
+        self.words.sort_by_key(|k| std::cmp::Reverse(k.len()));
+    }
+
     /// Know what `other` knows too.
     pub fn merge(&mut self, other: &Scrubber) {
         self.add(other.secrets.iter().cloned());
         self.add_exact(other.exact.iter().cloned());
+        self.add_named(other.words.iter().cloned());
     }
 
     /// How many of the user's own keys and passwords it knows.
     pub fn known(&self) -> usize {
-        self.secrets.len() + self.exact.len()
+        self.secrets.len() + self.exact.len() + self.words.len()
     }
 
     /// `text` with every secret replaced by [`REDACTED`].
@@ -199,6 +395,9 @@ impl Scrubber {
         }
         for p in &self.exact {
             out = replace_exact(&out, p, REDACTED);
+        }
+        for w in &self.words {
+            out = replace_word(&out, w, REDACTED);
         }
         out = hide_userinfo_with(&out, quoted);
         for re in shapes() {
@@ -251,6 +450,37 @@ pub fn replace_exact(text: &str, secret: &str, with: &str) -> String {
             continue;
         }
         if before != Some(':') || after != Some('@') {
+            continue;
+        }
+        out.push_str(&text[last..i]);
+        out.push_str(with);
+        last = end;
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
+/// `text` with `secret` put as `with` wherever it stands as a word of its
+/// own: where its first or last character is a letter, a digit or `_`, the
+/// character beside it there is none of those. So a key `ab12` goes from
+/// `key ab12 sent` and `token=ab12`, not from `ab123` or `xab12`.
+pub fn replace_word(text: &str, secret: &str, with: &str) -> String {
+    if secret.is_empty() || !text.contains(secret) {
+        return text.to_string();
+    }
+    let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+    let open = word(secret.chars().next());
+    let close = word(secret.chars().next_back());
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    for (i, _) in text.match_indices(secret) {
+        if i < last {
+            continue;
+        }
+        let end = i + secret.len();
+        if (open && word(text[..i].chars().next_back()))
+            || (close && word(text[end..].chars().next()))
+        {
             continue;
         }
         out.push_str(&text[last..i]);
@@ -349,6 +579,33 @@ fn password_from(
     Some(start + colon + 1..at)
 }
 
+/// The password of a whole quoted value's address, from `line` to the `@`
+/// at `at`, when the text before the `@` has spaces: the user is the
+/// space-free word that ends at a `:`, the first such; the password runs
+/// from there to the `@`. A `:` with a space after it is a label's
+/// (`team: alice and bob@list`) unless one word alone follows it there
+/// (`alice: pass@proxy`, a password that starts with a space). `None`
+/// where no `:` qualifies.
+fn quoted_password(text: &str, line: usize, at: usize) -> Option<std::ops::Range<usize>> {
+    let seg = &text[line..at];
+    for (c, _) in seg.match_indices(':') {
+        let pw = &seg[c + 1..];
+        if pw.starts_with(char::is_whitespace) && pw.trim().contains(char::is_whitespace) {
+            continue;
+        }
+        let word = seg[..c]
+            .rfind(char::is_whitespace)
+            .map_or(0, |w| w + seg[w..].chars().next().map_or(1, char::len_utf8));
+        if word == c {
+            continue;
+        }
+        if let Some(r) = password_from(text, line + word, at, true) {
+            return Some(r);
+        }
+    }
+    None
+}
+
 /// Every password in an address in `text`, taken out: `user:pass@host`
 /// with or without a scheme, to a name, an IPv4 or a bracketed IPv6
 /// host, with or without a port, the password read as
@@ -398,8 +655,12 @@ fn hide_userinfo_with(text: &str, quoted: bool) -> String {
                 end = q;
             }
         }
+        // A quoted value with no quotes of its own (a TOML string's
+        // inside): the user is the space-free word before a `:`, so the
+        // label in `team: alice and bob@list` is no user, and
+        // `note alice:pa ss@p` finds `alice`.
         if found.is_none() && quoted {
-            found = password_from(text, line, at, true);
+            found = quoted_password(text, line, at);
         }
         if let Some(r) = found {
             spans.push(r);
@@ -625,6 +886,157 @@ mod tests {
             s.scrub("Reply-To:me@example.org"),
             "Reply-To:[redacted]@example.org"
         );
+    }
+
+    /// A short value from a field named as a secret goes where it stands
+    /// as a word of its own, down to four characters; a placeholder never
+    /// (#244).
+    #[test]
+    fn a_short_named_secret_goes_where_it_stands_as_a_word() {
+        let mut s = Scrubber::default();
+        s.add_named([
+            "ab12",
+            "k9z",
+            "ollama",
+            "sk-xxx",
+            "none",
+            "  ",
+            "long-named-key-99",
+        ]);
+        assert_eq!(s.known(), 2, "too short, placeholders and blanks are left");
+        assert_eq!(
+            s.scrub("sent ab12 then (ab12), token=ab12; ab123 xab12 ab12_x"),
+            "sent [redacted] then ([redacted]), token=[redacted]; ab123 xab12 ab12_x"
+        );
+        assert_eq!(
+            s.scrub("ollama said none to sk-xxx"),
+            "ollama said none to sk-xxx"
+        );
+        assert_eq!(
+            s.scrub("key long-named-key-99 in a word: xlong-named-key-99"),
+            "key [redacted] in a word: x[redacted]",
+            "one of a key's length goes anywhere, as before"
+        );
+        // Merged as it was learnt.
+        let mut t = Scrubber::default();
+        t.merge(&s);
+        assert_eq!(t.scrub("ab12 ab123"), "[redacted] ab123");
+    }
+
+    #[test]
+    fn placeholders_are_no_secrets() {
+        for p in [
+            "ollama",
+            "NONE",
+            "dummy",
+            "test",
+            "sk-xxx",
+            "sk-XXXXXXXX",
+            "xxxxxxxx",
+            "****",
+            "sk-or-...",
+            "<your key>",
+            "${OPENAI_API_KEY}",
+            "$GITHUB_TOKEN",
+            "{{token}}",
+            "your-api-key",
+            "",
+        ] {
+            assert!(placeholder(p), "{p:?}");
+        }
+        for k in [
+            "ab12",
+            "hunter2",
+            "sk-abc123",
+            "x0x0",
+            "p4ss",
+            "$uperSecret99",
+            "$ecret",
+            "$3cr3t",
+            "a8FzQ2pLm9-000",
+            "sk_live_51Habc_xxx",
+            "9f8e7d6c5b4a_****",
+        ] {
+            assert!(!placeholder(k), "{k:?}");
+        }
+    }
+
+    #[test]
+    fn a_word_is_replaced_only_where_it_stands_alone() {
+        assert_eq!(replace_word("a-b a-bc a-b", "a-b", "*"), "* a-bc *");
+        assert_eq!(
+            replace_word("=k!= k!x", "k!", "*"),
+            "=*= *x",
+            "`!` ends no word"
+        );
+        assert_eq!(replace_word("abab", "ab", "*"), "abab");
+        assert_eq!(replace_word("", "ab", "*"), "");
+    }
+
+    /// A whole quoted value's address with spaces before its `@`: the user
+    /// is the word before a `:` (#244's nit). A label's `: ` with words
+    /// after it is no user's; one word after it is a password that starts
+    /// with a space.
+    #[test]
+    fn a_quoted_value_with_a_label_keeps_its_text() {
+        let s = Scrubber::default();
+        for (text, want) in [
+            ("team: alice and bob@list", "team: alice and bob@list"),
+            ("alice:pa ss@proxy.corp", "alice:[redacted]@proxy.corp"),
+            ("alice: pass@proxy.corp", "alice:[redacted]@proxy.corp"),
+            (
+                "note alice:pa ss@proxy.corp",
+                "note alice:[redacted]@proxy.corp",
+            ),
+            (
+                "note: alice:pa ss@proxy.corp",
+                "note: alice:[redacted]@proxy.corp",
+            ),
+        ] {
+            assert_eq!(s.scrub_value(text), want, "{text}");
+        }
+    }
+
+    #[test]
+    fn names_that_say_secret() {
+        for n in [
+            "api_key",
+            "GITHUB_TOKEN",
+            "OPENAI_API_KEY",
+            "DB_PASSWORD",
+            "Authorization",
+            "X-Api-Key",
+            "apiKey",
+            "accessToken",
+            "client_secret",
+            "GITHUB_PAT",
+            "AUTH_TOKEN",
+            "token",
+            "--Auth-Token",
+        ] {
+            assert!(secret_name(n), "{n}");
+        }
+        // Names that only hold the letters of one, or say something about
+        // one rather than hold it (#244's review).
+        for n in [
+            "PATH",
+            "HOME",
+            "DEBUG",
+            "url",
+            "GIT_AUTHOR_NAME",
+            "OAUTH_PROVIDER",
+            "AUTH_MODE",
+            "KEYCLOAK_REALM",
+            "HOTKEY",
+            "author",
+            "token_type",
+            "PASSWORD_FILE",
+            "AWS_ACCESS_KEY_ID",
+            "max_tokens",
+            "",
+        ] {
+            assert!(!secret_name(n), "{n}");
+        }
     }
 
     #[test]

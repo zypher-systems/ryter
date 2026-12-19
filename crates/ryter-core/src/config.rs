@@ -3490,11 +3490,28 @@ fn keyring_delete(connection: &str) {
 }
 
 /// Every key and token the user has given Ryter, for the diagnostic log
-/// and a bug report to take out: each connection's key, the search
-/// provider's, the inbound MCP tokens, and each MCP server's env values
-/// and the values its command line gives to flags such as `--api-key`.
-/// Never shown or written.
+/// and a bug report to take out wherever they are: [`known_named_secrets`]
+/// and every MCP server's env values under any name, each of a key's
+/// length or more ([`crate::diag::Scrubber::add`]). Never shown or written.
 pub fn known_secrets(cfg: &Config, home: &Path) -> Vec<String> {
+    let mut out = known_named_secrets(cfg, home);
+    for s in cfg.mcp_servers.values() {
+        out.extend(s.env.values().cloned());
+    }
+    out.retain(|v| !crate::diag::scrub::placeholder(v));
+    out
+}
+
+/// The values the user gave Ryter in a field named as a secret: each
+/// connection's key, the search provider's, the inbound MCP tokens, each
+/// MCP server's env values under a secret's name (`GITHUB_TOKEN`,
+/// `*_KEY`, `*PASSWORD*`…), the values its command line gives to flags
+/// such as `--api-key`, and an HTTP hook address's password and
+/// secret-named query values (`?token=…`). These are taken out down to
+/// [`crate::diag::scrub::MIN_NAMED`] characters, a short one where it
+/// stands as a word of its own ([`crate::diag::Scrubber::add_named`]).
+pub fn known_named_secrets(cfg: &Config, home: &Path) -> Vec<String> {
+    use crate::diag::scrub::secret_name;
     let mut out: Vec<String> = cfg
         .connections
         .keys()
@@ -3512,7 +3529,12 @@ pub fn known_secrets(cfg: &Config, home: &Path) -> Vec<String> {
     }
     out.extend(list_mcp_tokens(home).into_values());
     for s in cfg.mcp_servers.values() {
-        out.extend(s.env.values().cloned());
+        out.extend(
+            s.env
+                .iter()
+                .filter(|(k, _)| secret_name(k))
+                .map(|(_, v)| v.clone()),
+        );
         // A key given on the server's command line: `--api-key sk_…`.
         out.extend(crate::diag::scrub::secret_args(
             s.command
@@ -3520,6 +3542,37 @@ pub fn known_secrets(cfg: &Config, home: &Path) -> Vec<String> {
                 .chain(s.args.iter().map(String::as_str)),
         ));
     }
+    for h in &cfg.hooks {
+        if let Some(url) = &h.url {
+            out.extend(hook_url_secrets(url));
+        }
+    }
+    out
+}
+
+/// What an HTTP hook's address holds that is secret: its password
+/// (`https://user:pass@host`), and the values of query parameters named as
+/// secrets (`?token=…`, `&api_key=…`), as written and decoded.
+fn hook_url_secrets(url: &str) -> Vec<String> {
+    let mut out = crate::net::proxy_passwords(url);
+    if let Ok(u) = reqwest::Url::parse(url.trim()) {
+        for (k, v) in u.query_pairs() {
+            if crate::diag::scrub::secret_name(&k) && !v.is_empty() {
+                out.push(v.into_owned());
+            }
+        }
+        if let Some(q) = u.query() {
+            for pair in q.split('&') {
+                if let Some((k, v)) = pair.split_once('=') {
+                    if crate::diag::scrub::secret_name(k) && !v.is_empty() {
+                        out.push(v.to_string());
+                    }
+                }
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
     out
 }
 
@@ -3531,10 +3584,12 @@ pub fn known_proxy_passwords(cfg: &Config, env: &crate::net::ProcessEnv) -> Vec<
     crate::net::proxy_secrets(cfg.network.proxy.as_deref(), env)
 }
 
-/// What the log and a bug report take out: [`known_secrets`], and the
+/// What the log and a bug report take out: [`known_secrets`], the short
+/// ones of [`known_named_secrets`] as words of their own, and the
 /// proxy's password from the settings and this process's environment.
 pub fn scrubber(cfg: &Config, home: &Path) -> crate::diag::Scrubber {
     let mut s = crate::diag::Scrubber::new(known_secrets(cfg, home));
+    s.add_named(known_named_secrets(cfg, home));
     s.add_exact(known_proxy_passwords(cfg, &crate::net::ProcessEnv::read()));
     s
 }
@@ -6393,6 +6448,96 @@ mod tests {
     /// `[network]`: config.toml names it, settings.toml wins key by key and
     /// an empty value there clears, a save changes only the keys it names,
     /// and a trusted project's own is ignored.
+    /// A short value from a field named as a secret is known down to four
+    /// characters, as a word of its own: a connection's key, an MCP
+    /// server's `*_TOKEN` (not its other env values), a `--token` flag's
+    /// value, an HTTP hook address's password and `?token=`. A placeholder
+    /// is no secret (#244).
+    #[test]
+    fn short_named_secrets_are_known_as_words() {
+        let home = tempfile::tempdir().unwrap();
+        let mut cfg = Config::default();
+        let mut names = cfg.connections.keys().cloned();
+        let (a, b) = (names.next().unwrap(), names.next().unwrap());
+        cfg.connections.get_mut(&a).unwrap().api_key = Some("k7Qz".into());
+        cfg.connections.get_mut(&b).unwrap().api_key = Some("ollama".into());
+        cfg.mcp_servers.insert(
+            "gh".into(),
+            McpServerConfig {
+                command: "srv --token t0kn".into(),
+                args: vec!["--port".into(), "9000".into()],
+                enabled: true,
+                env: [
+                    ("GH_TOKEN".to_string(), "g4hb".to_string()),
+                    ("REGION".to_string(), "west".to_string()),
+                ]
+                .into_iter()
+                .collect(),
+                timeout_secs: None,
+                project: false,
+            },
+        );
+        cfg.hooks.push(HookConfig {
+            event: "Stop".into(),
+            url: Some("https://bob:hp4w@hooks.test/x?token=qT9x&mode=fast".into()),
+            ..Default::default()
+        });
+        let named = known_named_secrets(&cfg, home.path());
+        for want in ["k7Qz", "g4hb", "t0kn", "hp4w", "qT9x"] {
+            assert!(named.iter().any(|v| v == want), "{want}: {named:?}");
+        }
+        assert!(
+            !named.iter().any(|v| v == "west" || v == "fast"),
+            "{named:?}"
+        );
+        let scrub = scrubber(&cfg, home.path());
+        assert_eq!(
+            scrub.scrub("k7Qz g4hb t0kn hp4w qT9x west fast ollama k7Qzz"),
+            "[redacted] [redacted] [redacted] [redacted] [redacted] west fast ollama k7Qzz"
+        );
+    }
+
+    /// A password written with a leading `$` is a password, not a
+    /// variable's name, and is still taken out; short values under names
+    /// that only hold the letters of a secret's (`GIT_AUTHOR_NAME`,
+    /// `AUTH_PROVIDER`) are not taken out (#244's review).
+    #[test]
+    fn a_dollar_password_is_known_and_author_names_are_not() {
+        let home = tempfile::tempdir().unwrap();
+        let mut cfg = Config::default();
+        cfg.mcp_servers.insert(
+            "db".into(),
+            McpServerConfig {
+                command: "srv".into(),
+                args: vec![],
+                enabled: true,
+                env: [
+                    ("DB_PASSWORD".to_string(), "$uperSecret99".to_string()),
+                    ("API_KEY".to_string(), "$OPENAI_API_KEY".to_string()),
+                    ("GIT_AUTHOR_NAME".to_string(), "alice".to_string()),
+                    ("AUTH_PROVIDER".to_string(), "github".to_string()),
+                ]
+                .into_iter()
+                .collect(),
+                timeout_secs: None,
+                project: false,
+            },
+        );
+        let known = known_secrets(&cfg, home.path());
+        assert!(known.iter().any(|v| v == "$uperSecret99"), "{known:?}");
+        assert!(!known.iter().any(|v| v == "$OPENAI_API_KEY"), "{known:?}");
+        let named = known_named_secrets(&cfg, home.path());
+        assert!(
+            !named.iter().any(|v| v == "alice" || v == "github"),
+            "{named:?}"
+        );
+        let scrub = scrubber(&cfg, home.path());
+        assert_eq!(
+            scrub.scrub("pw=$uperSecret99 by alice via github"),
+            "pw=[redacted] by alice via github"
+        );
+    }
+
     /// A proxy's password is one of the user's secrets, however it is
     /// written and however short, the settings' and the environment's;
     /// the screen's `***` stand-in is not (#243's review).

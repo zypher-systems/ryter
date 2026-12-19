@@ -62,6 +62,14 @@ impl Permissions {
             .map(|(_, a)| *a)
     }
 
+    /// Whether the project's files are refused to every edit Ryter would
+    /// make in them: `ryter -p --deny edit`, or `[permissions] edit =
+    /// "deny"`. Its memory files (`ROADMAP.md`, `DECISIONS.md`, `notes/`)
+    /// and its decisions record (`.ryter/decisions.md`) included.
+    pub fn edits_refused(&self) -> bool {
+        self.run_deny_edit || self.edit == Some(Answer::Deny)
+    }
+
     /// Whether any rule is set.
     pub fn is_empty(&self) -> bool {
         self.edit.is_none()

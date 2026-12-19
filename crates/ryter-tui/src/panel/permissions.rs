@@ -77,11 +77,14 @@ impl Permissions {
         }
     }
 
+    /// default → ask → allow → deny → default: the window's select offers
+    /// the same four. `deny` refuses every edit Ryter would make in the
+    /// project, its memory files and decisions record included.
     fn cycle_edit(cur: Option<Answer>) -> Option<Answer> {
         match cur {
             None => Some(Answer::Ask),
             Some(Answer::Ask) => Some(Answer::Allow),
-            Some(Answer::Allow) => None,
+            Some(Answer::Allow) => Some(Answer::Deny),
             Some(Answer::Deny) => None,
         }
     }
@@ -484,7 +487,7 @@ mod tests {
     }
 
     #[test]
-    fn edit_cycles_default_ask_allow() {
+    fn edit_cycles_default_ask_allow_deny() {
         let mut v = view();
         let mut p = Permissions::new(&v, None);
         assert_eq!(v.permissions.edit, None);
@@ -492,6 +495,8 @@ mod tests {
         assert_eq!(v.permissions.edit, Some(Answer::Ask));
         press(&mut p, &mut v, KeyCode::Char(' '));
         assert_eq!(v.permissions.edit, Some(Answer::Allow));
+        press(&mut p, &mut v, KeyCode::Char(' '));
+        assert_eq!(v.permissions.edit, Some(Answer::Deny));
         press(&mut p, &mut v, KeyCode::Char(' '));
         assert_eq!(v.permissions.edit, None);
     }

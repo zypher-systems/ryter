@@ -3040,6 +3040,15 @@ impl Agent {
                 ));
             }
         };
+        // `--deny edit` or `[permissions] edit = "deny"`: the decisions
+        // record is one of the project's files too.
+        if self.ctx.permissions.edits_refused() {
+            return Ok(ToolOutput::err(format!(
+                "edits of the project's files are refused in this run, `{}` included, so \
+                 nothing was recorded. Tell the user what was decided, and why.",
+                crate::decisions::FILE
+            )));
+        }
         let root = self
             .project_root
             .clone()
@@ -11539,6 +11548,43 @@ mod tests {
         let (file, result, _) = decision_recorded(Role::Build, Some(CMS_PLAN), "me").await;
         assert_eq!(file, None);
         assert!(result.contains("needs `decided_by`"), "{result}");
+    }
+
+    /// `--deny edit`, or `[permissions] edit = "deny"`, refuses the
+    /// decisions record as it refuses every other file of the project
+    /// (#244): nothing is written, and the model is told to say it instead.
+    #[tokio::test]
+    async fn a_decision_is_not_recorded_when_edits_are_refused() {
+        for deny_flag in [true, false] {
+            let p = ReplayProvider::scripted(vec![decision("user"), say("done")]);
+            let (_home, cwd, mut agent) = repo_setup(p);
+            agent.role = Role::Build;
+            agent.ctx.role = Role::Build;
+            let mut perms = crate::permissions::Permissions::default();
+            if deny_flag {
+                perms.deny_for_run("edit").unwrap();
+            } else {
+                perms.edit = Some(crate::permissions::Answer::Deny);
+            }
+            agent.ctx.permissions = std::sync::Arc::new(perms);
+            agent
+                .session
+                .set_plan_file(Some(CMS_PLAN.to_string()))
+                .unwrap();
+            agent.turn("skip the export button for now").await.unwrap();
+            let result = agent
+                .session
+                .transcript
+                .iter()
+                .find(|m| m.role == "tool")
+                .map(|m| m.content.clone())
+                .unwrap_or_default();
+            assert!(
+                result.contains("refused in this run") && result.contains("nothing was recorded"),
+                "{result}"
+            );
+            assert!(!cwd.path().join(crate::decisions::FILE).exists());
+        }
     }
 
     /// A choice made in the work needs no plan: it goes under `## work`,

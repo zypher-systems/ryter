@@ -247,10 +247,11 @@ fn decide_write(name: &str, args: &Value, ctx: &ToolContext) -> Decision {
             Decision::Deny
         };
     }
-    // `ryter -p --deny edit`: none of the project's files, in any mode,
-    // the memory files below included. The session's own notes, kept with
-    // the session and not in the project, are Ryter's.
-    if ctx.permissions.run_deny_edit {
+    // `ryter -p --deny edit`, or `[permissions] edit = "deny"`: none of
+    // the project's files, in any mode, the memory files below included.
+    // The session's own notes, kept with the session and not in the
+    // project, are Ryter's.
+    if ctx.permissions.edits_refused() {
         let notes = real_path(&ctx.notes_dir);
         let own_notes =
             is_under(&resolved, &notes) && !is_under(&notes, &real_path(&ctx.workspace));
@@ -16726,10 +16727,21 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         std::fs::create_dir(dir.path().join("notes")).unwrap();
         let session_notes = tempfile::TempDir::new().unwrap();
-        let mut rules = crate::permissions::Permissions::default();
-        rules.deny_for_run("edit").unwrap();
-        let rules = std::sync::Arc::new(rules);
-        for role in [Role::Build, Role::Plan] {
+        let mut run = crate::permissions::Permissions::default();
+        run.deny_for_run("edit").unwrap();
+        // `[permissions] edit = "deny"` keeps them as `--deny edit` does
+        // (#244).
+        let saved = crate::permissions::Permissions {
+            edit: Some(crate::permissions::Answer::Deny),
+            ..Default::default()
+        };
+        for (rules, role) in [
+            (run.clone(), Role::Build),
+            (run, Role::Plan),
+            (saved.clone(), Role::Build),
+            (saved, Role::Plan),
+        ] {
+            let rules = std::sync::Arc::new(rules);
             let mut c = ctx_for(role, dir.path());
             c.yolo = true;
             c.always_approve = true;
