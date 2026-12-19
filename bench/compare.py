@@ -379,9 +379,9 @@ def summarize(report):
         priced = all(r.get('usd') is not None for r in done) and bool(done)
         usd = sum(r['usd'] for r in done) if priced else None
         hosts = {}
-        ttfts = [t for r in results for t in r.get('charge', {}).get('ttft_ms', [])]
-        generated = sum(r.get('charge', {}).get('generated_tokens', 0) for r in results)
-        generating = sum(r.get('charge', {}).get('generating_ms', 0) for r in results)
+        ttfts = [t for r in done for t in r.get('charge', {}).get('ttft_ms', [])]
+        generated = sum(r.get('charge', {}).get('generated_tokens', 0) for r in done)
+        generating = sum(r.get('charge', {}).get('generating_ms', 0) for r in done)
         for r in done:
             for host, calls in r.get('charge', {}).get('hosts', {}).items():
                 hosts[host] = hosts.get(host, 0) + calls

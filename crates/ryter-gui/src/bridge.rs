@@ -962,11 +962,11 @@ fn card_of(req: UserRequest) -> (Value, Pending) {
                 "preview": preview, "strict": strict, "scope": scope, "whole": whole,
                 "asks": asks, "reads_only": reads_only, "no_undo": no_undo,
                 // What a yes runs, where the TUI's card says it in its own
-                // words: the browser's (view_page).
+                // words: the browser's (view_page), the terminal viewer's
+                // (view_terminal_app), an MCP tool's.
                 "risk": match tool.as_str() {
-                    "view_page" => Some(ryter_core::browser::CARD_NOTE),
                     "use_tool" => Some(ryter_app::wording::mcp_card_note(strict)),
-                    _ => None,
+                    other => ryter_core::tools::card_note(other),
                 },
                 // An MCP tool's card names the call as the TUI's title does:
                 // `call  github · create_issue`.
@@ -3455,6 +3455,10 @@ mod tests {
         assert_eq!(
             ask("view_page", None, "run the browser /usr/bin/chromium")["risk"],
             json!(ryter_core::browser::CARD_NOTE)
+        );
+        assert_eq!(
+            ask("view_terminal_app", None, "type keys into `sh app.sh`")["risk"],
+            json!(ryter_core::termview::CARD_NOTE)
         );
         assert_eq!(ask("bash", None, "ls")["risk"], Value::Null);
         // An MCP tool's card: named as the TUI's title names it, with the

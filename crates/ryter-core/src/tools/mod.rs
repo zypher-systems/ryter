@@ -134,6 +134,12 @@ pub fn mcp_server_allow_key(server: &str) -> String {
 /// were removed between `old` and `new`: a yes was given to the program
 /// that ran then, not to whatever the name points at now. The yeses for
 /// servers left as they were stay.
+///
+/// Whose a server is counts as its settings: a trusted project's server
+/// ([`crate::config::McpServerConfig::project`]) changed or removed by its
+/// `.ryter/config.toml` loses its yeses as the user's does, and so does a
+/// name that passes from the project's server to one of the user's (or
+/// back), the same command or not: the yes was given to the other one.
 pub fn forget_mcp_allows(
     allowed: &Mutex<std::collections::HashSet<String>>,
     old: &std::collections::BTreeMap<String, crate::config::McpServerConfig>,
@@ -368,6 +374,63 @@ pub struct ToolOutput {
     /// How many distinct secret values [`crate::redact`] masked in it
     /// (0.80.0): the row says `N values masked`.
     pub masked: usize,
+    /// The whole of an output too long to keep in memory while it was read
+    /// (a command's), in pieces, the middle of it spilled to an unnamed
+    /// file in the session's `out/` folder: what [`save_full_output`]
+    /// writes in place of `full`, which then holds only its head and tail.
+    pub whole: Option<WholeOutput>,
+}
+
+/// A piece of a [`WholeOutput`].
+#[derive(Debug, Clone)]
+pub enum OutputPiece {
+    /// Bytes held in memory.
+    Bytes(Vec<u8>),
+    /// The first `n` bytes of a file that has no name (it was removed as
+    /// soon as it was made), so nothing but Ryter can reach it.
+    Spilled(Arc<std::fs::File>, u64),
+}
+
+/// A command's output as it was printed, every byte of it, though only
+/// its head and tail were kept in memory ([`OutputPiece`]).
+#[derive(Debug, Clone, Default)]
+pub struct WholeOutput(pub Vec<OutputPiece>);
+
+impl WholeOutput {
+    /// Its size in bytes.
+    pub fn len(&self) -> u64 {
+        self.0
+            .iter()
+            .map(|p| match p {
+                OutputPiece::Bytes(b) => b.len() as u64,
+                OutputPiece::Spilled(_, n) => *n,
+            })
+            .sum()
+    }
+
+    /// Whether it holds nothing.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Write it out, in order.
+    fn write_to(&self, to: &mut impl std::io::Write) -> std::io::Result<()> {
+        use std::io::{Read, Seek};
+        for piece in &self.0 {
+            match piece {
+                OutputPiece::Bytes(b) => to.write_all(b)?,
+                OutputPiece::Spilled(file, n) => {
+                    let mut from = &**file;
+                    from.seek(std::io::SeekFrom::Start(0))?;
+                    let copied = std::io::copy(&mut from.take(*n), to)?;
+                    if copied != *n {
+                        return Err(std::io::Error::other("the spilled output is short"));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Ceiling on one tool result, in bytes (~8k tokens at the bytes/4 estimate).
@@ -385,16 +448,16 @@ pub fn cap_output(text: String) -> String {
     if text.len() <= MAX_TOOL_OUTPUT_BYTES {
         return text;
     }
-    cap_saying(&text, None)
+    cap_saying(&text, None, 0)
 }
 
 /// [`cap_output`]'s cut, its elision line naming where the whole text was
 /// saved when it was.
-pub(crate) fn cap_saying(text: &str, saved: Option<&std::path::Path>) -> String {
+pub(crate) fn cap_saying(text: &str, saved: Option<&std::path::Path>, more: u64) -> String {
     let keep = MAX_TOOL_OUTPUT_BYTES / 2;
     let head_end = floor_boundary(text, keep);
     let tail_start = ceil_boundary(text, text.len() - keep);
-    let dropped = tail_start - head_end;
+    let dropped = (tail_start - head_end) as u64 + more;
     let said = match saved {
         Some(path) => format!(
             "… {dropped} bytes elided; the whole output is saved at {}: read_file it \
@@ -444,24 +507,24 @@ pub fn saved_output_name(call_id: &str) -> String {
 /// result that was not cut is left as it is, and so is one whose file
 /// could not be written: the model is never pointed at a file that is not
 /// there.
+///
+/// The text is saved masked ([`crate::redact`]): `out.full` was masked
+/// already ([`crate::redact::Redactor::mask_output`]), and the whole of a
+/// command's output, its middle spilled to disk while it ran
+/// ([`WholeOutput`]), is masked by `redact` as it is copied, a piece at
+/// a time with an overlap, so a value cut across two pieces is masked
+/// whole too. What the middle had masked is not added to `out.masked`:
+/// the row counts what the model's copy held.
 pub fn save_full_output(
     out: &mut ToolOutput,
     dir: &std::path::Path,
     call_id: &str,
+    redact: &mut crate::redact::Redactor,
 ) -> std::io::Result<Option<SavedOutput>> {
     let Some(full) = out.full.as_deref() else {
         return Ok(None);
     };
-    std::fs::create_dir_all(dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        // A real folder of its own, never a link to somewhere else.
-        if !std::fs::symlink_metadata(dir)?.file_type().is_dir() {
-            return Err(std::io::Error::other("out is not a folder"));
-        }
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
-    }
+    prepare_out_dir(dir)?;
     // Call ids are not unique within a session (a provider that sends
     // none gets `call_1` from Ryter every round), so a name already taken
     // is never written over: the model's earlier elision line still names
@@ -470,40 +533,51 @@ pub fn save_full_output(
     let first = saved_output_name(call_id);
     let stem = first.strip_suffix(".txt").unwrap_or(&first).to_string();
     let mut n: u32 = 1;
-    let (path, mut file) = loop {
+    let (path, file) = loop {
         let name = if n == 1 {
             first.clone()
         } else {
             format!("{stem}-{n}.txt")
         };
         let path = dir.join(name);
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600)
-                .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
-        }
-        match opts.open(&path) {
+        match create_private(&path, false) {
             Ok(file) => break (path, file),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 100_000 => n += 1,
             Err(e) => return Err(e),
         }
     };
-    {
+    let written = {
         use std::io::Write;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        let mut to = std::io::BufWriter::new(file);
+        match &out.whole {
+            Some(whole) => {
+                let mut masking = crate::redact::MaskingWriter::new(redact, to);
+                whole
+                    .write_to(&mut masking)
+                    .and_then(|()| masking.finish())
+                    .and_then(|(mut to, n)| to.flush().map(|()| n))
+            }
+            None => to
+                .write_all(full.as_bytes())
+                .and_then(|()| to.flush())
+                .map(|()| full.len() as u64),
         }
-        file.write_all(full.as_bytes())?;
-    }
-    let bytes = full.len() as u64;
+    };
+    let bytes = match written {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            // Half a file is not the whole output: never point the model
+            // at it.
+            let _ = std::fs::remove_file(&path);
+            return Err(e);
+        }
+    };
     let path = std::fs::canonicalize(&path).unwrap_or(path);
-    let capped = cap_saying(full, None);
-    let said = cap_saying(full, Some(&path));
+    let capped = cap_saying(full, None, 0);
+    // What the text in memory had already lost while it was read is part
+    // of what the model did not see.
+    let more = bytes.saturating_sub(full.len() as u64);
+    let said = cap_saying(full, Some(&path), more);
     // Anything added after the cut (a note from Ryter) stays.
     out.text = match out.text.strip_prefix(&capped) {
         Some(rest) => format!("{said}{rest}"),
@@ -514,6 +588,69 @@ pub fn save_full_output(
         ),
     };
     Ok(Some(SavedOutput { path, bytes }))
+}
+
+/// Make the session's `out/` folder ready to write in: there, a real
+/// folder (never a link to somewhere else), `0700`.
+fn prepare_out_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if !std::fs::symlink_metadata(dir)?.file_type().is_dir() {
+            return Err(std::io::Error::other("out is not a folder"));
+        }
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+/// Create `path` new (`O_EXCL`, and a link at it is not followed), `0600`,
+/// to write, and to `read` back too.
+fn create_private(path: &std::path::Path, read: bool) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(read).write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600)
+            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+    }
+    let file = opts.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(file)
+}
+
+/// A file in `dir` (the session's `out/` folder) for what a command
+/// prints past what is kept in memory, so that its whole output can be
+/// saved ([`WholeOutput`]). It is made as every file there is (a new name
+/// of its own, `O_EXCL`, no link followed, `0600` in a `0700` folder) and
+/// removed at once: what is written to it is reachable only through the
+/// handle, and goes when the output does. Made by the thread outside the
+/// sandbox, which keeps the folder from the command itself.
+pub(crate) fn open_spill(dir: &std::path::Path) -> std::io::Result<std::fs::File> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let dir = dir.to_path_buf();
+    crate::outside::run(move || {
+        prepare_out_dir(&dir)?;
+        for _ in 0..1_000 {
+            let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let path = dir.join(format!(".spill-{}-{n}.part", std::process::id()));
+            match create_private(&path, true) {
+                Ok(file) => {
+                    std::fs::remove_file(&path)?;
+                    return Ok(file);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(std::io::Error::other("no free name for the spilled output"))
+    })
 }
 
 /// Largest char boundary at or below `at`.
@@ -552,6 +689,7 @@ impl ToolOutput {
             parts: Vec::new(),
             unanswered: false,
             masked: 0,
+            whole: None,
         }
     }
 
@@ -637,7 +775,8 @@ fn spec(name: &str) -> Option<ToolSpec> {
             json!({"type":"object","properties":{"path":{"type":"string"}}}),
         ),
         "grep" => (
-            "Search file contents with a regex. Respects .gitignore and .ryterignore. Narrow with \
+            "Search file contents with a regex. Leaves out what .gitignore and .ryterignore \
+             name, in a git repository or not. Narrow with \
              path (a directory) and include (a glob such as \"*.rs\"). Use this to \
              find code before reading files, not bash grep. context (or before and \
              after) shows lines around each match, so you need not read the file for \
@@ -656,8 +795,8 @@ fn spec(name: &str) -> Option<ToolSpec> {
             },"required":["pattern"]}),
         ),
         "glob" => (
-            "Find files by glob relative to the workspace (\"src/**/*.rs\"). Respects \
-             .gitignore and .ryterignore, as grep does.",
+            "Find files by glob relative to the workspace (\"src/**/*.rs\"). Leaves \
+             out what .gitignore and .ryterignore name, in a git repository or not, as grep does.",
             json!({"type":"object","properties":{"pattern":{"type":"string"}},"required":["pattern"]}),
         ),
         "write" => (
@@ -943,10 +1082,22 @@ fn spec(name: &str) -> Option<ToolSpec> {
                  own, cols×rows (80×24 by default), waits for the screen to settle, types \
                  `keys`, waits again, and returns the screen as plain text with the cursor's \
                  place, then stops the program. For a terminal (TUI or CLI) product: to \
-                 check a layout, a label, or what a key does. For the plan mode. The program does \
-                 what the keys say and no gate judges them: send only keys that look, never \
-                 ones that save, delete or reach a shell (`:!`, `!`). Not while the product \
-                 Ryter started is running. ",
+                 check a layout, a label, or what a key does. For the plan mode. The user approves it \
+                 once for the project before its first run. The program does what the keys \
+                 say and no gate judges them: send only keys that look, never ones that save \
+                 or delete. It runs in the read-only sandbox (where this machine has none, \
+                 or the project is in /tmp, only on the user's yes that says so): the program can't write into the \
+                 project itself, so a product that must write into the project as it runs \
+                 won't run here. The sandbox doesn't stop it asking a service of the user's \
+                 that is already running (systemd --user, tmux, an ssh or gpg agent, Docker) \
+                 to write: never send keys that reach one. Keys in the obvious shapes of a shell escape are refused (`:!`, a `!` \
+                 at a line's start, `:sh`, `:terminal`, `system(`, Ctrl+Z), and where there is no \
+                 sandbox a broader check refuses any other `!` but `:q!`'s, `:exe`, \
+                 `:call`, `:py`, `:so`, Ex mode, backticks, any `|` (a pager's pipe to a \
+                 command), `@` and Ctrl+R too; neither is \
+                 every way to a shell, so never look for one. The result \
+                 says what held the program. Not while the product Ryter started is \
+                 running. ",
                 "Text is typed as it is. Keys go in braces: {Enter}, {Tab}, \
                  {Shift+Tab}, {Esc}, {Backspace}, {Delete}, {Up}, {Down}, {Left}, {Right}, {Home}, {End}, \
                  {PageUp}, {PageDown}, {F1}…{F12}, {Ctrl+C} (Ctrl and any letter), and {wait 500} to \
@@ -988,6 +1139,17 @@ fn spec(name: &str) -> Option<ToolSpec> {
         description: description.to_string(),
         parameters,
     })
+}
+
+/// What a yes on a tool's approval card runs, where both screens say it
+/// in the same words: the browser's (`view_page`) and the terminal
+/// viewer's (`view_terminal_app`). `None`: the card says nothing extra.
+pub fn card_note(tool: &str) -> Option<&'static str> {
+    match tool {
+        "view_page" => Some(crate::browser::CARD_NOTE),
+        "view_terminal_app" => Some(crate::termview::CARD_NOTE),
+        _ => None,
+    }
 }
 
 /// Tools this role may be offered at all.
@@ -1381,6 +1543,7 @@ fn read_many(reads: &[Value], ctx: &ToolContext) -> Result<ToolOutput> {
         parts,
         unanswered: false,
         masked: 0,
+        whole: None,
     })
 }
 
@@ -2794,9 +2957,14 @@ mod tests {
         assert_eq!(out.full.as_deref(), Some(whole.as_str()));
         // A note Ryter adds after the cut stays after it.
         out.text.push_str("\n[Ryter] a note");
-        let saved = save_full_output(&mut out, &out_dir, "call/1:x")
-            .unwrap()
-            .unwrap();
+        let saved = save_full_output(
+            &mut out,
+            &out_dir,
+            "call/1:x",
+            &mut crate::redact::Redactor::new(false),
+        )
+        .unwrap()
+        .unwrap();
         let path = std::fs::canonicalize(out_dir.join("call_1_x.txt")).unwrap();
         assert_eq!(saved.path, path);
         assert_eq!(saved.bytes, whole.len() as u64);
@@ -2822,9 +2990,14 @@ mod tests {
         // the model was pointed at, still holds what it was told.
         let other: String = (1..=20_000).map(|n| format!("other {n}\n")).collect();
         let mut again = ToolOutput::ok(other.clone());
-        let second = save_full_output(&mut again, &out_dir, "call/1:x")
-            .unwrap()
-            .unwrap();
+        let second = save_full_output(
+            &mut again,
+            &out_dir,
+            "call/1:x",
+            &mut crate::redact::Redactor::new(false),
+        )
+        .unwrap()
+        .unwrap();
         let second_path = std::fs::canonicalize(out_dir.join("call_1_x-2.txt")).unwrap();
         assert_eq!(second.path, second_path);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), whole);
@@ -2838,17 +3011,27 @@ mod tests {
             again.text
         );
         let mut third = ToolOutput::ok(other.clone());
-        let third = save_full_output(&mut third, &out_dir, "call/1:x")
-            .unwrap()
-            .unwrap();
+        let third = save_full_output(
+            &mut third,
+            &out_dir,
+            "call/1:x",
+            &mut crate::redact::Redactor::new(false),
+        )
+        .unwrap()
+        .unwrap();
         assert!(third.path.ends_with("call_1_x-3.txt"), "{:?}", third.path);
         // Small: nothing written, nothing said.
         let mut small = ToolOutput::ok("fine");
         assert!(small.full.is_none());
         assert!(
-            save_full_output(&mut small, &dir.path().join("s2/out"), "c")
-                .unwrap()
-                .is_none()
+            save_full_output(
+                &mut small,
+                &dir.path().join("s2/out"),
+                "c",
+                &mut crate::redact::Redactor::new(false)
+            )
+            .unwrap()
+            .is_none()
         );
         assert!(!dir.path().join("s2/out").exists());
         assert_eq!(small.text, "fine");
@@ -2866,16 +3049,122 @@ mod tests {
         std::fs::write(&target, "keep").unwrap();
         std::os::unix::fs::symlink(&target, out_dir.join("c1.txt")).unwrap();
         let mut out = ToolOutput::ok("x".repeat(MAX_TOOL_OUTPUT_BYTES + 10));
-        let saved = save_full_output(&mut out, &out_dir, "c1").unwrap().unwrap();
+        let saved = save_full_output(
+            &mut out,
+            &out_dir,
+            "c1",
+            &mut crate::redact::Redactor::new(false),
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
         assert!(saved.path.ends_with("c1-2.txt"), "{:?}", saved.path);
         assert!(std::fs::symlink_metadata(&saved.path).unwrap().is_file());
         // A link that points nowhere is not followed into a new file.
         std::os::unix::fs::symlink(dir.path().join("made.txt"), out_dir.join("c2.txt")).unwrap();
         let mut out = ToolOutput::ok("x".repeat(MAX_TOOL_OUTPUT_BYTES + 10));
-        let saved = save_full_output(&mut out, &out_dir, "c2").unwrap().unwrap();
+        let saved = save_full_output(
+            &mut out,
+            &out_dir,
+            "c2",
+            &mut crate::redact::Redactor::new(false),
+        )
+        .unwrap()
+        .unwrap();
         assert!(!dir.path().join("made.txt").exists());
         assert!(saved.path.ends_with("c2-2.txt"), "{:?}", saved.path);
+    }
+
+    /// A command that prints more than is kept in memory while it runs
+    /// (`CAPTURE_BYTES`) is still saved whole: what memory drops goes to
+    /// an unnamed file in the session's `out/` folder as it is read, and
+    /// the saved file is every byte the command printed, stdout and
+    /// stderr, in the order the text gives them. Without a session folder
+    /// to spill to, the middle is gone, and nothing claims to be whole.
+    #[cfg(unix)]
+    #[test]
+    fn a_command_past_the_capture_is_saved_whole() {
+        let dir = TempDir::new().unwrap();
+        let mut c = ctx(Role::Build, dir.path());
+        c.notes_dir = dir.path().join("s1/notes");
+        std::fs::create_dir_all(&c.notes_dir).unwrap();
+        let out_dir = dir.path().join("s1/out");
+        let cmd = "seq 1 400000; echo oops >&2; exit 3";
+        let mut out = execute("bash", &json!({ "command": cmd }), &c).unwrap();
+        let printed: String = (1..=400_000).map(|n| format!("{n}\n")).collect();
+        assert!(printed.len() > shell::CAPTURE_BYTES);
+        assert!(out.is_error);
+        assert!(out.whole.is_some(), "spilled");
+        let saved = save_full_output(
+            &mut out,
+            &out_dir,
+            "big",
+            &mut crate::redact::Redactor::new(false),
+        )
+        .unwrap()
+        .unwrap();
+        let expected = format!("{printed}\noops\n[exit 3]");
+        let got = std::fs::read_to_string(&saved.path).unwrap();
+        assert_eq!(got.len(), expected.len());
+        assert!(got == expected, "the saved file is not the whole output");
+        assert_eq!(saved.bytes, expected.len() as u64);
+        assert!(!got.contains("elided while reading"));
+        assert!(
+            out.text.contains("the whole output is saved at"),
+            "{}",
+            out.text
+        );
+        // The spill files had no names; only the saved output is there.
+        let names: Vec<_> = std::fs::read_dir(&out_dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["big.txt"]);
+        // No session folder: no claim.
+        let plain = ctx(Role::Build, dir.path());
+        let out = execute("bash", &json!({ "command": "seq 1 400000" }), &plain).unwrap();
+        assert!(out.full.is_none() && out.whole.is_none());
+        assert!(out.text.contains("narrow the command"), "{}", out.text);
+    }
+
+    /// A secret a command prints in the middle of an output too long to
+    /// keep in memory, spilled to disk while it ran and never in the
+    /// model's copy, is masked in the saved file too: masked as the whole
+    /// is copied, by the session's values, a known one and one found by
+    /// its shape alike. Everything else is saved as it was printed.
+    #[cfg(unix)]
+    #[test]
+    fn a_secret_in_the_spilled_middle_is_masked_in_the_saved_file() {
+        let dir = TempDir::new().unwrap();
+        let mut c = ctx(Role::Build, dir.path());
+        c.notes_dir = dir.path().join("s1/notes");
+        std::fs::create_dir_all(&c.notes_dir).unwrap();
+        let out_dir = dir.path().join("s1/out");
+        let token = format!("ghp_{}", "Ab3dE5gH7jK9mN1pQ3sT5vW7yZ9bC1dE3fG5");
+        let known = "Xq7pLm2Rt9Vw4Ks8Zn3Bc6Hd1Fg5Jy0QaWeRtYuIo";
+        let cmd =
+            format!("seq 1 300000; echo 'token {token}'; echo 'db {known}'; seq 300001 600000");
+        let mut out = execute("bash", &json!({ "command": cmd }), &c).unwrap();
+        assert!(out.whole.is_some(), "spilled");
+        // Both are in the middle: the model's copy never held them.
+        assert!(!out.text.contains(&token) && !out.text.contains(known));
+        let mut r = crate::redact::Redactor::new(true);
+        r.learn_env([("DB_PASSWORD".to_string(), known.to_string())]);
+        r.mask_output(&mut out);
+        let saved = save_full_output(&mut out, &out_dir, "big", &mut r)
+            .unwrap()
+            .unwrap();
+        let got = std::fs::read_to_string(&saved.path).unwrap();
+        assert!(!got.contains(&token), "the token is saved unmasked");
+        assert!(!got.contains(known), "the known value is saved unmasked");
+        assert!(got.contains("\ntoken «secret:1»\n"), "found by its shape");
+        assert!(got.contains("\ndb «secret:DB_PASSWORD»\n"), "known");
+        let numbers: String = (1..=600_000).map(|n| format!("{n}\n")).collect();
+        let without = got
+            .replace("token «secret:1»\n", "")
+            .replace("db «secret:DB_PASSWORD»\n", "");
+        assert!(without == numbers, "the rest is not as it was printed");
+        assert_eq!(saved.bytes, got.len() as u64);
     }
 
     /// A multibyte file must not panic the head/tail split.

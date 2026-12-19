@@ -427,6 +427,12 @@ fn deny_narrows_even_under_yolo() {
     let out = place.run(&["-p", "make it", "--json", "--yolo", "--deny", "touch *"]);
     assert_eq!(code(&out), 0, "{}", String::from_utf8_lossy(&out.stderr));
     assert!(!place.project.path().join("made.txt").exists());
+    // What took effect is said on stderr before the turn.
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("ryter: --deny \"touch *\" (commands)"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let (all, _) = lines(&out);
     let result = all
         .iter()
@@ -443,9 +449,68 @@ fn deny_narrows_even_under_yolo() {
         Reply::Text("done"),
     ]);
     let place = Place::new(&base);
-    let out = place.run(&["-p", "write", "--json", "--deny", "edit"]);
+    let out = place.run(&["-p", "write", "--json", "--deny", " Edit "]);
     assert_eq!(code(&out), 0, "{}", String::from_utf8_lossy(&out.stderr));
     assert!(!place.project.path().join("b.txt").exists());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("ryter: --deny edit (the project's files)"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // An editing tool's name refuses edits, as `edit` does.
+    let (base, _seen) = stand_in(vec![
+        Reply::Call(
+            "write",
+            serde_json::json!({"path": "c.txt", "content": "x"}),
+        ),
+        Reply::Text("done"),
+    ]);
+    let place = Place::new(&base);
+    let out = place.run(&["-p", "write", "--json", "--deny", "write"]);
+    assert_eq!(code(&out), 0, "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(!place.project.path().join("c.txt").exists());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains(
+            "ryter: --deny \"write\" (the project's files: Ryter's edit tools are refused)"
+        ),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // `patch` is a command too: both, said on stderr.
+    let (base, _seen) = stand_in(vec![Reply::Text("done")]);
+    let place = Place::new(&base);
+    let out = place.run(&["-p", "x", "--json", "--deny", "patch"]);
+    assert_eq!(code(&out), 0, "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains(
+            "ryter: --deny \"patch\" (commands, and the project's files: Ryter's edit tools \
+             are refused)"
+        ),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // A name that is also a command stays a command pattern.
+    let out = place.run(&["-p", "x", "--json", "--deny", "grep"]);
+    assert_eq!(code(&out), 0, "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("ryter: --deny \"grep\" (commands)\n"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // Any other of Ryter's tools refuses nothing, so the run is refused
+    // before anything runs.
+    for tool in ["read_file", "web_fetch", "view_terminal_app"] {
+        let out = place.run(&["-p", "x", "--json", "--deny", tool]);
+        assert_eq!(code(&out), 1, "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(&format!(
+                "--deny takes a command pattern or edit; {tool} is one of Ryter's tools, \
+                 which --deny doesn't refuse"
+            )),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
     // Without -p it is refused.
     assert_ne!(code(&place.run(&["--deny", "x"])), 0);
 

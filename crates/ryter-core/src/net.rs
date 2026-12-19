@@ -10,10 +10,11 @@
 //!   when set, as OpenSSL reads them), plus a CA file named in settings
 //!   (`[network] ca_file`). A root that rustls can't read is skipped and
 //!   counted, never fatal.
-//! - **Proxy.** With nothing set, reqwest reads `HTTPS_PROXY`,
-//!   `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY` as it always has. A proxy in
-//!   settings (`[network] proxy`) wins over them, `none` turns every proxy
-//!   off, and `[network] no_proxy` replaces `NO_PROXY`.
+//! - **Proxy.** With nothing set, `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`
+//!   and `NO_PROXY` are read as reqwest reads them. A proxy in settings
+//!   (`[network] proxy`) wins over them, `none` turns every proxy off, and
+//!   `[network] no_proxy` replaces `NO_PROXY`. Loopback (a local runtime)
+//!   never goes through a proxy, whatever the lists say.
 //!
 //! Nothing here sends anything anywhere: [`reach`] is the doctor's own
 //! request to the active connection, made when the doctor is opened.
@@ -182,6 +183,10 @@ pub fn read_ca_file(path: &Path) -> Result<Roots, String> {
     Ok(roots)
 }
 
+/// What a proxy set up here always skips: this machine, by name and by
+/// its loopback addresses.
+const LOOPBACK: &str = "localhost,127.0.0.0/8,::1";
+
 /// A proxy as typed, made whole: a bare `host:port` is `http://host:port`,
 /// any of `none`, `off`, `direct` is [`PROXY_OFF`], and empty is none set.
 /// `Err` says what is wrong, in the words both screens show.
@@ -229,11 +234,13 @@ pub fn tidy_no_proxy(raw: &str) -> Option<String> {
 /// the first `:` and the last `@` of its user part. It is found in the text
 /// as written, so an address with no scheme (`user:pass@proxy:3128`, which
 /// reqwest reads as `http://`) or one that doesn't parse is covered too.
-fn password_span(url: &str) -> Option<std::ops::Range<usize>> {
+/// The last `@` anywhere after the scheme ends the user part, so a
+/// password holding `@` or `/` (`p@ss`, `pa/ss`) is taken whole: a proxy
+/// address has no path to hold one.
+pub(crate) fn password_span(url: &str) -> Option<std::ops::Range<usize>> {
     let start = url.find("://").map_or(0, |i| i + 3);
     let rest = &url[start..];
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let at = rest[..end].rfind('@')?;
+    let at = rest.rfind('@')?;
     let colon = rest[..at].find(':')?;
     Some(start + colon + 1..start + at)
 }
@@ -262,18 +269,90 @@ pub fn restore_password(typed: &str, saved: Option<&str>) -> String {
     }
 }
 
-/// `text` with `url`'s password (if it has one) put as `***`: for an
-/// error that may quote the address it is about.
+/// `text` with `url`'s password (if it has one) put as `***`, in each
+/// form [`proxy_passwords`] gives: for an error that may quote the address
+/// it is about.
 fn hide_password(text: &str, url: &str) -> String {
-    match password_span(url) {
-        Some(r) if !r.is_empty() => text.replace(&url[r], "***"),
-        _ => text.to_string(),
+    proxy_passwords(url).iter().fold(text.to_string(), |t, pw| {
+        crate::diag::scrub::replace_exact(&t, pw, "***")
+    })
+}
+
+/// A proxy address's password in each form it may be seen in: as written
+/// ([`password_span`]), as a URL prints it (`pa ss` as `pa%20ss`), and
+/// with its `%`-escapes read (`p%40ss` as `p@ss`). None for an address
+/// without one, or with the screens' `***` stand-in. For the log and a
+/// bug report to take out word for word, however short.
+pub fn proxy_passwords(url: &str) -> Vec<String> {
+    let url = url.trim();
+    let Some(r) = password_span(url) else {
+        return Vec::new();
+    };
+    let raw = &url[r];
+    if raw.is_empty() || raw == "***" {
+        return Vec::new();
     }
+    let mut out = vec![raw.to_string()];
+    let full = if url.contains("://") {
+        url.to_string()
+    } else {
+        format!("http://{url}")
+    };
+    if let Some(p) = reqwest::Url::parse(&full)
+        .ok()
+        .and_then(|u| u.password().map(str::to_string))
+    {
+        out.push(p);
+    }
+    for p in out.clone() {
+        out.push(percent_decoded(&p));
+    }
+    out.sort();
+    out.dedup();
+    out.retain(|p| !p.is_empty());
+    out
+}
+
+/// `text` with each `%XX` escape read as its byte.
+fn percent_decoded(text: &str) -> String {
+    let b = text.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| (c as char).to_digit(16);
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Every proxy password Ryter may be given: the settings' (`proxy`), and
+/// the environment's (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`), each in
+/// every form [`proxy_passwords`] gives.
+pub fn proxy_secrets(proxy: Option<&str>, env: &ProcessEnv) -> Vec<String> {
+    [
+        proxy,
+        env.https_proxy.as_deref(),
+        env.http_proxy.as_deref(),
+        env.all_proxy.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .flat_map(proxy_passwords)
+    .collect()
 }
 
 #[derive(Clone)]
 enum ProxyPlan {
-    /// Nothing set: reqwest reads the environment, as it always has.
+    /// No proxy set here or in the environment's variables: reqwest's own
+    /// reading (the system's settings, where it has them).
     Environment,
     /// `none`: every request goes direct.
     Off,
@@ -326,7 +405,13 @@ impl Net {
             None => None,
         };
         let no_proxy = no_proxy_set.clone().or_else(|| env.no_proxy.clone());
-        let bypass = || no_proxy.as_deref().and_then(reqwest::NoProxy::from_string);
+        // A proxy Ryter sets up never takes loopback: a local runtime is
+        // asked directly, whatever list the user named.
+        let with_loopback = match no_proxy.as_deref() {
+            Some(n) => format!("{n},{LOOPBACK}"),
+            None => LOOPBACK.to_string(),
+        };
+        let bypass = || reqwest::NoProxy::from_string(&with_loopback);
         let except = no_proxy
             .as_deref()
             .map(|n| format!(" · not for {n}"))
@@ -346,9 +431,10 @@ impl Net {
                     (ProxyPlan::Environment, "none (direct)".to_string())
                 }
             },
-            // Only `no_proxy` set: the environment's proxies, made here so
-            // the list in settings is the one they skip.
-            None if no_proxy_set.is_some() && env.any_proxy() => {
+            // No proxy in settings: the environment's proxies, made here so
+            // the list they skip is the settings' `no_proxy` (else
+            // `NO_PROXY`), with loopback always.
+            None if env.any_proxy() => {
                 let mut list = Vec::new();
                 let mut said = Vec::new();
                 let mut add =
@@ -372,29 +458,14 @@ impl Net {
                 });
                 add(&env.http_proxy, "HTTP_PROXY", |u| reqwest::Proxy::http(u));
                 add(&env.all_proxy, "ALL_PROXY", |u| reqwest::Proxy::all(u));
-                (
-                    ProxyPlan::Use(list),
-                    format!("{}{except}", said.join(" · ")),
-                )
-            }
-            None => {
-                let mut said = Vec::new();
-                for (v, name) in [
-                    (&env.https_proxy, "HTTPS_PROXY"),
-                    (&env.http_proxy, "HTTP_PROXY"),
-                    (&env.all_proxy, "ALL_PROXY"),
-                ] {
-                    if let Some(u) = v {
-                        said.push(format!("{} ({name})", shown_proxy(u)));
-                    }
-                }
                 let text = if said.is_empty() {
                     "none (direct)".to_string()
                 } else {
                     format!("{}{except}", said.join(" · "))
                 };
-                (ProxyPlan::Environment, text)
+                (ProxyPlan::Use(list), text)
             }
+            None => (ProxyPlan::Environment, "none (direct)".to_string()),
         };
         Self {
             system,
@@ -508,6 +579,9 @@ static GENERATION: AtomicU64 = AtomicU64::new(0);
 /// already made rebuilds its client before its next request
 /// ([`generation`]).
 pub fn configure(cfg: &NetworkConfig) {
+    // The log takes the new proxy's password out from now, however short;
+    // an earlier one stays known.
+    crate::diag::log::add_exact_secrets(proxy_secrets(cfg.proxy.as_deref(), &ProcessEnv::read()));
     let net = Arc::new(Net::from_config(cfg));
     if let Ok(mut cur) = CURRENT.write() {
         *cur = Some(net);
@@ -600,21 +674,27 @@ pub fn reach(net: &Net, url: &str, timeout: Duration) -> Result<(u16, u128), Str
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use rustls::pki_types::pem::PemObject;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::{TcpListener, TcpStream};
     use std::sync::atomic::AtomicUsize;
 
-    /// A CA, and a certificate for 127.0.0.1 and localhost it signed.
-    struct Pki {
-        ca_pem: String,
+    /// A name for the test server that is not loopback's, so a proxy
+    /// takes it: the client reads it as 127.0.0.1 ([`get`]), and so does
+    /// [`connect_proxy`].
+    const AWAY: &str = "proxied.test";
+
+    /// A CA, and a certificate for 127.0.0.1, localhost and [`AWAY`] it
+    /// signed.
+    pub(crate) struct Pki {
+        pub(crate) ca_pem: String,
         cert_der: Vec<u8>,
         key_der: Vec<u8>,
     }
 
-    fn pki() -> Pki {
+    pub(crate) fn pki() -> Pki {
         use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair, KeyUsagePurpose};
         let ca_key = KeyPair::generate().unwrap();
         let mut ca = CertificateParams::new(Vec::<String>::new()).unwrap();
@@ -624,8 +704,12 @@ mod tests {
             .push(rcgen::DnType::CommonName, "Ryter test CA");
         let ca_cert = ca.self_signed(&ca_key).unwrap();
         let key = KeyPair::generate().unwrap();
-        let leaf =
-            CertificateParams::new(vec!["localhost".to_string(), "127.0.0.1".to_string()]).unwrap();
+        let leaf = CertificateParams::new(vec![
+            "localhost".to_string(),
+            "127.0.0.1".to_string(),
+            AWAY.to_string(),
+        ])
+        .unwrap();
         let cert = leaf.signed_by(&key, &ca_cert, &ca_key).unwrap();
         Pki {
             ca_pem: ca_cert.pem(),
@@ -636,7 +720,7 @@ mod tests {
 
     /// An HTTPS server on 127.0.0.1 answering every request `200 hello`,
     /// on threads of its own; its port.
-    fn https_server(pki: &Pki) -> u16 {
+    pub(crate) fn https_server(pki: &Pki) -> u16 {
         use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let config = rustls::ServerConfig::builder_with_provider(provider)
@@ -713,6 +797,10 @@ mod tests {
                         let _ = c.write_all(b"HTTP/1.1 405 Method Not Allowed\r\n\r\n");
                         return;
                     };
+                    let target = match target.strip_prefix(AWAY) {
+                        Some(port) => format!("127.0.0.1{port}"),
+                        None => target.to_string(),
+                    };
                     let Ok(upstream) = TcpStream::connect(target) else {
                         let mut c = client;
                         let _ = c.write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n");
@@ -745,6 +833,7 @@ mod tests {
         let client = net
             .apply_blocking(reqwest::blocking::Client::builder())
             .timeout(Duration::from_secs(10))
+            .resolve(AWAY, ([127, 0, 0, 1], 0).into())
             .build()
             .map_err(|e| describe(&e))?;
         let mut body = String::new();
@@ -806,12 +895,13 @@ mod tests {
     }
 
     /// The proxy in settings carries the request (a CONNECT tunnel), and a
-    /// host on the no_proxy list goes around it.
+    /// host on the no_proxy list goes around it. Loopback goes around it
+    /// with no list at all.
     #[test]
     fn the_proxy_is_used_and_no_proxy_goes_around_it() {
         let pki = pki();
         let port = https_server(&pki);
-        let url = format!("https://127.0.0.1:{port}/");
+        let url = format!("https://{AWAY}:{port}/");
         let dir = tempfile::tempdir().unwrap();
         let ca = dir.path().join("ca.pem");
         std::fs::write(&ca, &pki.ca_pem).unwrap();
@@ -821,6 +911,14 @@ mod tests {
         assert!(through.proxied());
         assert_eq!(get(&through, &url).unwrap(), "hello");
         assert_eq!(used.load(Ordering::SeqCst), 1, "one tunnel");
+        // This machine is asked directly, by any of its names.
+        for local in [
+            format!("https://127.0.0.1:{port}/"),
+            format!("https://localhost:{port}/"),
+        ] {
+            assert_eq!(get(&through, &local).unwrap(), "hello", "{local}");
+        }
+        assert_eq!(used.load(Ordering::SeqCst), 1, "loopback went direct");
         assert!(
             through
                 .proxy_line()
@@ -832,15 +930,19 @@ mod tests {
         let around = net(&settings(
             Some(&ca),
             Some(&proxy),
-            Some("example.org, 127.0.0.1"),
+            Some(&format!("example.org, {AWAY}")),
         ));
         assert_eq!(get(&around, &url).unwrap(), "hello");
+        assert_eq!(
+            get(&around, &format!("https://127.0.0.1:{port}/")).unwrap(),
+            "hello"
+        );
         assert_eq!(used.load(Ordering::SeqCst), 1, "no_proxy went direct");
         assert!(
             around
                 .proxy_line()
                 .1
-                .ends_with("not for example.org,127.0.0.1")
+                .ends_with(&format!("not for example.org,{AWAY}"))
         );
     }
 
@@ -850,14 +952,14 @@ mod tests {
     fn the_environment_proxy_follows_the_settings() {
         let pki = pki();
         let port = https_server(&pki);
-        let url = format!("https://127.0.0.1:{port}/");
+        let url = format!("https://{AWAY}:{port}/");
         let dir = tempfile::tempdir().unwrap();
         let ca = dir.path().join("ca.pem");
         std::fs::write(&ca, &pki.ca_pem).unwrap();
         let (proxy_port, used) = connect_proxy();
         let env = ProcessEnv {
             https_proxy: Some(format!("http://127.0.0.1:{proxy_port}")),
-            no_proxy: Some("127.0.0.1".into()),
+            no_proxy: Some(AWAY.into()),
             ..ProcessEnv::default()
         };
         // NO_PROXY names the server: direct, as reqwest reads it.
@@ -879,7 +981,28 @@ mod tests {
         assert_eq!(get(&off, &url).unwrap(), "hello");
         assert_eq!(used.load(Ordering::SeqCst), 1, "none goes direct");
         let said = Net::build(&only_ca, &env, None);
-        assert!(said.proxy_line().1.contains("not for 127.0.0.1"));
+        assert!(said.proxy_line().1.contains(&format!("not for {AWAY}")));
+        // NO_PROXY sends it direct, and loopback with it.
+        assert_eq!(get(&said, &url).unwrap(), "hello");
+        assert_eq!(
+            get(&said, &format!("https://127.0.0.1:{port}/")).unwrap(),
+            "hello"
+        );
+        assert_eq!(used.load(Ordering::SeqCst), 1, "NO_PROXY went direct");
+        // With no list at all, the environment's proxy takes the request,
+        // but never loopback.
+        let bare = ProcessEnv {
+            no_proxy: None,
+            ..env.clone()
+        };
+        let n = Net::build(&only_ca, &bare, None);
+        assert_eq!(get(&n, &url).unwrap(), "hello");
+        assert_eq!(used.load(Ordering::SeqCst), 2, "the environment's proxy");
+        assert_eq!(
+            get(&n, &format!("https://localhost:{port}/")).unwrap(),
+            "hello"
+        );
+        assert_eq!(used.load(Ordering::SeqCst), 2, "loopback went direct");
     }
 
     #[test]
@@ -912,6 +1035,8 @@ mod tests {
             "alice:***@proxy.corp:3128"
         );
         assert_eq!(shown_proxy("http://a:b@c@p:1/"), "http://a:***@p:1");
+        assert_eq!(shown_proxy("http://a:pa/ss@p:1"), "http://a:***@p:1");
+        assert_eq!(shown_proxy("a:pa/s@s@p:1"), "a:***@p:1");
         assert_eq!(shown_proxy("http://me@proxy:3128"), "http://me@proxy:3128");
         assert_eq!(shown_proxy("proxy:3128"), "proxy:3128");
         let saved = Some("http://alice:S3cret@proxy.corp:3128");
@@ -924,6 +1049,22 @@ mod tests {
             "http://alice:new@proxy.corp:3128"
         );
         assert_eq!(restore_password("alice:***@p:1", None), "alice:***@p:1");
+        // A short password goes from an error only as the address's
+        // password, not from the words around it (#243's third review).
+        assert_eq!(
+            hide_password(
+                "the test failed at http://alice:test@p:1 (send a request)",
+                "http://alice:test@p:1"
+            ),
+            "the test failed at http://alice:***@p:1 (send a request)"
+        );
+        assert_eq!(
+            hide_password(
+                "https://example.org//a via http://alice://@p",
+                "http://alice://@p"
+            ),
+            "https://example.org//a via http://alice:***@p"
+        );
         // A setting that doesn't read never says its password either.
         let bad = check_proxy("http://alice:S3cret@proxy:99999").unwrap_err();
         assert!(

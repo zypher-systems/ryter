@@ -29,6 +29,13 @@ use crate::llm::Message;
 /// The largest image sent, in bytes: 5 MB once base64-encoded, the most
 /// Anthropic takes for one image.
 pub const IMAGE_MAX_BYTES: u64 = 5 * 1024 * 1024 * 3 / 4;
+/// The most any one part may be, image or PDF: what a reader of bytes of
+/// a kind it doesn't know yet stops at.
+pub const LARGEST_BYTES: u64 = if PDF_MAX_BYTES > IMAGE_MAX_BYTES {
+    PDF_MAX_BYTES
+} else {
+    IMAGE_MAX_BYTES
+};
 /// The widest or tallest image sent, in pixels (Anthropic's limit).
 pub const IMAGE_MAX_SIDE: u32 = 8_000;
 /// The largest PDF sent, in bytes. Anthropic takes a request of up to 32 MB
@@ -387,14 +394,10 @@ pub fn from_bytes(name: &str, bytes: &[u8]) -> Result<Part, String> {
         return Err(format!("{name} is not a PNG, JPEG, GIF, WebP or PDF file"));
     };
     let size = bytes.len() as u64;
-    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+    // The limits first: nothing over them is encoded.
     if media_type == "application/pdf" {
         if size > PDF_MAX_BYTES {
-            return Err(format!(
-                "{name} is {}; a PDF is sent up to {}",
-                size_label(size),
-                size_label(PDF_MAX_BYTES)
-            ));
+            return Err(too_big(name, size, true));
         }
         let pages = pdf_pages(bytes);
         if pages > PDF_MAX_PAGES {
@@ -406,7 +409,7 @@ pub fn from_bytes(name: &str, bytes: &[u8]) -> Result<Part, String> {
             name: name.into(),
             media_type: media_type.into(),
             bytes: size,
-            data: Some(encoded),
+            data: Some(base64::engine::general_purpose::STANDARD.encode(bytes)),
             path: None,
             width: None,
             height: None,
@@ -414,12 +417,7 @@ pub fn from_bytes(name: &str, bytes: &[u8]) -> Result<Part, String> {
         }));
     }
     if size > IMAGE_MAX_BYTES {
-        return Err(format!(
-            "{name} is {}; an image is sent up to {} (5 MB once encoded, the most Anthropic takes). \
-             Make it smaller first",
-            size_label(size),
-            size_label(IMAGE_MAX_BYTES)
-        ));
+        return Err(too_big(name, size, false));
     }
     let (width, height) = dimensions(media_type, bytes).unzip();
     if let (Some(w), Some(h)) = (width, height) {
@@ -433,12 +431,31 @@ pub fn from_bytes(name: &str, bytes: &[u8]) -> Result<Part, String> {
         name: name.into(),
         media_type: media_type.into(),
         bytes: size,
-        data: Some(encoded),
+        data: Some(base64::engine::general_purpose::STANDARD.encode(bytes)),
         path: None,
         width,
         height,
         pages: None,
     }))
+}
+
+/// Why `name`, of `size` bytes, is not sent: over the PDF's limit or the
+/// image's. Every reader says it in these words.
+pub fn too_big(name: &str, size: u64, pdf: bool) -> String {
+    if pdf {
+        format!(
+            "{name} is {}; a PDF is sent up to {}",
+            size_label(size),
+            size_label(PDF_MAX_BYTES)
+        )
+    } else {
+        format!(
+            "{name} is {}; an image is sent up to {} (5 MB once encoded, the most Anthropic takes). \
+             Make it smaller first",
+            size_label(size),
+            size_label(IMAGE_MAX_BYTES)
+        )
+    }
 }
 
 /// A file as a part, named by its file name. See [`from_bytes`].
@@ -471,9 +488,21 @@ pub fn from_path(path: &Path) -> Result<Part, String> {
 }
 
 /// The image a tool returned (an MCP `image` block), base64 as it came.
+///
+/// One over the limit is refused by its decoded length, reckoned from the
+/// base64's before anything is decoded: a server's huge block is never
+/// held twice over.
 pub fn from_base64(name: &str, media_type: &str, data: &str) -> Result<Part, String> {
+    let data = data.trim();
+    let pdf = media_type.eq_ignore_ascii_case("application/pdf");
+    let cap = if pdf { PDF_MAX_BYTES } else { IMAGE_MAX_BYTES };
+    let decoded = base64_decoded_len(data);
+    if decoded > cap {
+        let shown = if name.is_empty() { "the image" } else { name };
+        return Err(too_big(shown, decoded, pdf));
+    }
     let bytes = base64::engine::general_purpose::STANDARD
-        .decode(data.trim())
+        .decode(data)
         .map_err(|e| format!("the image's data is not base64: {e}"))?;
     match from_bytes(name, &bytes) {
         Ok(part) => Ok(part),
@@ -484,6 +513,14 @@ pub fn from_base64(name: &str, media_type: &str, data: &str) -> Result<Part, Str
         )),
         Err(e) => Err(e),
     }
+}
+
+/// How many bytes standard base64 `data` decodes to: three for every
+/// four characters, less its padding.
+fn base64_decoded_len(data: &str) -> u64 {
+    let len = data.len() as u64;
+    let pad = data.bytes().rev().take_while(|b| *b == b'=').count().min(2) as u64;
+    (len / 4 * 3 + (len % 4).saturating_sub(1)).saturating_sub(pad)
 }
 
 /// What a wire carries besides text.
@@ -793,6 +830,40 @@ pub(crate) mod tests {
         let why = from_bytes("wide.png", &wide).unwrap_err();
         assert!(why.contains("9000×10"), "{why}");
         assert!(from_bytes("notes.txt", b"hello").is_err());
+        // A PDF over its own limit too, before its pages are counted.
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        pdf.resize(PDF_MAX_BYTES as usize + 1, b' ');
+        let why = from_bytes("big.pdf", &pdf).unwrap_err();
+        assert!(why.contains("a PDF is sent up to"), "{why}");
+    }
+
+    /// A tool's base64 image over the limit is refused by the length it
+    /// would decode to, before it is decoded: a block that isn't even
+    /// base64 is still refused by its size (#243's review).
+    #[test]
+    fn a_tools_image_over_the_limit_is_refused_before_decoding() {
+        use base64::Engine;
+        let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+        for n in [0usize, 1, 2, 3, 4, 5, 100, 101, 102] {
+            let enc = b64(&vec![7u8; n]);
+            assert_eq!(base64_decoded_len(&enc), n as u64, "{n}");
+            let bare = enc.trim_end_matches('=');
+            assert_eq!(base64_decoded_len(bare), n as u64, "{n} unpadded");
+        }
+        let mut at_cap = png_header(100, 100);
+        at_cap.resize(IMAGE_MAX_BYTES as usize, 0);
+        assert!(from_base64("", "image/png", &b64(&at_cap)).is_ok());
+        at_cap.push(0);
+        let why = from_base64("", "image/png", &b64(&at_cap)).unwrap_err();
+        assert!(why.contains("the image is 3.8 MB"), "{why}");
+        // Not base64 at all, and over: refused by its size, not decoded.
+        let junk = "!".repeat((IMAGE_MAX_BYTES as usize + 1) * 4 / 3 + 4);
+        let why = from_base64("", "image/png", &junk).unwrap_err();
+        assert!(why.contains("an image is sent up to"), "{why}");
+        // A PDF the server names as one has the PDF's limit.
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        pdf.resize(IMAGE_MAX_BYTES as usize + 1, b' ');
+        assert!(from_base64("", "application/pdf", &b64(&pdf)).is_ok());
     }
 
     #[test]

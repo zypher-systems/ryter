@@ -240,9 +240,19 @@ pub const COMMIT_HELD_KEYS: &str = "enter commit anyway · n back";
 pub const PROJECT_HOOK_TAG: &str = "project";
 /// What that tag means.
 pub const PROJECT_HOOK_ABOUT: &str = "From this project's .ryter/config.toml: its approve is never taken, and it isn't saved to your hooks.";
-/// What both screens say to removing a project's hook.
+/// What both screens say to removing a project's hook: nothing is removed.
 pub const PROJECT_HOOK_KEPT: &str =
-    "That hook is the project's: remove it from .ryter/config.toml, not here.";
+    "That hook is the project's: change or remove it in the project's .ryter/config.toml.";
+
+/// What an MCP server from a trusted project's `.ryter/config.toml` is
+/// tagged in both screens' server lists.
+pub const PROJECT_SERVER_TAG: &str = "project";
+/// What that tag means.
+pub const PROJECT_SERVER_ABOUT: &str = "From this project's .ryter/config.toml: it runs in this project only, and it isn't saved to your servers.";
+/// What both screens, and `ryter mcp`, say to changing or removing a
+/// project's server: nothing is changed.
+pub const PROJECT_SERVER_KEPT: &str =
+    "That server is the project's: change or remove it in the project's .ryter/config.toml.";
 
 /// All of it, for a screen that takes its words as data (the window).
 pub fn all() -> serde_json::Value {
@@ -264,17 +274,24 @@ pub fn all() -> serde_json::Value {
         "prompt_file_title": PROMPT_FILE_TITLE,
         "prompt_file_note": PROMPT_FILE_NOTE,
         "context_parts_head": CONTEXT_PARTS_HEAD,
-        // 0.80.0: the pre-commit secret check; #237: a project's hooks.
+        // 0.80.0: the pre-commit secret check.
         "commit_held": {
             "note": COMMIT_HELD_NOTE,
             "nothing": COMMIT_HELD_NOTHING,
             "anyway": COMMIT_ANYWAY,
             "back": COMMIT_BACK,
         },
+        // #237: a trusted project's hooks.
         "project_hook": {
             "tag": PROJECT_HOOK_TAG,
             "about": PROJECT_HOOK_ABOUT,
             "kept": PROJECT_HOOK_KEPT,
+        },
+        // A trusted project's MCP servers.
+        "project_server": {
+            "tag": PROJECT_SERVER_TAG,
+            "about": PROJECT_SERVER_ABOUT,
+            "kept": PROJECT_SERVER_KEPT,
         },
         "runtime_mark": ryter_core::llm::runtime::RUNTIME_MARK,
         // 0.77.0: `/effort`, and the prompt cache's rows.

@@ -349,6 +349,63 @@ fn mcp_config_connects_that_files_servers_instead() {
     assert_eq!(seen.lock().unwrap().len(), 2);
 }
 
+/// A trusted project's own servers connect headless beside the home's;
+/// `--mcp-config` replaces them as it does mcp.toml's: the file is the
+/// user's choice for the run, so it is all the run has.
+#[test]
+fn mcp_config_replaces_a_trusted_projects_servers_too() {
+    let (base, seen) = stand_in(vec![
+        use_tool("proj__look"),
+        Reply::Text("ok"),
+        use_tool("proj__look"),
+        Reply::Text("ok"),
+    ]);
+    let place = Place::new(&base);
+    let ryter = place.project.path().join(".ryter");
+    std::fs::create_dir_all(&ryter).unwrap();
+    std::fs::write(
+        ryter.join("config.toml"),
+        mcp_table("proj", &place.calls("proj")).replace("[servers.", "[mcp_servers."),
+    )
+    .unwrap();
+    let canon = std::fs::canonicalize(place.project.path()).unwrap();
+    std::fs::write(
+        place.user.path().join("ryter-home/trusted.json"),
+        serde_json::json!({ "paths": [canon] }).to_string(),
+    )
+    .unwrap();
+    let out = place.run(&["-p", "look", "--allow-mcp", "proj:look"]);
+    assert_eq!(code(&out), 0, "{}", err(&out));
+    {
+        let sent = seen.lock().unwrap();
+        assert!(sent[0].contains("- home: change, look"), "{}", sent[0]);
+        assert!(sent[0].contains("- proj: change, look"), "{}", sent[0]);
+        assert!(sent[1].contains("MCP-DID-look"), "{}", sent[1]);
+    }
+    assert_eq!(place.called("proj"), "look\n");
+    let file = place.user.path().join("servers.toml");
+    std::fs::write(&file, mcp_table("alt", &place.calls("alt"))).unwrap();
+    let out = place.run(&[
+        "-p",
+        "look",
+        "--mcp-config",
+        file.to_str().unwrap(),
+        "--allow-mcp",
+        "alt",
+    ]);
+    let sent = seen.lock().unwrap();
+    assert!(sent.len() >= 4, "{}", err(&out));
+    let prompt = &sent[2];
+    assert!(prompt.contains("- alt: change, look"), "{prompt}");
+    assert!(
+        !prompt.contains("- proj:") && !prompt.contains("- home:"),
+        "{prompt}"
+    );
+    // The project's server was not connected: its call never ran.
+    assert!(!sent[3].contains("MCP-DID-look"), "{}", sent[3]);
+    assert_eq!(place.called("proj"), "look\n");
+}
+
 #[test]
 fn an_mcp_tool_that_asks_is_refused_unless_allow_mcp_names_it() {
     // A call, then text, for each of the three runs that reach the model.

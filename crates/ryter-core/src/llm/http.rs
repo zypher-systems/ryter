@@ -84,12 +84,16 @@ fn jitter_ms() -> u16 {
 /// streamed turn has no useful total deadline: a long agentic turn is
 /// legitimate, a stalled socket is not. Bound the gap between chunks
 /// instead of the whole request.
-fn build_client(idle: Duration) -> reqwest::Client {
+///
+/// A client the settings can't build is an error each request says, never
+/// a plain client in its place: that one would send the key past the
+/// proxy setting and the CA file.
+fn build_client(idle: Duration) -> std::result::Result<reqwest::Client, String> {
     crate::net::client()
         .connect_timeout(CONNECT_TIMEOUT)
         .read_timeout(idle)
         .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
+        .map_err(|e| crate::net::describe(&e))
 }
 
 /// reqwest-backed provider for SpaceXSI, OpenRouter, and generic endpoints.
@@ -97,7 +101,7 @@ pub struct HttpProvider {
     /// The client, and the network settings' generation it was built in
     /// (`crate::net::generation`): a CA file or proxy set since makes a
     /// new one before the next request.
-    client: std::sync::Mutex<(u64, reqwest::Client)>,
+    client: std::sync::Mutex<(u64, std::result::Result<reqwest::Client, String>)>,
     /// The gap allowed between streamed chunks.
     idle: Duration,
     base_url: String,
@@ -158,7 +162,7 @@ impl HttpProvider {
     }
 
     /// The client, made again when the network settings changed since.
-    fn client(&self) -> reqwest::Client {
+    fn client(&self) -> Result<reqwest::Client> {
         let now = crate::net::generation();
         let mut held = self
             .client
@@ -167,7 +171,9 @@ impl HttpProvider {
         if held.0 != now {
             *held = (now, build_client(self.idle));
         }
-        held.1.clone()
+        held.1
+            .clone()
+            .map_err(|e| Error::Provider(format!("the HTTP client could not be built: {e}")))
     }
 
     /// Keep every streamed reply's bytes in `tap`.
@@ -354,7 +360,7 @@ impl HttpProvider {
     /// Send the keep-warm request and read its usage and cost.
     async fn send_warm(&self, req: &CompletionRequest) -> Result<crate::llm::Warmed> {
         let resp = self
-            .client()
+            .client()?
             .post(self.endpoint())
             .headers(self.headers()?)
             .json(&self.warm_body(req))
@@ -423,7 +429,7 @@ impl Provider for HttpProvider {
             // The time to first token starts here, after any retry's wait.
             crate::llm::mark_sent();
             let sent = self
-                .client()
+                .client()?
                 .post(self.endpoint())
                 .headers(headers.clone())
                 .json(&body)
@@ -535,7 +541,7 @@ impl Provider for HttpProvider {
 impl HttpProvider {
     async fn get_models(&self, url: &str) -> Result<Vec<ModelInfo>> {
         let resp = self
-            .client()
+            .client()?
             .get(url)
             .headers(self.headers()?)
             .send()

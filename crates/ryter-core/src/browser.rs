@@ -5,7 +5,8 @@
 //! set in `/settings`), and the user approves it once per project, the way
 //! they approve the run file: the yes is kept in Ryter's own folder
 //! (`~/.ryter/browser-approved.toml`), outside the project, and names the
-//! browser it was for, so another binary asks again.
+//! browser it was for (its path, size and modification time), so another
+//! binary, or a new one at the same path, asks again.
 //!
 //! The page is the product's own: the address must be at the run file's
 //! `ready` address (its scheme, host and port), on this machine. Every
@@ -246,7 +247,36 @@ fn approvals_path(home: &Path) -> PathBuf {
     home.join("browser-approved.toml")
 }
 
-fn approvals_here(path: &Path) -> Result<BTreeMap<String, String>> {
+/// One project's yes: the browser's path, and its size and modification
+/// time when the yes was given, so a binary replaced at the same path asks
+/// again. An entry from before 0.74.0 is the path alone: it reads, and it
+/// asks again once.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+enum Approval {
+    Stamped {
+        path: String,
+        size: u64,
+        /// Nanoseconds since the Unix epoch.
+        mtime: i64,
+    },
+    PathOnly(String),
+}
+
+/// The browser as it stands on disk (through a link, its target): its
+/// size and modification time. `None` when it can't be read.
+fn stamp(browser: &Path) -> Option<(u64, i64)> {
+    let meta = std::fs::metadata(browser).ok()?;
+    let mtime = meta
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    Some((meta.len(), i64::try_from(mtime).ok()?))
+}
+
+fn approvals_here(path: &Path) -> Result<BTreeMap<String, Approval>> {
     let bad = |e: String| Error::Io(format!("{}: {e}", path.display()));
     match std::fs::read_to_string(path) {
         Ok(t) => toml::from_str(&t).map_err(|e| bad(e.message().to_string())),
@@ -255,28 +285,47 @@ fn approvals_here(path: &Path) -> Result<BTreeMap<String, String>> {
     }
 }
 
-/// Whether the user approved running `browser` for the project at `root`.
+/// Whether the user approved running `browser` for the project at `root`,
+/// as it stands now: the same path, and the same size and modification
+/// time as when they said yes.
 pub fn approved(home: &Path, root: &Path, browser: &Path) -> bool {
     let path = approvals_path(home);
     let key = crate::run::key(root);
-    let browser = browser.display().to_string();
+    let browser = browser.to_path_buf();
     crate::outside::run(move || {
+        let Some(now) = stamp(&browser) else {
+            return false;
+        };
+        let shown = browser.display().to_string();
         approvals_here(&path)
             .ok()
             .and_then(|all| all.get(&key).cloned())
-            .is_some_and(|b| b == browser)
+            .is_some_and(|a| match a {
+                Approval::Stamped { path, size, mtime } => path == shown && (size, mtime) == now,
+                Approval::PathOnly(_) => false,
+            })
     })
 }
 
-/// Record that the user approved `browser` for the project at `root`.
+/// Record that the user approved `browser` for the project at `root`, as
+/// it stands now.
 pub fn approve(home: &Path, root: &Path, browser: &Path) -> Result<()> {
     let path = approvals_path(home);
     let key = crate::run::key(root);
-    let browser = browser.display().to_string();
+    let browser = browser.to_path_buf();
     let home = home.to_path_buf();
     crate::outside::run(move || {
+        let (size, mtime) = stamp(&browser)
+            .ok_or_else(|| Error::Io(format!("{}: can't be read", browser.display())))?;
         let mut all = approvals_here(&path)?;
-        all.insert(key, browser);
+        all.insert(
+            key,
+            Approval::Stamped {
+                path: browser.display().to_string(),
+                size,
+                mtime,
+            },
+        );
         let out = toml::to_string(&all).map_err(|e| Error::Io(e.to_string()))?;
         std::fs::create_dir_all(&home).map_err(|e| Error::Io(e.to_string()))?;
         std::fs::write(&path, out).map_err(|e| Error::Io(format!("{}: {e}", path.display())))
@@ -547,16 +596,75 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let a = tempfile::tempdir().unwrap();
         let b = tempfile::tempdir().unwrap();
-        let chromium = Path::new("/usr/bin/chromium");
-        assert!(!approved(home.path(), a.path(), chromium));
-        approve(home.path(), a.path(), chromium).unwrap();
-        assert!(approved(home.path(), a.path(), chromium));
+        let bin = tempfile::tempdir().unwrap();
+        let chromium = bin.path().join("chromium");
+        let chrome = bin.path().join("chrome");
+        std::fs::write(&chromium, "one").unwrap();
+        std::fs::write(&chrome, "two").unwrap();
+        assert!(!approved(home.path(), a.path(), &chromium));
+        approve(home.path(), a.path(), &chromium).unwrap();
+        assert!(approved(home.path(), a.path(), &chromium));
         // Another project, or another browser, asks again.
-        assert!(!approved(home.path(), b.path(), chromium));
-        assert!(!approved(home.path(), a.path(), Path::new("/opt/chrome")));
+        assert!(!approved(home.path(), b.path(), &chromium));
+        assert!(!approved(home.path(), a.path(), &chrome));
         // Kept outside the project.
         assert!(home.path().join("browser-approved.toml").exists());
         assert!(!a.path().join(".ryter").exists());
+        // A browser that is gone is not approved, and can't be.
+        let gone = bin.path().join("gone");
+        assert!(!approved(home.path(), a.path(), &gone));
+        assert!(approve(home.path(), a.path(), &gone).is_err());
+    }
+
+    /// A new binary put at the approved path asks again: the yes was for
+    /// the one the user saw.
+    #[test]
+    fn a_changed_browser_at_the_same_path_asks_again() {
+        let home = tempfile::tempdir().unwrap();
+        let a = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let chromium = bin.path().join("chromium");
+        std::fs::write(&chromium, "the one approved").unwrap();
+        approve(home.path(), a.path(), &chromium).unwrap();
+        assert!(approved(home.path(), a.path(), &chromium));
+        std::fs::write(&chromium, "another binary, longer than the first").unwrap();
+        assert!(!approved(home.path(), a.path(), &chromium));
+        // Same size, another time: asks again too.
+        approve(home.path(), a.path(), &chromium).unwrap();
+        let f = std::fs::File::options()
+            .write(true)
+            .open(&chromium)
+            .unwrap();
+        f.set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000))
+            .unwrap();
+        drop(f);
+        assert!(!approved(home.path(), a.path(), &chromium));
+    }
+
+    /// A yes kept before the size and time were (the path alone) still
+    /// reads, and asks again once; the new yes is kept with them.
+    #[test]
+    fn an_old_path_only_approval_asks_again_once() {
+        let home = tempfile::tempdir().unwrap();
+        let a = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let chromium = bin.path().join("chromium");
+        std::fs::write(&chromium, "x").unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let old = format!(
+            "{:?} = {:?}\n{:?} = {:?}\n",
+            crate::run::key(a.path()),
+            chromium.display().to_string(),
+            crate::run::key(other.path()),
+            "/usr/bin/chromium",
+        );
+        std::fs::write(home.path().join("browser-approved.toml"), old).unwrap();
+        assert!(!approved(home.path(), a.path(), &chromium));
+        approve(home.path(), a.path(), &chromium).unwrap();
+        assert!(approved(home.path(), a.path(), &chromium));
+        // The other project's old line is kept as it was.
+        let kept = std::fs::read_to_string(home.path().join("browser-approved.toml")).unwrap();
+        assert!(kept.contains("/usr/bin/chromium"), "{kept}");
     }
 
     #[cfg(unix)]

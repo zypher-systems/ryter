@@ -324,7 +324,7 @@ impl Redactor {
         // whole, so no part of a value is left at either cut. Anything
         // Ryter added after the cut is masked on its own.
         if let Some(full) = out.full.take() {
-            let before = crate::tools::cap_saying(&full, None);
+            let before = crate::tools::cap_saying(&full, None, 0);
             let masked = self.mask_into(&full, &mut hit);
             out.text = match out.text.strip_prefix(&before) {
                 Some(rest) => {
@@ -464,6 +464,158 @@ impl Redact {
     /// Whether masking is on.
     pub fn is_on(&self) -> bool {
         self.lock().is_on()
+    }
+}
+
+/// How much of a stream [`MaskingWriter`] masks at a time.
+const STREAM_CHUNK: usize = 1 << 20;
+/// How much it holds back past each piece it masks, so a value that the
+/// end of a piece cuts through is masked whole with the next one.
+const STREAM_OVERLAP: usize = 64 << 10;
+/// The most it holds while one match runs on past every cut it could
+/// make (a value longer than this is masked in parts, as it was read).
+const STREAM_MAX: usize = 16 << 20;
+
+/// A writer that masks what passes through it, as [`Redactor::mask`]
+/// would the whole of it, without holding the whole in memory: the
+/// whole of a command's output, spilled to disk while it ran, as it is
+/// copied into the session's `out/` folder. It masks a piece at a time,
+/// cut at a line's end where it can, and never cuts through anything a
+/// secret's shape or a known value matches: a value split across two
+/// pieces of what was written to it is still masked whole. Bytes that
+/// are not UTF-8 pass as they are. Off, it masks nothing.
+///
+/// [`MaskingWriter::finish`] masks and writes what is still held.
+pub struct MaskingWriter<'a, W: std::io::Write> {
+    r: &'a mut Redactor,
+    to: W,
+    held: Vec<u8>,
+    written: u64,
+}
+
+impl<'a, W: std::io::Write> MaskingWriter<'a, W> {
+    /// Mask with `r` into `to`.
+    pub fn new(r: &'a mut Redactor, to: W) -> Self {
+        Self {
+            r,
+            to,
+            held: Vec::new(),
+            written: 0,
+        }
+    }
+
+    /// Mask and write what is still held; the writer, and how many bytes
+    /// were written to it in all.
+    pub fn finish(mut self) -> std::io::Result<(W, u64)> {
+        let rest = std::mem::take(&mut self.held);
+        self.emit(&rest)?;
+        Ok((self.to, self.written))
+    }
+
+    /// Mask `bytes` (nothing in them runs on past their end) and write
+    /// them.
+    fn emit(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        if !self.r.on {
+            self.to.write_all(bytes)?;
+            self.written += bytes.len() as u64;
+            return Ok(());
+        }
+        let mut hit = HashSet::new();
+        for chunk in bytes.utf8_chunks() {
+            let text = chunk.valid();
+            if !text.is_empty() {
+                let masked = self.r.mask_into(text, &mut hit);
+                self.to.write_all(masked.as_bytes())?;
+                self.written += masked.len() as u64;
+            }
+            self.to.write_all(chunk.invalid())?;
+            self.written += chunk.invalid().len() as u64;
+        }
+        Ok(())
+    }
+
+    /// Mask and write the held bytes up to a cut that no match runs
+    /// across, while more than a piece and its overlap are held.
+    fn drain(&mut self) -> std::io::Result<()> {
+        while self.held.len() >= STREAM_CHUNK + STREAM_OVERLAP {
+            let cut = match self.safe_cut() {
+                Some(cut) => cut,
+                // One match runs across every cut: hold more, up to a
+                // point.
+                None if self.held.len() < STREAM_MAX => return Ok(()),
+                None => self.held.len() - STREAM_OVERLAP,
+            };
+            let rest = self.held.split_off(cut);
+            let piece = std::mem::replace(&mut self.held, rest);
+            self.emit(&piece)?;
+        }
+        Ok(())
+    }
+
+    /// Where the held bytes can be cut: after the last line's end before
+    /// the overlap (or at the overlap, on a character's start), moved back
+    /// before any match that runs across it.
+    fn safe_cut(&self) -> Option<usize> {
+        let held = &self.held;
+        let target = held.len() - STREAM_OVERLAP;
+        let mut cut = match held[..target].iter().rposition(|&b| b == b'\n') {
+            Some(i) => i + 1,
+            None => target,
+        };
+        while cut > 0 && cut < held.len() && held[cut] & 0xC0 == 0x80 {
+            cut -= 1;
+        }
+        let spans = self.spans();
+        while let Some(start) = spans
+            .iter()
+            .filter(|&&(s, e)| s < cut && cut < e)
+            .map(|&(s, _)| s)
+            .min()
+        {
+            cut = start;
+        }
+        (cut > 0).then_some(cut)
+    }
+
+    /// Every stretch of the held bytes a secret's shape matches (the whole
+    /// match, a `NAME=` with its value), or a known value stands in.
+    fn spans(&self) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        let mut at = 0;
+        for chunk in self.held.utf8_chunks() {
+            let text = chunk.valid();
+            for shape in shapes() {
+                for m in shape.re.find_iter(text) {
+                    out.push((at + m.start(), at + m.end()));
+                }
+            }
+            for v in &self.r.order {
+                for (i, _) in text.match_indices(v.as_str()) {
+                    out.push((at + i, at + i + v.len()));
+                }
+            }
+            at += text.len() + chunk.invalid().len();
+        }
+        out
+    }
+}
+
+impl<W: std::io::Write> std::io::Write for MaskingWriter<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if !self.r.on {
+            self.to.write_all(buf)?;
+            self.written += buf.len() as u64;
+            return Ok(buf.len());
+        }
+        self.held.extend_from_slice(buf);
+        self.drain()?;
+        Ok(buf.len())
+    }
+
+    /// Flushes what was written on; what is held waits for
+    /// [`MaskingWriter::finish`], which alone knows nothing follows it.
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.to.flush()
     }
 }
 
@@ -906,6 +1058,55 @@ mod tests {
             assert!(!full.contains(secret));
             assert_eq!(out.masked, 1);
         }
+    }
+
+    /// A stream masked as it is written, in pieces of any size, comes out
+    /// as the whole masked at once would: a value the writer's own cut
+    /// would fall in (a long line, no line's end near) is masked whole,
+    /// and bytes that are not UTF-8 pass as they are.
+    #[test]
+    fn a_masked_stream_catches_a_value_across_its_cuts() {
+        use std::io::Write;
+        let token = format!("ghp_{}", "Ab3dE5gH7jK9mN1pQ3sT5vW7yZ9bC1dE3fG5");
+        let known = "Xq7pLm2Rt9Vw4Ks8Zn3Bc6Hd1Fg5Jy0QaWeRtYuIo";
+        // One line with no end, the values where the first cut is made
+        // (a piece and its overlap held, the overlap kept back), and again
+        // where a line's end is near.
+        let first_cut = STREAM_CHUNK;
+        let mut text = "a ".repeat(first_cut / 2 - 10).into_bytes();
+        text.extend_from_slice(format!("{token} ").as_bytes());
+        text.extend_from_slice(&[0xff, 0xfe, b' ']);
+        text.extend_from_slice(" b".repeat(STREAM_CHUNK).as_bytes());
+        text.extend_from_slice(b"\n");
+        let near = text.len() + STREAM_CHUNK - 5;
+        text.extend_from_slice("c".repeat(near - text.len()).as_bytes());
+        text.extend_from_slice(format!("\ndb {known} end\n").as_bytes());
+        text.extend_from_slice("d\n".repeat(STREAM_CHUNK).as_bytes());
+        for piece in [1 << 13, 1 << 20, 7_777] {
+            let mut r = Redactor::new(true);
+            r.learn_env(vars(&[("DB_PASSWORD", known)]));
+            let mut w = MaskingWriter::new(&mut r, Vec::new());
+            for part in text.chunks(piece) {
+                w.write_all(part).unwrap();
+            }
+            let (got, n) = w.finish().unwrap();
+            assert_eq!(n, got.len() as u64);
+            let lossy = String::from_utf8_lossy(&got);
+            assert!(!lossy.contains(&token), "token left with pieces of {piece}");
+            assert!(!lossy.contains(&known[..12]) && !lossy.contains(&known[known.len() - 12..]));
+            assert!(lossy.contains("«secret:1» "), "{piece}");
+            assert!(lossy.contains("\ndb «secret:DB_PASSWORD» end\n"), "{piece}");
+            assert!(got.windows(2).any(|w| w == [0xff, 0xfe]), "bytes kept");
+            let want = String::from_utf8_lossy(&text)
+                .replace(&token, "«secret:1»")
+                .replace(known, "«secret:DB_PASSWORD»");
+            assert!(lossy == want, "not as the whole masked at once");
+        }
+        // Off, every byte as it was.
+        let mut r = Redactor::new(false);
+        let mut w = MaskingWriter::new(&mut r, Vec::new());
+        w.write_all(&text).unwrap();
+        assert_eq!(w.finish().unwrap().0, text);
     }
 
     #[test]

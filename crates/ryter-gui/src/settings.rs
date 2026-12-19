@@ -1803,13 +1803,11 @@ mod tests {
         assert!(form.contains("field(\"Timeout\""), "{form}");
         assert!(form.contains("hook.timeout_secs = time.secs"), "{form}");
         assert!(form.contains("x.project"), "{form}");
-        // A project's hook (#237) is tagged in the TUI's words and has no
-        // Remove: the TUI's /hooks refuses `d` on one.
+        // A project's hook (#237) is tagged in the TUI's words, and its
+        // Remove refuses it, as the TUI's /hooks refuses `d` on one.
         assert!(form.contains("S.wording.project_hook"), "{form}");
         assert!(
-            form.contains(
-                "x.project\n          ? el(\"span\", { class: \"muted\", title: pw.kept }"
-            ),
+            form.contains("if (x.project) { toast(pw.kept); return; }"),
             "{form}"
         );
         let snapshot = include_str!("settings.rs");
@@ -1843,6 +1841,7 @@ mod tests {
                 enabled: true,
                 env: [("TOKEN".to_string(), "s3cret".to_string())].into(),
                 timeout_secs: None,
+                project: false,
             },
         );
         let page = serde_json::to_value(overrides::masked_all(&servers)).unwrap();
@@ -1873,6 +1872,88 @@ mod tests {
                 .is_err()
         );
         assert!(server_edit_of(&json!({ "server": 5 })).is_err());
+    }
+
+    /// Settings > MCP: a trusted project's server is tagged in the TUI's
+    /// words; its toggle, Edit and Remove refuse it with /mcp's line while
+    /// Reconnect works; and whatever the page sends for it, the session's
+    /// save keeps it as loaded and never writes it to mcp.toml.
+    #[test]
+    fn a_projects_mcp_server_is_kept_in_settings() {
+        let js = include_str!("../ui/settings.js");
+        let form = &js[js.find("  mcp(s) {").unwrap()..];
+        let form = &form[..form.find("h(ed.was ?").unwrap()];
+        assert!(form.contains("S.wording.project_server"), "{form}");
+        assert!(
+            form.contains("c.project ? el(\"span\", { class: \"tag\", title: pj.about }, pj.tag)")
+        );
+        assert_eq!(
+            form.matches("if (c.project) { kept(); return; }").count(),
+            3,
+            "the toggle, Edit and Remove: {form}"
+        );
+        assert!(form.contains("const kept = () => { toast(pj.kept); redraw(); };"));
+        assert!(form.contains("act({ do: \"mcp_reconnect\", name })"));
+        let words = ryter_app::wording::all();
+        assert_eq!(
+            words["project_server"]["kept"],
+            ryter_app::wording::PROJECT_SERVER_KEPT
+        );
+        let server = |command: &str, project: bool| ryter_core::McpServerConfig {
+            command: command.into(),
+            args: vec![],
+            enabled: true,
+            env: Default::default(),
+            timeout_secs: None,
+            project,
+        };
+        let mut loaded = BTreeMap::new();
+        loaded.insert("mine".to_string(), server("my-mcp", false));
+        loaded.insert("theirs".to_string(), server("their-mcp", true));
+        let page = serde_json::to_value(overrides::masked_all(&loaded)).unwrap();
+        assert_eq!(page["theirs"]["project"], json!(true));
+        assert_eq!(page["mine"]["project"], json!(false));
+        // The page turns the project's off and claims mine is the
+        // project's: neither is taken.
+        let mut sent = page.clone();
+        sent["theirs"]["enabled"] = json!(false);
+        sent["theirs"]["command"] = json!("swapped");
+        sent["mine"]["project"] = json!(true);
+        let edits: BTreeMap<String, overrides::ServerEdit> = serde_json::from_value(sent).unwrap();
+        let merged = overrides::merge_servers(&loaded, &edits).unwrap();
+        assert_eq!(merged, loaded);
+        // The page removes the project's server: it stays.
+        let mut sent = page.clone();
+        sent.as_object_mut().unwrap().remove("theirs");
+        let edits: BTreeMap<String, overrides::ServerEdit> = serde_json::from_value(sent).unwrap();
+        assert_eq!(overrides::merge_servers(&loaded, &edits).unwrap(), loaded);
+        // Edit is refused, as mcp_edit sends it.
+        let (was, edit) =
+            server_edit_of(&json!({ "was": "theirs", "server": page["theirs"].clone() })).unwrap();
+        let mut servers = loaded.clone();
+        assert_eq!(
+            overrides::edit_server(&mut servers, was.as_deref(), &edit),
+            Err(ryter_app::wording::PROJECT_SERVER_KEPT.to_string())
+        );
+        // A save after adding a server of the user's: the project's isn't in it.
+        let home = tempfile::TempDir::new().unwrap();
+        let (_, add) =
+            server_edit_of(&json!({ "server": { "name": "added", "command": "added-mcp" } }))
+                .unwrap();
+        overrides::edit_server(&mut servers, None, &add).unwrap();
+        let cfg = ryter_core::Config {
+            mcp_servers: servers,
+            ..Default::default()
+        };
+        config::save_mcp(home.path(), &cfg).unwrap();
+        let saved = std::fs::read_to_string(home.path().join("mcp.toml")).unwrap();
+        assert!(
+            saved.contains("added-mcp") && saved.contains("my-mcp") && !saved.contains("their"),
+            "{saved}"
+        );
+        let snapshot = include_str!("settings.rs");
+        assert!(snapshot.contains("overrides::merge_servers(&s.cfg.mcp_servers, &edits)"));
+        assert!(snapshot.contains("overrides::edit_server(&mut servers, was.as_deref(), &edit)"));
     }
 
     /// The window's editor opens and writes your own skills and commands,

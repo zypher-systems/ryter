@@ -379,11 +379,12 @@ fn the_first_session_with_an_image_is_marked_and_keeps_it() {
 #[test]
 fn an_older_session_given_an_image_takes_the_new_mark() {
     each_release(|r| {
-        if r.name == "schema-2" {
+        let mut session = r.session();
+        // From 0.70.0 the kept fixture's session holds an image, so it is
+        // marked 2 already: only an older one can take the mark here.
+        if r.name == "schema-2" || session.meta.schema >= 2 {
             return;
         }
-        let mut session = r.session();
-        assert!(session.meta.schema < 2, "{}", r.name);
         let part =
             ryter_core::media::from_bytes("shot.png", ryter_core::media::SAMPLE_PNG).unwrap();
         session

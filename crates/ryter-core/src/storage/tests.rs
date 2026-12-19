@@ -485,8 +485,15 @@ fn saved_outputs_are_counted_and_go_with_their_session() {
         parts: Vec::new(),
         unanswered: false,
         masked: 0,
+        whole: None,
     };
-    crate::tools::save_full_output(&mut out, &s.out_dir(), "c1").unwrap();
+    crate::tools::save_full_output(
+        &mut out,
+        &s.out_dir(),
+        "c1",
+        &mut crate::redact::Redactor::new(false),
+    )
+    .unwrap();
     let after = f.report();
     let now = after
         .sessions

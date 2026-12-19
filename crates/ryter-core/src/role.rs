@@ -100,6 +100,9 @@ impl Role {
                  version. web_search and web_fetch are yours for what is current on the web. \
                  view_terminal_app shows you a terminal product's screen, keys and all: \
                  send keys that look, never ones that save, delete or reach a shell. \
+                 It runs in a read-only sandbox, so a product that must write into the \
+                 project won't run there; a service already running outside it (systemd \
+                 --user, tmux, an agent, Docker) still could, so never reach for one. \
                  A question that takes reading several files goes to scout, which answers with \
                  paths and lines. When you have a plan, show it with present_plan: goal, steps, \
                  files, risks, and how to verify]",

@@ -197,22 +197,39 @@ struct Asker {
 }
 
 impl Asker {
-    fn new(conn: &ConnectionConfig, api_key: &str) -> Self {
+    /// An asker built with the network settings in `net` (its proxy, or
+    /// none, and its CA file), as every client is: it carries the
+    /// connection's key, so it never goes out on a client the settings
+    /// don't shape. `None` when that client can't be built, said in the
+    /// log with why; there is no plainer client to fall back to.
+    fn new(net: &crate::net::Net, conn: &ConnectionConfig, api_key: &str) -> Option<Self> {
         let mut headers = HeaderMap::new();
         if !api_key.is_empty() {
             if let Ok(v) = HeaderValue::from_str(&format!("Bearer {api_key}")) {
                 headers.insert(AUTHORIZATION, v);
             }
         }
-        Self {
-            client: reqwest::Client::builder()
-                .connect_timeout(CONNECT_TIMEOUT)
-                .timeout(ASK_TIMEOUT)
-                .build()
-                .unwrap_or_else(|_| reqwest::Client::new()),
+        let client = net
+            .apply_async(reqwest::Client::builder())
+            .connect_timeout(CONNECT_TIMEOUT)
+            .timeout(ASK_TIMEOUT)
+            .build()
+            .map_err(|e| {
+                crate::diag::log::warn(
+                    "runtime",
+                    &format!(
+                        "no client to ask the local runtime at {} with, so it reads as not reachable: {}",
+                        root_of(&conn.base_url),
+                        crate::net::describe(&e)
+                    ),
+                );
+            })
+            .ok()?;
+        Some(Self {
+            client,
             root: root_of(&conn.base_url),
             headers,
-        }
+        })
     }
 
     /// JSON at `path`, or why not. `Err(true)` is an answer that was not
@@ -360,7 +377,9 @@ pub async fn inspect(conn: &ConnectionConfig, api_key: &str, models: &mut [Model
     if models.is_empty() || !may_be_local(conn) {
         return;
     }
-    let ask = Asker::new(conn, api_key);
+    let Some(ask) = Asker::new(&crate::net::current(), conn, api_key) else {
+        return;
+    };
     let Some((runtime, first)) = ask.detect(&conn.base_url).await.0 else {
         return;
     };
@@ -426,10 +445,26 @@ pub async fn inspect(conn: &ConnectionConfig, api_key: &str, models: &mut [Model
 /// How `conn`'s local server stands, or `None` for a connection that is not
 /// local.
 pub async fn state(conn: &ConnectionConfig, api_key: &str) -> Option<RuntimeState> {
+    state_with(&crate::net::current(), conn, api_key).await
+}
+
+/// [`state`], with the network settings in `net`.
+async fn state_with(
+    net: &crate::net::Net,
+    conn: &ConnectionConfig,
+    api_key: &str,
+) -> Option<RuntimeState> {
     if !may_be_local(conn) {
         return None;
     }
-    let ask = Asker::new(conn, api_key);
+    // A client the settings can't build reaches nothing.
+    let Some(ask) = Asker::new(net, conn, api_key) else {
+        return Some(RuntimeState::new(
+            port_guess(&conn.base_url),
+            false,
+            Vec::new(),
+        ));
+    };
     let (found, reachable) = ask.detect(&conn.base_url).await;
     Some(match found {
         None => RuntimeState::new(
@@ -799,5 +834,181 @@ mod tests {
         let q = models.iter().find(|m| m.id == "qwen3:8b").unwrap();
         assert_eq!(q.context_length, Some(8192));
         assert_eq!(q.runtime.as_ref().unwrap().source, "num_ctx");
+    }
+
+    /// A plain HTTP proxy that answers every request 502 and keeps each
+    /// request's head; its address.
+    fn recording_proxy() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let heads = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = heads.clone();
+        std::thread::spawn(move || {
+            for sock in listener.incoming().flatten() {
+                let mut reader = BufReader::new(sock.try_clone().unwrap());
+                let mut head = String::new();
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    match reader.read_line(&mut line) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) if line == "\r\n" => break,
+                        Ok(_) => head.push_str(&line),
+                    }
+                }
+                log.lock().unwrap().push(head);
+                let mut sock = sock;
+                let _ = sock.write_all(
+                    b"HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                );
+            }
+        });
+        (format!("http://{addr}"), heads)
+    }
+
+    /// With `[network] proxy = "none"`, the runtime's questions and the
+    /// model list, each carrying the connection's key, go straight to the
+    /// server and never through the environment's proxy (#243's review).
+    /// The environment is the child process's own, set by this test: never
+    /// the machine's, and never changed under tests running beside it.
+    /// The servers are asked at `0.0.0.0`, this machine but not loopback
+    /// by name or range, since loopback never goes through a proxy.
+    #[tokio::test]
+    async fn proxy_none_keeps_the_key_off_the_environments_proxy() {
+        const CHILD: &str = "RYTER_RUNTIME_PROXY_CHILD";
+        const MARK: &str = "RUNTIME-PROXY-B=";
+        if std::env::var_os(CHILD).is_none() {
+            let (proxy, heads) = recording_proxy();
+            let home = tempfile::tempdir().unwrap();
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "llm::runtime::tests::proxy_none_keeps_the_key_off_the_environments_proxy",
+                    "--nocapture",
+                ])
+                .env_clear()
+                .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+                .env("HOME", home.path())
+                .env("HTTP_PROXY", &proxy)
+                .env("HTTPS_PROXY", &proxy)
+                .env("ALL_PROXY", &proxy)
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success(),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let b = stdout
+                .lines()
+                .find_map(|l| l.split(MARK).nth(1))
+                .expect("the child names its server")
+                .trim()
+                .to_string();
+            let heads = heads.lock().unwrap().join("\n");
+            // The control: with no setting, the environment's proxy is used.
+            assert!(heads.contains("control-key"), "{heads}");
+            // With proxy none, nothing of B's, nor its key, reached the proxy.
+            assert!(!heads.contains("secret-key"), "{heads}");
+            assert!(!heads.contains(&b), "{b}: {heads}");
+            return;
+        }
+        // The child: no setting yet, so the environment's proxy is used.
+        let away = |base: String| base.replace("127.0.0.1", "0.0.0.0");
+        let (a, a_seen) = fake::ollama();
+        let a = away(a);
+        let st = state(&local(&a), "control-key").await.unwrap();
+        assert_ne!(st.runtime.as_deref(), Some("Ollama"), "{st:?}");
+        assert!(a_seen.lock().unwrap().is_empty());
+        crate::net::configure(&crate::config::NetworkConfig {
+            proxy: Some(crate::net::PROXY_OFF.into()),
+            ..Default::default()
+        });
+        let (b, b_seen) = fake::ollama();
+        let b = away(b);
+        println!("{MARK}{}", b.trim_start_matches("http://"));
+        let st = state(&local(&b), "secret-key").await.unwrap();
+        assert_eq!(st.runtime.as_deref(), Some("Ollama"), "{st:?}");
+        let p = crate::llm::HttpProvider::new(&local(&b), "secret-key".into());
+        let models = crate::llm::Provider::list_models(&p).await.unwrap();
+        let q = models.iter().find(|m| m.id == "qwen3:8b").unwrap();
+        assert_eq!(q.context_length, Some(8192));
+        let seen = b_seen.lock().unwrap().join("\n");
+        assert!(seen.contains("GET /v1/models"), "{seen}");
+        assert!(seen.contains("POST /api/show"), "{seen}");
+    }
+
+    /// A proxy in settings, with no `no_proxy`, is for the world: a
+    /// runtime on this machine is asked directly, and its key never
+    /// reaches the proxy (#243's review).
+    #[tokio::test]
+    async fn a_settings_proxy_leaves_a_loopback_runtime_direct() {
+        let (proxy, heads) = recording_proxy();
+        let net = crate::net::Net::build(
+            &crate::config::NetworkConfig {
+                proxy: Some(proxy),
+                ..Default::default()
+            },
+            &crate::net::ProcessEnv::default(),
+            None,
+        );
+        assert!(net.proxied());
+        let (base, seen) = fake::ollama();
+        let st = state_with(&net, &local(&base), "secret-key").await.unwrap();
+        assert!(st.reachable, "{st:?}");
+        assert_eq!(st.runtime.as_deref(), Some("Ollama"), "{st:?}");
+        assert!(!seen.lock().unwrap().is_empty());
+        // `localhost` too.
+        let port = base.rsplit(':').next().unwrap().trim_end_matches('/');
+        let st = state_with(
+            &net,
+            &local(&format!("http://localhost:{port}")),
+            "secret-key",
+        )
+        .await
+        .unwrap();
+        assert_eq!(st.runtime.as_deref(), Some("Ollama"), "{st:?}");
+        let heads = heads.lock().unwrap().join("\n");
+        assert!(heads.is_empty(), "the proxy was asked: {heads}");
+    }
+
+    /// The runtime's questions trust the CA file in the network settings:
+    /// a server its CA signed is refused without it and answers with it.
+    #[tokio::test]
+    async fn the_runtime_trusts_the_settings_ca_file() {
+        use crate::config::NetworkConfig;
+        use crate::net::{Net, ProcessEnv};
+        let pki = crate::net::tests::pki();
+        let port = crate::net::tests::https_server(&pki);
+        let conn = local(&format!("https://127.0.0.1:{port}"));
+        let off = Some(crate::net::PROXY_OFF.to_string());
+        let without = Net::build(
+            &NetworkConfig {
+                proxy: off.clone(),
+                ..Default::default()
+            },
+            &ProcessEnv::default(),
+            None,
+        );
+        let st = state_with(&without, &conn, "k").await.unwrap();
+        assert!(!st.reachable, "{st:?}");
+        let dir = tempfile::tempdir().unwrap();
+        let ca = dir.path().join("corp-ca.pem");
+        std::fs::write(&ca, &pki.ca_pem).unwrap();
+        let with = Net::build(
+            &NetworkConfig {
+                ca_file: Some(ca.display().to_string()),
+                proxy: off,
+                ..Default::default()
+            },
+            &ProcessEnv::default(),
+            None,
+        );
+        // It answers (`hello`, none of the three runtimes): reachable.
+        let st = state_with(&with, &conn, "k").await.unwrap();
+        assert!(st.reachable, "{st:?}");
     }
 }

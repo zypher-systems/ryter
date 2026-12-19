@@ -199,6 +199,34 @@ fn child_dir(root: &Path, relative: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Whether `path` is in scratch space (`/tmp`, `/var/tmp`), which every
+/// profile leaves writable, so no sandbox keeps a program out of it. The
+/// path is canonicalised first, and each scratch root is matched both as
+/// named and resolved through links (`/tmp` may be a link), as Landlock
+/// resolves it when it opens the rule. Off Linux there is no sandbox to
+/// hold anything, and no scratch list: `false`.
+pub fn in_scratch(path: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        in_scratch_of(path, SCRATCH)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+/// [`in_scratch`] against `roots`, for a test to name its own.
+#[cfg(target_os = "linux")]
+fn in_scratch_of<R: AsRef<Path>>(path: &Path, roots: &[R]) -> bool {
+    let path = canonicalize_or(path);
+    roots.iter().any(|root| {
+        let root = root.as_ref();
+        path.starts_with(root) || path.starts_with(canonicalize_or(root))
+    })
+}
+
 /// Probe whether this kernel can enforce Landlock. Never applies a ruleset.
 pub fn probe() -> String {
     #[cfg(not(target_os = "linux"))]
@@ -705,6 +733,35 @@ fn existing(paths: &[&str]) -> Vec<std::path::PathBuf> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// A path is in scratch space when, resolved, it is under a scratch
+    /// root, named as it is or resolved through a link; the roots here are
+    /// the test's own, not this machine's `/tmp`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn in_scratch_resolves_the_path_and_the_root() {
+        let base = tempfile::tempdir().unwrap();
+        let real = base.path().join("real");
+        let other = base.path().join("other");
+        std::fs::create_dir_all(real.join("proj")).unwrap();
+        std::fs::create_dir_all(other.join("proj")).unwrap();
+        let link = base.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        // The root itself a link (as `/tmp` may be), the project named
+        // through the real folder; and the other way round.
+        assert!(in_scratch_of(&real.join("proj"), &[&link]));
+        assert!(in_scratch_of(&link.join("proj"), &[&real]));
+        assert!(in_scratch_of(&real, &[&real]));
+        // A project linked in from outside is where it really is.
+        let into = real.join("elsewhere");
+        std::os::unix::fs::symlink(other.join("proj"), &into).unwrap();
+        assert!(!in_scratch_of(&into, &[&real]));
+        assert!(!in_scratch_of(&other.join("proj"), &[&real, &link]));
+        // A name that only starts the same is not under it.
+        let near = base.path().join("realm");
+        std::fs::create_dir_all(&near).unwrap();
+        assert!(!in_scratch_of(&near, &[&real]));
+    }
 
     #[test]
     fn coverage_says_what_a_profile_leaves() {

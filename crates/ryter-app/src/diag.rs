@@ -33,12 +33,7 @@ pub const LOG_NOTE: &str = "A log in ~/.ryter/logs, kept to 5 files of 2 MB. \
 /// `cfg` sets, knowing the user's keys, and say what started. `program`
 /// is `tui` or `window`.
 pub fn start(home: &Path, cfg: &Config, program: &str) {
-    log::init(
-        home,
-        cfg.logs.level(),
-        config::known_secrets(cfg, home),
-        program,
-    );
+    log::init(home, cfg.logs.level(), config::scrubber(cfg, home), program);
     log::info(
         "start",
         &format!(
@@ -228,7 +223,7 @@ pub fn save_report(r: &Report<'_>) -> Result<diag::bundle::Saved, String> {
         None
     };
     let mut scrub = log::scrubber();
-    scrub.add(config::known_secrets(r.cfg, r.home));
+    scrub.merge(&config::scrubber(r.cfg, r.home));
     let folder = folder_of(r.folder, r.home);
     let saved = diag::bundle::write(&diag::bundle::Input {
         home: r.home,

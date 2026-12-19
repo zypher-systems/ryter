@@ -30,6 +30,7 @@ done
         enabled: true,
         env: BTreeMap::new(),
         timeout_secs: Some(10),
+        project: false,
     }
 }
 

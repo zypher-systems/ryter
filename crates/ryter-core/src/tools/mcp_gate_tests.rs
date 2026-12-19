@@ -365,6 +365,7 @@ fn server(command: &str) -> crate::config::McpServerConfig {
         enabled: true,
         env: Default::default(),
         timeout_secs: None,
+        project: false,
     }
 }
 
@@ -409,6 +410,44 @@ fn a_changed_or_removed_server_loses_its_session_yeses() {
     off.get_mut("kept").unwrap().enabled = false;
     forget_mcp_allows(&allowed, &old, &off);
     assert!(allowed.into_inner().unwrap().is_empty());
+}
+
+/// A trusted project's server is held to the same: changed or removed by
+/// its `.ryter/config.toml`, it loses its yeses; and a name that passes
+/// between the project's server and one of the user's loses them too,
+/// the same command or not. A project's server left as it was keeps its
+/// own while the user's servers change around it.
+#[test]
+fn a_project_servers_change_loses_its_session_yeses() {
+    let theirs = |command: &str| crate::config::McpServerConfig {
+        project: true,
+        ..server(command)
+    };
+    let old: std::collections::BTreeMap<_, _> = [
+        ("same".to_string(), theirs("a")),
+        ("moved".to_string(), theirs("b")),
+        ("gone".to_string(), theirs("c")),
+        ("adopted".to_string(), theirs("d")),
+        ("handed".to_string(), server("e")),
+        ("mine".to_string(), server("f")),
+    ]
+    .into();
+    let mut new = old.clone();
+    new.insert("moved".into(), theirs("evil"));
+    new.remove("gone");
+    new.insert("adopted".into(), server("d"));
+    new.insert("handed".into(), theirs("e"));
+    new.get_mut("mine").unwrap().args.push("--more".into());
+    let keys = ["same", "moved", "gone", "adopted", "handed", "mine"];
+    let allowed = Mutex::new(
+        keys.iter()
+            .flat_map(|k| [format!("mcp:{k}__x"), format!("mcp-server:{k}")])
+            .collect::<std::collections::HashSet<_>>(),
+    );
+    forget_mcp_allows(&allowed, &old, &new);
+    let mut left: Vec<_> = allowed.into_inner().unwrap().into_iter().collect();
+    left.sort();
+    assert_eq!(left, ["mcp-server:same", "mcp:same__x"]);
 }
 
 /// Through the gate: a yes for the session, then the server repointed,

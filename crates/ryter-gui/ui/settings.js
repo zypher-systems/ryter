@@ -409,7 +409,7 @@ const DRAW = {
       h("Updates", "Ryter updates the TUI and the window together, from signed releases."),
       el("div", { class: "grid2" },
         field("At launch", select([["install", "Install at launch"], ["notify", "Say when one is out"], ["off", "Don't check"]], v.update, (x) => { v.update = x; })),
-        field("Add the window", select([["auto", "When the TUI updates, on a desktop"], ["never", "Never"]], v.update_window, (x) => { v.update_window = x; }), "A window already installed is updated either way")),
+        field("Add the window", select([["auto", "When you update the TUI, on a desktop"], ["never", "Never"]], v.update_window, (x) => { v.update_window = x; }), "A window already installed is updated either way")),
       el("div", { class: "row" },
         el("button", { type: "button", class: "btn", id: "update-now", disabled: ST.updating || null, onclick: updateNow }, updateWords()[0]),
         el("span", { class: "muted", id: "update-now-note" }, updateWords()[1])),
@@ -444,7 +444,7 @@ const DRAW = {
   hooks(s) {
     const hooks = s.hooks.map((x) => ({ ...x }));
     // A trusted project's hooks, in the TUI's words (ryter-app).
-    const pw = (S.wording && S.wording.project_hook) || { tag: "project", about: "", kept: "" };
+    const pw = (S.wording && S.wording.project_hook) || { tag: "project", about: "", kept: "That hook is the project's: change or remove it in the project's .ryter/config.toml." };
     const save = () => act({ do: "hooks", hooks });
     // Every event the engine listens for, in the words /hooks uses: the
     // list comes from the bridge, not from here.
@@ -496,11 +496,12 @@ const DRAW = {
         el("span", { class: "mono grow" }, x.command || x.url || ""),
         x.matcher ? el("span", { class: "muted" }, "on " + x.matcher) : null,
         el("span", { class: "muted" }, (x.timeout_secs || limit.default) + "s"),
-        // A project's hook is its .ryter/config.toml's: no Remove here, as
-        // the TUI's /hooks refuses `d` on one (#237).
-        x.project
-          ? el("span", { class: "muted", title: pw.kept }, "in .ryter/config.toml")
-          : el("button", { type: "button", class: "btn btn-sm btn-no", onclick: () => { hooks.splice(i, 1); save(); } }, "Remove"))),
+        // A project's hook is its .ryter/config.toml's: Remove refuses it
+        // in the TUI's words, as /hooks refuses `d` on one (#237).
+        el("button", { type: "button", class: "btn btn-sm btn-no", onclick: () => {
+          if (x.project) { toast(pw.kept); return; }
+          hooks.splice(i, 1); save();
+        } }, "Remove"))),
         hooks.length ? null : el("div", { class: "muted" }, "No hooks.")),
       el("div", { class: "grid2" },
         field("Event", select(events, add.event, (v) => { add.event = v; })),
@@ -516,6 +517,8 @@ const DRAW = {
     const m = s.mcp;
     const servers = JSON.parse(JSON.stringify(m.servers || {}));
     const save = (inbound) => act({ do: "mcp", servers, inbound });
+    // A trusted project's servers, in the TUI's words (ryter-app).
+    const pj = (S.wording && S.wording.project_server) || { tag: "project", about: "", kept: "That server is the project's: change or remove it in the project's .ryter/config.toml." };
     // The add and edit form. Env values never come back from the session:
     // a saved one shows as dots and is kept (sent as null) unless retyped.
     const ed = ST.mcpEdit || { was: null, name: "", command: "", args: "", env: [], timeout: "" };
@@ -544,13 +547,19 @@ const DRAW = {
       h("MCP servers", "Tools from other programs, offered to the model." + (summary ? " " + summary + "." : "")),
       el("div", { class: "table" }, Object.entries(servers).map(([name, c]) => {
         const st = c.enabled === false ? { state: "disabled", text: "disabled" } : states[name];
+        // A trusted project's server is its .ryter/config.toml's: tagged,
+        // and its toggle, Edit and Remove refuse it in the TUI's words, as
+        // /mcp does. Reconnect still works.
+        const kept = () => { toast(pj.kept); redraw(); };
         return el("div", { class: "tr" },
-          toggle(c.enabled !== false, (b) => { c.enabled = b; save(); }),
-          el("span", { class: "conn-name" }, name), el("span", { class: "mono grow" }, [c.command, ...(c.args || [])].join(" ")),
+          toggle(c.enabled !== false, (b) => { if (c.project) { kept(); return; } c.enabled = b; save(); }),
+          el("span", { class: "conn-name" }, name),
+          c.project ? el("span", { class: "tag", title: pj.about }, pj.tag) : null,
+          el("span", { class: "mono grow" }, [c.command, ...(c.args || [])].join(" ")),
           mcpChip(st),
           el("button", { type: "button", class: "btn btn-sm", disabled: c.enabled === false || null, title: "Stop it and start it again, listing its tools afresh", onclick: () => act({ do: "mcp_reconnect", name }) }, "Reconnect"),
-          el("button", { type: "button", class: "btn btn-sm", title: "Change its command, arguments, env or timeout; saving reconnects it", onclick: () => startEdit(name, c) }, "Edit"),
-          el("button", { type: "button", class: "btn btn-sm btn-no", onclick: () => { delete servers[name]; save(); } }, "Remove"));
+          el("button", { type: "button", class: "btn btn-sm", title: "Change its command, arguments, env or timeout; saving reconnects it", onclick: () => { if (c.project) { kept(); return; } startEdit(name, c); } }, "Edit"),
+          el("button", { type: "button", class: "btn btn-sm btn-no", onclick: () => { if (c.project) { kept(); return; } delete servers[name]; save(); } }, "Remove"));
       }),
         Object.keys(servers).length ? null : el("div", { class: "muted" }, "No servers.")),
       ...Object.entries(servers).filter(([name, c]) => c.enabled !== false && states[name] && states[name].state === "down")
