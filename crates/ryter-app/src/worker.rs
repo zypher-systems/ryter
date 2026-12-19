@@ -221,9 +221,9 @@ pub enum Work {
     Resume(String),
     /// Rewind the session to turn `turn` (0.73.0): answered with
     /// [`AgentEvent::Rewound`]. Refused over the user's edits, the same
-    /// work with `force` goes ahead. With `resend`, a rewind that went
-    /// ahead sends that text as the turn again (edit and resend); a refused
-    /// one sends nothing.
+    /// work with `force` goes ahead. Edit and resend is the screen's: the
+    /// turn's words come back in [`AgentEvent::Rewound`], and the user
+    /// sends them as any message once edited.
     Rewind {
         /// The turn's number ([`ryter_core::rewind::TurnInfo::number`]).
         turn: u64,
@@ -231,8 +231,6 @@ pub enum Work {
         scope: ryter_core::rewind::RewindScope,
         /// Even over the user's later edits.
         force: bool,
-        /// The edited message to send once rewound.
-        resend: Option<String>,
     },
     /// Fork a session (0.73.0) and go on in the fork: answered with
     /// [`AgentEvent::Forked`], a `Session` event and a notice that the fork
@@ -684,12 +682,7 @@ pub fn run(init: WorkerInit) {
                     }
                 }
             }
-            Ok(Work::Rewind {
-                turn,
-                scope,
-                force,
-                resend,
-            }) => {
+            Ok(Work::Rewind { turn, scope, force }) => {
                 use ryter_core::rewind::{RewindOutcome, RewindScope};
                 let out = match (&mut agent, &mut session_hold) {
                     (Some(a), _) => a.rewind(turn, scope, force),
@@ -705,7 +698,6 @@ pub fn run(init: WorkerInit) {
                     message: format!("not rewound: {e}"),
                     ..RewindOutcome::default()
                 });
-                let resend = resend.filter(|t| out.done && !t.trim().is_empty() && agent.is_some());
                 let _ = ev_tx.send(AgentEvent::Rewound {
                     turn,
                     scope,
@@ -713,23 +705,17 @@ pub fn run(init: WorkerInit) {
                     done: out.done,
                     clash: out.clash,
                     text: out.text,
-                    resent: resend.is_some(),
                 });
                 if let Some(a) = &mut agent {
                     if out.done {
                         refresh_live(a, &live_status, &live_spend, &live_transcript);
                         let _ = ev_tx.send(a.checkpoint_event());
                     }
-                    if let Some(text) = resend {
-                        a.ctx.cancel.reset();
-                        let _ = rt.block_on(a.turn_with(&text, Vec::new()));
-                        refresh_live(a, &live_status, &live_spend, &live_transcript);
-                    }
                 }
             }
             Ok(Work::Fork { id, upto }) => {
                 let forked = match &id {
-                    Some(id) => Session::find(&home, Some(&cwd), id)
+                    Some(id) => Session::find_here(&home, &cwd, id)
                         .and_then(|src| ryter_core::rewind::fork(&home, &src, upto)),
                     None => match current(&agent, &session_hold) {
                         Some(src) => ryter_core::rewind::fork(&home, src, upto),
@@ -778,7 +764,7 @@ pub fn run(init: WorkerInit) {
                 let found;
                 let src = match &id {
                     Some(id) => {
-                        found = Session::find(&home, Some(&cwd), id);
+                        found = Session::find_here(&home, &cwd, id);
                         found.as_ref().map_err(|e| e.to_string())
                     }
                     None => current(&agent, &session_hold)
@@ -2482,7 +2468,6 @@ mod tests {
                 turn: 2,
                 scope: RewindScope::Both,
                 force: false,
-                resend: None,
             })
             .unwrap();
         let AgentEvent::Rewound { done, message, .. } =
@@ -2497,7 +2482,6 @@ mod tests {
                 turn: 2,
                 scope: RewindScope::Conversation,
                 force: false,
-                resend: None,
             })
             .unwrap();
         let AgentEvent::Rewound { done, text, .. } =
@@ -2599,6 +2583,50 @@ mod tests {
             unreachable!()
         };
         assert!(items.is_empty());
+        // Another project's session, by its id: neither forked nor
+        // exported from here (#247).
+        let elsewhere = tempfile::TempDir::new().unwrap();
+        let theirs = Session::create(
+            home.path(),
+            elsewhere.path(),
+            "openrouter".into(),
+            "m".into(),
+        )
+        .unwrap();
+        let theirs = theirs.meta.id.to_string();
+        work_tx
+            .send(Work::Fork {
+                id: Some(theirs.clone()),
+                upto: None,
+            })
+            .unwrap();
+        let AgentEvent::Error { message, .. } = next(|e| matches!(e, AgentEvent::Error { .. }))
+        else {
+            unreachable!()
+        };
+        assert!(
+            message.starts_with("not forked") && message.contains("belongs to another directory"),
+            "{message}"
+        );
+        work_tx
+            .send(Work::Export {
+                id: Some(theirs),
+                format: ExportFormat::Md,
+                path: None,
+            })
+            .unwrap();
+        let AgentEvent::Exported { path, error, .. } =
+            next(|e| matches!(e, AgentEvent::Exported { .. }))
+        else {
+            unreachable!()
+        };
+        assert_eq!(path, None);
+        assert!(
+            error
+                .as_deref()
+                .is_some_and(|e| e.contains("belongs to another directory")),
+            "{error:?}"
+        );
         work_tx.send(Work::Shutdown).unwrap();
         worker.join().unwrap();
     }

@@ -176,7 +176,6 @@ fn a_rewind_refused_over_your_edits_can_be_forced() {
             done: false,
             clash: vec!["a.rs".into()],
             text: String::new(),
-            resent: false,
         },
     );
     assert_eq!(top(&v), Some("rewind"), "still open, asking");
@@ -199,7 +198,6 @@ fn a_rewind_refused_over_your_edits_can_be_forced() {
             done: false,
             clash: Vec::new(),
             text: String::new(),
-            resent: false,
         },
     );
     assert_eq!(top(&v), None);

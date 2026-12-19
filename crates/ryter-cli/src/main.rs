@@ -18,6 +18,7 @@ use ryter_core::tools::ToolContext;
 use ryter_core::{Agent, AgentEvent, Error, HookSet, Provider, Role, VERSION};
 
 mod json_out;
+mod mcp_env;
 
 #[derive(Parser)]
 #[command(
@@ -349,14 +350,18 @@ enum ConnCmd {
 #[derive(Subcommand)]
 enum McpCmd {
     /// Add an outbound MCP server to ~/.ryter/mcp.toml (owner-only):
-    /// `ryter mcp add github --env GITHUB_TOKEN=… -- npx -y @modelcontextprotocol/server-github`.
+    /// `ryter mcp add github --env GITHUB_TOKEN -- npx -y @modelcontextprotocol/server-github`.
     /// A session started after this connects it; a running one, at `/mcp`.
     Add {
         /// Its name: letters, digits, `-` and `_`, no `__`.
         name: String,
-        /// An environment variable it is started with, `KEY=VALUE`;
-        /// repeatable. API keys are not passed on otherwise.
-        #[arg(long = "env", value_name = "KEY=VALUE")]
+        /// An environment variable it is started with; repeatable. API
+        /// keys are not passed on otherwise. A bare `KEY` takes the value
+        /// of the environment variable KEY when it is set, else a line of
+        /// stdin (typed hidden on a terminal; one line per bare KEY, in
+        /// order). `KEY=VALUE` works too, but leaves the value in the
+        /// process list and your shell history.
+        #[arg(long = "env", value_name = "KEY[=VALUE]")]
         env: Vec<String>,
         /// Seconds a tool call may run (default 120).
         #[arg(long)]
@@ -731,6 +736,12 @@ async fn run_prompt(
     cwd: std::path::PathBuf,
     profile: SandboxProfile,
 ) -> ryter_core::Result<ExitCode> {
+    // Ctrl+C is taken from the start: before the session is made it ends
+    // the run at once (exit 7, its record under --json) and leaves no
+    // empty session; after, it stops the turn.
+    let cancel = ryter_core::Cancel::new();
+    let early = Arc::new(std::sync::Mutex::new(Some(cli.json)));
+    stop_on_ctrl_c(cancel.clone(), early.clone());
     // `-p <text>`, `-p -` or `--prompt-file`, and what was piped beside it.
     let input = headless::read_prompt(
         cli.prompt.as_deref(),
@@ -869,13 +880,23 @@ async fn run_prompt(
         Some(h) => Some(ryter_core::role::parse_choice(h)?),
         None => None,
     };
-    let mut session = if let Some(id) = &cli.resume_id {
-        resume_here(&home, &cwd, id)?
-    } else if cli.resume {
-        Session::latest(&home, &cwd)?
-            .ok_or_else(|| Error::Config("no session in this directory to continue".into()))?
-    } else {
-        Session::create(&home, &cwd, conn_name.clone(), model.clone())?
+    // From here a Ctrl+C stops the turn instead: the session is made. The
+    // lock is held while it is, so a Ctrl+C on the way out of the early
+    // part ends the run before any session exists.
+    let mut session = {
+        let mut made = early
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let session = if let Some(id) = &cli.resume_id {
+            Session::find_here(&home, &cwd, id)?
+        } else if cli.resume {
+            Session::latest(&home, &cwd)?
+                .ok_or_else(|| Error::Config("no session in this directory to continue".into()))?
+        } else {
+            Session::create(&home, &cwd, conn_name.clone(), model.clone())?
+        };
+        *made = None;
+        session
     };
     if !cli.no_remember {
         let _ = config::save_last_route(&home, &config::LastRoute::new(&conn_name, &model));
@@ -932,8 +953,6 @@ async fn run_prompt(
     }
     let last_input_tokens = session.last_input_tokens();
     let mcp = connect_mcp(&mcp_servers);
-    let cancel = ryter_core::Cancel::new();
-    stop_on_ctrl_c(cancel.clone());
     let mut agent = Agent {
         provider: Arc::new(provider),
         book: PriceBook::load(&cfg, &config::home_dir()),
@@ -1164,38 +1183,45 @@ fn say_outcome(outcome: &headless::Outcome, summary: &headless::Summary) {
     }
 }
 
-/// `--resume <id>`: the session, if it is one of this directory's.
-fn resume_here(
-    home: &std::path::Path,
-    cwd: &std::path::Path,
-    id: &str,
-) -> ryter_core::Result<Session> {
-    let found = Session::find(home, Some(cwd), id)?;
-    let here = Session::list(home, cwd)?;
-    if !here.iter().any(|s| s.meta.id == found.meta.id) {
-        return Err(Error::Config(format!(
-            "session {} belongs to another directory; run from there to continue it (`ryter \
-             sessions` lists this one's)",
-            found.meta.id
-        )));
-    }
-    Ok(found)
-}
-
 /// Ctrl+C (or SIGINT from a script) stops the turn as Esc does in the TUI:
 /// the run ends with exit 7 and, with `--json`, its record. A second one
-/// quits at once.
-fn stop_on_ctrl_c(cancel: Arc<ryter_core::Cancel>) {
+/// quits at once. While `early` holds `Some(json)` no session is made yet:
+/// the first one ends the run there and then, with the same exit and
+/// record. Returns once the handler is in place.
+fn stop_on_ctrl_c(cancel: Arc<ryter_core::Cancel>, early: Arc<std::sync::Mutex<Option<bool>>>) {
+    let (ready_tx, ready_rx) = mpsc::channel();
     std::thread::spawn(move || {
         let Ok(rt) = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
         else {
+            let _ = ready_tx.send(());
             return;
         };
         rt.block_on(async {
-            if tokio::signal::ctrl_c().await.is_err() {
+            // Polled once, so the handler is in place before the run reads
+            // its prompt: a Ctrl+C from then on is this one's.
+            let mut first = std::pin::pin!(tokio::signal::ctrl_c());
+            let pressed = tokio::select! {
+                biased;
+                r = &mut first => Some(r),
+                () = std::future::ready(()) => None,
+            };
+            let _ = ready_tx.send(());
+            let pressed = match pressed {
+                Some(r) => r,
+                None => first.await,
+            };
+            if pressed.is_err() {
                 return;
+            }
+            {
+                let early = early
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(json) = *early {
+                    stopped_before_the_session(json);
+                }
             }
             eprintln!("\nryter: stopping (Ctrl+C again quits at once)");
             cancel.cancel();
@@ -1204,6 +1230,27 @@ fn stop_on_ctrl_c(cancel: Arc<ryter_core::Cancel>) {
             }
         });
     });
+    let _ = ready_rx.recv_timeout(std::time::Duration::from_secs(5));
+}
+
+/// A Ctrl+C before the run made its session: said as a stopped run is, and
+/// the process ends with its exit code. Nothing was spent and no session
+/// was made.
+fn stopped_before_the_session(json: bool) -> ! {
+    let outcome = headless::Outcome::Stopped(ryter_core::StopReason::Cancelled);
+    let summary = headless::Summary {
+        reason: outcome.key().into(),
+        exit_code: outcome.code(),
+        ..Default::default()
+    };
+    if json {
+        println!("{}", headless::result_line(&summary));
+        let _ = io::stdout().flush();
+    } else {
+        eprintln!();
+        say_outcome(&outcome, &summary);
+    }
+    std::process::exit(outcome.code().into());
 }
 
 fn connections_cmd(cmd: Option<ConnCmd>, json: bool) -> ryter_core::Result<()> {
@@ -1669,6 +1716,10 @@ fn mcp_cmd(cmd: McpCmd) -> ryter_core::Result<()> {
         } => {
             let home = config::home_dir();
             let cwd = std::env::current_dir().map_err(|e| Error::Io(e.to_string()))?;
+            let env = mcp_env::resolve(&env, &mut mcp_env::Here::default(), &mut |line| {
+                eprintln!("{line}")
+            })
+            .map_err(Error::Config)?;
             let server =
                 ryter_core::config::mcp_server_from_args(&command, &env, timeout, !disabled)
                     .map_err(Error::Config)?;
@@ -2268,7 +2319,8 @@ fn export_cmd(
     let format: ExportFormat = format.parse()?;
     let cwd = std::env::current_dir().map_err(|e| Error::Io(e.to_string()))?;
     let home = config::home_dir();
-    let session = Session::find(&home, Some(&cwd), id)?;
+    // This folder's sessions only, as `--resume` and the screens' own.
+    let session = Session::find_here(&home, &cwd, id)?;
     // Masked as the session's own results are (`[security] redact`, the
     // user's own settings; a project's file never turns it off).
     let on = config::load(None, false).map_or(true, |c| c.security.redact);

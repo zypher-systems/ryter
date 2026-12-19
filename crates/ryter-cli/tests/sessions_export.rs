@@ -130,3 +130,39 @@ fn a_session_exports_as_json_or_markdown() {
     );
     assert!(!out.status.success());
 }
+
+/// From another project's folder the id is refused, as `--resume`'s is:
+/// nothing of the session is written (#247).
+#[test]
+fn another_folders_session_is_not_exported() {
+    let user = tempfile::tempdir().unwrap();
+    let home = user.path().join("ryter-home");
+    let project = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let mut s = Session::create(&home, project.path(), "c".into(), "m".into()).unwrap();
+    s.push_message(Message::plain("user", "SECRET-STEP"))
+        .unwrap();
+    let id = s.meta.id.to_string();
+    let here = ryter(
+        &home,
+        user.path(),
+        project.path(),
+        &["sessions", "export", &id],
+    );
+    assert!(
+        here.status.success(),
+        "{}",
+        String::from_utf8_lossy(&here.stderr)
+    );
+    assert!(String::from_utf8_lossy(&here.stdout).contains("SECRET-STEP"));
+    let there = ryter(
+        &home,
+        user.path(),
+        elsewhere.path(),
+        &["sessions", "export", &id],
+    );
+    assert!(!there.status.success());
+    assert!(!String::from_utf8_lossy(&there.stdout).contains("SECRET-STEP"));
+    let err = String::from_utf8_lossy(&there.stderr);
+    assert!(err.contains("belongs to another directory"), "{err}");
+}

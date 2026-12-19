@@ -646,6 +646,58 @@ fn ctrl_c_stops_the_turn_with_exit_7() {
     assert_eq!(result["reason"], "cancelled");
 }
 
+/// Ctrl+C while the prompt is still being read from stdin: exit 7 with the
+/// record, at once, nothing sent and no empty session left behind.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_before_the_session_exits_7_and_makes_none() {
+    let (base, seen) = stand_in(vec![Reply::Text("never")]);
+    let place = Place::new(&base);
+    let mut child = place
+        .command(place.project.path(), &["-p", "-", "--json"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Half a prompt, the pipe held open: the run waits on the rest.
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(b"half a prompt").unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    let t0 = std::time::Instant::now();
+    let pid = rustix::process::Pid::from_raw(i32::try_from(child.id()).unwrap()).unwrap();
+    rustix::process::kill_process(pid, rustix::process::Signal::INT).unwrap();
+    let out = child.wait_with_output().unwrap();
+    drop(stdin);
+    assert_eq!(code(&out), 7, "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        t0.elapsed() < Duration::from_secs(20),
+        "it waited out the quiet"
+    );
+    let (_, result) = lines(&out);
+    assert_eq!(result["reason"], "cancelled");
+    assert_eq!(result["session"], serde_json::Value::Null);
+    assert!(seen.lock().unwrap().is_empty());
+    let sessions = place.home().join("sessions");
+    let left: Vec<_> = walk(&sessions)
+        .into_iter()
+        .filter(|p| p.is_file())
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            out.extend(walk(&p));
+        }
+        out.push(p);
+    }
+    out
+}
+
 #[test]
 fn a_failed_turn_exits_1_with_its_record() {
     let (base, _seen) = stand_in(vec![Reply::Fail]);

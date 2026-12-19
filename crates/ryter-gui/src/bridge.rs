@@ -1121,12 +1121,7 @@ fn rewind_work(turn: u64, scope: &str, force: bool) -> Result<Work, String> {
     let scope = scope
         .parse::<ryter_core::rewind::RewindScope>()
         .map_err(|e| e.to_string())?;
-    Ok(Work::Rewind {
-        turn,
-        scope,
-        force,
-        resend: None,
-    })
+    Ok(Work::Rewind { turn, scope, force })
 }
 
 /// Why turn `turn` can't be rewound to, when the last list says so: it was
@@ -4549,16 +4544,10 @@ mod tests {
             ("conversation", RewindScope::Conversation),
             ("files", RewindScope::Files),
         ] {
-            let Ok(Work::Rewind {
-                turn,
-                scope,
-                force,
-                resend,
-            }) = rewind_work(2, word, true)
-            else {
+            let Ok(Work::Rewind { turn, scope, force }) = rewind_work(2, word, true) else {
                 panic!("{word}");
             };
-            assert_eq!((turn, scope, force, resend), (2, want, true, None));
+            assert_eq!((turn, scope, force), (2, want, true));
         }
         assert!(rewind_work(2, "everything", false).is_err());
         // The choices the page offers are the scopes' own words.

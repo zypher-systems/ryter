@@ -278,9 +278,6 @@ pub enum AgentEvent {
         /// What the user typed in that turn, for edit and resend.
         #[serde(default)]
         text: String,
-        /// The edited text is being sent as the turn again.
-        #[serde(default)]
-        resent: bool,
     },
     /// A session was forked, and the fork is the session now (0.73.0).
     /// A `Session` event and a notice that it has no checkpoints follow.
