@@ -428,15 +428,10 @@ pub fn act(s: &mut Session, app: &AppHandle, v: &Value) {
                 (Some(c), Some(m)) if !(c == s.connection && m.trim() == s.model) => {
                     // A listed id, or one typed under "Use a model id",
                     // taken as the TUI's /models takes a typed one.
-                    let m = match ryter_app::typed_model_id(&m) {
+                    let m = match chosen_model(&s.cfg, &c, &m) {
                         Ok(m) => m,
-                        Err(why) => {
-                            return notice(app, &format!("That model wasn't chosen: {why}."));
-                        }
+                        Err(why) => return notice(app, &why),
                     };
-                    if !s.cfg.connections.contains_key(&c) {
-                        return notice(app, &format!("No connection called {c}."));
-                    }
                     // Tried when chosen, as the TUI's /models tries a
                     // mode's model.
                     s.engine.checks.check(&s.cfg, &role, &c, &m);
@@ -958,19 +953,29 @@ fn use_connection(s: &mut Session, app: &AppHandle, name: &str) {
     }
 }
 
+/// A model chosen in the window, for every mode or one: the id as
+/// ryter-app's `typed_model_id` takes it (trimmed at the ends, the spaces
+/// inside kept: "Qwen 3 8B Instruct"), on a connection that exists. `Err`
+/// is the line the window shows.
+fn chosen_model(cfg: &config::Config, connection: &str, model: &str) -> Result<String, String> {
+    let model = ryter_app::typed_model_id(model)
+        .map_err(|why| format!("That model wasn't chosen: {why}."))?;
+    if !cfg.connections.contains_key(connection) {
+        return Err(format!("No connection called {connection}."));
+    }
+    Ok(model)
+}
+
 /// The model for every mode, from Settings or the model chip, as the TUI's
 /// `/model`: the session moves to it, the modes that had their own follow
 /// it again, and a line says which did.
 pub fn set_model_all(s: &mut Session, app: &AppHandle, connection: String, model: String) {
     // A row's id, or one typed into "Use model id…": taken as the TUI's
     // /models takes a typed one.
-    let model = match ryter_app::typed_model_id(&model) {
+    let model = match chosen_model(&s.cfg, &connection, &model) {
         Ok(m) => m,
-        Err(why) => return notice(app, &format!("That model wasn't chosen: {why}.")),
+        Err(why) => return notice(app, &why),
     };
-    if !s.cfg.connections.contains_key(&connection) {
-        return notice(app, &format!("No connection called {connection}."));
-    }
     let Ok(key) = resolve_secret(&s.cfg, &ConnectionId::new(&connection)) else {
         return notice(
             app,
@@ -1642,6 +1647,60 @@ mod tests {
         let v = ryter_app::doctor::json(&report);
         assert_eq!(v["checks"][0]["status"], "pending");
         assert_eq!(v["checks"][0]["name"], "reach openrouter");
+    }
+
+    /// #250: an id with spaces in it (a local runtime's "Qwen 3 8B
+    /// Instruct") is chosen in the window, from the model menu, the typed
+    /// rows or `/model`, and kept whole; the scout's is saved and read back.
+    #[test]
+    fn a_model_id_with_spaces_is_chosen() {
+        let home = tempfile::TempDir::new().unwrap();
+        let mut cfg = config::load_at(home.path(), None, false).unwrap();
+        assert_eq!(
+            chosen_model(&cfg, "openrouter", "  Qwen 3 8B Instruct "),
+            Ok("Qwen 3 8B Instruct".into())
+        );
+        assert_eq!(
+            chosen_model(&cfg, "openrouter", "lmstudio-community/Meta Llama 3.1  8B"),
+            Ok("lmstudio-community/Meta Llama 3.1  8B".into()),
+            "nothing inside is collapsed"
+        );
+        assert!(
+            chosen_model(&cfg, "openrouter", "two\u{7}words")
+                .unwrap_err()
+                .contains("printable characters only")
+        );
+        assert_eq!(
+            chosen_model(&cfg, "nowhere", "Qwen 3"),
+            Err("No connection called nowhere.".into())
+        );
+        let sent = read_sidecar(
+            &cfg,
+            &json!({ "sidecar": { "scout_model": "Qwen 3 8B Instruct" } }),
+        );
+        ryter_app::sidecar_settings::save(home.path(), &mut cfg, &sent).unwrap();
+        let back = ryter_app::SidecarSettings::from_config(
+            &config::load_at(home.path(), None, false).unwrap(),
+        );
+        assert_eq!(back.scout_model.as_deref(), Some("Qwen 3 8B Instruct"));
+
+        // The page reads a typed id as ryter-app does: no "one word" left.
+        let forms = include_str!("../ui/forms.js");
+        assert!(forms.contains(&format!(
+            "const MODEL_ID_MAX = {};",
+            ryter_app::models::MAX_TYPED_ID
+        )));
+        let app = include_str!("../ui/app.js");
+        assert!(app.contains("const t = typedModelId(filter.value).id;"));
+        let js = include_str!("../ui/settings.js");
+        assert!(js.contains("const typed = typedModelId(id.value);"));
+        assert!(js.contains("typedModelId(another.value).id"));
+        assert!(!js.contains("one word") && !js.contains("/\\s/.test(model)"));
+        // `/model <id>` sets it, the rest of the line whole, as the TUI's.
+        let panels = include_str!("../ui/panels.js");
+        assert!(panels.contains(
+            "(rest) => (rest ? call(\"set_model\", { connection: S.connection, model: rest }) : openSettings(\"models\"))"
+        ));
     }
 
     #[test]

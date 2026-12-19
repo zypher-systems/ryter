@@ -59,6 +59,21 @@ function fieldWords(field) {
   return field.words + (field.required ? " · needed" : "");
 }
 
+// A model id typed by hand (the model menu's "Use model id…" row, the
+// Models settings), read as ryter-app's typed_model_id reads it, which the
+// bridge checks again: trimmed at the ends only, the spaces inside kept as
+// typed ("Qwen 3 8B Instruct" is a local runtime's id), at most
+// MODEL_ID_MAX characters and printable. `{ id }`, or `{ error }` in the
+// words the bridge says.
+const MODEL_ID_MAX = 200;
+function typedModelId(text) {
+  const id = String(text == null ? "" : text).trim();
+  if (!id) return { error: "type a model id" };
+  if ([...id].length > MODEL_ID_MAX) return { error: "a model id is at most " + MODEL_ID_MAX + " characters" };
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(id)) return { error: "a model id is printable characters only" };
+  return { id };
+}
+
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { flagValue, flagAsList, listFlag, startValue, formValues, fieldWords };
+  module.exports = { flagValue, flagAsList, listFlag, startValue, formValues, fieldWords, typedModelId, MODEL_ID_MAX };
 }
