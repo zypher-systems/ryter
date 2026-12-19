@@ -398,6 +398,9 @@ pub struct View {
     pub last_typed_ms: Option<u64>,
     /// `Ctrl+C` armed for quit until this time (`R-COMP-14`).
     pub quit_armed_until: Option<u64>,
+    /// A first `Esc` on an empty prompt with no turn running: a second
+    /// before this time opens the rewind picker (0.73.0).
+    pub rewind_armed_until: Option<u64>,
     /// Text being selected with the mouse: the button is down.
     pub selection: Option<crate::select::Selection>,
     /// A word on the screen's last row, and when it goes: `copied 3 lines`.
@@ -671,6 +674,7 @@ impl View {
             now_ms: 0,
             last_typed_ms: None,
             quit_armed_until: None,
+            rewind_armed_until: None,
             selection: None,
             flash: None,
             covers: RefCell::new(Vec::new()),
@@ -867,19 +871,21 @@ impl View {
         // never outlives it, so a later Esc cancels the turn instead.
         self.picked_edit = None;
         // While the model works, a message steers it: it is handed over at
-        // the model's next round (#131).
-        if self.busy {
-            if self.steering.is_empty() {
-                self.system("steering · the model gets this at its next round");
+        // the model's next round (#131). A failed turn is still open until
+        // it closes, and a message never goes ahead of those already
+        // waiting: it joins the queue (#203). The rules are ryter-app's,
+        // shared with the window.
+        match self.queued.route(self.turn_state(), false) {
+            ryter_app::Route::Steer => {
+                if self.steering.is_empty() {
+                    self.system("steering · the model gets this at its next round");
+                }
+                self.history.push(&shown);
+                self.steering.push(shown);
+                return Action::Steer(expanded);
             }
-            self.history.push(&shown);
-            self.steering.push(shown);
-            return Action::Steer(expanded);
-        }
-        // A failed turn is still open until it closes, and a message never
-        // goes ahead of those already waiting: it joins the queue (#203).
-        if self.turn_open || !self.queued.is_empty() {
-            return self.enqueue(shown, expanded);
+            ryter_app::Route::Queue => return self.enqueue(shown, expanded),
+            ryter_app::Route::Send => {}
         }
         self.history.push(&shown);
         // The tray goes with this message, and is shown under it.
@@ -965,10 +971,43 @@ impl View {
     pub fn queue_user(&mut self, shown: String, expanded: String) -> Action {
         // A turn that failed is still under way until it closes, and what
         // already waits goes first.
-        if !self.busy && !self.turn_open && self.queued.is_empty() {
-            return self.submit_user(shown, expanded);
+        match self.queued.route(self.turn_state(), true) {
+            ryter_app::Route::Send => self.submit_user(shown, expanded),
+            _ => self.enqueue(shown, expanded),
         }
-        self.enqueue(shown, expanded)
+    }
+
+    /// Where the turn stands, for the shared queue rules.
+    pub fn turn_state(&self) -> ryter_app::TurnState {
+        ryter_app::TurnState {
+            busy: self.busy,
+            open: self.turn_open,
+        }
+    }
+
+    /// `↑` on an empty prompt with messages waiting: the newest comes off
+    /// the queue into the prompt, to change and send again. False when
+    /// none waits.
+    pub fn recall_queued(&mut self) -> bool {
+        let Some(text) = self.queued.pop_back() else {
+            return false;
+        };
+        self.composer.set_text(&text);
+        self.flash(match self.queued.len() {
+            0 => "queued message back in the prompt".to_string(),
+            n => format!("queued message back in the prompt · {n} still queued"),
+        });
+        true
+    }
+
+    /// `Esc` with messages waiting: the newest is dropped, one each press.
+    /// False when none waits.
+    pub fn drop_last_queued(&mut self) -> bool {
+        if self.queued.pop_back().is_none() {
+            return false;
+        }
+        self.system(ryter_app::queue::dropped_last_line(self.queued.len()));
+        true
     }
 
     /// Put a message after those already waiting, recorded in the prompt
@@ -976,14 +1015,7 @@ impl View {
     fn enqueue(&mut self, shown: String, expanded: String) -> Action {
         self.history.push(&shown);
         self.queued.push(expanded);
-        let n = self.queued.len();
-        if n == 1 {
-            self.system("queued · sent when the current turn completes");
-        } else {
-            self.system(format!(
-                "{n} messages queued · sent one after another as each turn completes"
-            ));
-        }
+        self.system(ryter_app::queue::queued_line(self.queued.len()));
         Action::None
     }
 
@@ -998,10 +1030,8 @@ impl View {
     /// Say that `n` queued messages were dropped, as `Esc`, `/new` and a
     /// resume do; nothing when none were.
     pub fn say_queue_dropped(&mut self, n: usize) {
-        match n {
-            0 => {}
-            1 => self.system("queued message dropped"),
-            n => self.system(format!("{n} queued messages dropped")),
+        if let Some(line) = ryter_app::queue::dropped_line(n) {
+            self.system(line);
         }
     }
 
@@ -1014,10 +1044,7 @@ impl View {
     /// then would let the stale close release the next message while this
     /// one runs, one turn ahead from there on (#203).
     pub fn send_queued(&mut self) -> Option<Action> {
-        if self.busy || self.turn_open {
-            return None;
-        }
-        let q = self.queued.pop_front()?;
+        let q = self.queued.next(self.turn_state())?;
         Some(self.start_turn(q.clone(), q))
     }
 

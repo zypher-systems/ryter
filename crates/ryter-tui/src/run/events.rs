@@ -7,6 +7,26 @@ use crate::chat::{MessageKind, SystemLevel, ToolStatus, humanize, wrap};
 use crate::panel::{self, Notice};
 use crate::view::View;
 
+/// Read session `id` from disk into the view, after a rewind or a fork
+/// changed what it holds. `false` when it could not be read (or the view
+/// has no home to read it from).
+fn reload_session(view: &mut View, id: &str) -> bool {
+    let (Some(home), Some(cwd)) = (view.ryter_home.clone(), view.workspace.clone()) else {
+        return false;
+    };
+    match ryter_core::Session::find(&home, Some(&cwd), id) {
+        Ok(s) => {
+            let dropped = super::fill_view_from_session(view, &s);
+            view.say_queue_dropped(dropped);
+            true
+        }
+        Err(e) => {
+            view.error(format!("could not read the session again: {e}"));
+            false
+        }
+    }
+}
+
 /// Cap on tool error text shown in the chat (`R-EVT-02`).
 const TOOL_ERROR_CHARS: usize = 600;
 
@@ -62,7 +82,11 @@ pub fn apply(view: &mut View, ev: AgentEvent) {
     let closes = matches!(ev, AgentEvent::TurnFinished { .. });
     // A turn that ends, however it ends, before the worker stored the
     // message's files gives them back (`View::give_back`).
-    let ends = closes || matches!(ev, AgentEvent::Error { .. } | AgentEvent::Cancelled);
+    let ends = closes
+        || matches!(
+            ev,
+            AgentEvent::Error { turn: true, .. } | AgentEvent::Cancelled
+        );
     apply_to_shown(view, ev);
     if ends {
         view.give_back();
@@ -83,6 +107,7 @@ fn apply_to_shown(view: &mut View, ev: AgentEvent) {
             | AgentEvent::Checkpoint { .. }
             | AgentEvent::Notice { .. }
             | AgentEvent::UndoRefused { .. }
+            | AgentEvent::Rewound { .. }
     ) {
         apply_inner(view, &ev);
         // So do the instruments, of what is uncommitted.
@@ -238,6 +263,64 @@ fn apply_inner(view: &mut View, ev: &AgentEvent) {
         // The terminal's force is typed: the message names `/undo force`
         // or `/redo force`, as the window's Force button does.
         AgentEvent::UndoRefused { message, .. } => view.system(message.clone()),
+        // A rewind (0.73.0). Gone ahead, the conversation is read again
+        // as it now stands and the turn's text waits in the prompt, to be
+        // edited and sent again. Refused over the user's edits, the picker
+        // stays open on the question of forcing it; refused otherwise, it
+        // closes and the line says why.
+        AgentEvent::Rewound {
+            scope,
+            message,
+            done,
+            clash,
+            text,
+            ..
+        } => {
+            if *done || clash.is_empty() {
+                view.panels.stack.retain(|p| p.kind() != "rewind");
+                panel::sync_composer(view);
+            }
+            let id = view.session_id.clone();
+            if *done && scope.conversation() && reload_session(view, &id) {
+                view.composer.set_text(text);
+            }
+            if *done {
+                view.system(message.clone());
+                if scope.conversation() && !text.trim().is_empty() {
+                    view.system(ryter_app::wording::REWIND_TEXT_BACK);
+                }
+            } else {
+                view.warn(message.clone());
+            }
+        }
+        // A fork is the session now: its conversation is read from disk,
+        // and the notice that it has no checkpoints follows.
+        AgentEvent::Forked { id, from, turn } => {
+            if reload_session(view, id) {
+                let short = |s: &str| s.chars().take(8).collect::<String>();
+                let upto = turn
+                    .map(|n| format!(" before turn {n}"))
+                    .unwrap_or_default();
+                view.system(format!(
+                    "forked {}{upto} into {} · {}",
+                    short(from),
+                    short(id),
+                    view.session_title
+                ));
+            }
+            view.refresh_sessions_count();
+            panel::on_notice(view, &Notice::SessionsChanged);
+        }
+        AgentEvent::Exported { path, error, .. } => match (path, error) {
+            (_, Some(why)) => view.error(format!("not exported: {why}")),
+            (Some(path), None) => {
+                view.system(format!("exported to {path}"));
+                view.warn(ryter_app::wording::EXPORT_WARNING);
+            }
+            (None, None) => {}
+        },
+        // For the pickers that asked for them.
+        AgentEvent::Turns { .. } | AgentEvent::Checkpoints { .. } => {}
         AgentEvent::Product {
             running,
             at,
@@ -293,6 +376,8 @@ fn apply_inner(view: &mut View, ev: &AgentEvent) {
         AgentEvent::Planned { .. } => {}
         // The commit panel shows the draft.
         AgentEvent::CommitDraft { .. } => {}
+        // The side question's card shows it; the chat never does.
+        AgentEvent::Btw { .. } => {}
         AgentEvent::Committed { summary, error } => match (summary, error) {
             (Some(s), _) => {
                 view.system(format!("committed {s}"));
@@ -326,7 +411,17 @@ fn apply_inner(view: &mut View, ev: &AgentEvent) {
                 Some(e) => view.error(format!("couldn't put back {what}: {e}")),
             }
         }
-        AgentEvent::Error { message } => {
+        // Another piece of work failing (a stop of the product, a
+        // compaction) is said, and leaves the turn as it is: one running
+        // runs on, and a message handed over still waits its turn (#203).
+        AgentEvent::Error {
+            message,
+            turn: false,
+        } => view.error(message.clone()),
+        AgentEvent::Error {
+            message,
+            turn: true,
+        } => {
             let was_busy = view.busy || view.activity.busy();
             view.busy = false;
             view.cancelling = false;
@@ -339,7 +434,8 @@ fn apply_inner(view: &mut View, ev: &AgentEvent) {
             view.busy = false;
             view.cancelling = false;
             view.activity.finish(Verb::Stopped, None, None);
-            view.system("cancelled");
+            // In the words the window and the agent use (ryter-core's).
+            view.system(ryter_core::stop::line(ryter_core::stop::Stop::Cancelled));
         }
         AgentEvent::Context {
             tokens,
@@ -709,6 +805,10 @@ fn on_tool_result(
         .find(|m| m.meta.tool_id.as_deref() == Some(id))
     {
         m.meta.detail = Some(detail);
+        // The screen a view read, drawn under its row as a block.
+        if tool == "view_terminal_app" && !is_error {
+            m.meta.screen = ryter_core::termview::screen_of(output);
+        }
         // The measured diff replaces the preview drawn from the model's
         // arguments: same lines, now with the file's numbers and context.
         if let Some(d) = diff.filter(|d| !is_error && !d.is_empty()) {
@@ -881,6 +981,62 @@ fn on_spend(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A viewed screen reads `viewed screen 80×24` on its row, says how it
+    /// ended beside it, and keeps the screen for the block under it.
+    #[test]
+    fn a_viewed_screen_is_its_row_and_its_block() {
+        let mut v = view();
+        let args = serde_json::json!({"keys": "q"});
+        apply(
+            &mut v,
+            AgentEvent::ToolCall {
+                turn: 1,
+                at: 0,
+                id: "s1".into(),
+                name: "view_terminal_app".into(),
+                summary: Some(ryter_core::tool_summary("view_terminal_app", &args)),
+                args,
+                role: Role::Plan,
+            },
+        );
+        let snap = ryter_core::termview::Snapshot {
+            cols: 80,
+            rows: 24,
+            lines: vec!["Todo list".into(), String::new(), "  [ ] milk".into()],
+            cursor: Some((3, 3)),
+            ended: ryter_core::termview::Ended::Settled,
+            keys_sent: true,
+            missed: None,
+            took: std::time::Duration::from_millis(700),
+        };
+        let req =
+            ryter_core::termview::Request::from_args(&serde_json::json!({"keys": "q"})).unwrap();
+        apply(
+            &mut v,
+            AgentEvent::ToolResult {
+                id: "s1".into(),
+                output: snap.text("sh app.sh", &req),
+                is_error: false,
+                duration_ms: Some(700),
+                diff: None,
+            },
+        );
+        let m = v
+            .messages
+            .iter()
+            .find(|m| matches!(m.kind, MessageKind::Tool { .. }))
+            .expect("the step");
+        assert!(
+            matches!(&m.kind, MessageKind::Tool { name, .. } if name == "viewed"),
+            "{:?}",
+            m.kind
+        );
+        assert_eq!(m.meta.label.as_deref(), Some("screen 80×24"));
+        assert_eq!(m.meta.detail.as_deref(), Some("settled"));
+        assert_eq!(m.meta.screen.as_deref(), Some("Todo list\n\n  [ ] milk"));
+        assert!(m.body.is_empty());
+    }
 
     /// A decision that was recorded is one line in the chat: Ryter's
     /// "decision recorded". One that wasn't keeps its step and its reason.
@@ -1122,6 +1278,8 @@ mod tests {
     fn a_cancelled_turn_ends_stopped_not_done() {
         let mut v = view();
         apply(&mut v, AgentEvent::Cancelled);
+        // In ryter-core's words, as the window and `ryter -p` say it.
+        assert_eq!(v.messages.last().unwrap().body, "stopped");
         apply(
             &mut v,
             AgentEvent::TurnFinished {
@@ -1160,6 +1318,7 @@ mod tests {
             &mut v,
             AgentEvent::Error {
                 message: "The crew can't work in ~/workspace".into(),
+                turn: true,
             },
         );
         let done = AgentEvent::TurnFinished {

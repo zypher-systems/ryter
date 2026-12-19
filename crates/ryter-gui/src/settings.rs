@@ -305,7 +305,7 @@ fn opt_str(v: &Value, k: &str) -> Option<String> {
 /// One change from the sheet: `{"do": "...", ...}`.
 pub fn act(s: &mut Session, app: &AppHandle, v: &Value) {
     let busy_refused = |s: &Session| {
-        if s.busy {
+        if s.turn.busy {
             notice(app, "A turn is running: wait for it, or stop it, first.");
             true
         } else {
@@ -331,7 +331,7 @@ pub fn act(s: &mut Session, app: &AppHandle, v: &Value) {
                     notice(app, &format!("Key saved for {name} in {store}."));
                     if s.cfg.search.key_name() == Some(name.as_str()) {
                         let _ = s.engine.work.send(Work::ReloadSearch);
-                    } else if !s.busy {
+                    } else if !s.turn.busy {
                         use_connection(s, app, &name);
                     }
                 }
@@ -617,7 +617,9 @@ pub fn act(s: &mut Session, app: &AppHandle, v: &Value) {
             }
         }
         "doctor" => {
-            let mut report = ryter_core::doctor::run(ryter_core::doctor::DoctorOpts {
+            // The same report as the TUI's /doctor and `ryter doctor`
+            // (ryter-app's doctor), drawn by the sheet.
+            let mut report = ryter_app::doctor::report(&ryter_app::doctor::Opts {
                 home: &s.home,
                 cwd: &s.cwd,
                 trusted: s.trusted,
@@ -626,23 +628,21 @@ pub fn act(s: &mut Session, app: &AppHandle, v: &Value) {
                     .sandbox
                     .profile()
                     .unwrap_or(ryter_core::sandbox::SandboxProfile::Off),
+                connection: &s.connection,
             });
             // The active connection is reached on a thread of its own, as
             // the TUI does: its row waits, the rest show at once, and the
             // whole report comes again when it answers.
-            report
-                .checks
-                .push(ryter_core::doctor::reach_pending(&s.connection));
-            let _ = app.emit(DOCTOR_EVENT, &doctor_view(&report));
+            let _ = app.emit(DOCTOR_EVENT, &ryter_app::doctor::json(&report));
             let cfg = s.cfg.clone();
             let connection = s.connection.clone();
             let app = app.clone();
             std::thread::spawn(move || {
-                let answered = ryter_core::doctor::reach(&cfg, &connection);
-                if let Some(row) = report.checks.iter_mut().find(|c| c.name == answered.name) {
-                    *row = answered;
-                }
-                let _ = app.emit(DOCTOR_EVENT, &doctor_view(&report));
+                ryter_app::doctor::answer(
+                    &mut report,
+                    ryter_core::doctor::reach(&cfg, &connection),
+                );
+                let _ = app.emit(DOCTOR_EVENT, &ryter_app::doctor::json(&report));
             });
             return;
         }
@@ -1215,6 +1215,7 @@ fn read_sidecar(cfg: &config::Config, v: &Value) -> ryter_app::SidecarSettings {
         ("ca_file", &mut out.ca_file),
         ("proxy", &mut out.proxy),
         ("no_proxy", &mut out.no_proxy),
+        ("browser", &mut out.browser),
     ] {
         if let Some(v) = x.get(key) {
             *into = v
@@ -1225,17 +1226,6 @@ fn read_sidecar(cfg: &config::Config, v: &Value) -> ryter_app::SidecarSettings {
         }
     }
     out
-}
-
-/// The doctor's report as the sheet draws it: each row's status is `ok`,
-/// `warn`, `fail`, or `pending` while it is still being checked.
-fn doctor_view(report: &ryter_core::doctor::Report) -> Value {
-    let rows: Vec<Value> = report
-        .checks
-        .iter()
-        .map(|c| json!({ "name": c.name, "status": format!("{:?}", c.status).to_lowercase(), "detail": c.detail }))
-        .collect();
-    json!({ "checks": rows, "failed": report.failed() })
 }
 
 /// The sheet's two update choices, into `update`; what's wrong, if one
@@ -1379,7 +1369,7 @@ fn start_bench(s: &mut Session, app: &AppHandle, v: &Value) {
     if s.bench.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
         return notice(app, "A benchmark run is already going.");
     }
-    if s.busy {
+    if s.turn.busy {
         return notice(app, "Wait for the turn to finish before a benchmark run.");
     }
     if let Err(why) = ryter_bench::guard_available() {
@@ -1572,6 +1562,16 @@ mod tests {
         assert_eq!(sent.ca_file.as_deref(), Some("~/corp.pem"));
         assert_eq!(sent.proxy.as_deref(), Some("proxy.corp:3128"));
         assert_eq!(sent.no_proxy, None, "empty is none set");
+        // The browser view_page runs, as the TUI's row sends it.
+        let browser = read_sidecar(
+            &cfg,
+            &json!({ "sidecar": { "browser": " /usr/bin/chromium " } }),
+        );
+        assert_eq!(browser.browser.as_deref(), Some("/usr/bin/chromium"));
+        assert_eq!(
+            read_sidecar(&cfg, &json!({ "sidecar": { "browser": "" } })).browser,
+            None
+        );
         // What the save makes of the proxy, the CA file left out.
         let mut p = sent.clone();
         p.ca_file = None;
@@ -1592,7 +1592,7 @@ mod tests {
         let report = ryter_core::doctor::Report {
             checks: vec![ryter_core::doctor::reach_pending("openrouter")],
         };
-        let v = doctor_view(&report);
+        let v = ryter_app::doctor::json(&report);
         assert_eq!(v["checks"][0]["status"], "pending");
         assert_eq!(v["checks"][0]["name"], "reach openrouter");
     }

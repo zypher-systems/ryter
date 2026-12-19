@@ -52,6 +52,52 @@ pub fn tools_mode(value: &str) -> &'static ToolsWording {
 /// otherwise, on the card in either screen.
 pub const SUDO_REMEMBER_DEFAULT: bool = true;
 
+/// A no with a reason: the card's field for it, after `n` in the TUI and
+/// behind "No, and say why…" in the window. The model reads the reason
+/// verbatim, as "the user said no: <reason>".
+pub const DENY_REASON_LABEL: &str = "why?";
+
+/// What the empty reason field says.
+pub const DENY_REASON_HINT: &str = " (Enter to skip)";
+
+/// The window's button that opens the reason field.
+pub const DENY_REASON_BUTTON: &str = "No, and say why…";
+
+/// The TUI's keys while the reason is typed.
+pub const DENY_REASON_KEYS: &str = "type why · ⏎ send the no · esc just no";
+
+/// `/btw` in both palettes.
+pub const BTW_SUMMARY: &str = "Ask a side question on this conversation: the mode's own model answers, reading only, and nothing enters the conversation";
+
+/// What both screens say to a `/btw` while a turn runs. A side question
+/// goes out between turns: it reads the conversation as it stands, and a
+/// line typed now is the turn's (it steers it).
+pub const BTW_BUSY: &str =
+    "/btw is asked between turns: ask it again when this one ends. A message now steers the turn.";
+
+/// What both screens say to a `/btw` with nothing after it.
+pub const BTW_EMPTY: &str = "/btw needs a question: /btw what does the parser do with tabs?";
+
+/// The side question's card while it is out: `plan · claude-opus-5.5
+/// reads…`.
+pub fn btw_waiting(mode: &str, model: &str) -> String {
+    format!("{mode} · {} reads the conversation…", short_model(model))
+}
+
+/// The line under a side question's answer: `plan · claude-opus-5.5 ·
+/// $0.004 · not in the conversation`.
+pub fn btw_footer(mode: &str, model: &str, usd: Option<f64>) -> String {
+    let cost = usd.map_or_else(|| "$?.??".to_string(), ryter_core::format_usd_fine);
+    format!(
+        "{mode} · {} · {cost} · not in the conversation",
+        short_model(model)
+    )
+}
+
+fn short_model(model: &str) -> &str {
+    model.rsplit('/').next().unwrap_or(model)
+}
+
 /// `/compact` in both palettes: it keeps the recent turns as they are and
 /// extracts the rest; it writes no summary.
 pub const COMPACT_SUMMARY: &str = "Keep recent turns, extract the rest";
@@ -124,6 +170,16 @@ pub fn all() -> serde_json::Value {
         "tools": TOOLS_MODES,
         "sudo_remember": SUDO_REMEMBER_DEFAULT,
         "compact": COMPACT_SUMMARY,
+        "btw": {
+            "summary": BTW_SUMMARY,
+            "busy": BTW_BUSY,
+            "empty": BTW_EMPTY,
+        },
+        "deny_reason": {
+            "label": DENY_REASON_LABEL,
+            "hint": DENY_REASON_HINT.trim(),
+            "button": DENY_REASON_BUTTON,
+        },
         "saved_output_title": SAVED_OUTPUT_TITLE,
         "prompt_file_title": PROMPT_FILE_TITLE,
         "prompt_file_note": PROMPT_FILE_NOTE,
@@ -131,6 +187,39 @@ pub fn all() -> serde_json::Value {
         "runtime_mark": ryter_core::llm::runtime::RUNTIME_MARK,
     })
 }
+
+/// What both screens say before a rewind (0.73.0): the provider's prompt
+/// cache holds the conversation as it was, so the next message after a
+/// rewind is read in full.
+pub const REWIND_CACHE: &str =
+    "A rewind loses the prompt cache: the next message is read in full, at the full price.";
+
+/// The rewind picker's three choices, in the order both screens list them:
+/// the scope's word for [`ryter_core::rewind::RewindScope`] and its label.
+pub const REWIND_CHOICES: [(&str, &str); 3] = [
+    ("both", "Conversation and files"),
+    ("conversation", "Conversation only"),
+    ("files", "Files only"),
+];
+
+/// How a turn folded into a compaction is shown in the rewind picker,
+/// greyed: it can't be rewound to.
+pub const REWIND_COMPACTED: &str = "compacted";
+
+/// What both screens say once a fork is the session (0.73.0).
+pub const FORK_NO_CHECKPOINTS: &str = "This fork starts with no checkpoints: /undo and a rewind of files reach only what is done in it from here. The session it came from is unchanged.";
+
+/// The line every export carries until tool output is redacted (0.80.0).
+pub const EXPORT_WARNING: &str = ryter_core::rewind::EXPORT_WARNING;
+
+/// What both screens say when a rewind of files is asked for before a
+/// connection is set up: the conversation alone can be rewound.
+pub const REWIND_FILES_NEED_AGENT: &str = "not rewound: the files are rewound once a connection is set up (/provider). The conversation alone can be rewound now.";
+
+/// What both screens say once a rewind of the conversation went ahead and
+/// the turn's text is back in the prompt, to be edited and sent again.
+pub const REWIND_TEXT_BACK: &str =
+    "the turn's text is back in the prompt: edit it and send it again";
 
 #[cfg(test)]
 mod tests {

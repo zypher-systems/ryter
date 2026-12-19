@@ -59,6 +59,10 @@ pub enum PanelId {
     /// Enter on an empty prompt: the pager on the newest tool output that
     /// was saved whole (#220).
     SavedOutput,
+    /// Esc Esc on an empty prompt, or `/rewind`: the turns to rewind to.
+    Rewind,
+    /// `/checkpoints`: the session's checkpoints, newest first.
+    Checkpoints,
 }
 
 /// Everything the loop knows how to do.
@@ -90,6 +94,10 @@ pub enum Action {
     Context,
     /// Force a compact pass.
     Compact,
+    /// `/btw <question>`: a side question, between turns.
+    Btw(String),
+    /// Close a side question still out: stop it.
+    BtwStop,
     /// Switch the active connection.
     UseConnection(String),
     /// Persist an API key for `name`.
@@ -334,6 +342,44 @@ pub enum Action {
         transcript: bool,
         /// The folder typed.
         folder: String,
+    },
+    /// Rewind the session to before turn `turn` (0.73.0): the
+    /// conversation, the files or both. Once it went ahead, the turn's
+    /// text waits in the prompt to be edited and sent again.
+    Rewind {
+        /// The turn's number.
+        turn: u64,
+        /// What it takes back.
+        scope: ryter_core::rewind::RewindScope,
+        /// Even over the user's later edits to the files.
+        force: bool,
+    },
+    /// Fork a session and go on in the fork: `id` `None` is this one, and
+    /// `upto` `None` the whole conversation.
+    Fork {
+        /// The session, by id or prefix.
+        id: Option<String>,
+        /// Fork before this turn.
+        upto: Option<u64>,
+    },
+    /// Export a session as `md` or `json` into `~/.ryter/exports/`.
+    Export {
+        /// The session, by id or prefix; `None`: this one.
+        id: Option<String>,
+        /// The format.
+        format: ryter_core::rewind::ExportFormat,
+    },
+    /// Ask the worker for this session's turns (the rewind picker).
+    ListTurns,
+    /// Ask the worker for this session's checkpoints.
+    ListCheckpoints,
+    /// `/changes` since a checkpoint: the open `/changes` takes that
+    /// scope, or one opens on it.
+    ChangesSince {
+        /// The checkpoint's commit.
+        sha: String,
+        /// The turn it was taken in, when known.
+        turn: Option<u64>,
     },
     /// Several in order.
     Many(Vec<Action>),

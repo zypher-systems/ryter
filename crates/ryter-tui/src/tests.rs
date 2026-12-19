@@ -424,6 +424,61 @@ fn snapshot_every_panel() {
     }
 }
 
+/// The rewind picker (0.73.0): the turns newest first, a compacted one
+/// greyed; then the three choices with the cache warning. The checkpoint
+/// list beside it.
+#[test]
+fn snapshot_rewind_and_checkpoints() {
+    use ryter_core::rewind::{CheckpointInfo, TurnInfo};
+    let turn = |n: u64, text: &str, rewindable: bool, files: bool| TurnInfo {
+        number: n,
+        message: rewindable.then_some(n as usize * 2),
+        text: text.into(),
+        rewindable,
+        checkpoint: files.then(|| "abc1234".into()),
+    };
+    let mut v = idle();
+    let _ = panel::open(&mut v, PanelId::Rewind, &env());
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::Turns {
+            items: vec![
+                turn(1, "set up the project", false, false),
+                turn(2, "add a login form", true, true),
+                turn(3, "make the button blue", true, false),
+            ],
+        },
+    );
+    all_sizes("panel-rewind", &v);
+    crate::run_keys_handle(&mut v, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    all_sizes("panel-rewind-choose", &v);
+
+    let mut v = idle();
+    let _ = panel::open(&mut v, PanelId::Checkpoints, &env());
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::Checkpoints {
+            items: vec![
+                CheckpointInfo {
+                    sha: "f00dfeed00".into(),
+                    turn: Some(2),
+                    prompt: "add a login form".into(),
+                    at: None,
+                    files: vec!["src/login.rs".into(), "src/main.rs".into()],
+                },
+                CheckpointInfo {
+                    sha: "abc1234567".into(),
+                    turn: None,
+                    prompt: String::new(),
+                    at: None,
+                    files: Vec::new(),
+                },
+            ],
+        },
+    );
+    all_sizes("panel-checkpoints", &v);
+}
+
 /// `/context` with what the prompt holds, part by part (0.67.0): each
 /// part with where it comes from and its tokens, a folder's own file with
 /// where it is, the first row chosen.
@@ -502,6 +557,8 @@ fn every_panel_fits_the_screen_at_every_width() {
         PanelId::Doctor,
         PanelId::Changes,
         PanelId::Commit,
+        PanelId::Rewind,
+        PanelId::Checkpoints,
     ];
     for id in panels {
         for rail in [true, false] {
@@ -4954,10 +5011,17 @@ fn a_permission_card_that_opens_mid_message_takes_none_of_its_letters() {
     // Its own letters answer once the typing has stopped.
     v.now_ms += crate::panel::TYPING_GAP_MS;
     let a = crate::run_keys_handle(&mut v, key(KeyCode::Char('n')));
+    assert!(matches!(a, Action::None), "{a:?}");
+    // `n` is the no; the line for why is skipped with Enter.
+    let a = crate::run_keys_handle(&mut v, key(KeyCode::Enter));
     assert!(
-        matches!(a, Action::PermissionReply(ryter_core::Permission::Deny)),
+        matches!(
+            a,
+            Action::PermissionReply(ryter_core::Permission::Deny(None))
+        ),
         "{a:?}"
     );
+    assert_eq!(v.composer.text(), "then also run the tests");
     // Without typing first, a letter that is no answer still goes to the
     // prompt, and an answer letter answers.
     v.composer.clear();
@@ -4971,6 +5035,49 @@ fn a_permission_card_that_opens_mid_message_takes_none_of_its_letters() {
     assert!(
         matches!(a, Action::PermissionReply(ryter_core::Permission::Allow)),
         "{a:?}"
+    );
+}
+
+#[test]
+fn a_no_carries_the_reason_typed_after_n_and_leaves_the_message_alone() {
+    let mut v = idle();
+    v.now_ms = 10_000;
+    let _ = typed(&mut v, "draft");
+    v.now_ms += crate::panel::TYPING_GAP_MS;
+    v.panels.push(Box::new(PermissionModal::new(
+        "bash".into(),
+        "rm -rf build".into(),
+    )));
+    v.now_ms += crate::panel::TYPING_GAP_MS;
+    assert!(matches!(
+        crate::run_keys_handle(&mut v, key(KeyCode::Char('n'))),
+        Action::None
+    ));
+    // The card asks why; its letters are the reason's now, `y` included.
+    let text = crate::draw::render_to_string(&v, 100, 30);
+    assert!(text.contains("why?"), "{text}");
+    assert!(text.contains("Enter to skip"), "{text}");
+    for c in "keep build, yes it is slow".chars() {
+        let a = crate::run_keys_handle(&mut v, key(KeyCode::Char(c)));
+        assert!(matches!(a, Action::None), "{c}: {a:?}");
+    }
+    let a = crate::run_keys_handle(&mut v, key(KeyCode::Enter));
+    assert_eq!(
+        a,
+        Action::PermissionReply(ryter_core::Permission::Deny(Some(
+            "keep build, yes it is slow".into()
+        )))
+    );
+    assert_eq!(v.composer.text(), "draft");
+    // Esc after `n` is a plain no.
+    v.panels
+        .push(Box::new(PermissionModal::new("bash".into(), "ls".into())));
+    v.now_ms += crate::panel::TYPING_GAP_MS;
+    let _ = crate::run_keys_handle(&mut v, key(KeyCode::Char('n')));
+    let _ = crate::run_keys_handle(&mut v, key(KeyCode::Char('x')));
+    assert_eq!(
+        crate::run_keys_handle(&mut v, key(KeyCode::Esc)),
+        Action::PermissionReply(ryter_core::Permission::Deny(None))
     );
 }
 
@@ -5179,6 +5286,7 @@ fn a_failed_turn_holds_the_queue_until_it_closes() {
         &mut v,
         AgentEvent::Error {
             message: "provider said no".into(),
+            turn: true,
         },
     );
     assert!(!v.busy);
@@ -5225,6 +5333,7 @@ fn enter_in_a_failed_turns_gap_waits_behind_the_queue() {
         &mut v,
         AgentEvent::Error {
             message: "provider said no".into(),
+            turn: true,
         },
     );
     assert!(!v.busy && v.turn_open);
@@ -5398,9 +5507,34 @@ fn an_error_before_any_turn_starts_frees_the_queue() {
         &mut v,
         AgentEvent::Error {
             message: "no API key".into(),
+            turn: true,
         },
     );
     assert_eq!(v.send_queued(), Some(Action::Submit("m1".into())));
+}
+
+/// Another piece of work failing (a stop of the product) between a
+/// message's hand-over and its turn's start is said, and does not end that
+/// turn: what is queued still waits for it.
+#[test]
+fn another_works_error_keeps_the_queue_waiting() {
+    let mut v = idle();
+    let _ = v.submit_user("update the client".into(), "update the client".into());
+    let _ = v.queue_user("m1".into(), "m1".into());
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::Error {
+            message: "the project was not stopped: gone".into(),
+            turn: false,
+        },
+    );
+    assert!(v.busy);
+    assert_eq!(v.send_queued(), None, "the first turn is still to come");
+    assert!(
+        v.messages
+            .iter()
+            .any(|m| m.body.contains("the project was not stopped"))
+    );
 }
 
 /// #203: a second Ctrl+N adds to the queue instead of replacing the first;
@@ -5466,7 +5600,8 @@ fn ctrl_n_queues_every_message_and_sends_them_in_order() {
             "then the release notes"
         ]
     );
-    // Esc drops every message still waiting, and says how many.
+    // Esc drops the newest message still waiting, one each press, and
+    // stops the turn only once none waits (0.72.0).
     let _ = v.submit_user("one more".into(), "one more".into());
     let _ = queue(&mut v, "a");
     let _ = queue(&mut v, "b");
@@ -5474,10 +5609,105 @@ fn ctrl_n_queues_every_message_and_sends_them_in_order() {
         crate::run_keys_handle(&mut v, key(KeyCode::Esc)),
         Action::None
     );
-    assert!(v.queued.is_empty());
-    assert!(v.busy, "the first Esc drops the queue, not the turn");
+    assert_eq!(v.queued.iter().collect::<Vec<_>>(), ["a"]);
+    assert!(v.busy, "Esc drops the queue before the turn");
     let frame = render_to_string(&v, 120, 30);
-    assert!(frame.contains("2 queued messages dropped"), "{frame}");
+    assert!(
+        frame.contains("queued message dropped · 1 still queued"),
+        "{frame}"
+    );
+    assert_eq!(
+        crate::run_keys_handle(&mut v, key(KeyCode::Esc)),
+        Action::None
+    );
+    assert!(v.queued.is_empty());
+    assert!(v.busy);
+    assert_eq!(
+        crate::run_keys_handle(&mut v, key(KeyCode::Esc)),
+        Action::Cancel,
+        "with none waiting, Esc stops the turn"
+    );
+}
+
+/// 0.72.0's accept check in the TUI: three queued are listed above the
+/// prompt, numbered. The middle one is taken out with the keys the TUI
+/// has for it: `↑` brings m3 back to the prompt, `Esc` drops m2, and
+/// `Ctrl+N` queues m3 again. m1 and m3 then go in order, a turn each.
+#[test]
+fn queue_three_take_out_the_middle_and_they_send_in_order() {
+    let mut v = idle();
+    let _ = v.submit_user("update the client".into(), "update the client".into());
+    let queue = |v: &mut View, s: &str| {
+        for c in s.chars() {
+            let _ = crate::run_keys_handle(v, key(KeyCode::Char(c)));
+        }
+        crate::run_keys_handle(v, KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL))
+    };
+    let finish = |v: &mut View| {
+        let turn = v.turn;
+        crate::run_events_apply(
+            v,
+            AgentEvent::TurnFinished {
+                turn,
+                tools: 0,
+                duration_ms: 1000,
+            },
+        );
+    };
+    for m in ["m1", "m2", "m3"] {
+        assert_eq!(queue(&mut v, m), Action::None);
+    }
+    // Listed above the prompt, oldest first, numbered, with the keys.
+    let frame = render_to_string(&v, 120, 30);
+    for row in ["1 m1", "2 m2", "3 m3", "↑ edit last · esc drop last"] {
+        assert!(frame.contains(row), "{row}\n{frame}");
+    }
+    // ↑ on the empty prompt takes the newest back to edit.
+    assert_eq!(
+        crate::run_keys_handle(&mut v, key(KeyCode::Up)),
+        Action::None
+    );
+    assert_eq!(v.composer.text(), "m3");
+    assert_eq!(v.queued.iter().collect::<Vec<_>>(), ["m1", "m2"]);
+    // With words in the prompt, ↑ is no recall: m2 stays.
+    assert_eq!(
+        crate::run_keys_handle(&mut v, key(KeyCode::Up)),
+        Action::None
+    );
+    assert_eq!(v.queued.len(), 2);
+    // Esc drops the newest waiting, m2; the prompt keeps m3.
+    assert_eq!(
+        crate::run_keys_handle(&mut v, key(KeyCode::Esc)),
+        Action::None
+    );
+    assert_eq!(v.queued.iter().collect::<Vec<_>>(), ["m1"]);
+    assert_eq!(v.composer.text(), "m3");
+    assert!(v.busy, "the turn runs on");
+    // Queued again, behind m1.
+    assert_eq!(
+        crate::run_keys_handle(
+            &mut v,
+            KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL)
+        ),
+        Action::None
+    );
+    assert_eq!(v.queued.iter().collect::<Vec<_>>(), ["m1", "m3"]);
+    for want in ["m1", "m3"] {
+        assert_eq!(v.send_queued(), None, "the turn under way goes first");
+        finish(&mut v);
+        assert_eq!(v.send_queued(), Some(Action::Submit(want.into())));
+    }
+    finish(&mut v);
+    assert_eq!(v.send_queued(), None);
+    // More than three: two listed and the rest counted.
+    let _ = v.submit_user("again".into(), "again".into());
+    for m in ["a", "b", "c", "d", "e"] {
+        let _ = queue(&mut v, m);
+    }
+    let frame = render_to_string(&v, 120, 30);
+    assert!(frame.contains("1 a") && frame.contains("2 b"), "{frame}");
+    assert!(frame.contains("+3 more queued"), "{frame}");
+    assert!(!frame.contains("3 c"), "{frame}");
 }
 
 /// #202: Alt+PgUp scrolls the reasoning pane back from the tail it was
@@ -6453,6 +6683,7 @@ fn a_refused_message_gets_its_chips_and_words_back() {
         &mut v,
         AgentEvent::Error {
             message: "m doesn't take images; choose a model that does in /models".into(),
+            turn: true,
         },
     );
     let chips: Vec<String> = v.attachments.items().iter().map(|a| a.chip()).collect();
@@ -6473,6 +6704,7 @@ fn a_refused_message_gets_its_chips_and_words_back() {
         &mut v,
         AgentEvent::Error {
             message: "connection reset".into(),
+            turn: true,
         },
     );
     assert!(v.attachments.is_empty() && v.composer.is_empty());
@@ -6612,6 +6844,74 @@ fn a_tool_row_says_the_images_it_returned() {
     assert!(screen.contains("[image: x.png · 1 KB]"), "{screen}");
 }
 
+/// `view_page`'s row (0.71.0): "viewed page <url> W×H", in the window's
+/// words, with the screenshot's tag under it.
+#[test]
+fn a_page_row_says_the_address_the_size_and_the_screenshot() {
+    let mut v = idle();
+    let _ = v.submit_user("look".into(), "look".into());
+    let args =
+        serde_json::json!({"url": "http://127.0.0.1:3000/settings", "width": 800, "height": 600});
+    let summary = ryter_core::tool_summary("view_page", &args);
+    assert_eq!(
+        summary,
+        "viewed page http://127.0.0.1:3000/settings 800×600"
+    );
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::ToolCall {
+            turn: 1,
+            at: 0,
+            id: "p1".into(),
+            name: "view_page".into(),
+            args,
+            role: Role::Plan,
+            summary: Some(summary),
+        },
+    );
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::ToolResult {
+            id: "p1".into(),
+            output:
+                "Screenshot of http://127.0.0.1:3000/settings at 800×600; it follows as an image."
+                    .into(),
+            is_error: false,
+            duration_ms: Some(1),
+            diff: None,
+        },
+    );
+    let info = ryter_core::media::from_bytes("page 800×600.png", ryter_core::media::SAMPLE_PNG)
+        .unwrap()
+        .info();
+    crate::run_events_apply(
+        &mut v,
+        AgentEvent::Media {
+            id: Some("p1".into()),
+            items: vec![info],
+        },
+    );
+    let row = v
+        .messages
+        .iter()
+        .find(|m| matches!(&m.kind, MessageKind::Tool { name, .. } if name == "viewed"))
+        .expect("a viewed row");
+    assert_eq!(
+        row.meta.label.as_deref(),
+        Some("page http://127.0.0.1:3000/settings 800×600")
+    );
+    assert_eq!(row.meta.media, ["[image: page 800×600.png · 1 KB]"]);
+    let screen = render_to_string(&v, 100, 30);
+    assert!(
+        screen.contains("viewed page http://127.0.0.1:3000/settings 800×600"),
+        "{screen}"
+    );
+    assert!(
+        screen.contains("[image: page 800×600.png · 1 KB]"),
+        "{screen}"
+    );
+}
+
 /// The prompt with two chips, and a sent message with its image.
 #[test]
 fn snapshot_attachments() {
@@ -6653,4 +6953,74 @@ fn snapshot_attachments() {
     assert!(screen.contains("[image 2] layout.png · 1 KB"), "{screen}");
     check_snapshot("attachments-100x30", &screen);
     check_snapshot("attachments-80x24", &render_to_string(&v, 80, 24));
+}
+
+/// `/btw` asks between turns only, and needs a question. Its card waits,
+/// then shows the answer with the mode, model and cost under it; Esc
+/// while it is out stops it. The chat is never told.
+#[test]
+fn btw_asks_between_turns_and_its_card_shows_the_answer() {
+    let mut v = idle();
+    assert_eq!(
+        crate::palette::registry::run_command(&mut v, "/btw"),
+        Action::None
+    );
+    assert_eq!(
+        v.messages.last().unwrap().body,
+        ryter_app::wording::BTW_EMPTY
+    );
+    v.busy = true;
+    assert_eq!(
+        crate::palette::registry::run_command(&mut v, "/btw what is this?"),
+        Action::None
+    );
+    assert_eq!(
+        v.messages.last().unwrap().body,
+        ryter_app::wording::BTW_BUSY
+    );
+    v.busy = false;
+    assert_eq!(
+        crate::palette::registry::run_command(&mut v, "/btw  what is this? "),
+        Action::Btw("what is this?".into())
+    );
+    let chat = v.messages.len();
+    let model = v.hat_model().to_string();
+    v.panels.push(Box::new(crate::panel::btw::Btw::asking(
+        "what is this?".into(),
+        v.mode.as_str(),
+        &model,
+    )));
+    let text = crate::draw::render_to_string(&v, 120, 40);
+    assert!(text.contains("reads the conversation"), "{text}");
+    let mode = v.mode;
+    crate::panel::on_event(
+        &mut v,
+        &ryter_core::AgentEvent::Btw {
+            question: "what is this?".into(),
+            mode,
+            model: model.clone(),
+            answer: Some("A side answer.".into()),
+            error: None,
+            usd: Some(0.004),
+        },
+    );
+    let text = crate::draw::render_to_string(&v, 120, 40);
+    assert!(text.contains("A side answer."), "{text}");
+    assert!(text.contains("not in the conversation"), "{text}");
+    assert_eq!(v.messages.len(), chat, "the chat is not told");
+    assert_eq!(
+        crate::run_keys_handle(&mut v, key(KeyCode::Esc)),
+        Action::None
+    );
+    assert!(v.panels.is_empty());
+    // Closed while it is out, it is stopped.
+    v.panels.push(Box::new(crate::panel::btw::Btw::asking(
+        "again?".into(),
+        "build",
+        &model,
+    )));
+    assert_eq!(
+        crate::run_keys_handle(&mut v, key(KeyCode::Esc)),
+        Action::BtwStop
+    );
 }

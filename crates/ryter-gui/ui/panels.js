@@ -6,17 +6,23 @@
 // ── an overlay: one sheet at a time ───────────────────────────────────────
 
 const P = {
-  open: null,        // "palette" | "changes" | "commit" | "context" | "saved" | "prompt_file" | "file_view" | "dialog"
+  open: null,        // "palette" | "changes" | "commit" | "context" | "saved" | "prompt_file" | "file_view" | "rewind" | "dialog"
   changes: null,     // the last changes_view payload
   pick: 0,           // the file shown in Changes
-  scope: "turn",
+  scope: "turn",      // "turn" | "uncommitted" | "since:<N>" | "checkpoint:<sha>"
+  histOpen: false,   // the Changes sheet's undo history is unfolded
   commit: null,      // { files, chosen:Set, receipts, receipt, drafting, committing }
   ctx: null,         // the last context event
   product: null,
   redrawPalette: null, // the open palette's redraw, for your commands arriving
+  onClose: null,     // run once when the open sheet closes (the side question stops)
+  btw: null,         // the side question out: { question, show(ev), wait(line) }
 };
 
 function closeSheet() {
+  const done = P.onClose;
+  P.onClose = null;
+  if (done) done();
   const o = $("overlay");
   o.hidden = true;
   o.replaceChildren();
@@ -84,18 +90,129 @@ function popMenu(anchor, items) {
   }), 0);
 }
 
-// ── sessions: rename and delete ───────────────────────────────────────────
+// ── sessions: rename, fork, export and delete ─────────────────────────────
 
 function sessionMenu(row, anchor) {
   const current = row.id === S.sessionId;
   const items = [];
   if (current) items.push({ label: "Rename…", run: renameSession });
   else items.push({ label: "Open", run: () => resume(row.id) });
+  items.push({ label: "Fork", run: () => forkSession(row.id) });
+  items.push({ label: "Export…", run: () => exportSession(row.id) });
   items.push({ label: "Delete…", danger: true, run: () => confirmDialog(
     "Delete this session?",
     `“${row.title || "untitled"}” and its ${row.messages} message${row.messages === 1 ? "" : "s"} go. This can't be undone.`,
     "Delete", true, () => call("delete_session", { id: row.id })) });
   popMenu(anchor, items);
+}
+
+// ── rewind, edit and resend, fork, export (0.73.0) ────────────────────────
+// The session does each (ryter-core's rewind, through the worker); the
+// words are the TUI's (init.rewind). Nothing is deleted: a rewound
+// conversation's tail is kept beside the session, and /redo brings files
+// back.
+
+const oneLine = (text, n) => {
+  const t = String(text || "").replace(/\s+/g, " ").trim();
+  return t.length > (n || 90) ? t.slice(0, (n || 90) - 1) + "…" : t;
+};
+
+function notWhileBusy() {
+  if (!S.busy) return false;
+  toast("A turn is running: stop it first.");
+  return true;
+}
+
+// "Edit and resend": the conversation and the files go back to before the
+// turn, after a confirm that names the prompt cache, and its words come
+// back in the box to edit and send.
+function editResend(t) {
+  if (notWhileBusy()) return;
+  const w = rewindWords();
+  confirmDialog(`Edit and resend turn ${t.number}?`,
+    `“${oneLine(t.text)}” and everything after it go back, the conversation and the files, and the message comes back in the box to edit. Nothing is deleted: the cut part is kept beside the session. ${w.cache}`,
+    "Rewind and edit", false, () => {
+      S.editTurn = t.number;
+      call("rewind", { turn: t.number, scope: "both" });
+    });
+}
+
+// "Rewind to here": the three-way choice, in the TUI's words and order.
+function rewindTo(t) {
+  if (notWhileBusy()) return;
+  if (!t.rewindable) { toast(`Turn ${t.number} was folded into a compaction: it can't be rewound to.`); return; }
+  const w = rewindWords();
+  const choices = w.choices.map((c, i) => el("button", {
+    type: "button", class: "btn" + (i === 0 ? " btn-yes" : ""),
+    onclick: () => { closeSheet(); call("rewind", { turn: t.number, scope: c.value }); },
+  }, c.label));
+  showSheet("dialog", el("div", { class: "sheet narrow", role: "dialog", "aria-label": "Rewind" },
+    sheetHead(`Rewind to turn ${t.number}`),
+    el("div", { class: "dialog-body" },
+      el("div", { class: "rewind-quote" }, "“" + oneLine(t.text, 200) + "”"),
+      el("div", {}, "Back to just before this message. Nothing is deleted: the conversation's cut part is kept beside the session, and /redo brings the files back."),
+      el("div", { class: "muted" }, w.cache)),
+    el("div", { class: "sheet-foot" }, el("span", { class: "sheet-fill" }),
+      el("button", { type: "button", class: "btn", onclick: closeSheet }, "Cancel"), ...choices)));
+  choices[0].focus();
+}
+
+// "Fork from here": a new session with the conversation before this turn,
+// opened as the session; this one stays as it is.
+function forkFrom(t) {
+  if (notWhileBusy()) return;
+  call("fork", { upto: t.number });
+}
+
+// The session menu's Fork: the whole conversation of that session.
+function forkSession(id) {
+  if (notWhileBusy()) return;
+  call("fork", { id });
+}
+
+// Export, as Markdown to read or JSON with the raw messages, to
+// ~/.ryter/exports; the chat says where it went.
+function exportSession(id) {
+  const w = rewindWords();
+  const go = (format) => { closeSheet(); call("export", { id, format }); };
+  const md = el("button", { type: "button", class: "btn btn-yes", onclick: () => go("md") }, "Markdown (.md)");
+  showSheet("dialog", el("div", { class: "sheet narrow", role: "dialog", "aria-label": "Export the session" },
+    sheetHead("Export the session"),
+    el("div", { class: "dialog-body" },
+      el("div", {}, "A copy goes to ~/.ryter/exports, readable only by you: Markdown reads as a transcript, JSON holds the raw messages."),
+      w.export_warning ? el("div", { class: "muted" }, w.export_warning) : null),
+    el("div", { class: "sheet-foot" }, el("span", { class: "sheet-fill" }),
+      el("button", { type: "button", class: "btn", onclick: closeSheet }, "Cancel"),
+      el("button", { type: "button", class: "btn", onclick: () => go("json") }, "JSON (.json)"), md)));
+  md.focus();
+}
+
+// The rewind picker (/rewind): every turn, newest first; those folded into
+// a compaction greyed, as "compacted".
+function openRewind() {
+  call("rewind_lists");
+  drawRewindPicker();
+}
+
+function drawRewindPicker() {
+  const w = rewindWords();
+  const rows = [...(S.turns || [])].reverse();
+  const body = el("div", { class: "sheet-body turn-list" });
+  if (!rows.length) body.append(el("div", { class: "dialog-body muted" }, "No turns yet: rewind goes back to before a message you sent."));
+  for (const t of rows) {
+    body.append(el("button", {
+      type: "button", class: "turn-row" + (t.rewindable ? "" : " folded"), disabled: !t.rewindable,
+      title: t.rewindable ? t.text : "Folded into a compaction: only its words are left, so it can't be rewound to",
+      onclick: () => rewindTo(t),
+    },
+    el("span", { class: "turn-n" }, String(t.number)),
+    el("span", { class: "turn-text" }, oneLine(t.text) || "(files only)"),
+    t.rewindable ? null : el("span", { class: "turn-tag" }, w.compacted)));
+  }
+  showSheet("rewind", el("div", { class: "sheet", role: "dialog", "aria-label": "Rewind" },
+    sheetHead("Rewind", "to before one of your messages"),
+    body,
+    el("div", { class: "sheet-foot" }, el("span", { class: "sheet-sub" }, w.cache), el("span", { class: "sheet-fill" }))));
 }
 
 function renameSession() {
@@ -166,6 +283,63 @@ function openChanges(scope) {
   P.scope = scope || (S.checkpoint ? "turn" : "uncommitted");
   P.pick = 0;
   call("changes_view", { scope: P.scope });
+  // The turns and the undo history, fresh, for the scope picker.
+  call("rewind_lists");
+}
+
+// The checkpoint a `checkpoint:<sha>` scope names, from the undo history.
+function scopeCheckpoint() {
+  const sha = P.scope.startsWith("checkpoint:") ? P.scope.slice(11) : null;
+  return sha ? (S.checkpoints || []).find((c) => c.sha === sha) : null;
+}
+
+// What the scope compares with, said after "how it was".
+function scopeWhen() {
+  if (P.scope === "turn") return "before the last build turn";
+  if (P.scope === "uncommitted") return "at the last commit";
+  if (P.scope.startsWith("since:")) return `when turn ${P.scope.slice(6)} began`;
+  const c = scopeCheckpoint();
+  return c && c.turn ? `at the checkpoint of turn ${c.turn}` : "at that checkpoint";
+}
+
+function scopeSaid() {
+  if (P.scope === "turn") return "Compared with the checkpoint taken before the last build turn.";
+  if (P.scope === "uncommitted") return "Compared with the last commit.";
+  if (P.scope.startsWith("since:")) return `Compared with the files as turn ${P.scope.slice(6)} found them.`;
+  const c = scopeCheckpoint();
+  return c && c.turn ? `Compared with the checkpoint taken in turn ${c.turn}: “${oneLine(c.prompt, 60)}”.` : "Compared with that checkpoint.";
+}
+
+// "Since turn N": the turns a build turn has changed files since.
+function sincePicker() {
+  const since = (S.turns || []).filter((t) => t.rewindable && t.checkpoint).reverse();
+  const pick = el("select", { class: "scope-pick", "aria-label": "Changes since a turn", title: "What changed since a turn of yours began",
+    onchange: (e) => { if (e.target.value) openChanges(e.target.value); } },
+  el("option", { value: "" }, since.length ? "Since turn…" : "Since turn… (none yet)"),
+  since.map((t) => el("option", { value: "since:" + t.number, selected: P.scope === "since:" + t.number }, `turn ${t.number} · ${oneLine(t.text, 40)}`)));
+  pick.disabled = !since.length;
+  return pick;
+}
+
+// The undo history: each checkpoint with its turn, what that turn asked,
+// how many files it changed and when; a click shows the diff since it.
+function undoHistory() {
+  const cps = S.checkpoints || [];
+  const open = P.histOpen || P.scope.startsWith("checkpoint:");
+  const hist = el("details", { class: "undo-hist", open },
+    el("summary", {}, `Undo history · ${cps.length}`),
+    cps.length
+      ? el("div", { class: "hist-list" }, cps.map((c) => el("button", {
+        type: "button", class: "hist-row" + (P.scope === "checkpoint:" + c.sha ? " on" : ""), title: c.prompt || "",
+        onclick: () => openChanges("checkpoint:" + c.sha),
+      },
+      el("span", { class: "hist-turn" }, c.turn ? `turn ${c.turn}` : "earlier"),
+      el("span", { class: "hist-prompt" }, oneLine(c.prompt, 70) || "(no prompt kept)"),
+      el("span", { class: "hist-n" }, `${c.files.length} file${c.files.length === 1 ? "" : "s"}`),
+      el("span", { class: "hist-at" }, c.at ? ago(Number(c.at)) : ""))))
+      : el("div", { class: "empty pad" }, "No checkpoints yet: a build turn that changes files takes one."));
+  hist.addEventListener("toggle", () => { P.histOpen = hist.open; });
+  return hist;
 }
 
 const STATUS_MARK = { added: "A", modified: "M", deleted: "D", renamed: "R", untracked: "?" };
@@ -175,11 +349,13 @@ function drawChangesView(v) {
   if (v.scope) P.scope = v.scope;
   const seg = el("div", { class: "seg" },
     el("button", { type: "button", class: "seg-btn" + (P.scope === "turn" ? " on-plain" : ""), onclick: () => openChanges("turn") }, "Last build turn"),
-    el("button", { type: "button", class: "seg-btn" + (P.scope === "uncommitted" ? " on-plain" : ""), onclick: () => openChanges("uncommitted") }, "Uncommitted"));
+    el("button", { type: "button", class: "seg-btn" + (P.scope === "uncommitted" ? " on-plain" : ""), onclick: () => openChanges("uncommitted") }, "Uncommitted"),
+    sincePicker());
   const body = el("div", { class: "sheet-body" });
+  body.append(undoHistory());
   const files = v.files || [];
   if (v.error) body.append(el("div", { class: "dialog-body muted" }, v.error));
-  else if (!files.length) body.append(el("div", { class: "dialog-body muted" }, P.scope === "turn" ? "The last build turn changed nothing that's still changed." : "Nothing uncommitted."));
+  else if (!files.length) body.append(el("div", { class: "dialog-body muted" }, P.scope === "turn" ? "The last build turn changed nothing that's still changed." : P.scope === "uncommitted" ? "Nothing uncommitted." : "Nothing changed since then that's still changed."));
   else {
     if (P.pick >= files.length) P.pick = files.length - 1;
     const list = el("div", { class: "filelist" }, files.map((f, i) =>
@@ -193,7 +369,7 @@ function drawChangesView(v) {
     pane.append(el("div", { class: "hunk-head" },
       el("span", {}, f.path + " · " + f.status),
       el("button", { type: "button", class: "btn btn-sm btn-no", title: "Put the whole file back as it was",
-        onclick: () => confirmDialog("Put this file back?", `${f.path} goes back to how it was ${P.scope === "turn" ? "before the last build turn" : "at the last commit"}. /undo can reverse it while a model is connected.`, "Put it back", true,
+        onclick: () => confirmDialog("Put this file back?", `${f.path} goes back to how it was ${scopeWhen()}. /undo can reverse it while a model is connected.`, "Put it back", true,
           () => call("revert", { base: v.base, path: f.path, hunk: null })) }, "Revert file")));
     if (f.diff) {
       (f.diff.hunks || []).forEach((h, i) => {
@@ -217,7 +393,7 @@ function drawChangesView(v) {
     sheetHead("Changes", files.length ? `${files.length} file${files.length === 1 ? "" : "s"} · +${total[0]} −${total[1]}` : "", seg),
     body,
     el("div", { class: "sheet-foot" },
-      el("span", { class: "sheet-sub" }, P.scope === "turn" ? "Compared with the checkpoint taken before the last build turn." : "Compared with the last commit."),
+      el("span", { class: "sheet-sub" }, scopeSaid()),
       el("span", { class: "sheet-fill" }),
       el("button", { type: "button", class: "btn btn-yes", onclick: () => { closeSheet(); openCommit(); } }, "Commit…")));
   showSheet("changes", sheet);
@@ -388,6 +564,9 @@ function commands() {
     ["Session", "open", "Open another project, in a new window", null, openProjectSheet],
     ["Session", "undo", "Put back what the last build turn changed", null, () => call("undo")],
     ["Session", "redo", "Reverse the last /undo", null, () => call("redo")],
+    ["Session", "rewind", "Go back to before one of your messages: conversation, files or both", null, openRewind],
+    ["Session", "fork", "A new session with this conversation; this one stays as it is", null, () => forkSession(null)],
+    ["Session", "export", "Save this session as Markdown or JSON in ~/.ryter/exports", null, (rest) => (rest ? call("export", { format: rest }) : exportSession(null))],
     ["Session", "changes", "What changed, file by file, with diffs; put back a file or one change", null, () => openChanges()],
     ["Session", "commit", "Commit your changes with a drafted message and a receipt", null, openCommit],
     ["Session", "cancel", "Stop the in-flight turn", "Esc", () => call("stop")],
@@ -403,6 +582,7 @@ function commands() {
     ["Model", "provider", "Switch or add a connection, set API keys", null, () => openSettings("connections")],
     ["Model", "benchmark", "Tasks solved per dollar on the models you pick", null, () => openSettings("benchmark")],
     ["Context", "context", "Window use and what fills it", null, openContext],
+    ["Context", "btw", (S.wording && S.wording.btw && S.wording.btw.summary) || "Ask a side question on this conversation", null, openBtw],
     ["Context", "compact", (S.wording && S.wording.compact) || "Keep recent turns, extract the rest", null, () => call("compact")],
     ["Config", "tools", "How build mode asks this session: ask, always, yolo", null, () => toolsMenu($("tools-mode"))],
     ["Config", "settings", "Rounds, sandbox, inbound MCP, web, updates", null, () => openSettings("session")],
@@ -454,10 +634,71 @@ function runSlash(text) {
   return true;
 }
 
+// /btw: a side question on the conversation, answered by the mode's own
+// model with read tools only, as the TUI's card. The answer is shown here
+// and never enters the conversation. Between turns only: while one runs, a
+// line steers it. Closing the popover while the question is out stops it.
+function openBtw(rest) {
+  const w = (S.wording && S.wording.btw) || {};
+  if (S.busy) { toast(w.busy || "/btw is asked between turns."); return; }
+  const input = el("input", { type: "text", placeholder: "A side question on this conversation", "aria-label": "Side question" });
+  input.value = rest || "";
+  const out = el("div", { class: "btw-answer" });
+  const foot = el("div", { class: "card-note btw-foot" });
+  const askBtn = el("button", { type: "button", class: "btn btn-yes" }, "Ask");
+  const ask = () => {
+    const q = input.value.trim();
+    if (!q) { toast(w.empty || "/btw needs a question"); return; }
+    if (S.busy) { toast(w.busy || "/btw is asked between turns."); return; }
+    if (P.btw && P.btw.question) return;
+    P.btw.question = q;
+    askBtn.disabled = true;
+    input.disabled = true;
+    out.replaceChildren();
+    foot.textContent = "";
+    call("btw", { question: q });
+  };
+  P.btw = {
+    question: null,
+    wait: (line) => { foot.textContent = line; },
+    show: (ev) => {
+      P.btw.question = null;
+      askBtn.disabled = false;
+      input.disabled = false;
+      out.replaceChildren(ev.answer ? markdown(ev.answer) : el("div", { class: "card-note err" }, "No answer: " + (ev.error || "the model said nothing")));
+      if (ev.answer && ev.error) out.append(el("div", { class: "card-note" }, "(" + ev.error + ")"));
+      foot.textContent = ev.footer || "";
+      input.select();
+    },
+  };
+  P.onClose = () => {
+    if (P.btw && P.btw.question) call("btw_stop");
+    P.btw = null;
+  };
+  askBtn.addEventListener("click", ask);
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !composing(e) && !e.repeat) { e.preventDefault(); ask(); }
+  });
+  showSheet("btw", el("div", { class: "sheet narrow", role: "dialog", "aria-label": "Side question" },
+    sheetHead("btw", "a side question · not in the conversation"),
+    el("div", { class: "dialog-body" },
+      el("div", { class: "btw-ask" }, input, askBtn),
+      out, foot)));
+  input.focus();
+  if (input.value.trim()) ask();
+}
+
+// A side question's events: the line while it is out, then its answer.
+function btwEvent(ev) {
+  if (!P.btw || P.btw.question !== ev.question) return;
+  if (ev.kind === "btw_waiting") P.btw.wait(ev.line || "");
+  else P.btw.show(ev);
+}
+
 function showHelp() {
   const keys = [
-    ["Enter", "send (Shift+Enter: a new line)"], ["Tab", "plan → build → auto, with the box empty"],
-    ["Esc", "stop the turn, or close a panel"], ["Ctrl+K", "every command"], ["Ctrl+N", "a new session"],
+    ["Enter", "send (Shift+Enter: a new line); while a turn runs, steer it"], ["Alt+Enter", "while a turn runs: send when it is done (Queue); × on a queued message takes it off"], ["Tab", "plan → build → auto, with the box empty"],
+    ["Esc", "close a panel; drop the newest queued message, one per press; then stop the turn"], ["Ctrl+K", "every command"], ["Ctrl+N", "a new session"],
     ["Ctrl+V", "paste an image into the message (or drop a file on the window; /attach)"], ["Backspace", "with the box empty, take the last attached file out"],
     ["Enter / Shift+Enter / N", "answer a permission, plan or run card: yes / yes for the session / no"],
   ];
@@ -502,7 +743,6 @@ function openPalette() {
     closeSheet();
     const text = "/" + raw;
     if (runSlash(text)) return;
-    userMsg(text, S.busy);
     call("send", { text });
   };
   // The list again when your commands come back from the session.
@@ -591,7 +831,19 @@ listen("agent", (e) => {
       }
       break;
     case "reverted":
-      if (P.open === "changes") call("changes_view", { scope: P.scope });
+      if (P.open === "changes") { call("changes_view", { scope: P.scope }); call("rewind_lists"); }
+      break;
+    // The lists the rewind picker and the Changes sheet's scopes are drawn
+    // from (app.js keeps them in S).
+    // This listener can run before app.js's: the lists are set here too.
+    case "turns":
+      S.turns = ev.items || [];
+      if (P.open === "rewind") drawRewindPicker();
+      if (P.open === "changes" && P.changes) drawChangesView(P.changes);
+      break;
+    case "checkpoints":
+      S.checkpoints = ev.items || [];
+      if (P.open === "changes" && P.changes) drawChangesView(P.changes);
       break;
     case "context":
       P.ctx = ev;

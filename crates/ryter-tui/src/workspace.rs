@@ -1257,7 +1257,11 @@ mod tests {
             .push(Box::new(PermissionModal::new("bash".into(), "ls".into())));
         assert_eq!(
             crate::run_keys_handle(&mut v, press(KeyCode::Char('n'), KeyModifiers::NONE)),
-            Action::PermissionReply(Permission::Deny)
+            Action::None
+        );
+        assert_eq!(
+            crate::run_keys_handle(&mut v, press(KeyCode::Enter, KeyModifiers::NONE)),
+            Action::PermissionReply(Permission::Deny(None))
         );
         v.panels.push(Box::new(
             PermissionModal::new("search_replace".into(), "app/server.js".into())

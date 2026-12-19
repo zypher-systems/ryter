@@ -23,6 +23,10 @@ pub fn handle(view: &mut View, key: KeyEvent) -> Action {
 }
 
 fn route(view: &mut View, key: KeyEvent) -> Action {
+    // Esc Esc is two Escs with nothing between them.
+    if key.code != KeyCode::Esc {
+        view.rewind_armed_until = None;
+    }
     // Global bindings win everywhere, except `Esc` which panels interpret
     // themselves (wizard step back, confirm cancel). `Ctrl+D` quits from
     // an empty composer. The palette is `/`, not a chord.
@@ -257,8 +261,9 @@ fn ctrl_c(view: &mut View) -> Action {
     Action::None
 }
 
-/// `Esc` precedence (`R-COMP-15`): panel → palette → handoff → queued →
-/// in-flight turn → clear composer.
+/// `Esc` precedence (`R-COMP-15`): panel → palette → handoff → steering →
+/// the newest queued message (one per press) → in-flight turn → clear
+/// composer.
 fn esc(view: &mut View) -> Action {
     if view.mention.is_some() {
         crate::mention::close(view);
@@ -278,9 +283,9 @@ fn esc(view: &mut View) -> Action {
         view.system("steering message dropped");
         return Action::DropSteer;
     }
-    let dropped = view.queued.clear();
-    if dropped > 0 {
-        view.say_queue_dropped(dropped);
+    // Messages waiting go before the turn: each press drops the newest,
+    // and once none waits Esc stops the turn (`^c` stops it at once).
+    if view.drop_last_queued() {
         return Action::None;
     }
     // The first Esc lets go of a pick the user can see. A pick that has
@@ -294,11 +299,26 @@ fn esc(view: &mut View) -> Action {
     if view.busy && !view.cancelling {
         return Action::Cancel;
     }
+    // Esc Esc (0.73.0): two presses within [`REWIND_ESC_MS`] on an empty
+    // prompt with no turn running open the rewind picker. Every Esc that
+    // meant something else returned above; one that clears a draft does
+    // not count as the first of the two.
+    let empty = view.composer.is_empty() && view.attachments.is_empty();
+    let armed = view.rewind_armed_until.take();
     view.composer.clear();
     view.attachments.take();
     view.history.reset();
+    if empty && !view.busy {
+        if armed.is_some_and(|t| view.now_ms <= t) {
+            return Action::OpenPanel(PanelId::Rewind);
+        }
+        view.rewind_armed_until = Some(view.now_ms + REWIND_ESC_MS);
+    }
     Action::None
 }
+
+/// The window for the second `Esc` of Esc Esc.
+pub const REWIND_ESC_MS: u64 = 500;
 
 fn secret_key(view: &mut View, key: KeyEvent) -> Action {
     match key.code {
@@ -407,6 +427,12 @@ fn composer_key(view: &mut View, key: KeyEvent) -> Action {
         Some(KeyAction::Up) => {
             if view.composer.is_multiline() && view.composer.up() {
                 // moved within the buffer
+            } else if view.composer.is_empty()
+                && !view.history.browsing()
+                && matches!(view.composer.mode, ComposerMode::Normal)
+                && view.recall_queued()
+            {
+                // the newest queued message is back in the prompt
             } else if view.composer.is_empty() || view.history.browsing() {
                 let cur = view.composer.text().to_string();
                 if let Some(prev) = view.history.back(&cur).map(str::to_string) {

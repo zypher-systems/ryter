@@ -234,12 +234,79 @@ pub enum AgentEvent {
         #[serde(default)]
         paths: Vec<String>,
     },
+    /// A rewind ran, or was refused (0.73.0). With `done`, the screens read
+    /// the conversation again from the session; refused over the user's
+    /// edits (`clash` not empty), the same rewind with force goes ahead.
+    Rewound {
+        /// The turn rewound to.
+        turn: u64,
+        /// What it took back.
+        scope: crate::rewind::RewindScope,
+        /// What to tell the user.
+        message: String,
+        /// It went ahead.
+        done: bool,
+        /// The user's edits a rewind of files would overwrite.
+        #[serde(default)]
+        clash: Vec<String>,
+        /// What the user typed in that turn, for edit and resend.
+        #[serde(default)]
+        text: String,
+        /// The edited text is being sent as the turn again.
+        #[serde(default)]
+        resent: bool,
+    },
+    /// A session was forked, and the fork is the session now (0.73.0).
+    /// A `Session` event and a notice that it has no checkpoints follow.
+    Forked {
+        /// The fork's id.
+        id: String,
+        /// The session it came from.
+        from: String,
+        /// The turn it was forked before; `None`: the whole conversation.
+        turn: Option<u64>,
+    },
+    /// A session was exported (0.73.0), or could not be.
+    Exported {
+        /// The file written.
+        path: Option<String>,
+        /// `md` or `json`.
+        format: crate::rewind::ExportFormat,
+        /// Why nothing was written.
+        error: Option<String>,
+    },
+    /// The session's turns, for the rewind picker (0.73.0).
+    Turns {
+        /// Oldest first; compacted ones are not rewindable.
+        items: Vec<crate::rewind::TurnInfo>,
+    },
+    /// The session's checkpoints, newest first (0.73.0).
+    Checkpoints {
+        /// Each with its turn, prompt, time and files.
+        items: Vec<crate::rewind::CheckpointInfo>,
+    },
     /// The newest undo checkpoint changed (a build turn took one, `/undo`
     /// or a file revert used one, a session loaded). `/changes` compares the
     /// last turn against it.
     Checkpoint {
         /// Commit id, or `None` when the session has none.
         sha: Option<String>,
+    },
+    /// A side question (`/btw`) was answered, or could not be. For the
+    /// screen that asked: it is never in the conversation or its log.
+    Btw {
+        /// What was asked.
+        question: String,
+        /// The mode that asked: its own model answered.
+        mode: Role,
+        /// That model.
+        model: String,
+        /// The answer, when there is one.
+        answer: Option<String>,
+        /// Why there is none, or why it stopped short.
+        error: Option<String>,
+        /// What it cost; `None` when it could not be priced.
+        usd: Option<f64>,
     },
     /// A drafted commit message for `/commit`.
     CommitDraft {
@@ -273,6 +340,13 @@ pub enum AgentEvent {
     Error {
         /// Human-readable message.
         message: String,
+        /// The message handed over as a turn failed with this: the turn
+        /// ended, or never started. False for other work's failures (a
+        /// stop, a compaction, a resume), which say nothing of a message
+        /// still waiting for its turn to start: a queue must not take
+        /// one of those as that turn's end.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        turn: bool,
     },
     /// `/context` snapshot.
     Context {

@@ -209,6 +209,11 @@ const S = {
   checkpoint: false,
   slash: [],           // your commands and skills, for the palette (ryter-app's slash::entries)
   attached: [],        // the tray beside the box: { id, chip, label, kind, thumb }
+  queued: [],          // messages waiting their turn: { text, line }, oldest first
+  turns: [],           // the session's turns (0.73.0): { number, message, text, rewindable, checkpoint }, oldest first
+  checkpoints: [],     // its checkpoints, newest first: { sha, turn, prompt, at, files }
+  editTurn: null,      // the turn an "Edit and resend" rewinds: its words come back in the box
+  rewind: null,        // rewind, fork and export in the TUI's words (init.rewind)
 };
 
 const convo = () => $("convo-inner");
@@ -287,6 +292,7 @@ function drawMode() {
 
 function drawBusy() {
   $("stop-btn").hidden = !S.busy;
+  $("queue-btn").hidden = !S.busy;
   $("send-btn").textContent = S.busy ? "Steer" : "Send";
   $("send-btn").classList.toggle("btn-steer", S.busy);
   const asking = S.cards.size > 0;
@@ -432,14 +438,97 @@ function drawBanner(init) {
 // ── the conversation ──────────────────────────────────────────────────────
 
 function userMsg(text, steer, media) {
-  const node = el("div", { class: "msg msg-user" },
-    el("div", { class: "msg-head" }, el("span", { class: "msg-who" }, "you"), copyButton("the message", text)),
+  const node = el("div", { class: "msg msg-user" + (steer ? " steer" : "") },
+    // Its turn's actions (rewind, edit, fork) once the session has numbered
+    // it: `markTurns`.
+    el("div", { class: "msg-head" }, el("span", { class: "msg-who" }, "you"), el("span", { class: "turn-acts" }), copyButton("the message", text)),
     // The files it named with `@` as chips (mentions.js). Only images
     // went: no empty bubble above them.
     text ? el("div", { class: "msg-body" }, typeof withMentions === "function" ? withMentions(text) : text) : null,
     media && media.length ? mediaRow(media) : null,
     steer ? el("div", { class: "steer-note" }, "sent while it works: read at the next round") : null);
+  node.dataset.text = text || "";
   push(node);
+}
+
+// ── turns: rewind, edit and resend, fork (0.73.0) ─────────────────────────
+// The session numbers the user's turns (ryter-core's rewind::turns) and
+// sends the list after every turn; turns.js matches the bubbles to it.
+// Each dialog quotes the turn's own words, so a rewind always says what it
+// goes back to.
+
+function rewindWords() {
+  return S.rewind || {
+    cache: "A rewind loses the prompt cache: the next message is read in full, at the full price.",
+    choices: [{ value: "both", label: "Conversation and files" }, { value: "conversation", label: "Conversation only" }, { value: "files", label: "Files only" }],
+    compacted: "compacted",
+    fork_no_checkpoints: "",
+    export_warning: "",
+  };
+}
+
+function markTurns() {
+  const bubbles = [...document.querySelectorAll("#convo-inner .msg-user:not(.steer)")];
+  const found = matchTurns(bubbles.map((b) => b.dataset.text || ""), S.turns);
+  bubbles.forEach((b, i) => turnActs(b, found[i]));
+}
+
+function turnActs(node, t) {
+  const box = node.querySelector(".turn-acts");
+  if (!box) return;
+  delete node.dataset.turn;
+  if (t === "compacted") {
+    box.replaceChildren(el("span", { class: "turn-compacted", title: "Folded into a compaction: only its words are left, so it can't be rewound to, edited or forked from" }, rewindWords().compacted));
+    return;
+  }
+  if (!t) { box.replaceChildren(); return; }
+  node.dataset.turn = String(t.number);
+  const act = (label, title, run) => el("button", { type: "button", class: "turn-btn", title, onclick: (e) => { e.stopPropagation(); run(t); } }, label);
+  box.replaceChildren(
+    act("Edit and resend", `Rewind to before turn ${t.number}, conversation and files, and put this message back in the box to edit`, editResend),
+    act("Rewind to here", `Go back to before turn ${t.number}: the conversation, the files, or both`, rewindTo),
+    act("Fork from here", `A new session with the conversation before turn ${t.number}; this one stays as it is`, forkFrom));
+}
+
+function onRewound(ev) {
+  staleForce();
+  if (ev.done) {
+    sys(ev.message);
+    if (S.editTurn === ev.turn) {
+      const input = $("input");
+      input.value = ev.text || "";
+      grow();
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+    }
+    S.editTurn = null;
+    scrollDown();
+    return;
+  }
+  // Refused over the user's own edits: Force goes ahead, as /undo force.
+  if (ev.clash && ev.clash.length) {
+    const btn = el("button", { class: "btn force", title: "Rewind anyway, over your edits to these files" }, "Force rewind");
+    btn.addEventListener("click", () => {
+      if (btn.disabled) return;
+      btn.disabled = true;
+      S.force = null;
+      call("rewind", { turn: ev.turn, scope: ev.scope, force: true });
+    });
+    S.force = btn;
+    push(el("div", { class: "sys warn" }, el("span", {}, ev.message), " ", btn));
+    return;
+  }
+  S.editTurn = null;
+  sys(ev.message, "warn");
+}
+
+// Where an export went, with the path to copy, and what it may hold.
+function onExported(ev) {
+  if (!ev.path) { sys(ev.line, "err"); return; }
+  push(el("div", { class: "sys" }, el("span", {}, ev.line), " ", copyButton("the path", ev.path)));
+  if (ev.warning) sys(ev.warning, "warn");
+  toast(ev.line);
+  scrollDown();
 }
 
 // ── images and PDFs (0.70.0) ──────────────────────────────────────────────
@@ -568,7 +657,7 @@ function reasoningEnd() {
   S.reasoning = null;
 }
 
-const VERBS = { read: "read", write: "write", edit: "edit", edits: "edit", patch: "patch", search_replace: "edit", bash: "run", run_project: "run", grep: "search", glob: "find", list: "list", ls: "list", scout: "scout", web_search: "search", web_fetch: "fetch", todo_write: "todo", check_package: "check", test: "test", build: "build", check: "check", lint: "lint", format: "format", ask_user: "ask" };
+const VERBS = { read: "read", write: "write", edit: "edit", edits: "edit", patch: "patch", search_replace: "edit", bash: "run", run_project: "run", grep: "search", glob: "find", list: "list", ls: "list", scout: "scout", web_search: "search", web_fetch: "fetch", todo_write: "todo", check_package: "check", test: "test", build: "build", check: "check", lint: "lint", format: "format", ask_user: "ask", view_terminal_app: "viewed", view_page: "viewed" };
 function verbOf(name) { return VERBS[name] || name; }
 
 // The core's line for a call starts with its verb (`read src/lib.rs`,
@@ -651,7 +740,12 @@ function toolResult(ev) {
     t.node.open = true;
     (S.edits || (S.edits = [])).push(t);
   }
-  if (ev.output && (!ev.diff || ev.is_error)) {
+  if (ev.screen != null) {
+    // The screen a view read (view_terminal_app), as it stood: a monospace
+    // block the size of the terminal, shown open as the TUI shows it.
+    t.body.append(el("pre", { class: "tool-screen" }, ev.screen));
+    t.node.open = true;
+  } else if (ev.output && (!ev.diff || ev.is_error)) {
     const out = ev.output.length > 20000 ? ev.output.slice(0, 20000) + "\n… cut" : ev.output;
     t.body.append(el("pre", { class: "tool-out" }, out));
     if (ev.is_error) t.node.open = true;
@@ -737,18 +831,37 @@ function card(c) {
     el("button", { type: "button", class: "btn " + cls, onclick: cls === "btn-yes" ? yes(value) : () => answer(c.id, value) }, label, key ? el("span", { class: "kbd" }, key) : null);
   if (c.kind === "permission") {
     const title = c.tool + (c.reads_only ? " · only reads" : "");
-    const risk = c.strict
+    const risk = c.risk ? c.risk : c.strict
       ? "can't be undone: only Yes runs it"
       : c.no_undo ? "can change things · no checkpoint here, so /undo can't put it back" : "can change things · /undo covers the project's files";
+    // A no with a reason, as the TUI's `n` then a line: the model reads
+    // the reason verbatim. Enter sends it (empty is a plain no); Esc is a
+    // plain no, as on the card.
+    const dw = (S.wording && S.wording.deny_reason) || { label: "why?", hint: "(Enter to skip)", button: "No, and say why…" };
+    const why = el("input", { type: "text", class: "card-why", placeholder: dw.label + " " + dw.hint, "aria-label": dw.label });
+    why.hidden = true;
+    why.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" || composing(e) || e.repeat) return;
+      e.preventDefault();
+      const r = why.value.trim();
+      answer(c.id, r ? { deny: r } : "deny");
+    });
+    const sayWhy = el("button", { type: "button", class: "btn btn-no card-say-why", onclick: () => {
+      if (why.hidden) { why.hidden = false; why.focus(); return; }
+      const r = why.value.trim();
+      answer(c.id, r ? { deny: r } : "deny");
+    } }, dw.button);
     node = el("div", { class: "card" + (c.strict ? " strict" : "") },
       el("div", { class: "card-title" }, el("span", { class: "card-tag" }, "allow?"), el("span", {}, title)),
       c.asks ? el("div", { class: "card-note" }, "This command asks: " + c.asks) : null,
       el("div", { class: "card-cmd" }, c.summary),
       c.preview ? diffView(c.preview) : null,
       el("div", { class: "card-note" }, c.reads_only ? "It changes nothing." : risk),
+      why,
       el("div", { class: "card-actions" },
         btn("Yes", "btn-yes", "allow", "Enter"),
         btn("No", "btn-no", "deny", "N"),
+        sayWhy,
         c.scope && !c.strict
           ? el("button", { type: "button", class: "linkish card-always", onclick: yes("always") },
             "Yes, " + c.scope + " this session", el("span", { class: "kbd" }, "⇧Enter"))
@@ -1045,10 +1158,14 @@ function onAgent(ev) {
       reasoningEnd(); assistantEnd();
       foldEdits();
       S.stopped = true;
-      sys("stopped");
+      sys(ev.line || "stopped");
       S.busy = false; drawBusy();
       break;
     case "error":
+      // Only a turn's own failure ends it (ev.turn); another piece of
+      // work failing (a stop of the product) is said, and the turn runs
+      // on, or its message still waits to start.
+      if (!ev.turn) { sys(ev.message, "err"); break; }
       reasoningEnd(); assistantEnd();
       foldEdits();
       sys(ev.message, "err");
@@ -1056,12 +1173,20 @@ function onAgent(ev) {
       break;
     case "notice": staleForce(); sys(ev.message); break;
     case "undo_refused": forceOffer(ev); break;
+    case "rewound": onRewound(ev); break;
+    // The fork is the session now: its conversation came as history, and
+    // its session event mustn't clear it.
+    case "forked": S.resuming = true; break;
+    case "exported": onExported(ev); break;
+    case "turns": S.turns = ev.items || []; markTurns(); break;
+    case "checkpoints": S.checkpoints = ev.items || []; break;
     case "spend":
       if (ev.total_usd == null) S.spendUnknown = true; else S.spend += ev.total_usd;
       if (ev.incomplete) S.spendUnknown = true;
       drawSpend();
       break;
     case "context": drawContext(ev.tokens, ev.window, ev.pct, ev.window_assumed); break;
+    case "btw": case "btw_waiting": btwEvent(ev); break;
     case "compacted": sys(`compacted: ${kTokens(ev.before)} → ${kTokens(ev.after)} tokens`); break;
     case "todos": drawTodos(ev.items); break;
     case "hat_set": case "mode_changed":
@@ -1130,7 +1255,10 @@ function onInit(init) {
   S.wording = init.wording || S.wording;
   S.contextWindows = init.context_windows || {};
   S.slash = init.slash || [];
+  S.rewind = init.rewind || null;
+  S.turns = [];
   drawTray(init.attachments);
+  drawQueue(init.queue);
   $("tools-mode").textContent = toolsWords(S.toolsMode).short;
   drawBanner(init);
   drawModel(); drawSpend(); drawBusy();
@@ -1140,7 +1268,7 @@ function onInit(init) {
   showHistory(init.history || []);
 }
 
-function showHistory(items) {
+function showHistory(items, line) {
   for (const it of items) {
     if (it.kind === "user") userMsg(it.text, it.steer, it.media);
     else if (it.kind === "assistant") assistantMsg(it.text);
@@ -1151,7 +1279,7 @@ function showHistory(items) {
         // Drawn as a live result is: ✓ or ✗, with what it returned. A
         // failure stays folded to its row, or a long session read back
         // would open every one; a click opens it.
-        toolResult({ id: it.id, is_error: it.outcome === "failed", output: it.output, note: it.note });
+        toolResult({ id: it.id, is_error: it.outcome === "failed", output: it.output, note: it.note, screen: it.screen });
         if (it.saved) savedOutput({ id: it.id, path: it.saved.path, line: it.saved.line });
         toolMedia(it.id, it.media);
         t.node.open = false;
@@ -1164,7 +1292,9 @@ function showHistory(items) {
       }
     }
   }
-  if (items.length) sys("— resumed —");
+  // `line`: the session's own ("— forked —"), none (""), or the usual.
+  const end = line === undefined || line === null ? "— resumed —" : line;
+  if (items.length && end) sys(end);
   scrollDown();
 }
 
@@ -1185,8 +1315,37 @@ function send() {
   if (text.startsWith("/") && runSlash(text)) return;
   // A steer's words go now; the files stay in the tray for the next message.
   if (files && S.busy) toast("Your words went to the running turn; the images and PDFs wait for your next message.");
-  userMsg(text, S.busy);
+  // The session shows it ("sent") once it goes: now, into the running turn,
+  // or, when messages wait or a turn has yet to close, after them (the
+  // queue's rules are ryter-app's, the TUI's).
   call("send", { text });
+}
+
+// Queue (Alt+Enter): the message waits for the turn under way to end, then
+// goes as a turn of its own, after any already waiting; with none under
+// way it goes now. A command goes as Enter sends it, as in the TUI.
+function queueMsg() {
+  const input = $("input");
+  const text = input.value.trim();
+  if (!text || text.startsWith("/")) { send(); return; }
+  input.value = "";
+  grow();
+  // The files go with it if it is sent now; if it is held, they wait in
+  // the tray, and the session says so (it knows which).
+  call("queue", { text });
+}
+
+// The messages waiting their turn, oldest first, as removable chips above
+// the box: numbered, on one line each, the whole message on hover.
+function drawQueue(items) {
+  S.queued = items || [];
+  const list = $("queue-list");
+  list.replaceChildren(...S.queued.map((q, i) => el("div", { class: "qchip", role: "listitem", title: q.text },
+    el("span", { class: "qnum" }, String(i + 1)),
+    el("span", { class: "qtext" }, q.line),
+    el("button", { type: "button", class: "att-x", title: "Don't send this one", "aria-label": `Remove queued message ${i + 1}`,
+      onclick: () => call("unqueue", { index: i, text: q.text }) }, "×"))));
+  list.hidden = !S.queued.length;
 }
 
 function setMode(mode, auto) {
@@ -1433,6 +1592,8 @@ function wire() {
   const input = $("input");
   input.addEventListener("input", grow);
   input.addEventListener("keydown", (e) => {
+    // Alt+Enter holds the message for after the turn (the Queue button).
+    if (e.key === "Enter" && e.altKey && !composing(e)) { e.preventDefault(); queueMsg(); return; }
     if (e.key === "Enter" && !e.shiftKey && !composing(e)) { e.preventDefault(); send(); }
     // Backspace in an empty box takes the last file out, as in the TUI.
     if (e.key === "Backspace" && !input.value && S.attached.length && !composing(e)) {
@@ -1443,6 +1604,7 @@ function wire() {
   input.addEventListener("paste", onPaste);
   $("attach-btn").addEventListener("click", () => call("choose_files"));
   $("stop-btn").addEventListener("click", () => call("stop"));
+  $("queue-btn").addEventListener("click", () => { queueMsg(); $("input").focus(); });
   $("new-session").addEventListener("click", () => {
     if (S.busy) { toast("A turn is running: stop it first."); return; }
     call("new_session");
@@ -1458,7 +1620,9 @@ function wire() {
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       if (!$("model-menu").hidden) { $("model-menu").hidden = true; return; }
-      if (S.busy) call("stop");
+      // As in the TUI: the newest queued message goes first, one per
+      // press, then the turn stops (Stop stops it at once).
+      if (S.busy || S.queued.length) call("escape");
     }
     if (e.key === "Tab" && document.activeElement === input && !input.value) {
       // Tab goes plan, build, auto, as in the TUI.
@@ -1503,13 +1667,18 @@ async function main() {
     S.auto = !!e.payload.auto;
     setSpend(e.payload.spend); drawSpend();
     drawMode();
-    showHistory(e.payload.items || []);
+    // Numbered again once the session sends its turns.
+    S.turns = [];
+    showHistory(e.payload.items || [], e.payload.line);
   });
   await listen("notice", (e) => toast(e.payload.text));
   await listen("attachments", (e) => drawTray(e.payload));
+  await listen("queue", (e) => drawQueue(e.payload));
   // A file dragged over the window: the box says it takes it.
   await listen("drop_hover", (e) => $("composer-box").classList.toggle("dropping", !!e.payload));
-  // Your command or skill went: its line as the message, as the TUI shows it.
+  // A message went (typed, a command or skill's line, or the next queued
+  // one): the session says so as it hands it over, so a message held on
+  // the queue shows when it goes, not when it was typed.
   await listen("sent", (e) => { userMsg(e.payload.text, e.payload.steer); scrollDown(); });
   // A line in the chat: what the TUI says as a system or warning line.
   await listen("say", (e) => { sys(e.payload.text, e.payload.level); scrollDown(); });

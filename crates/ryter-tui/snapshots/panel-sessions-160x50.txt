@@ -19,7 +19,7 @@
                                                                                                                     ┊
                                                                                                                     ┊
                                                                                                                     ┊
-      enter resume   r rename   d delete   n new   type to filter   esc                                             ┊
+      enter resume   r rename   d delete   f fork   x export   n new   type to filter   esc                         ┊
     ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘  ┊
                                                                                                                     ┊
                                                                                                                     ┊

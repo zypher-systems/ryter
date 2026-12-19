@@ -10,6 +10,7 @@
 
 pub mod attach;
 pub mod diag;
+pub mod doctor;
 pub mod highlight;
 pub mod host;
 pub mod launch;
@@ -31,12 +32,12 @@ pub use launch::{
     Engine, Prepared, Spawn, StartOpts, prepare, spawn, start_tools_mode, worker_config,
 };
 pub use models::typed_model_id;
-pub use queue::MessageQueue;
+pub use queue::{MessageQueue, Route, TurnState};
 pub use rules::rule_draft;
 pub use sidecar_settings::SidecarSettings;
 pub use slash::{CatalogAt, Expansion, Slash};
 pub use tests_seen::{TestsSeen, test_summary};
-pub use worker::{LiveSettings, ModelChecks, Work, WorkerInit, book_for};
+pub use worker::{BtwStop, LiveSettings, ModelChecks, Work, WorkerInit, book_for};
 
 /// What is said after the model when modes that had their own now follow
 /// it: ` · all modes follow it (plan had a model of its own)`. Empty when

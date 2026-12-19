@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod agent;
+pub mod browser;
 pub mod cancel;
 pub mod check;
 pub mod clock;
@@ -19,6 +20,7 @@ pub mod git;
 pub mod hooks;
 pub mod ids;
 pub mod instructions;
+pub mod json_schema;
 pub mod llm;
 pub mod map;
 pub mod mcp;
@@ -37,6 +39,7 @@ mod project_file;
 pub mod prompt;
 pub mod rack;
 pub mod review;
+pub mod rewind;
 pub mod role;
 pub mod rules;
 pub mod run;
@@ -47,9 +50,11 @@ pub mod session;
 pub mod skill;
 pub mod spend;
 pub mod steer;
+pub mod stop;
 pub mod storage;
 #[cfg(unix)]
 pub mod sudo;
+pub mod termview;
 #[cfg(all(test, unix))]
 pub(crate) mod testing;
 pub mod todo;
@@ -59,7 +64,7 @@ pub mod update;
 pub mod user_io;
 pub mod verbs;
 
-pub use agent::{Agent, StopReason, TurnResult, UndoOutcome, tool_summary};
+pub use agent::{Agent, BtwAnswer, StopReason, TurnResult, UndoOutcome, tool_summary};
 pub use cancel::Cancel;
 pub use compact::{ContextReport, format_context_used, format_tokens, window_for};
 pub use config::{

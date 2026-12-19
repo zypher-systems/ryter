@@ -29,12 +29,13 @@ fn wait_limit() -> Duration {
 }
 
 /// Reply to a destructive-tool prompt.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Permission {
     /// Run this call only.
     Allow,
-    /// Do not run.
-    Deny,
+    /// Do not run; with the person's reason, in their words, when they
+    /// gave one (`n`, then a line). The model reads it verbatim.
+    Deny(Option<String>),
     /// Run, and treat further Ask as Allow this session.
     Always,
     /// Nobody answered before the wait ended — not a denial.
@@ -340,9 +341,9 @@ impl UserIo {
                 record.answer = "always".into();
                 Permission::Always
             }
-            WaitOutcome::Ready(Permission::Deny) => {
+            WaitOutcome::Ready(Permission::Deny(why)) => {
                 record.answer = "deny".into();
-                Permission::Deny
+                Permission::Deny(why.map(|w| w.trim().to_string()).filter(|w| !w.is_empty()))
             }
             // TimedOut is never sent on the reply channel.
             WaitOutcome::Ready(Permission::TimedOut) => {
@@ -355,7 +356,7 @@ impl UserIo {
             }
             WaitOutcome::Cancelled | WaitOutcome::Gone => {
                 record.answer = "none".into();
-                Permission::Deny
+                Permission::Deny(None)
             }
         };
         if let Ok(mut a) = self.asked.lock() {
@@ -550,8 +551,18 @@ impl From<Permission> for Decision {
     fn from(p: Permission) -> Self {
         match p {
             Permission::Allow | Permission::Always => Decision::Allow,
-            Permission::Deny | Permission::TimedOut => Decision::Deny,
+            Permission::Deny(_) | Permission::TimedOut => Decision::Deny,
         }
+    }
+}
+
+/// What the model reads for a `n`: `plain`, the words for a bare no, or
+/// — when the person gave a reason — their reason verbatim first, then
+/// `plain` for what to do next.
+pub fn said_no(plain: &str, reason: Option<&str>) -> String {
+    match reason.map(str::trim).filter(|r| !r.is_empty()) {
+        Some(why) => format!("the user said no: {why}\n{plain}"),
+        None => plain.to_string(),
     }
 }
 
@@ -594,7 +605,7 @@ mod tests {
         drop(_rx);
         assert_eq!(
             io.permission("bash", "rm -rf x", &Cancel::new()),
-            Permission::Deny
+            Permission::Deny(None)
         );
         let asked = io.take_asked();
         assert_eq!(asked[0].answer, "none");
@@ -634,7 +645,7 @@ mod tests {
             let mut seen = Vec::new();
             while let Ok(UserRequest::Permission { summary, reply, .. }) = rx.recv() {
                 seen.push(summary);
-                let _ = reply.send(Permission::Deny);
+                let _ = reply.send(Permission::Deny(None));
             }
             seen
         });

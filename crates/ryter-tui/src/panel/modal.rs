@@ -91,6 +91,10 @@ pub struct PermissionModal {
     /// No checkpoint can be taken here (no repository, or no git), so
     /// `/undo` is not promised.
     pub no_undo: bool,
+    /// `n` was pressed: the no is decided, and this is the one-line reason
+    /// being typed, for the model to read verbatim. Enter sends it (an
+    /// empty one is a plain no), Esc sends a plain no.
+    pub reason: Option<String>,
 }
 
 impl PermissionModal {
@@ -116,6 +120,7 @@ impl PermissionModal {
             nudge: None,
             reads_only: false,
             no_undo: false,
+            reason: None,
         }
     }
 
@@ -330,6 +335,12 @@ impl PermissionModal {
                 false,
             ),
             "propose_edit" => ("edits a file; your yes is the sign-off".into(), false),
+            tool @ ("view_page" | "view_terminal_app") => (
+                ryter_core::tools::card_note(tool)
+                    .unwrap_or_default()
+                    .into(),
+                tool == "view_terminal_app",
+            ),
             _ => (String::new(), false),
         }
     }
@@ -377,6 +388,9 @@ impl Panel for PermissionModal {
     }
 
     fn legend(&self, _view: &View) -> String {
+        if self.reason.is_some() {
+            return ryter_app::wording::DENY_REASON_KEYS.into();
+        }
         let mut keys = if let Some((_, yes, no)) = self.question() {
             format!("⏎ {yes} · n {no}")
         } else if self.every_time() {
@@ -410,6 +424,9 @@ impl Panel for PermissionModal {
     }
 
     fn size(&self, _view: &View) -> (u16, u16) {
+        if self.reason.is_some() {
+            return (super::WIDE, 2);
+        }
         let mut rows = 1
             + usize::from(self.base_tool() != "bash")
             + usize::from(self.why.is_some())
@@ -440,8 +457,27 @@ impl Panel for PermissionModal {
     }
 
     fn typed_under(&self) -> TypedUnder {
+        if self.reason.is_some() {
+            // The no is decided: every key is the reason's.
+            return TypedUnder::No;
+        }
         TypedUnder::Keep {
             answers: "yYnNaArR",
+        }
+    }
+
+    fn takes_text(&self) -> bool {
+        self.reason.is_some()
+    }
+
+    fn paste(&mut self, text: &str) -> bool {
+        // One line: a reason, not a message.
+        match &mut self.reason {
+            Some(r) => {
+                r.push_str(text.split(['\n', '\r']).next().unwrap_or_default());
+                true
+            }
+            None => false,
         }
     }
 
@@ -452,6 +488,41 @@ impl Panel for PermissionModal {
     fn render(&self, _view: &View, width: u16, height: u16, theme: Theme) -> Body {
         let w = usize::from(width);
         let mut lines: Vec<Line<'static>> = Vec::new();
+        if let Some(reason) = &self.reason {
+            let what: String = format!("no to {}", self.what().trim())
+                .chars()
+                .take(w.saturating_sub(10))
+                .collect();
+            lines.push(Self::row(
+                "answer",
+                vec![Span::styled(what, theme.panel())],
+                theme,
+            ));
+            // The end of what is typed, so the cursor stays in sight.
+            let room = w.saturating_sub(10);
+            let count = reason.chars().count();
+            let shown: String = reason.chars().skip(count.saturating_sub(room)).collect();
+            let mut typed = vec![
+                Span::styled(shown, theme.panel()),
+                Span::styled("▏", theme.panel().fg(theme.warn)),
+            ];
+            if reason.is_empty() {
+                typed.push(Span::styled(
+                    ryter_app::wording::DENY_REASON_HINT,
+                    theme.panel_muted(),
+                ));
+            }
+            lines.push(Self::row(
+                ryter_app::wording::DENY_REASON_LABEL,
+                typed,
+                theme,
+            ));
+            lines.truncate(usize::from(height));
+            return Body {
+                lines,
+                scroll: None,
+            };
+        }
         if self.is_hat() {
             for row in self
                 .summary
@@ -724,6 +795,29 @@ impl Panel for PermissionModal {
 
     fn key(&mut self, key: KeyEvent, view: &mut View) -> Outcome {
         let reply = |p: Permission| Outcome::CloseAct(Action::PermissionReply(p));
+        if let Some(reason) = &mut self.reason {
+            // After `n`: the no is decided, and only its reason is typed.
+            // No key here can turn it into a yes.
+            let chord = key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+            return match key.code {
+                KeyCode::Esc => reply(Permission::Deny(None)),
+                KeyCode::Enter => {
+                    let why = reason.trim().to_string();
+                    reply(Permission::Deny((!why.is_empty()).then_some(why)))
+                }
+                KeyCode::Backspace => {
+                    reason.pop();
+                    Outcome::Stay
+                }
+                KeyCode::Char(c) if !chord => {
+                    reason.push(c);
+                    Outcome::Stay
+                }
+                _ => Outcome::Stay,
+            };
+        }
         let held = key.code == KeyCode::Enter
             && enter_held(self.opened_ms, &mut self.last_enter_ms, view.now_ms);
         match key.code {
@@ -778,7 +872,14 @@ impl Panel for PermissionModal {
                 reply(Permission::Always)
             }
             KeyCode::Enter | KeyCode::Char('y' | 'Y') => reply(Permission::Allow),
-            KeyCode::Char('n' | 'N') | KeyCode::Esc => reply(Permission::Deny),
+            // `n` is a no, then a line for why (Enter skips it); Esc is a
+            // plain no at once.
+            KeyCode::Char('n' | 'N') => {
+                self.reason = Some(String::new());
+                self.nudge = None;
+                Outcome::Stay
+            }
+            KeyCode::Esc => reply(Permission::Deny(None)),
             KeyCode::Char('a' | 'A') if self.can_allow_session() => reply(Permission::Always),
             // `r` stacks `/permissions` with a draft; the card stays until
             // answered. Outside / .env / root do not offer this.
@@ -1519,6 +1620,17 @@ mod tests {
                 .0
                 .contains("/undo puts it back")
         );
+        // The browser's card (view_page) says what a yes runs, as the
+        // window's does.
+        assert_eq!(
+            card("view_page", false, true),
+            (ryter_core::browser::CARD_NOTE.to_string(), false)
+        );
+        // The terminal viewer's says the keys go in unjudged, with a warning.
+        assert_eq!(
+            card("view_terminal_app", false, true),
+            (ryter_core::termview::CARD_NOTE.to_string(), true)
+        );
     }
 
     use crossterm::event::KeyModifiers;
@@ -1892,7 +2004,11 @@ mod tests {
         assert!(is_yes(&key(&mut m, &mut v, KeyCode::Char('y'))));
         assert!(matches!(
             key(&mut m, &mut v, KeyCode::Char('n')),
-            Outcome::CloseAct(Action::PermissionReply(Permission::Deny))
+            Outcome::Stay
+        ));
+        assert!(matches!(
+            key(&mut m, &mut v, KeyCode::Enter),
+            Outcome::CloseAct(Action::PermissionReply(Permission::Deny(None)))
         ));
     }
 

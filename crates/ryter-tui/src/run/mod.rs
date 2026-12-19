@@ -2,10 +2,11 @@
 //! input routing, and the agent worker thread.
 
 mod actions;
-#[cfg(test)]
 pub(crate) use actions::fill_view_from_session;
 #[cfg(test)]
 pub(crate) use actions::load_project_spend;
+#[cfg(test)]
+pub(crate) use actions::rewind_work;
 pub(crate) mod events;
 pub(crate) mod keys;
 
@@ -195,6 +196,7 @@ pub fn run(opts: TuiOpts) -> ryter_core::Result<()> {
         sandbox: profile,
         cfg,
         mcp_host: attach_host,
+        btw_stop: None,
         perm_reply: None,
         ask_reply: None,
         plan_reply: None,
@@ -441,9 +443,7 @@ fn loop_ui(
             // The doctor's late row goes into the report `c` saves too.
             if let Notice::DoctorRow(c) = &n {
                 if let Some(r) = cx.last_doctor.as_mut() {
-                    if let Some(row) = r.checks.iter_mut().find(|r| r.name == c.name) {
-                        *row = c.clone();
-                    }
+                    ryter_app::doctor::answer(r, c.clone());
                 }
             }
             if let Notice::BenchDone(report) = &n {

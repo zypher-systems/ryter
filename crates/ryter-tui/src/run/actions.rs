@@ -49,6 +49,8 @@ pub struct Ctx {
     pub cfg: Config,
     /// Inbound MCP host for TCP listeners started from `/mcp`.
     pub mcp_host: Arc<dyn InboundHost>,
+    /// The stop of the last side question (`/btw`) sent.
+    pub btw_stop: Option<ryter_app::BtwStop>,
     /// Pending permission reply.
     pub perm_reply: Option<mpsc::Sender<Permission>>,
     /// Pending `ask_user` reply.
@@ -193,7 +195,7 @@ pub fn perform(view: &mut View, cx: &mut Ctx, action: Action) {
                 cx.cancel.cancel();
                 // Answer any open prompt, so nothing waits on it.
                 if let Some(tx) = cx.perm_reply.take() {
-                    let _ = tx.send(Permission::Deny);
+                    let _ = tx.send(Permission::Deny(None));
                 }
                 cx.ask_reply = None;
                 // Dropped unanswered, a plan is rejected.
@@ -215,6 +217,26 @@ pub fn perform(view: &mut View, cx: &mut Ctx, action: Action) {
         Action::DropSteer => cx.steer.clear(),
         Action::OpenPanel(id) => open_panel(view, cx, id),
         Action::Resume(id) => resume(view, cx, &id),
+        Action::ChangesSince { sha, turn } => changes_since(view, cx, sha, turn),
+        a @ (Action::Rewind { .. } | Action::Fork { .. }) if view.busy => {
+            let what = if matches!(a, Action::Fork { .. }) {
+                "forking"
+            } else {
+                "rewinding"
+            };
+            view.warn(format!(
+                "wait for the turn to finish before {what}, or stop it with esc"
+            ));
+        }
+        a @ (Action::Rewind { .. }
+        | Action::Fork { .. }
+        | Action::Export { .. }
+        | Action::ListTurns
+        | Action::ListCheckpoints) => {
+            if let Some(w) = rewind_work(&a) {
+                cx.send(w);
+            }
+        }
         Action::DeleteSession(id) => delete_session(view, cx, &id),
         Action::CleanStorage(plan) => clean_storage(view, cx, &plan),
         Action::RenameSession(title) => {
@@ -384,6 +406,30 @@ pub fn perform(view: &mut View, cx: &mut Ctx, action: Action) {
             cx.send(Work::Context);
         }
         Action::Compact => cx.send(Work::Compact),
+        Action::Btw(question) => {
+            // Between turns only: a line typed during a turn steers it.
+            if view.busy {
+                view.warn(ryter_app::wording::BTW_BUSY);
+            } else {
+                let mode = view.mode.as_str();
+                let model = view.hat_model().to_string();
+                view.panels.push(Box::new(crate::panel::btw::Btw::asking(
+                    question.clone(),
+                    mode,
+                    &model,
+                )));
+                let stop = ryter_app::BtwStop::new();
+                cx.btw_stop = Some(stop.clone());
+                cx.send(Work::Btw { question, stop });
+            }
+        }
+        // The side question's card closed while it was out. A turn sent
+        // since waits behind it, and is not the one stopped.
+        Action::BtwStop => {
+            if let Some(stop) = cx.btw_stop.take() {
+                stop.stop(&cx.cancel, view.busy);
+            }
+        }
         Action::UseConnection(name) => use_connection(view, cx, &name),
         Action::SetKey { name, key } => set_key(view, cx, &name, &key),
         Action::BeginSetKey(name) => {
@@ -638,18 +684,17 @@ fn open_panel(view: &mut View, cx: &mut Ctx, id: PanelId) {
 }
 
 fn run_doctor(view: &View, cx: &mut Ctx) {
-    let mut report = ryter_core::doctor::run(ryter_core::doctor::DoctorOpts {
+    // The same report as the window's Doctor sheet and `ryter doctor`
+    // (ryter-app's doctor). The active connection is reached on a thread
+    // of its own: its row waits, and the rest are there at once.
+    let connection = view.connection.clone();
+    let report = ryter_app::doctor::report(&ryter_app::doctor::Opts {
         home: &cx.home,
         cwd: &cx.workspace,
         trusted: cx.trusted,
         sandbox: cx.sandbox,
+        connection: &connection,
     });
-    // The active connection is reached on a thread of its own: its row
-    // waits, and the rest are there at once.
-    let connection = view.connection.clone();
-    report
-        .checks
-        .push(ryter_core::doctor::reach_pending(&connection));
     let rows = report
         .checks
         .iter()
@@ -719,6 +764,41 @@ fn resume(view: &mut View, cx: &mut Ctx, id: &str) {
         }
         Err(e) => view.error(e.to_string()),
     }
+}
+
+/// The worker's request for a rewind, a fork, an export or the lists
+/// they pick from (0.73.0). The terminal never asks the worker to send the
+/// text again itself: it waits in the prompt, to be edited first.
+pub(crate) fn rewind_work(action: &Action) -> Option<Work> {
+    Some(match action {
+        Action::Rewind { turn, scope, force } => Work::Rewind {
+            turn: *turn,
+            scope: *scope,
+            force: *force,
+            resend: None,
+        },
+        Action::Fork { id, upto } => Work::Fork {
+            id: id.clone(),
+            upto: *upto,
+        },
+        Action::Export { id, format } => Work::Export {
+            id: id.clone(),
+            format: *format,
+            path: None,
+        },
+        Action::ListTurns => Work::ListTurns,
+        Action::ListCheckpoints => Work::ListCheckpoints,
+        _ => return None,
+    })
+}
+
+/// `/changes` since a checkpoint: the open `/changes` takes the scope, or
+/// one opens on it.
+fn changes_since(view: &mut View, cx: &mut Ctx, sha: String, turn: Option<u64>) {
+    if !view.panels.stack.iter().any(|p| p.kind() == "changes") {
+        open_panel(view, cx, PanelId::Changes);
+    }
+    panel::on_notice(view, &Notice::ChangesSince { sha, turn });
 }
 
 fn delete_session(view: &mut View, cx: &mut Ctx, id: &str) {

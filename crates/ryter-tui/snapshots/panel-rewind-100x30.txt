@@ -1,0 +1,30 @@
+
+ ●●● RYTER
+
+  New session                                  ● Idle · asks when risky ┊ ryter  ⎇ 0.2.0-patch
+  0.2.0-patch                                                           ┊
+                                                                        ┊ MODES
+         ·  welcome · /help for keys                                    ┊ ● Plan   grok-4.6
+ ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ ┊ ┃ Build
+   rewind                                                     2 turns   ┊   grok-4.6
+   rewind to before a turn of yours: its text comes back in the prom…   ┊   asks when risky
+  ›#3   make the button blue                                            ┊ ◇ Auto  plans and builds
+   #2   add a login form                          files changed since   ┊
+   #1   set up the project  compacted                                   ┊
+                                                                        ┊ ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+                                                                        ┊ Context
+   ↑↓ turn   ⏎ choose   esc                                             ┊ ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ ┊ 12k of 256k           5%
+                                                                        ┊
+                                                                        ┊
+                                                                        ┊
+                                                                        ┊
+                                                                        ┊
+                                                                        ┊
+                                                                        ┊
+                                                                        ┊
+  ╭──────────────────────────────────────────────────────────────────╮  ┊
+  │ Build  › what should change?                                     │  ┊
+  ╰──────────────────────────────────────────────────────────────────╯  ┊
+                                                                        ┊
+

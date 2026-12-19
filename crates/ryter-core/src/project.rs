@@ -188,7 +188,7 @@ pub fn spend_since(home: &Path, cwd: &Path, since_ms: u64) -> SpendSince {
             .lines()
             .filter_map(|l| serde_json::from_str::<SpendRecord>(l).ok())
         {
-            if r.ts.parse::<u64>().map_or(true, |t| t < since_ms) {
+            if r.forked || r.ts.parse::<u64>().map_or(true, |t| t < since_ms) {
                 continue;
             }
             out.calls += 1;
@@ -262,6 +262,11 @@ fn read_new(total: &mut ProjectSpend, log: &Path) -> Result<()> {
     let complete = buf.rfind('\n').map(|i| i + 1).unwrap_or(0);
     for line in buf[..complete].lines() {
         if let Ok(r) = serde_json::from_str::<SpendRecord>(line) {
+            // A fork's copy of the rows of the session it came from: that
+            // session's log already counted them.
+            if r.forked {
+                continue;
+            }
             total.count(&r);
         }
     }

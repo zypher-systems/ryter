@@ -27,6 +27,26 @@ fn send(text: String, cmds: Cmds<'_>) {
     let _ = cmds.send(Cmd::Send(text));
 }
 
+/// A message held until the turn under way is done (*Queue*, Alt+Enter).
+#[tauri::command]
+fn queue(text: String, cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::Queue(text));
+}
+
+/// Take a queued message off the queue: `index` 0 is the oldest, and
+/// `text` is what the chip showed.
+#[tauri::command]
+fn unqueue(index: usize, text: String, cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::Unqueue { index, text });
+}
+
+/// `Esc`: drop the newest queued message, or with none waiting stop the
+/// running turn.
+#[tauri::command]
+fn escape(cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::Escape);
+}
+
 /// The palette's rows for your commands and skills.
 #[tauri::command]
 fn slash_list(cmds: Cmds<'_>) {
@@ -110,10 +130,52 @@ fn redo(force: Option<bool>, cmds: Cmds<'_>) {
     });
 }
 
+/// Rewind to the start of turn `turn` (0.73.0): `scope` is `both`,
+/// `conversation` or `files`; `force` from the Force button on a refusal.
+#[tauri::command]
+fn rewind(turn: u64, scope: String, force: Option<bool>, cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::Rewind {
+        turn,
+        scope,
+        force: force.unwrap_or(false),
+    });
+}
+
+/// Fork a session (this one with no `id`) before turn `upto` (the whole
+/// conversation with none), and go on in the fork.
+#[tauri::command]
+fn fork(id: Option<String>, upto: Option<u64>, cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::Fork { id, upto });
+}
+
+/// Export a session (this one with no `id`) as `md` or `json`.
+#[tauri::command]
+fn export(id: Option<String>, format: String, cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::Export { id, format });
+}
+
+/// The session's turns and checkpoints, again.
+#[tauri::command]
+fn rewind_lists(cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::RewindLists);
+}
+
 /// `/compact`.
 #[tauri::command]
 fn compact(cmds: Cmds<'_>) {
     let _ = cmds.send(Cmd::Compact);
+}
+
+/// `/btw <question>`.
+#[tauri::command]
+fn btw(question: String, cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::Btw(question));
+}
+
+/// The side question's popover closed while it was out.
+#[tauri::command]
+fn btw_stop(cmds: Cmds<'_>) {
+    let _ = cmds.send(Cmd::BtwStop);
 }
 
 /// `/context`.
@@ -387,6 +449,70 @@ fn on_signal(app: tauri::AppHandle) {
     });
 }
 
+const HELP: &str = "ryter-gui [--continue | --resume ID] [PROJECT]
+
+Ryter in a window, in PROJECT (the current folder by default).
+  -c, --continue   open the project's latest session
+  --resume ID      open session ID (or a unique start of it); it must be
+                   one of PROJECT's, or a new session opens and says so
+  -V, --version    print the version
+  -h, --help       print this";
+
+/// What the command line asks for.
+#[derive(Debug, PartialEq, Eq)]
+enum Launch {
+    Version,
+    Help,
+    Open {
+        dir: Option<std::path::PathBuf>,
+        open: bridge::Open,
+    },
+}
+
+/// Read the command line (the program's name left out). The flags may come
+/// before or after the folder; the first other word is the folder.
+fn parse_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<Launch, String> {
+    let mut latest = false;
+    let mut resume: Option<String> = None;
+    let mut dir = None;
+    let mut args = args.into_iter();
+    while let Some(a) = args.next() {
+        let text = a.to_str();
+        match text {
+            Some("--continue" | "-c") => latest = true,
+            Some("--resume") => {
+                let id = args
+                    .next()
+                    .and_then(|v| v.into_string().ok())
+                    .filter(|v| !v.trim().is_empty() && !v.starts_with('-'))
+                    .ok_or("--resume needs a session id")?;
+                resume = Some(id);
+            }
+            Some(t) if t.starts_with("--resume=") => {
+                let id = &t["--resume=".len()..];
+                if id.trim().is_empty() {
+                    return Err("--resume needs a session id".into());
+                }
+                resume = Some(id.to_string());
+            }
+            // Only as the first word, as before.
+            Some("--version" | "-V") if dir.is_none() => return Ok(Launch::Version),
+            Some("--help" | "-h") if dir.is_none() => return Ok(Launch::Help),
+            _ if dir.is_none() => dir = Some(std::path::PathBuf::from(a)),
+            _ => {}
+        }
+    }
+    let open = match (latest, resume) {
+        (true, Some(_)) => {
+            return Err("--continue and --resume each name a session: give one".into());
+        }
+        (_, Some(id)) => bridge::Open::Id(id),
+        (true, None) => bridge::Open::Latest,
+        (false, None) => bridge::Open::New,
+    };
+    Ok(Launch::Open { dir, open })
+}
+
 fn main() -> ExitCode {
     // sudo runs the askpass link for a root command the user approved:
     // `~/.ryter/bin/ryter-askpass`, which is `current_exe()` by another
@@ -405,25 +531,20 @@ fn main() -> ExitCode {
     }
     // A panic writes a crash file to ~/.ryter/logs.
     ryter_core::diag::crash::install(&ryter_core::config::home_dir(), "window");
-    let mut latest = false;
-    let mut args = std::env::args_os().skip(1).filter(|a| {
-        let c = a == "--continue" || a == "-c";
-        latest |= c;
-        !c
-    });
-    let mut dir = match args.next() {
-        Some(a) if a == "--version" || a == "-V" => {
+    let (mut dir, open) = match parse_args(std::env::args_os().skip(1)) {
+        Ok(Launch::Version) => {
             println!("ryter-gui {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
-        Some(a) if a == "--help" || a == "-h" => {
-            println!(
-                "ryter-gui [--continue] [PROJECT]\n\nRyter in a window, in PROJECT (the current folder by default).\n  -c, --continue  open the project's latest session"
-            );
+        Ok(Launch::Help) => {
+            println!("{HELP}");
             return ExitCode::SUCCESS;
         }
-        Some(a) => Some(std::path::PathBuf::from(a)),
-        None => None,
+        Ok(Launch::Open { dir, open }) => (dir, open),
+        Err(e) => {
+            eprintln!("ryter-gui: {e}\n\n{HELP}");
+            return ExitCode::from(2);
+        }
     };
 
     // Started outside a project (the applications menu starts it in the
@@ -432,6 +553,13 @@ fn main() -> ExitCode {
         .ok()
         .and_then(|c| c.canonicalize().ok());
     let choose = projects::wants_chooser(dir.as_deref(), cwd.as_deref(), home().as_deref());
+    if choose && matches!(open, bridge::Open::Id(_)) {
+        eprintln!(
+            "ryter-gui: --resume opens a session of a project: give the project's folder \
+             (`ryter-gui --resume <id> PROJECT`), or start it there"
+        );
+        return ExitCode::from(2);
+    }
 
     let (tx, rx) = mpsc::channel::<Cmd>();
     let quit = tx.clone();
@@ -440,6 +568,9 @@ fn main() -> ExitCode {
         .invoke_handler(tauri::generate_handler![
             hello,
             send,
+            queue,
+            unqueue,
+            escape,
             slash_list,
             mentions,
             stop,
@@ -453,7 +584,13 @@ fn main() -> ExitCode {
             rename,
             delete_session,
             redo,
+            rewind,
+            fork,
+            export,
+            rewind_lists,
             compact,
+            btw,
+            btw_stop,
             context,
             set_tools,
             stop_product,
@@ -510,7 +647,7 @@ fn main() -> ExitCode {
             }
         })
         .setup(move |app| {
-            bridge::spawn(dir.take(), latest, choose, app.handle().clone(), rx);
+            bridge::spawn(dir.take(), open.clone(), choose, app.handle().clone(), rx);
             on_signal(app.handle().clone());
             #[cfg(debug_assertions)]
             drive(app.handle().clone());
@@ -538,6 +675,46 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bridge::Open;
+    use std::path::PathBuf;
+
+    fn parse(args: &[&str]) -> Result<Launch, String> {
+        parse_args(args.iter().map(std::ffi::OsString::from))
+    }
+
+    fn opens(dir: Option<&str>, open: Open) -> Result<Launch, String> {
+        Ok(Launch::Open {
+            dir: dir.map(PathBuf::from),
+            open,
+        })
+    }
+
+    #[test]
+    fn the_command_line_names_the_folder_and_the_session() {
+        assert_eq!(parse(&[]), opens(None, Open::New));
+        assert_eq!(parse(&["~/p"]), opens(Some("~/p"), Open::New));
+        assert_eq!(parse(&["-c"]), opens(None, Open::Latest));
+        assert_eq!(parse(&["p", "--continue"]), opens(Some("p"), Open::Latest));
+        assert_eq!(
+            parse(&["--resume", "0193abcd"]),
+            opens(None, Open::Id("0193abcd".into()))
+        );
+        assert_eq!(
+            parse(&["p", "--resume", "0193abcd"]),
+            opens(Some("p"), Open::Id("0193abcd".into()))
+        );
+        assert_eq!(
+            parse(&["--resume=0193abcd", "p"]),
+            opens(Some("p"), Open::Id("0193abcd".into()))
+        );
+        assert_eq!(parse(&["--version"]), Ok(Launch::Version));
+        assert_eq!(parse(&["-h"]), Ok(Launch::Help));
+        // A resume without its id, or with --continue, is refused.
+        assert!(parse(&["--resume"]).is_err());
+        assert!(parse(&["--resume", "-c"]).is_err());
+        assert!(parse(&["--resume="]).is_err());
+        assert!(parse(&["-c", "--resume", "0193"]).is_err());
+    }
 
     /// A paste over its kind's limit is refused before it is copied to the
     /// session, said in the session's own words.

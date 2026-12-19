@@ -73,7 +73,7 @@ pub fn event_line(ev: &AgentEvent) -> Option<(Level, &'static str, String)> {
             format!("turn {turn} finished · {tools} tools · {duration_ms} ms"),
         ),
         AgentEvent::Cancelled => (Level::Info, "turn", "turn stopped".into()),
-        AgentEvent::Error { message } => (Level::Error, "error", message.clone()),
+        AgentEvent::Error { message, .. } => (Level::Error, "error", message.clone()),
         AgentEvent::ToolCall { name, turn, .. } => {
             (Level::Debug, "tool", format!("turn {turn} · {name}"))
         }

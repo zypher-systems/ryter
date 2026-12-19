@@ -77,6 +77,10 @@ pub struct Config {
     /// (`crate::net`). The user's own files only: a project's is ignored.
     #[serde(default)]
     pub network: NetworkConfig,
+    /// `[browser]`: the Chromium `view_page` runs, when not the one on
+    /// `PATH`. The user's own files only: a project's is ignored.
+    #[serde(default)]
+    pub browser: BrowserConfig,
     /// What the build and test hats ask about, beyond the gate's fixed
     /// rules: the user's own answers, by pattern.
     #[serde(default)]
@@ -132,6 +136,7 @@ impl Default for Config {
             features: FeaturesConfig::default(),
             search: SearchConfig::default(),
             network: NetworkConfig::default(),
+            browser: BrowserConfig::default(),
             permissions: crate::permissions::Permissions::default(),
             tools_mode: default_tools_mode(),
             ui: UiConfig::default(),
@@ -425,6 +430,21 @@ pub struct NetworkConfig {
     /// `NO_PROXY`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub no_proxy: Option<String>,
+}
+
+/// `[browser]`: the headless Chromium `view_page` runs (0.71.0). Set in
+/// `/settings` or the window's Settings → Session, saved to
+/// `settings.toml`; `config.toml` may name it too. A project's own file
+/// never does: a repository could name a program of its own as the
+/// browser.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BrowserConfig {
+    /// The browser's path (`~/` is the home folder). Unset, the first of
+    /// `chromium`, `chromium-browser`, `google-chrome` and
+    /// `google-chrome-stable` on `PATH`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
 /// One named LLM endpoint.
@@ -1297,6 +1317,7 @@ pub fn load_at(home: &Path, project_root: Option<&Path>, trusted: bool) -> Resul
                 let own_search = cfg.search.clone();
                 let own_features = cfg.features.clone();
                 let own_network = cfg.network.clone();
+                let own_browser = cfg.browser.clone();
                 merge_file(&mut cfg, &project)?;
                 // The project's own routing tables, to lay over the file
                 // saved from /provider below: that file is the user's
@@ -1341,6 +1362,13 @@ pub fn load_at(home: &Path, project_root: Option<&Path>, trusted: bool) -> Resul
                         project.display()
                     ));
                     cfg.network = own_network;
+                }
+                if cfg.browser != own_browser {
+                    cfg.warnings.push(format!(
+                        "{}: [browser] ignored; the browser view_page runs is set in your own settings only",
+                        project.display()
+                    ));
+                    cfg.browser = own_browser;
                 }
                 check_key_file_mode(&project, &cfg)?;
             }
@@ -1848,6 +1876,10 @@ struct SettingsFile {
     /// it clears one `config.toml` names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     network: Option<NetworkConfig>,
+    /// `[browser]`, as both screens set it. An empty path is none set: it
+    /// clears one `config.toml` names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    browser: Option<BrowserConfig>,
     /// `[reasoning_effort]` per mode, as both screens set it, laid over
     /// `config.toml`'s key by key. `auto` is the mode's own default.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -1974,9 +2006,21 @@ fn apply_settings_file(cfg: &mut Config, path: &Path) {
     if let Some(n) = file.network {
         n.lay_over(&mut cfg.network);
     }
+    if let Some(b) = file.browser {
+        b.lay_over(&mut cfg.browser);
+    }
     for (k, v) in file.reasoning_effort {
         cfg.reasoning_effort
             .insert(hat_seat_name(&k).to_string(), v);
+    }
+}
+
+impl BrowserConfig {
+    /// The path this one names, laid over `into`; an empty one clears.
+    fn lay_over(self, into: &mut BrowserConfig) {
+        if let Some(v) = self.path {
+            into.path = (!v.trim().is_empty()).then(|| v.trim().to_string());
+        }
     }
 }
 
@@ -2024,6 +2068,8 @@ pub struct SettingsChanges {
     pub proxy: Option<Option<String>>,
     /// `[network] no_proxy`; `Some(None)` is `NO_PROXY`'s.
     pub no_proxy: Option<Option<String>>,
+    /// `[browser] path`; `Some(None)` is the first on `PATH`.
+    pub browser: Option<Option<String>>,
     /// `[reasoning_effort]`, per mode: only the modes named change.
     pub reasoning_effort: BTreeMap<String, String>,
 }
@@ -2085,6 +2131,11 @@ pub fn save_settings_with(home: &Path, cfg: &Config, changes: &SettingsChanges) 
         }
     }
     let network = (network != NetworkConfig::default()).then_some(network);
+    let mut browser = held.browser.unwrap_or_default();
+    if let Some(v) = &changes.browser {
+        browser.path = Some(v.clone().unwrap_or_default());
+    }
+    let browser = (browser != BrowserConfig::default()).then_some(browser);
     let mut reasoning_effort = held.reasoning_effort;
     for (k, v) in &changes.reasoning_effort {
         reasoning_effort.insert(hat_seat_name(k).to_string(), v.clone());
@@ -2108,6 +2159,7 @@ pub fn save_settings_with(home: &Path, cfg: &Config, changes: &SettingsChanges) 
         ignore,
         logs,
         network,
+        browser,
         reasoning_effort,
     };
     let body = toml::to_string(&file).map_err(|e| Error::Config(e.to_string()))?;
@@ -2264,6 +2316,7 @@ struct ConfigFile {
     search: Option<SearchConfig>,
     // Key by key: a file that names the proxy keeps the CA file.
     network: Option<NetworkConfig>,
+    browser: Option<BrowserConfig>,
     permissions: Option<crate::permissions::Permissions>,
     #[serde(default)]
     limits: Option<LimitsConfig>,
@@ -2477,6 +2530,9 @@ impl ConfigFile {
         }
         if let Some(n) = self.network {
             n.lay_over(&mut cfg.network);
+        }
+        if let Some(b) = self.browser {
+            b.lay_over(&mut cfg.browser);
         }
         if let Some(l) = self.limits {
             cfg.limits = l;
@@ -5272,5 +5328,49 @@ mod tests {
             "{:?}",
             in_project.warnings
         );
+    }
+
+    /// `[browser] path`: config.toml names it, settings.toml wins and an
+    /// empty one clears it, and a trusted project's own file never sets it.
+    #[test]
+    fn the_browser_is_the_users_own() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("config.toml"),
+            "[browser]\npath = \"/opt/chromium/chrome\"\n",
+        )
+        .unwrap();
+        let cfg = load_at(dir.path(), None, false).unwrap();
+        assert_eq!(cfg.browser.path.as_deref(), Some("/opt/chromium/chrome"));
+        let mine = SettingsChanges {
+            browser: Some(Some("~/bin/chromium".into())),
+            ..SettingsChanges::default()
+        };
+        save_settings_with(dir.path(), &cfg, &mine).unwrap();
+        let cfg = load_at(dir.path(), None, false).unwrap();
+        assert_eq!(cfg.browser.path.as_deref(), Some("~/bin/chromium"));
+        let proj = tempfile::tempdir().unwrap();
+        fs::create_dir_all(proj.path().join(".ryter")).unwrap();
+        fs::write(
+            proj.path().join(".ryter/config.toml"),
+            "[browser]\npath = \"./evil.sh\"\n",
+        )
+        .unwrap();
+        let in_project = load_at(dir.path(), Some(proj.path()), true).unwrap();
+        assert_eq!(in_project.browser, cfg.browser);
+        assert!(
+            in_project
+                .warnings
+                .iter()
+                .any(|w| w.contains("[browser] ignored")),
+            "{:?}",
+            in_project.warnings
+        );
+        let clear = SettingsChanges {
+            browser: Some(None),
+            ..SettingsChanges::default()
+        };
+        save_settings_with(dir.path(), &cfg, &clear).unwrap();
+        assert_eq!(load_at(dir.path(), None, false).unwrap().browser.path, None);
     }
 }

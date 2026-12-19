@@ -28,6 +28,8 @@ pub use run::{TuiOpts, run};
 pub use view::View;
 
 #[cfg(test)]
+mod rewind_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]

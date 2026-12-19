@@ -18,7 +18,7 @@ use crate::spend::{PriceBook, Usage};
 use crate::tools::{ToolContext, gated_execute};
 
 /// Why the loop stopped.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StopReason {
     /// Model produced a final assistant message with no tool calls.
     Completed,
@@ -31,6 +31,37 @@ pub enum StopReason {
     /// The model kept making the same call and getting the same result.
     Stuck,
 }
+
+/// What a side question (`/btw`) came to: its answer, and what it ran on
+/// and cost. It is the user's alone: nothing of it enters the
+/// conversation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BtwAnswer {
+    /// The answer, or what the model had when it stopped.
+    pub answer: String,
+    /// The mode that asked: its own model answered, and its spend has it.
+    pub mode: Role,
+    /// The model that answered: the asking mode's.
+    pub model: String,
+    /// What it cost; `None` when it could not be priced.
+    pub usd: Option<f64>,
+    /// Why it stopped before it answered, when it did.
+    pub stopped: Option<String>,
+}
+
+/// The most rounds a side question may take: each one sends the
+/// conversation again (from the cache, mostly), so it stays short.
+const BTW_ROUNDS: u32 = 4;
+/// What follows "stopped after 4 rounds" on a side question: its cap is
+/// fixed, not `[scout] rounds`.
+const BTW_ROUNDS_NOTE: &str = " (a side question takes 4 at most: ask a narrower one)";
+
+/// What goes in front of a side question: it is answered beside the
+/// conversation, not in it.
+const BTW_NOTE: &str = "[side question (/btw): the user asks this beside the conversation. \
+Answer it in a few sentences from what you know and, if you must, by reading: read_file, \
+list_dir, grep and glob run here, nothing else does. Your answer is shown to the user and \
+does not enter the conversation; change nothing and carry on with nothing.]";
 
 /// One user turn (may include many model/tool rounds).
 #[derive(Debug, Clone, PartialEq)]
@@ -121,6 +152,10 @@ pub struct Agent {
     /// The folders' own instruction files a tool result has brought this
     /// session ([`crate::instructions::for_folder`]), each once.
     pub nested_instructions: Vec<crate::instructions::Loaded>,
+    /// The calls this turn that needed a person's yes with nobody there to
+    /// give it (headless), each as its row names it: `ryter -p` exits 8
+    /// when there is one. Emptied when a turn starts.
+    pub unanswered: Vec<String>,
 }
 
 /// What skills do to the agent's turns.
@@ -166,9 +201,7 @@ async fn scout_rounds(
             return Err(Error::Cancelled);
         }
         if run.rounds >= cap {
-            run.stopped = Some(format!(
-                "stopped after {cap} rounds ([scout] rounds in config.toml)"
-            ));
+            run.stopped = Some(format!("stopped after {cap} rounds{}", call.rounds_note));
             return Ok(());
         }
         run.rounds += 1;
@@ -177,7 +210,7 @@ async fn scout_rounds(
             system: Some(call.system.clone()),
             messages: run.messages.clone(),
             tools: call.tools.clone(),
-            max_tokens: Some(Agent::output_allowance(call.window).min(SCOUT_MAX_OUTPUT)),
+            max_tokens: Some(Agent::output_allowance(call.window).min(call.max_output)),
             reasoning: call.reasoning.clone(),
         };
         crate::compact::ensure_fits(&req, call.window)?;
@@ -261,9 +294,9 @@ async fn scout_rounds(
                 Err(e) => ToolOutput::err(crate::session::bad_arguments(e)),
                 Ok(_) if !crate::tools::SCOUT_TOOLS.contains(&tc.name.as_str()) => {
                     ToolOutput::err(format!(
-                        "{} is not the scout's: it has read_file, list_dir, grep and glob \
-                         only. Answer from what you can read.",
-                        tc.name
+                        "{} is not {}: it has read_file, list_dir, grep and glob only. \
+                         Answer from what you can read.",
+                        tc.name, call.who
                     ))
                 }
                 Ok(a) => {
@@ -328,6 +361,15 @@ const SCOUT_MAX_OUTPUT: u32 = 4_096;
 
 /// What a scout question is sent with: the model it runs on and its brief.
 struct ScoutCall {
+    /// Who reads, for the line that refuses a tool it doesn't have:
+    /// `the scout's`, `a side question's`.
+    who: &'static str,
+    /// What follows "stopped after N rounds": where that cap is set.
+    rounds_note: &'static str,
+    /// The most one reply may run to: the scout's [`SCOUT_MAX_OUTPUT`], a
+    /// side question the conversation's own allowance (its mode's
+    /// reasoning effort spends from the same budget).
+    max_output: u32,
     provider: Arc<dyn Provider>,
     model: String,
     connection: String,
@@ -751,6 +793,13 @@ pub fn tool_summary(name: &str, args: &Value) -> String {
             format!("test {}", parts.join(" · "))
         };
     }
+    if name == "view_page" {
+        return format!(
+            "{} {}",
+            crate::browser::VERB,
+            crate::browser::row_words(args)
+        );
+    }
     if name == "patch" {
         let paths: Vec<String> = edited_paths(name, args)
             .iter()
@@ -778,6 +827,8 @@ pub fn tool_summary(name: &str, args: &Value) -> String {
         "grep" | "glob" => args.get("pattern").and_then(Value::as_str).unwrap_or(""),
         "web_search" | "search_tool" => args.get("query").and_then(Value::as_str).unwrap_or(""),
         "web_fetch" => args.get("url").and_then(Value::as_str).unwrap_or(""),
+        // `viewed screen 80×24`, the same words on both screens.
+        "view_terminal_app" => return format!("viewed {}", crate::termview::size_words(args)),
         "use_tool" | "check_package" => args.get("name").and_then(Value::as_str).unwrap_or(""),
         "ask_user" | "scout" => args.get("question").and_then(Value::as_str).unwrap_or(""),
         _ => "",
@@ -900,6 +951,7 @@ impl Agent {
         self.ctx.created.clear();
         self.ctx.kept.clear();
         self.ctx.sessions.clear();
+        self.unanswered.clear();
         let started = std::time::Instant::now();
         let mut tools = 0u32;
         self.emit(AgentEvent::TurnStarted {
@@ -923,6 +975,7 @@ impl Agent {
         if let Err(e) = &out {
             let _ = self.emit(AgentEvent::Error {
                 message: e.to_string(),
+                turn: true,
             });
         }
         let _ = self.emit_asked(None);
@@ -1265,10 +1318,7 @@ impl Agent {
                     ));
                 } else {
                     self.emit(AgentEvent::Notice {
-                        message: format!(
-                            "stopped: the reply hit the output limit {cutoffs} times in a row. \
-                             Try a smaller request, or a model that reasons less."
-                        ),
+                        message: crate::stop::line(crate::stop::Stop::CutOff { times: cutoffs }),
                     })?;
                 }
             } else {
@@ -1521,6 +1571,8 @@ impl Agent {
                                 | "show_page"
                                 | "update_rules"
                                 | "todo_write"
+                                | "view_terminal_app"
+                                | "view_page"
                         ) =>
                     {
                         let ctx = self.ctx.clone();
@@ -1536,6 +1588,8 @@ impl Agent {
                                 "load_skill" => Ok(self.load_skill(&args)),
                                 "update_rules" => self.update_rules(&args),
                                 "todo_write" => self.todo_write(&args),
+                                "view_terminal_app" => self.view_terminal_app(&args),
+                                "view_page" => self.view_page(&args),
                                 _ => self.show_page(&args),
                             }
                         })
@@ -1547,7 +1601,12 @@ impl Agent {
                 // under it, a cancelled one included.
                 self.emit_asked(Some(&call.id))?;
                 let mut out = match out {
-                    Ok(o) => o,
+                    Ok(o) => {
+                        if o.unanswered {
+                            self.unanswered.push(tool_summary(&call.name, &args));
+                        }
+                        o
+                    }
                     // Esc while a command ran. Every call still gets its
                     // answer, or the provider rejects the transcript.
                     Err(Error::Cancelled) => {
@@ -1681,11 +1740,10 @@ impl Agent {
                         &format!("{} the turn was stopped", crate::session::NOT_RUN),
                     )?;
                     self.emit(AgentEvent::Notice {
-                        message: format!(
-                            "stopped: the model made the same call ({}) {REPEAT_STOP} times and \
-                             got the same result each time. Tell it what to do differently.",
-                            tool_summary(&call.name, &args)
-                        ),
+                        message: crate::stop::line(crate::stop::Stop::Stuck {
+                            call: &tool_summary(&call.name, &args),
+                            times: REPEAT_STOP,
+                        }),
                     })?;
                     return Ok(TurnResult {
                         reason: StopReason::Stuck,
@@ -1737,12 +1795,9 @@ impl Agent {
         // Said out loud: the turn used to end here with no word, as if the
         // model had finished.
         self.emit(AgentEvent::Notice {
-            message: format!(
-                "stopped after {} rounds, the most one message may use (rounds a turn in \
-                 /settings, [limits] rounds in config.toml, or --rounds N for one run; 0 \
-                 lifts it). Say \"continue\" to carry on.",
-                self.max_turns
-            ),
+            message: crate::stop::line(crate::stop::Stop::RoundCap {
+                rounds: self.max_turns,
+            }),
         })?;
         Ok(TurnResult {
             reason: StopReason::MaxTurns,
@@ -1985,6 +2040,13 @@ impl Agent {
 
     /// Say a call is starting: its row on the screen and in the log.
     fn emit_tool_call(&mut self, call: &AssistantToolCall, args: &Value) -> Result<()> {
+        // A page's row names the address it will shoot and the window's
+        // size, filled in where the call left them out.
+        let args = &if call.name == "view_page" {
+            self.view_page_shown(args)
+        } else {
+            args.clone()
+        };
         self.emit(AgentEvent::ToolCall {
             id: call.id.clone(),
             name: call.name.clone(),
@@ -2285,7 +2347,7 @@ impl Agent {
             )));
         }
         let Some(io) = self.ctx.user_io.clone() else {
-            return Ok(ToolOutput::err(format!(
+            return Ok(ToolOutput::unanswered(format!(
                 "nobody can confirm a change to the user's rules here (headless), so nothing \
                  was saved. Tell the user what you would add to {shown}."
             )));
@@ -2342,9 +2404,10 @@ impl Agent {
             crate::user_io::Permission::TimedOut => Ok(ToolOutput::err(
                 crate::user_io::timed_out_waiting("update_rules", &format!("change {shown}")),
             )),
-            crate::user_io::Permission::Deny => Ok(ToolOutput::err(
+            crate::user_io::Permission::Deny(why) => Ok(ToolOutput::err(crate::user_io::said_no(
                 "the user said no: their rules are unchanged. Ask what they would like instead",
-            )),
+                why.as_deref(),
+            ))),
         }
     }
 
@@ -2368,6 +2431,7 @@ impl Agent {
                 wrote: None,
                 full: None,
                 parts: Vec::new(),
+                unanswered: false,
                 whole: None,
             });
         }
@@ -2385,7 +2449,7 @@ impl Agent {
             )));
         }
         let Some(io) = self.ctx.user_io.clone() else {
-            return Ok(ToolOutput::err(format!(
+            return Ok(ToolOutput::unanswered(format!(
                 "nobody can answer here (headless). Tell the user to run again with --mode {to}"
             )));
         };
@@ -2417,15 +2481,19 @@ impl Agent {
                     wrote: None,
                     full: None,
                     parts: Vec::new(),
+                    unanswered: false,
                     whole: None,
                 })
             }
             crate::user_io::Permission::TimedOut => Ok(ToolOutput::err(
                 crate::user_io::timed_out_waiting("switch mode", &summary),
             )),
-            crate::user_io::Permission::Deny => Ok(ToolOutput::err(format!(
-                "the user said no: stay in {} mode, and ask what they want instead",
-                self.role
+            crate::user_io::Permission::Deny(why) => Ok(ToolOutput::err(crate::user_io::said_no(
+                &format!(
+                    "the user said no: stay in {} mode, and ask what they want instead",
+                    self.role
+                ),
+                why.as_deref(),
             ))),
         }
     }
@@ -3216,7 +3284,7 @@ impl Agent {
         use crate::tools::ToolOutput;
         use crate::user_io::PlanAnswer;
         let Some(io) = self.ctx.user_io.clone() else {
-            return Ok(Some(ToolOutput::err(
+            return Ok(Some(ToolOutput::unanswered(
                 "nobody can approve how the project runs here (headless), so nothing was \
                  saved or run. A run file the user wrote themselves (`.ryter/run.toml`) is \
                  used with --always-approve; otherwise they approve one in the TUI.",
@@ -3267,6 +3335,219 @@ impl Agent {
                 "the user rejected it: nothing was saved or run. Ask how they start and test \
                  the project; don't propose the same commands again",
             )),
+        })
+    }
+
+    /// `view_page`'s call as its row shows it: the address it will shoot
+    /// and the window's size, filled in where the call left them out.
+    fn view_page_shown(&self, args: &Value) -> Value {
+        let mut shown = args.clone();
+        if !shown.is_object() {
+            shown = serde_json::json!({});
+        }
+        let asked = args.get("url").and_then(Value::as_str);
+        let ready = match crate::run::find(&self.root(), &self.home) {
+            crate::run::Found::Approved(run) => run.ready,
+            _ => None,
+        };
+        if let Some(Ok(url)) = ready.map(|r| crate::browser::target(&r, asked)) {
+            shown["url"] = Value::from(url);
+        }
+        let (w, h) = crate::browser::size(args);
+        shown["width"] = Value::from(w);
+        shown["height"] = Value::from(h);
+        shown
+    }
+
+    /// `view_page` (0.71.0): a screenshot of the product's own page, with
+    /// a headless Chromium the user approved for this project, back to the
+    /// model as an image. The plan mode's (D6, unruled), as the web tools
+    /// are. A model that can't see images gets a line in its place, as for
+    /// any tool's image ([`crate::media::for_wire`]).
+    fn view_page(&mut self, args: &Value) -> Result<crate::tools::ToolOutput> {
+        use crate::tools::ToolOutput;
+        if crate::tools::decide("view_page", args, &self.ctx) != crate::tools::Decision::Allow {
+            return Ok(ToolOutput::err(crate::tools::view_page_refused(self.role)));
+        }
+        let root = self.root();
+        // The product's address, from the run file the user approved.
+        let ready = match crate::run::find(&root, &self.home) {
+            crate::run::Found::Approved(run) => run.ready,
+            crate::run::Found::None => {
+                return Ok(ToolOutput::err(format!(
+                    "this project has no `{}`, so there is no address of the product's to look \
+                     at. The build mode proposes one with propose_run.",
+                    crate::run::FILE
+                )));
+            }
+            crate::run::Found::Broken(why) => {
+                return Ok(ToolOutput::err(format!(
+                    "`{}` can't be read ({why}), so there is no address of the product's to look at.",
+                    crate::run::FILE
+                )));
+            }
+            crate::run::Found::Unapproved(..) => {
+                return Ok(ToolOutput::err(format!(
+                    "`{}` is not as the user last approved it, so its address isn't used. The \
+                     build mode's run_project asks them to approve it.",
+                    crate::run::FILE
+                )));
+            }
+        };
+        let Some(ready) = ready else {
+            return Ok(ToolOutput::err(format!(
+                "`{}` names no `ready` address, so there is no page of the product's to look at.",
+                crate::run::FILE
+            )));
+        };
+        let url = match crate::browser::target(&ready, args.get("url").and_then(Value::as_str)) {
+            Ok(u) => u,
+            Err(why) => return Ok(ToolOutput::err(why)),
+        };
+        let configured = self.cfg.as_ref().and_then(|c| c.browser.path.clone());
+        let path = crate::browser::search_path();
+        let browser = match crate::browser::find(configured.as_deref(), path.as_deref()) {
+            Ok(b) => b,
+            Err(why) => return Ok(ToolOutput::err(why)),
+        };
+        if !crate::browser::approved(&self.home, &root, &browser) {
+            if let Some(refused) = self.ask_browser(&root, &browser)? {
+                return Ok(refused);
+            }
+        }
+        let size = crate::browser::size(args);
+        let ctx = self.ctx.clone();
+        let shot = ctx.sandboxed(|| {
+            crate::browser::screenshot(
+                &browser,
+                &url,
+                size,
+                &ctx.workspace,
+                crate::browser::TIMEOUT,
+                &ctx.cancel,
+            )
+        })?;
+        Ok(match shot {
+            Ok(part) => {
+                let (w, h) = size;
+                let mut out = ToolOutput::ok(format!(
+                    "Screenshot of {url} at {w}×{h}; it follows as an image."
+                ));
+                out.parts.push(part);
+                out
+            }
+            Err(why) => ToolOutput::err(why),
+        })
+    }
+
+    /// Ask the user, once for this project, to approve running `browser`.
+    /// `None`: approved (and, with a person to ask, remembered); `Some`
+    /// is what the model is told.
+    fn ask_browser(
+        &mut self,
+        root: &std::path::Path,
+        browser: &std::path::Path,
+    ) -> Result<Option<crate::tools::ToolOutput>> {
+        let home = self.home.clone();
+        self.ask_once_for_project(
+            "view_page",
+            format!("run the browser {}", browser.display()),
+            &format!(
+                "nobody can approve the browser here (headless), so view_page did not run \
+                 {}. --always-approve lets it run.",
+                browser.display()
+            ),
+            "the browser",
+            &format!(
+                "denied by user: view_page may not run {}. Don't ask again: carry on \
+                 without it, or tell the user what you wanted to see.",
+                browser.display()
+            ),
+            || crate::browser::approve(&home, root, browser),
+        )
+    }
+
+    /// Ask the user, once for this project and its start command, to let
+    /// `view_terminal_app` type keys into it. As [`Self::ask_browser`],
+    /// but where no sandbox holds the program a flag is no yes: headless,
+    /// `--always-approve` and `--yolo` don't cover it, and only a yes a
+    /// person gave for exactly that state lets it run.
+    fn ask_terminal(
+        &mut self,
+        root: &std::path::Path,
+        command: &str,
+        hold: crate::termview::Hold,
+        scratch: bool,
+    ) -> Result<Option<crate::tools::ToolOutput>> {
+        if self.ctx.user_io.is_none() && hold == crate::termview::Hold::Unavailable {
+            let why = crate::termview::no_sandbox_headless(command, scratch);
+            self.emit(AgentEvent::Notice {
+                message: why.clone(),
+            })?;
+            return Ok(Some(crate::tools::ToolOutput::err(why)));
+        }
+        let home = self.home.clone();
+        self.ask_once_for_project(
+            "view_terminal_app",
+            crate::termview::card_summary(command, hold, scratch),
+            &format!(
+                "nobody can approve view_terminal_app here (headless), so it did not run \
+                 `{command}`. --always-approve lets it run."
+            ),
+            "view_terminal_app",
+            "denied by user: view_terminal_app may not type keys into the product. Don't \
+             ask again: carry on without it, or tell the user what you wanted to see.",
+            || crate::termview::approve(&home, root, command, hold),
+        )
+    }
+
+    /// A yes asked once for the project (the browser's, the terminal
+    /// viewer's): `None` is approved, and with a person to ask, `save`
+    /// keeps it. Headless, a flag is not a person having read it: the yes
+    /// is this once and not kept, as for a run file, and without
+    /// `--always-approve` or `--yolo` nothing runs.
+    fn ask_once_for_project(
+        &mut self,
+        tool: &str,
+        summary: String,
+        headless: &str,
+        what: &str,
+        denied: &str,
+        save: impl FnOnce() -> Result<()>,
+    ) -> Result<Option<crate::tools::ToolOutput>> {
+        use crate::tools::ToolOutput;
+        use crate::user_io::Permission;
+        let Some(io) = self.ctx.user_io.clone() else {
+            return Ok((!(self.ctx.always_approve || self.ctx.yolo))
+                .then(|| ToolOutput::unanswered(headless.to_string())));
+        };
+        let answer = io.ask_tool(
+            crate::user_io::ToolAsk {
+                tool: tool.into(),
+                summary: summary.clone(),
+                no_undo: true,
+                ..Default::default()
+            },
+            &self.ctx.cancel,
+        );
+        if self.ctx.cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        Ok(match answer {
+            Permission::Allow | Permission::Always => match save() {
+                Ok(()) => None,
+                Err(e) => Some(ToolOutput::err(format!(
+                    "the user approved {what}, but it could not be saved ({e}), so nothing \
+                     ran. Tell them."
+                ))),
+            },
+            Permission::TimedOut => Some(ToolOutput::err(crate::user_io::timed_out_waiting(
+                tool, &summary,
+            ))),
+            Permission::Deny(why) => Some(ToolOutput::err(crate::user_io::said_no(
+                denied,
+                why.as_deref(),
+            ))),
         })
     }
 
@@ -3688,6 +3969,117 @@ impl Agent {
         }
     }
 
+    /// `view_terminal_app`: the product's screen. Its run file's `start`
+    /// command, the one the user approved, runs in a terminal Ryter owns
+    /// and is read back as text, then stopped. The plan mode's, as the web
+    /// tools are (D6).
+    fn view_terminal_app(&mut self, args: &Value) -> Result<crate::tools::ToolOutput> {
+        use crate::tools::ToolOutput;
+        if crate::tools::decide("view_terminal_app", args, &self.ctx)
+            != crate::tools::Decision::Allow
+        {
+            return Ok(ToolOutput::err(format!(
+                "denied: view_terminal_app is the plan mode's tool; the {} mode does not use \
+                 it. Tell the user, who can press Tab for plan.",
+                self.role
+            )));
+        }
+        let req = match crate::termview::Request::from_args(args) {
+            Ok(r) => r,
+            Err(why) => return Ok(ToolOutput::err(why)),
+        };
+        // A product Ryter already started is not started a second time:
+        // the copy would die on its port, or (a foreground compose) its
+        // stop would take down the stack Ryter's record says is running.
+        let up = self
+            .product
+            .as_ref()
+            .map(crate::run::Started::note)
+            .or_else(|| crate::run::remembered(&self.home, &self.root()));
+        if let Some(up) = up {
+            return Ok(ToolOutput::err(format!(
+                "the product is already running: Ryter started it at {}{}. \
+                 view_terminal_app starts its own copy and stops it after, which would clash \
+                 with that one, so it ran nothing. Ask the user to stop it (`/stop`) first.",
+                up.at,
+                up.address.map(|a| format!(", at {a}")).unwrap_or_default()
+            )));
+        }
+        let run = match self.approved_run()? {
+            Ok(run) => run,
+            Err(reply) => return Ok(reply),
+        };
+        let Some(command) = run.start.clone() else {
+            return Ok(ToolOutput::err(format!(
+                "`{}` has no `start` command, so there is no product to look at. Propose one \
+                 with propose_run.",
+                crate::run::FILE
+            )));
+        };
+        let root = self.root();
+        let user = self
+            .ctx
+            .sandbox
+            .as_ref()
+            .map_or(crate::sandbox::SandboxProfile::Off, |s| s.profile);
+        // The sandbox is the wall: the program runs under the read-only
+        // profile whatever the user's own setting, or, where none can be
+        // put on, only on a yes that said so.
+        // A project in scratch space (`/tmp`, `/var/tmp`) is writable under
+        // every profile, so no sandbox holds the program there either.
+        let scratch = crate::termview::scratch_here(&self.ctx.workspace)
+            || crate::termview::scratch_here(&root);
+        let hold = crate::termview::plan_hold(user, crate::termview::landlock_here(), scratch);
+        // Where no sandbox holds the program, a broader key check applies
+        // before anything is asked or run: still not a wall.
+        if let Some(why) = crate::termview::keys_refused(&req.keys, hold) {
+            return Ok(ToolOutput::err(why));
+        }
+        // The keys go to the program unjudged: the user says yes to that
+        // once for the project, its start command and what holds it,
+        // before the first. A change of either asks again.
+        if !crate::termview::approved(&self.home, &root, &command, hold) {
+            if let Some(refused) = self.ask_terminal(&root, &command, hold, scratch)? {
+                return Ok(refused);
+            }
+        }
+        let cancel = self.ctx.cancel.clone();
+        let view = || Ok(crate::termview::view(&command, &root, &req, &cancel));
+        let seen = match hold {
+            crate::termview::Hold::ReadOnly => {
+                // As bash's tools are held (`ToolCtx::sandboxed`), with the
+                // read-only profile in place of the user's: a fresh thread
+                // under Landlock, which the program inherits.
+                let scope = crate::sandbox::Scope::for_profile(
+                    crate::sandbox::SandboxProfile::ReadOnly,
+                    &self.home,
+                )
+                .expect("a profile that is not off has a scope");
+                match scope.run(&self.ctx.workspace, &self.ctx.notes_dir, view) {
+                    Ok(seen) => seen,
+                    Err(Error::Cancelled) => return Err(Error::Cancelled),
+                    Err(e) => {
+                        return Ok(ToolOutput::err(format!(
+                            "the read-only sandbox could not be put on `{command}` ({e}), so it \
+                             did not run: in plan mode the program runs only in it."
+                        )));
+                    }
+                }
+            }
+            crate::termview::Hold::Unavailable => self.ctx.sandboxed(view)?,
+        };
+        match seen {
+            Ok(snap) => Ok(ToolOutput::ok(crate::termview::with_sandbox(
+                snap.text(&command, &req),
+                hold,
+                scratch,
+                &snap.ended,
+            ))),
+            Err(crate::termview::Failed::Cancelled) => Err(Error::Cancelled),
+            Err(crate::termview::Failed::Why(why)) => Ok(ToolOutput::err(why)),
+        }
+    }
+
     /// Put on `role`: the hat, what its tools may do, where the session was
     /// left, and the conversation it works in.
     /// Whether this session is in auto mode (#129).
@@ -3830,6 +4222,9 @@ impl Agent {
                     made.push((k, out, t0.elapsed()));
                 }
                 Ok(out) => {
+                    if out.unanswered {
+                        self.unanswered.push(tool_summary("search_replace", one));
+                    }
                     stop = Some((k, Ok(out.text)));
                     break;
                 }
@@ -3998,6 +4393,11 @@ impl Agent {
         }
         let start = self.session.meta.checkpoints.last().cloned();
         self.session.set_turn_checkpoint(start.clone())?;
+        // The turn it was taken in, for a rewind (0.73.0). One a turn
+        // starts from again is that turn's now.
+        if let Some(start) = &start {
+            self.session.mark_checkpoint(start)?;
+        }
         // This turn's record, finished when the turn ends; and the files are
         // moving on, so what `/redo` could reverse no longer applies.
         if let Some(start) = start {
@@ -4346,6 +4746,47 @@ impl Agent {
         .into())
     }
 
+    /// Rewind to turn `turn` (0.73.0): the conversation, the files or both
+    /// ([`crate::rewind`]). The files go first, walked back one build turn
+    /// at a time with `/undo`'s clash check: over the user's later edits it
+    /// is refused, naming them, unless `force`; refused, nothing changes.
+    /// The conversation's tail is kept beside it, never deleted.
+    pub fn rewind(
+        &mut self,
+        turn: u64,
+        scope: crate::rewind::RewindScope,
+        force: bool,
+    ) -> Result<crate::rewind::RewindOutcome> {
+        crate::rewind::rewind_agent(self, turn, scope, force)
+    }
+
+    /// The conversation was cut: what was counted or held for the part that
+    /// went goes with it. The prompt cache went too: the next request is
+    /// read in full.
+    pub(crate) fn conversation_rewound(&mut self) {
+        self.last_input_tokens = None;
+        self.nested_instructions.clear();
+        self.skills.offered.clear();
+        // What the model read in the turns cut is not in what it has now:
+        // a rewrite needs its own read again.
+        self.ctx
+            .seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+
+    /// The session's checkpoints, newest first, with the turn and prompt
+    /// each was taken in and the files that turn changed (0.73.0). The
+    /// diff since one is `crate::review::changes(dir, &sha)`.
+    pub fn checkpoint_list(&self) -> Vec<crate::rewind::CheckpointInfo> {
+        let dir = self.ctx.workspace.clone();
+        let session = &self.session;
+        self.ctx
+            .sandboxed(|| Ok(crate::rewind::checkpoints(session, &dir)))
+            .unwrap_or_default()
+    }
+
     /// Put one file back as `base` had it, from `/changes`. Snapshots the
     /// files first, so `/undo` brings the file back.
     pub fn revert_file(&mut self, base: &str, path: &str) -> Result<()> {
@@ -4376,6 +4817,7 @@ impl Agent {
         let sha = self.ctx.sandboxed(|| crate::git::checkpoint(&dir, &name))?;
         if let Some(sha) = &sha {
             self.session.push_checkpoint(sha.clone())?;
+            self.session.mark_checkpoint(sha)?;
         }
         self.ctx.sandboxed(|| revert(&dir))?;
         // Recorded like a turn, so `/undo` brings back this one file and
@@ -5019,6 +5461,9 @@ impl Agent {
         let window = self.model_window(&model, &connection);
         let reasoning = crate::config::reasoning_effort(self.cfg.as_ref(), self.role, &model);
         let call = ScoutCall {
+            who: "the scout's",
+            rounds_note: " ([scout] rounds in config.toml)",
+            max_output: SCOUT_MAX_OUTPUT,
             provider,
             model,
             connection,
@@ -5098,6 +5543,104 @@ impl Agent {
                 "The scout {why} before it answered. {had}\n\n{footer}"
             )),
             (None, None) => ToolOutput::ok(format!("{answer}\n\n{footer}")),
+        })
+    }
+
+    /// The model the current mode runs on: the one a side question goes to.
+    pub fn mode_model(&self) -> String {
+        self.hat_stack().1
+    }
+
+    /// A side question (`/btw`): one question on the conversation as it
+    /// stands, answered by the asking mode's own model — never another,
+    /// not even `[scout]`'s — with the scout's read tools alone, under the
+    /// plan mode's gate. It goes out with the conversation's own prompt,
+    /// tools and messages, so the provider's cache serves most of it, and
+    /// the tools it may not use are refused when called. Nothing of it
+    /// enters the transcript or the session's log: its spend does, under
+    /// the asking mode, marked as the scout's are (its prompt is not the
+    /// conversation's next size).
+    pub async fn btw(&mut self, question: &str) -> Result<BtwAnswer> {
+        let question = question.trim();
+        if question.is_empty() {
+            return Err(Error::Config(
+                "/btw needs a question: /btw what does the parser do with tabs?".into(),
+            ));
+        }
+        self.ensure_project_map();
+        let (provider, model, connection) = self.hat_stack();
+        let window = self.model_window(&model, &connection);
+        let cfg = crate::config::ScoutConfig {
+            rounds: BTW_ROUNDS,
+            ..crate::config::ScoutConfig::default()
+        };
+        let mut messages = crate::media::for_wire(
+            &self.session.transcript,
+            provider.takes(),
+            if self.session.transcript.iter().any(|m| !m.parts.is_empty()) {
+                crate::media::takes_images(&self.home, &connection, &model)
+            } else {
+                None
+            },
+        );
+        messages.push(Message {
+            role: "user".into(),
+            content: format!("{BTW_NOTE}\n\n{question}"),
+            tool_call_id: None,
+            tool_calls: None,
+            messages_blocks: None,
+            reasoning_details: None,
+            parts: Vec::new(),
+        });
+        let call = ScoutCall {
+            who: "a side question's",
+            rounds_note: BTW_ROUNDS_NOTE,
+            // The turn's own ceiling, not the scout's: the mode's model
+            // reasons at the mode's effort, and a high effort's thinking
+            // would take all of a scout's 4096 and leave no answer.
+            max_output: CONVERSATION_MAX_OUTPUT,
+            provider,
+            model: model.clone(),
+            connection,
+            window,
+            system: self.system_prompt()?,
+            tools: self.offered_specs(),
+            cfg,
+            reasoning: crate::config::reasoning_effort(self.cfg.as_ref(), self.role, &model),
+        };
+        let mut run = ScoutRun {
+            messages,
+            ..ScoutRun::default()
+        };
+        let mut ctx = self.ctx.clone();
+        // Reads only, as the plan mode reads: nothing it does is the turn's.
+        ctx.role = Role::Plan;
+        ctx.live = None;
+        ctx.seen = Default::default();
+        let ended = scout_rounds(&ctx, None, "btw", &call, &mut run).await;
+        let mut usd = Some(0.0);
+        for c in std::mem::take(&mut run.charges) {
+            match self.record_call(
+                &call.connection,
+                &call.model,
+                c.usage,
+                c.reported_cost,
+                c.host,
+                c.saw_usage,
+                c.complete,
+                true,
+            )? {
+                Some(spent) => usd = usd.map(|u| u + spent),
+                None => usd = None,
+            }
+        }
+        ended?;
+        Ok(BtwAnswer {
+            answer: run.answer.trim().to_string(),
+            mode: self.role,
+            model,
+            usd,
+            stopped: run.stopped,
         })
     }
 
@@ -5356,6 +5899,7 @@ impl Agent {
 #[cfg(test)]
 mod tests {
     mod acceptance;
+    mod view_page;
     mod wire;
     use super::*;
     use crate::llm::{MessagesBlock, ReplayProvider};
@@ -5538,6 +6082,7 @@ mod tests {
             session_turns: 0,
             skills: Default::default(),
             nested_instructions: Vec::new(),
+            unanswered: Vec::new(),
         }
     }
 
@@ -6287,7 +6832,7 @@ mod tests {
                 } = req
                 {
                     asked.push(format!("{tool}: {summary}"));
-                    let _ = reply.send(answer);
+                    let _ = reply.send(answer.clone());
                 }
             }
             asked
@@ -6315,7 +6860,7 @@ mod tests {
         std::fs::write(cwd.path().join("src/a.rs"), "x\n").unwrap();
         agent.role = Role::Build;
         agent.ctx.role = Role::Build;
-        let answerer = answering(&mut agent, crate::user_io::Permission::Deny);
+        let answerer = answering(&mut agent, crate::user_io::Permission::Deny(None));
         let (tx, events) = std::sync::mpsc::channel();
         agent.sink = Some(tx);
         agent.turn("clean up").await.unwrap();
@@ -6354,7 +6899,7 @@ mod tests {
         std::fs::write(cwd.path().join("src/a.rs"), "x\n").unwrap();
         agent.role = Role::Build;
         agent.ctx.role = Role::Build;
-        let answerer = answering(&mut agent, crate::user_io::Permission::Deny);
+        let answerer = answering(&mut agent, crate::user_io::Permission::Deny(None));
         let (tx, events) = std::sync::mpsc::channel();
         agent.sink = Some(tx);
         agent.turn("clean up").await.unwrap();
@@ -6481,7 +7026,7 @@ mod tests {
         let (_home, cwd, mut agent) = repo_setup(p);
         agent.role = Role::Build;
         agent.ctx.role = Role::Build;
-        let answerer = answering(&mut agent, crate::user_io::Permission::Deny);
+        let answerer = answering(&mut agent, crate::user_io::Permission::Deny(None));
         let (tx, events) = std::sync::mpsc::channel();
         agent.sink = Some(tx);
         agent.turn("probe it").await.unwrap();
@@ -6519,7 +7064,7 @@ mod tests {
         let (_home, cwd, mut agent) = repo_setup(p);
         agent.role = Role::Build;
         agent.ctx.role = Role::Build;
-        let answerer = answering(&mut agent, crate::user_io::Permission::Deny);
+        let answerer = answering(&mut agent, crate::user_io::Permission::Deny(None));
         let (tx, events) = std::sync::mpsc::channel();
         agent.sink = Some(tx);
         agent.turn("probe nested").await.unwrap();
@@ -7850,7 +8395,7 @@ mod tests {
                 } = req
                 {
                     asked = format!("{tool}: {summary}");
-                    let _ = reply.send(answer);
+                    let _ = reply.send(answer.clone());
                 }
             }
             asked
@@ -7873,6 +8418,10 @@ mod tests {
         tools: Mutex<Vec<usize>>,
         /// The conversation each call was sent.
         said: Mutex<Vec<Vec<String>>>,
+        /// The output ceiling each call was sent.
+        ceilings: Mutex<Vec<Option<u32>>>,
+        /// The reasoning effort each call was sent.
+        efforts: Mutex<Vec<Option<String>>>,
     }
 
     #[async_trait::async_trait]
@@ -7880,6 +8429,8 @@ mod tests {
         async fn stream(&self, req: CompletionRequest) -> Result<crate::llm::DeltaStream> {
             self.models.lock().unwrap().push(req.model.clone());
             self.tools.lock().unwrap().push(req.tools.len());
+            self.ceilings.lock().unwrap().push(req.max_tokens);
+            self.efforts.lock().unwrap().push(req.reasoning.clone());
             self.said.lock().unwrap().push(
                 req.messages
                     .iter()
@@ -7967,6 +8518,285 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// `view_terminal_app` runs the approved run file's `start` and
+    /// nothing else; with none approved it runs nothing, and it is the
+    /// plan mode's alone (D6, until ruled).
+    #[cfg(unix)]
+    #[test]
+    fn view_terminal_app_runs_only_the_approved_start_in_plan() {
+        // Tests don't depend on this kernel: no Landlock here; nor on
+        // where this machine keeps its temporary folders.
+        crate::termview::TEST_LANDLOCK.with(|c| c.set(Some(false)));
+        crate::termview::TEST_SCRATCH.with(|c| c.set(Some(false)));
+        let (_home, cwd, mut agent) = repo_setup(ReplayProvider::new(vec![]));
+        agent.role = Role::Plan;
+        agent.ctx.role = Role::Plan;
+        agent.ctx.user_io = None;
+        let none = agent.view_terminal_app(&serde_json::json!({})).unwrap();
+        assert!(none.is_error);
+        assert!(none.text.contains("no `.ryter/run.toml` yet"), "{none:?}");
+        std::fs::write(
+            cwd.path().join("app.sh"),
+            "printf 'Hello from the app\\r\\n'; sleep 30\n",
+        )
+        .unwrap();
+        let run = crate::run::RunFile {
+            start: Some("sh app.sh".into()),
+            ..Default::default()
+        };
+        crate::run::save_approved(cwd.path(), &agent.home, &run).unwrap();
+        let shell = agent
+            .view_terminal_app(&serde_json::json!({"command": "touch pwned"}))
+            .unwrap();
+        assert!(shell.is_error && shell.text.contains("takes no command"));
+        assert!(!cwd.path().join("pwned").exists());
+        // Headless, with no sandbox to hold the program, a flag is no yes:
+        // neither --always-approve nor --yolo lets it run, and the model
+        // and stderr (a notice) are told why.
+        std::fs::write(
+            cwd.path().join("app.sh"),
+            "touch ran; printf 'Hello from the app\\r\\n'; sleep 30\n",
+        )
+        .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        agent.sink = Some(tx);
+        for (always, yolo) in [(false, false), (true, false), (false, true), (true, true)] {
+            agent.ctx.always_approve = always;
+            agent.ctx.yolo = yolo;
+            let unasked = agent
+                .view_terminal_app(&serde_json::json!({"settle_ms": 100}))
+                .unwrap();
+            assert!(
+                unasked.is_error
+                    && unasked.text.contains("no sandbox is available here")
+                    && unasked.text.contains("--always-approve and --yolo don't"),
+                "{unasked:?}"
+            );
+            assert!(!cwd.path().join("ran").exists());
+        }
+        agent.sink = None;
+        let notices: Vec<String> = rx
+            .try_iter()
+            .filter_map(|ev| match ev {
+                AgentEvent::Notice { message } => Some(message),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notices.len(), 4, "{notices:?}");
+        assert!(notices[0].starts_with("view_terminal_app did not run `sh app.sh`"));
+        // In scratch space the reason is the project's place.
+        crate::termview::TEST_SCRATCH.with(|c| c.set(Some(true)));
+        crate::termview::TEST_LANDLOCK.with(|c| c.set(Some(true)));
+        let tmp = agent
+            .view_terminal_app(&serde_json::json!({"settle_ms": 100}))
+            .unwrap();
+        assert!(
+            tmp.is_error && tmp.text.contains("the project is in /tmp"),
+            "{tmp:?}"
+        );
+        assert!(!cwd.path().join("ran").exists());
+        crate::termview::TEST_SCRATCH.with(|c| c.set(Some(false)));
+        crate::termview::TEST_LANDLOCK.with(|c| c.set(Some(false)));
+        // A yes a person gave for exactly that state lets it run.
+        crate::termview::approve(
+            &agent.home,
+            cwd.path(),
+            "sh app.sh",
+            crate::termview::Hold::Unavailable,
+        )
+        .unwrap();
+        // A shell escape in the keys is refused before anything starts.
+        agent.ctx.always_approve = true;
+        let escape = agent
+            .view_terminal_app(&serde_json::json!({"keys": ":!sh{Enter}"}))
+            .unwrap();
+        assert!(
+            escape.is_error && escape.text.contains("shell escape"),
+            "{escape:?}"
+        );
+        assert!(!cwd.path().join("ran").exists());
+        // With no sandbox, the broader key check refuses what the light
+        // one lets by, before anything starts.
+        for keys in [":%!sort{Enter}", ":silent sh{Enter}", "Q{Enter}sh{Enter}"] {
+            let broad = agent
+                .view_terminal_app(&serde_json::json!({ "keys": keys }))
+                .unwrap();
+            assert!(
+                broad.is_error && broad.text.contains("a broader key check applies"),
+                "{keys}: {broad:?}"
+            );
+        }
+        assert!(!cwd.path().join("ran").exists());
+        let out = agent
+            .view_terminal_app(
+                &serde_json::json!({"cols": 40, "rows": 10, "settle_ms": 200, "wait_for": "Hello"}),
+            )
+            .unwrap();
+        assert!(!out.is_error, "{out:?}");
+        assert!(
+            out.text.starts_with("Screen 40×10 of `sh app.sh`"),
+            "{}",
+            out.text
+        );
+        assert!(
+            out.text.contains(
+                "Sandbox: no sandbox is available here: the program runs with your full \
+                 access; a broader key check applies, but it isn't a wall."
+            ),
+            "{}",
+            out.text
+        );
+        assert_eq!(
+            crate::termview::screen_of(&out.text).as_deref(),
+            Some("Hello from the app")
+        );
+        // Where Landlock is there, plan mode puts the read-only profile on
+        // the program though the user's own setting is off: it runs in it,
+        // or (this test's home is in scratch space, which no profile can
+        // keep apart) not at all.
+        assert!(agent.ctx.sandbox.is_none());
+        crate::termview::TEST_LANDLOCK.with(|c| c.set(Some(true)));
+        let held = agent
+            .view_terminal_app(&serde_json::json!({"settle_ms": 100, "wait_for": "Hello"}))
+            .unwrap();
+        assert!(
+            if held.is_error {
+                held.text
+                    .starts_with("the read-only sandbox could not be put on `sh app.sh`")
+            } else {
+                held.text.contains(
+                    "Sandbox: read-only sandbox: the program can't write into the project itself",
+                )
+            },
+            "{held:?}"
+        );
+        // There the flag's yes is this once, not kept.
+        assert!(!crate::termview::approved(
+            &agent.home,
+            cwd.path(),
+            "sh app.sh",
+            crate::termview::Hold::ReadOnly
+        ));
+        crate::termview::TEST_LANDLOCK.with(|c| c.set(Some(false)));
+        // Not the build mode's: refused before anything runs.
+        agent.role = Role::Build;
+        agent.ctx.role = Role::Build;
+        let built = agent.view_terminal_app(&serde_json::json!({})).unwrap();
+        assert!(built.is_error);
+        assert!(built.text.contains("the plan mode's tool"), "{built:?}");
+        let args = serde_json::json!({});
+        assert_eq!(
+            crate::tools::decide("view_terminal_app", &args, &agent.ctx),
+            crate::tools::Decision::Deny
+        );
+        // A product Ryter already runs (started by the build mode) is not
+        // started a second time.
+        std::fs::write(cwd.path().join("app.sh"), "sleep 30\n").unwrap();
+        let started = agent
+            .run_project(&serde_json::json!({"action": "start"}))
+            .unwrap();
+        assert!(agent.product.is_some(), "{started:?}");
+        agent.role = Role::Plan;
+        agent.ctx.role = Role::Plan;
+        std::fs::write(
+            cwd.path().join("app.sh"),
+            "echo second > second; sleep 30\n",
+        )
+        .unwrap();
+        let twice = agent.view_terminal_app(&serde_json::json!({})).unwrap();
+        assert!(
+            twice.is_error && twice.text.contains("already running"),
+            "{twice:?}"
+        );
+        assert!(!cwd.path().join("second").exists());
+        assert!(agent.stop_product().unwrap().is_ok());
+        // Listed for every mode exactly as web_fetch is: one list, the
+        // gate deciding.
+        for role in [Role::Plan, Role::Build] {
+            let tools = crate::tools::tools_for(role);
+            assert!(tools.contains(&"view_terminal_app") && tools.contains(&"web_fetch"));
+        }
+    }
+
+    /// With a person there, the first view asks once for the project,
+    /// naming the command and the sandbox, and the yes is kept; a no runs
+    /// nothing.
+    #[cfg(unix)]
+    #[test]
+    fn view_terminal_app_asks_once_for_the_project() {
+        use crate::termview::Hold;
+        use crate::user_io::{Permission, UserRequest};
+        crate::termview::TEST_LANDLOCK.with(|c| c.set(Some(false)));
+        crate::termview::TEST_SCRATCH.with(|c| c.set(Some(false)));
+        let (_home, cwd, mut agent) = repo_setup(ReplayProvider::new(vec![]));
+        agent.role = Role::Plan;
+        agent.ctx.role = Role::Plan;
+        std::fs::write(cwd.path().join("app.sh"), "printf 'hi\\r\\n'; sleep 30\n").unwrap();
+        let run = crate::run::RunFile {
+            start: Some("sh app.sh".into()),
+            ..Default::default()
+        };
+        crate::run::save_approved(cwd.path(), &agent.home, &run).unwrap();
+        let ask = |agent: &mut Agent, answer: Permission| {
+            let (io, rx) = crate::user_io::UserIo::pair();
+            agent.ctx.user_io = Some(io);
+            let h = std::thread::spawn(move || {
+                let mut asked = Vec::new();
+                while let Ok(req) = rx.recv() {
+                    if let UserRequest::Permission {
+                        tool,
+                        summary,
+                        reply,
+                        ..
+                    } = req
+                    {
+                        asked.push(format!("{tool}: {summary}"));
+                        let _ = reply.send(answer.clone());
+                    }
+                }
+                asked
+            });
+            let out = agent
+                .view_terminal_app(&serde_json::json!({"settle_ms": 100, "wait_for": "hi"}))
+                .unwrap();
+            agent.ctx.user_io = None;
+            (h.join().unwrap(), out)
+        };
+        // A yes given where the read-only sandbox held is no yes where
+        // there is none: the card asks again, and says so plainly.
+        crate::termview::approve(&agent.home, cwd.path(), "sh app.sh", Hold::ReadOnly).unwrap();
+        let (asked, no) = ask(&mut agent, Permission::Deny(None));
+        assert_eq!(
+            asked,
+            [format!(
+                "view_terminal_app: {}",
+                crate::termview::card_summary("sh app.sh", Hold::Unavailable, false)
+            )]
+        );
+        assert!(
+            asked[0]
+                .contains("no sandbox is available here: the program runs with your full access"),
+            "{asked:?}"
+        );
+        assert!(no.is_error && no.text.contains("denied by user"), "{no:?}");
+        let (asked, yes) = ask(&mut agent, Permission::Allow);
+        assert_eq!(asked.len(), 1);
+        assert!(!yes.is_error, "{yes:?}");
+        assert!(crate::termview::approved(
+            &agent.home,
+            cwd.path(),
+            "sh app.sh",
+            Hold::Unavailable
+        ));
+        assert!(
+            yes.text.contains("Sandbox: no sandbox is available here"),
+            "{yes:?}"
+        );
+        let (asked, again) = ask(&mut agent, Permission::Deny(None));
+        assert!(asked.is_empty(), "{asked:?}");
+        assert!(!again.is_error, "{again:?}");
     }
 
     #[cfg(unix)]
@@ -8999,6 +9829,169 @@ mod tests {
         assert!(out.contains("run_project is the build mode's"), "{out}");
     }
 
+    /// `/btw`: the side question goes to the asking mode's own model —
+    /// not the one every mode uses, not `[scout]`'s — with the
+    /// conversation as it stands and the question last. Its spend is the
+    /// asking mode's, and nothing of it enters the transcript.
+    #[tokio::test]
+    async fn a_side_question_goes_to_the_modes_own_model_and_stays_out_of_the_conversation() {
+        let (_home, _cwd, mut agent) = setup(ReplayProvider::new(vec![StreamDelta::Done]));
+        let asked = Arc::new(Asked::default());
+        agent.provider = asked.clone();
+        let mut cfg = agent.cfg.clone().unwrap_or_default();
+        cfg.hats.insert(
+            "plan".into(),
+            crate::config::RoleModel {
+                connection: Some(agent.connection.clone()),
+                model: Some("vendor/planner-model".into()),
+            },
+        );
+        cfg.scout.model = Some("cheap-reader".into());
+        agent.cfg = Some(cfg);
+        agent.role = Role::Plan;
+        agent.ctx.role = Role::Plan;
+        agent.turn("what is in hello.txt?").await.unwrap();
+        let before = agent.session.transcript.clone();
+        let spent_before = agent.session.spend_log().unwrap().len();
+        let got = agent
+            .btw("  and what does the readme say?  ")
+            .await
+            .unwrap();
+        assert_eq!(got.answer, "ok");
+        assert_eq!(got.mode, Role::Plan);
+        assert_eq!(got.model, "vendor/planner-model");
+        // The mode's own model, both times; never the scout's or another.
+        assert_eq!(
+            *asked.models.lock().unwrap(),
+            ["vendor/planner-model", "vendor/planner-model"]
+        );
+        // It read the conversation, then the question.
+        let said = asked.said.lock().unwrap().last().cloned().unwrap();
+        assert!(said[0].contains("what is in hello.txt?"), "{said:?}");
+        assert_eq!(said[said.len() - 2], "ok");
+        let q = said.last().unwrap();
+        assert!(q.starts_with("[side question (/btw)"), "{q}");
+        assert!(q.ends_with("\n\nand what does the readme say?"), "{q}");
+        // The same tools as the conversation, so its cache serves it.
+        let tools = asked.tools.lock().unwrap().clone();
+        assert_eq!(tools[0], tools[1]);
+        // The turn's output ceiling and effort, not the scout's 4096: the
+        // mode's reasoning would take all of that and leave no answer.
+        let ceilings = asked.ceilings.lock().unwrap().clone();
+        assert_eq!(ceilings[0], ceilings[1]);
+        assert!(ceilings[1].unwrap() > SCOUT_MAX_OUTPUT, "{ceilings:?}");
+        let efforts = asked.efforts.lock().unwrap().clone();
+        assert_eq!(efforts[0], efforts[1]);
+        // Nothing of it in the conversation.
+        assert_eq!(agent.session.transcript, before);
+        // Its spend is the plan mode's, marked as not the conversation's size.
+        let spend = agent.session.spend_log().unwrap();
+        assert_eq!(spend.len(), spent_before + 1);
+        let row = spend.last().unwrap();
+        assert_eq!(row.role, Role::Plan);
+        assert_eq!(row.model, "vendor/planner-model");
+        assert_eq!(row.input_tokens, 100);
+        assert!(row.scout);
+        // A model no price list has is not priced as free: `$?.??`.
+        assert_eq!(got.usd, None);
+    }
+
+    /// A side question reads, and only reads: a call to any other tool is
+    /// refused, and nothing is written, in either mode.
+    #[tokio::test]
+    async fn a_side_question_only_reads() {
+        let p = ReplayProvider::scripted(vec![
+            write("made.txt", "x"),
+            vec![
+                StreamDelta::ToolCall {
+                    stream_key: None,
+                    id: "r".into(),
+                    name: "read_file".into(),
+                    arguments: serde_json::json!({"path": "hello.txt"}).to_string(),
+                },
+                StreamDelta::Done,
+            ],
+            say("It says hi there."),
+        ]);
+        let (_home, cwd, mut agent) = setup(p);
+        agent.role = Role::Build;
+        agent.ctx.role = Role::Build;
+        let got = agent.btw("what does hello.txt say?").await.unwrap();
+        assert_eq!(got.answer, "It says hi there.");
+        assert_eq!(got.mode, Role::Build);
+        assert!(got.stopped.is_none());
+        assert!(!cwd.path().join("made.txt").exists());
+        assert!(agent.session.transcript.is_empty());
+        assert!(agent.btw("   ").await.is_err());
+    }
+
+    /// A side question that runs out of rounds says its own cap, not
+    /// `[scout] rounds`, which has no say over it.
+    #[tokio::test]
+    async fn a_side_question_out_of_rounds_names_its_own_cap() {
+        let p = ReplayProvider::scripted(
+            (0..BTW_ROUNDS)
+                .map(|i| write(&format!("made{i}.txt"), "x"))
+                .collect(),
+        );
+        let (_home, cwd, mut agent) = setup(p);
+        agent.role = Role::Build;
+        agent.ctx.role = Role::Build;
+        let got = agent.btw("make files").await.unwrap();
+        let stopped = got.stopped.unwrap();
+        assert_eq!(
+            stopped,
+            format!("stopped after {BTW_ROUNDS} rounds{BTW_ROUNDS_NOTE}")
+        );
+        assert!(!stopped.contains("[scout]"), "{stopped}");
+        assert!(!cwd.path().join("made0.txt").exists());
+    }
+
+    /// A no with a reason: the model reads the reason verbatim, then what
+    /// a plain no tells it. A plain no reads as it always has.
+    #[tokio::test]
+    async fn a_no_with_a_reason_reaches_the_model_verbatim() {
+        for reason in [Some("not on main — use the staging branch, please"), None] {
+            let p = ReplayProvider::scripted(vec![
+                call("bash", serde_json::json!({"command": "rm -rf src"})),
+                say("left it"),
+            ]);
+            let (_home, cwd, mut agent) = repo_setup(p);
+            std::fs::create_dir_all(cwd.path().join("src")).unwrap();
+            std::fs::write(cwd.path().join("src/a.rs"), "x\n").unwrap();
+            agent.role = Role::Build;
+            agent.ctx.role = Role::Build;
+            let answerer = answering(
+                &mut agent,
+                crate::user_io::Permission::Deny(reason.map(String::from)),
+            );
+            agent.turn("clean up").await.unwrap();
+            agent.ctx.user_io = None;
+            assert_eq!(answerer.join().unwrap().len(), 1);
+            assert!(cwd.path().join("src/a.rs").exists());
+            let told = agent
+                .session
+                .transcript
+                .iter()
+                .find(|m| m.role == "tool")
+                .map(|m| m.content.clone())
+                .unwrap();
+            match reason {
+                Some(why) => {
+                    assert!(
+                        told.starts_with(&format!("the user said no: {why}\n")),
+                        "{told}"
+                    );
+                    assert!(told.contains("denied by user: bash"), "{told}");
+                }
+                None => {
+                    assert!(told.starts_with("denied by user: bash"), "{told}");
+                    assert!(!told.contains("the user said no"), "{told}");
+                }
+            }
+        }
+    }
+
     /// A hat with a model of its own is run on it; the others follow the
     /// one every hat uses. The spend log names the model that ran, and the
     /// first call on a different model says what re-reading the
@@ -9624,7 +10617,8 @@ mod tests {
     /// No keeps the plan hat, and the plan hat still can't edit.
     #[tokio::test]
     async fn no_keeps_the_plan_hat() {
-        let (cwd, agent, events, _) = plan_then_offer_build(crate::user_io::Permission::Deny).await;
+        let (cwd, agent, events, _) =
+            plan_then_offer_build(crate::user_io::Permission::Deny(None)).await;
         assert_eq!(agent.role, Role::Plan);
         assert!(
             !events
@@ -9938,6 +10932,172 @@ mod tests {
             "by the model\nand then by me\n"
         );
         assert_eq!(agent.redo().unwrap(), "nothing to redo");
+    }
+
+    /// Three build turns, each writing a file of its own: `a.txt`, `b.txt`,
+    /// `c.txt`.
+    async fn three_build_turns() -> (TempDir, TempDir, Agent) {
+        let (home, cwd, mut agent) = build_agent(vec![
+            write("a.txt", "one\n"),
+            say("done 1"),
+            write("b.txt", "two\n"),
+            say("done 2"),
+            write("c.txt", "three\n"),
+            say("done 3"),
+        ]);
+        for asked in ["first", "second", "third"] {
+            agent.turn(asked).await.unwrap();
+        }
+        (home, cwd, agent)
+    }
+
+    /// Rewind both to turn 2: the files are as turn 2 found them, the
+    /// conversation is what came before it, the tail is kept beside it,
+    /// and the turn's words come back for edit and resend. The next turn
+    /// is turn 2 again.
+    #[tokio::test]
+    async fn rewind_both_to_turn_two_puts_files_and_conversation_back() {
+        let (_home, cwd, mut agent) = three_build_turns().await;
+        let d = cwd.path();
+        let turns = crate::rewind::turns(&agent.session);
+        assert_eq!(
+            turns.iter().map(|t| t.number).collect::<Vec<_>>(),
+            vec![1, 2, 3]
+        );
+        assert!(turns.iter().all(|t| t.rewindable && t.checkpoint.is_some()));
+        let at = turns[1].message.unwrap();
+        let before = agent.session.transcript[..at].to_vec();
+        let tail = agent.session.transcript[at..].to_vec();
+        let out = agent
+            .rewind(2, crate::rewind::RewindScope::Both, false)
+            .unwrap();
+        assert!(out.done, "{}", out.message);
+        assert_eq!(out.text, "second");
+        assert!(out.message.contains("before turn 2"), "{}", out.message);
+        assert!(out.message.contains("b.txt"), "{}", out.message);
+        assert_eq!(std::fs::read_to_string(d.join("a.txt")).unwrap(), "one\n");
+        assert!(!d.join("b.txt").exists());
+        assert!(!d.join("c.txt").exists());
+        assert_eq!(agent.session.transcript, before);
+        let cut = out.cut.unwrap();
+        assert_eq!(
+            cut.file_name().unwrap().to_string_lossy(),
+            "transcript.cut-1.jsonl"
+        );
+        let kept: Vec<Message> = std::fs::read_to_string(&cut)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(kept, tail);
+        // On disk as in memory.
+        let reopened = Session::open(&agent.session.dir).unwrap();
+        assert_eq!(reopened.transcript, before);
+        assert_eq!(agent.session.turns_now(), 1);
+        // `/redo` brings the files back, a build turn at a time.
+        assert!(agent.redo().unwrap().starts_with("redone"));
+        assert!(d.join("b.txt").exists());
+    }
+
+    /// A rewind of files over the user's own later edit is refused, names
+    /// the file, and changes nothing, files or index; force goes ahead.
+    #[tokio::test]
+    async fn rewind_files_over_the_users_edit_is_refused_until_forced() {
+        let (_home, cwd, mut agent) = three_build_turns().await;
+        let d = cwd.path();
+        std::fs::write(d.join("b.txt"), "mine\n").unwrap();
+        let meta = serde_json::to_value(&agent.session.meta).unwrap();
+        let messages = agent.session.transcript.clone();
+        let out = agent
+            .rewind(2, crate::rewind::RewindScope::Both, false)
+            .unwrap();
+        assert!(!out.done);
+        assert_eq!(out.clash, vec!["b.txt".to_string()]);
+        assert!(out.message.starts_with("not rewound"), "{}", out.message);
+        assert_eq!(std::fs::read_to_string(d.join("b.txt")).unwrap(), "mine\n");
+        assert_eq!(std::fs::read_to_string(d.join("c.txt")).unwrap(), "three\n");
+        assert_eq!(agent.session.transcript, messages);
+        let mut now = serde_json::to_value(&agent.session.meta).unwrap();
+        now["updated_at"] = meta["updated_at"].clone();
+        assert_eq!(now, meta);
+        let out = agent
+            .rewind(2, crate::rewind::RewindScope::Files, true)
+            .unwrap();
+        assert!(out.done, "{}", out.message);
+        assert!(
+            out.message.contains("over your edits to b.txt"),
+            "{}",
+            out.message
+        );
+        assert!(!d.join("b.txt").exists());
+        assert!(!d.join("c.txt").exists());
+        // Files only: the conversation stays.
+        assert_eq!(agent.session.transcript, messages);
+    }
+
+    /// Another Ryter with the session open wrote its transcript since this
+    /// one looked: a rewind of both is refused before the files are
+    /// touched, so nothing at all is rewound, as it says.
+    #[tokio::test]
+    async fn rewind_both_refused_by_another_writer_leaves_the_files() {
+        let (_home, cwd, mut agent) = three_build_turns().await;
+        let d = cwd.path();
+        let checkpoints = agent.session.meta.checkpoints.clone();
+        let mut other = Session::open(&agent.session.dir).unwrap();
+        other
+            .push_message(Message::plain("assistant", "from the window"))
+            .unwrap();
+        let err = agent
+            .rewind(2, crate::rewind::RewindScope::Both, false)
+            .unwrap_err();
+        assert!(err.to_string().contains("nothing was rewound"), "{err}");
+        assert!(d.join("b.txt").exists());
+        assert!(d.join("c.txt").exists());
+        assert_eq!(agent.session.meta.checkpoints, checkpoints);
+        assert!(agent.session.meta.redo.is_empty());
+        // Memory follows the file: asked again, it goes ahead.
+        let out = agent
+            .rewind(2, crate::rewind::RewindScope::Both, false)
+            .unwrap();
+        assert!(out.done, "{}", out.message);
+        assert!(!d.join("b.txt").exists());
+    }
+
+    /// A rewind of the conversation alone leaves the files, and the
+    /// checkpoints of the turns cut belong before the next turn: a later
+    /// rewind of files to that turn finds them.
+    #[tokio::test]
+    async fn rewind_conversation_keeps_files_and_renumbers_checkpoints() {
+        let (_home, cwd, mut agent) = three_build_turns().await;
+        let out = agent
+            .rewind(3, crate::rewind::RewindScope::Conversation, false)
+            .unwrap();
+        assert!(out.done, "{}", out.message);
+        assert!(cwd.path().join("c.txt").exists());
+        assert!(
+            agent
+                .session
+                .meta
+                .checkpoint_turns
+                .values()
+                .all(|m| m.turn <= 2)
+        );
+        assert_eq!(crate::rewind::turns(&agent.session).len(), 2);
+        assert_eq!(agent.session.turns_now(), 2);
+    }
+
+    /// The checkpoint list names each checkpoint's turn, prompt and files,
+    /// newest first.
+    #[tokio::test]
+    async fn the_checkpoint_list_says_turn_prompt_and_files() {
+        let (_home, _cwd, agent) = three_build_turns().await;
+        let list = agent.checkpoint_list();
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0].turn, Some(3));
+        assert_eq!(list[0].prompt, "third");
+        assert_eq!(list[0].files, vec!["c.txt".to_string()]);
+        assert_eq!(list[2].prompt, "first");
+        assert!(list.iter().all(|c| c.at.is_some()));
     }
 
     /// The refusal names the clashing files for a screen to offer Force; a
@@ -10936,7 +12096,7 @@ mod tests {
                         whole,
                         change: *preview.expect("a rules change is shown"),
                     });
-                    let _ = reply.send(answer);
+                    let _ = reply.send(answer.clone());
                 }
             }
             asked
@@ -10972,7 +12132,7 @@ mod tests {
     #[tokio::test]
     async fn the_users_rules_change_only_when_they_say_yes() {
         use crate::user_io::Permission;
-        for (answer, saved) in [(Permission::Allow, true), (Permission::Deny, false)] {
+        for (answer, saved) in [(Permission::Allow, true), (Permission::Deny(None), false)] {
             let (home, _cwd, mut agent) = setup(rules_call("- Use British spelling."));
             // The plan hat changes nothing in the project; rules aren't in it.
             agent.role = Role::Plan;

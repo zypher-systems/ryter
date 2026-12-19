@@ -16,7 +16,7 @@ use tauri::{AppHandle, Emitter};
 #[path = "settings.rs"]
 mod settings;
 
-use ryter_app::{Engine, Prepared, Slash, StartOpts, Work};
+use ryter_app::{Engine, Prepared, Route, Slash, StartOpts, Work};
 use ryter_core::config::{self, Config};
 use ryter_core::user_io::{PlanAnswer, UserRequest};
 use ryter_core::{AgentEvent, Permission, Role};
@@ -70,6 +70,9 @@ pub const ATTACHMENTS_EVENT: &str = "attachments";
 /// A file is being dragged over the window (`true`), or no longer is.
 pub const DROP_HOVER_EVENT: &str = "drop_hover";
 
+/// The messages waiting their turn, oldest first: the chips above the box.
+pub const QUEUE_EVENT: &str = "queue";
+
 /// What the window asks of the session.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Cmd {
@@ -78,10 +81,18 @@ pub enum Cmd {
     /// A message: a new turn, or, while one runs, a steer for its next
     /// round.
     Send(String),
+    /// A message held until the turn under way is done (*Queue*,
+    /// `Alt+Enter`); with none under way it is sent now.
+    Queue(String),
+    /// Take queued message `index` off the queue, if it is still `text`.
+    Unqueue { index: usize, text: String },
     /// Send the palette its rows for your commands and skills.
     SlashList,
     /// Stop the running turn.
     Stop,
+    /// `Esc`, as in the TUI: drop the newest queued message, one per
+    /// press, and with none waiting stop the running turn.
+    Escape,
     /// Start a new session.
     NewSession,
     /// Open a saved session by id.
@@ -105,6 +116,10 @@ pub enum Cmd {
     Redo { force: bool },
     /// Shrink the transcript now.
     Compact,
+    /// `/btw`: a side question, between turns.
+    Btw(String),
+    /// The side question's popover closed while it was out: stop it.
+    BtwStop,
     /// Ask for the context gauge, with what fills it.
     Context,
     /// `ask`, `always` or `yolo`, for this session.
@@ -159,6 +174,26 @@ pub enum Cmd {
     PasteImage,
     /// Take attachment `id` out of the tray.
     RemoveAttachment(u32),
+    /// Rewind to the start of turn `turn` (0.73.0): `scope` is `both`,
+    /// `conversation` or `files`; `force` goes over the user's later edits
+    /// to the files, as `/undo force` does.
+    Rewind {
+        turn: u64,
+        scope: String,
+        force: bool,
+    },
+    /// Fork session `id` (this one when `None`) before turn `upto` (the
+    /// whole conversation when `None`), and go on in the fork.
+    Fork {
+        id: Option<String>,
+        upto: Option<u64>,
+    },
+    /// Export session `id` (this one when `None`) as `md` or `json`, to
+    /// `~/.ryter/exports`.
+    Export { id: Option<String>, format: String },
+    /// Ask for the session's turns and checkpoints again: the rewind
+    /// picker, the bubbles' actions and the Changes sheet's scopes.
+    RewindLists,
     /// The window is closing.
     Quit,
 }
@@ -181,7 +216,12 @@ struct Session {
     model: String,
     mode: Role,
     auto: bool,
-    busy: bool,
+    /// Where the turn stands: `busy` from a message handed over until its
+    /// turn ends, `open` until it closes (ryter-app's queue rules).
+    turn: ryter_app::TurnState,
+    /// Messages held for after the turn under way, sent in order by the
+    /// rules the TUI sends its own by.
+    queue: ryter_app::MessageQueue,
     session_id: String,
     session_title: String,
     trust_needed: bool,
@@ -231,6 +271,14 @@ struct Session {
     /// says it stored them: a model that refuses them gets the tray back,
     /// so the message can go again on another model.
     sent: crate::attach::Sent,
+    /// The stop of the last side question (`/btw`) sent.
+    btw_stop: Option<ryter_app::BtwStop>,
+    /// The session's turns, as the worker last listed them (0.73.0): what a
+    /// rewind may name and what "changes since turn N" compares with.
+    turns: Vec<ryter_core::rewind::TurnInfo>,
+    /// The session's checkpoints, newest first, as last listed: the only
+    /// ones the Changes sheet's undo history compares with.
+    checkpoints: Vec<ryter_core::rewind::CheckpointInfo>,
 }
 
 /// Whether a product Ryter started is running: the window asks before it
@@ -238,15 +286,34 @@ struct Session {
 pub static PRODUCT_RUNNING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+/// Which session a window opens on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Open {
+    /// A new one.
+    New,
+    /// The project's latest (`--continue`).
+    Latest,
+    /// This one (`--resume <id>`), when it is the project's.
+    Id(String),
+}
+
+/// What [`StartOpts::session`] is for `open` in the project `cwd`, and the
+/// notice to show when `--resume` named a session that isn't this
+/// project's: a new session opens instead.
+pub fn session_to_open(open: &Open, home: &Path, cwd: &Path) -> (Option<String>, Option<String>) {
+    match open {
+        Open::New => (None, None),
+        Open::Latest => (Some("latest".to_string()), None),
+        Open::Id(id) => match ryter_app::launch::session_here(home, cwd, id) {
+            Ok(full) => (Some(full), None),
+            Err(notice) => (None, Some(notice)),
+        },
+    }
+}
+
 /// Start the session for `dir` (the working directory when `None`) and run
 /// its thread until the window closes.
-pub fn spawn(
-    dir: Option<PathBuf>,
-    resume: bool,
-    choose: bool,
-    app: AppHandle,
-    cmds: Receiver<Cmd>,
-) {
+pub fn spawn(dir: Option<PathBuf>, open: Open, choose: bool, app: AppHandle, cmds: Receiver<Cmd>) {
     thread::spawn(move || {
         if choose {
             // No session: the page shows the chooser, and a chosen project
@@ -267,14 +334,20 @@ pub fn spawn(
             if let Some(d) = &dir {
                 std::env::set_current_dir(d).map_err(|e| format!("{}: {e}", d.display()))?;
             }
+            let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+            let (session, notice) = session_to_open(&open, &config::home_dir(), &cwd);
             let opts = StartOpts {
-                session: resume.then(|| "latest".to_string()),
+                session,
                 ..StartOpts::default()
             };
             let prepared = ryter_app::prepare(&opts).map_err(|e| e.to_string())?;
             // The log (0.68.0), in ~/.ryter/logs: off unless a level is set.
             ryter_app::diag::start(&prepared.home, &prepared.cfg, "window");
-            Ok::<_, String>(start(prepared, opts))
+            let mut s = start(prepared, opts);
+            // `--resume` named another project's session, or none: said
+            // over the new one.
+            s.warnings.extend(notice);
+            Ok::<_, String>(s)
         })();
         match started {
             Ok(mut s) => run(&mut s, &app, &cmds),
@@ -364,6 +437,8 @@ fn start(p: Prepared, opts: StartOpts) -> Session {
     let listening = ryter_app::start_inbound(&cfg, &home, tokens, host);
     // The context gauge from the first frame, not after the first turn.
     let _ = engine.work.send(Work::Context);
+    // The turns, for the bubbles' rewind, edit and fork.
+    let _ = engine.work.send(Work::ListTurns);
     warnings.extend(listening.warnings);
     Session {
         engine,
@@ -374,7 +449,8 @@ fn start(p: Prepared, opts: StartOpts) -> Session {
         model,
         mode,
         auto,
-        busy: false,
+        turn: ryter_app::TurnState::default(),
+        queue: ryter_app::MessageQueue::new(),
         session_id,
         session_title,
         trust_needed,
@@ -399,6 +475,9 @@ fn start(p: Prepared, opts: StartOpts) -> Session {
         mention_waiting: None,
         tray: ryter_app::Attachments::default(),
         sent: None,
+        btw_stop: None,
+        turns: Vec::new(),
+        checkpoints: Vec::new(),
     }
 }
 
@@ -417,6 +496,7 @@ fn run(s: &mut Session, app: &AppHandle, cmds: &Receiver<Cmd>) {
         while let Ok(req) = s.engine.prompts.try_recv() {
             on_prompt(s, app, req);
         }
+        send_queued(s, app);
         match cmds.recv_timeout(Duration::from_millis(16)) {
             Ok(Cmd::Quit) => break,
             Ok(c) => on_cmd(s, app, c),
@@ -463,7 +543,7 @@ fn send_init(s: &Session, app: &AppHandle) {
         "models": mode_models(s),
         "mode": s.mode,
         "auto": s.auto,
-        "busy": s.busy,
+        "busy": s.turn.busy,
         "session": { "id": s.session_id, "title": s.session_title },
         "sessions": sessions(&s.home, &s.cwd),
         "history": s.history,
@@ -485,11 +565,17 @@ fn send_init(s: &Session, app: &AppHandle) {
         "slash": ryter_app::slash::entries(&commands(s).load()),
         // What waits beside the box, drawn again on a reload.
         "attachments": crate::attach::tray_json(&s.tray),
+        // What waits its turn, drawn again on a reload.
+        "queue": queue_json(&s.queue),
+        // Rewind, fork and export in the TUI's words (0.73.0).
+        "rewind": rewind_wording(),
     });
     let _ = app.emit(INIT_EVENT, &init);
     for ev in &s.log {
         let _ = app.emit(AGENT_EVENT, ev);
     }
+    // The turns are not logged (each list replaces the last): the newest.
+    let _ = app.emit(AGENT_EVENT, &json!({ "kind": "turns", "items": s.turns }));
     for (_, card) in &s.open {
         let _ = app.emit(ASK_EVENT, card);
     }
@@ -505,19 +591,28 @@ fn ryter_app_display(p: &Path) -> String {
     }
 }
 
+/// The screen a `view_terminal_app` call read, as the TUI draws it under
+/// its row: none for another tool, or a refusal.
+fn screen_of(name: &str, output: &str, is_error: bool) -> Option<String> {
+    (name == "view_terminal_app" && !is_error)
+        .then(|| ryter_core::termview::screen_of(output))
+        .flatten()
+}
+
 fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
     // The finished call's own words beside its outcome (a fetch's part of
     // the page), as the TUI puts them on its row.
     let mut note = None;
+    // The screen a view read, for a monospace block under its row.
+    let mut screen = None;
+    s.turn.apply(&ev);
     match &ev {
         AgentEvent::TurnStarted { .. } => {
-            s.busy = true;
             // The worker runs work in order: a turn starting after the
             // files were handed over is theirs.
             crate::attach::turn_started(&mut s.sent);
         }
         AgentEvent::TurnFinished { .. } | AgentEvent::Cancelled => {
-            s.busy = false;
             give_back(s, app);
             // A turn that ended leaves no question behind: whatever was
             // open is moot.
@@ -526,11 +621,42 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
             // The gauge as the provider last counted it, on the window of
             // the model that counted it, as the TUI's follows each call.
             let _ = s.engine.work.send(Work::Context);
+            // The turn is numbered now: its bubble can be rewound to.
+            let _ = s.engine.work.send(Work::ListTurns);
         }
-        AgentEvent::Error { .. } => {
-            s.busy = false;
+        // Only a turn's own failure ends it; another piece of work failing
+        // (a stop of the product) leaves the turn, its files and its
+        // questions as they are.
+        AgentEvent::Error { turn: true, .. } => {
             give_back(s, app);
             close_all(s, app);
+            let _ = s.engine.work.send(Work::ListTurns);
+        }
+        // Compaction folds turns away: they show as "compacted" now.
+        AgentEvent::Compacted { .. } => {
+            let _ = s.engine.work.send(Work::ListTurns);
+        }
+        AgentEvent::Turns { items } => s.turns = items.clone(),
+        AgentEvent::Checkpoints { items } => s.checkpoints = items.clone(),
+        // A rewind of the conversation cut the transcript: the page draws
+        // it again from the file, as on resume. Files rewound show in
+        // the changes; either way the lists are read again.
+        AgentEvent::Rewound { done, scope, .. } => {
+            if *done {
+                if scope.conversation() {
+                    let id = s.session_id.clone();
+                    reload(s, app, &id, "", false);
+                }
+                let _ = app.emit(CHANGES_EVENT, &changes(&s.cwd));
+            }
+            let _ = s.engine.work.send(Work::ListTurns);
+            let _ = s.engine.work.send(Work::ListCheckpoints);
+        }
+        // The fork is the session now: its conversation, drawn as a
+        // resumed one is, in the fork's own mode and auto (the worker puts
+        // them on with no event of its own). Its `Session` event follows.
+        AgentEvent::Forked { id, .. } => {
+            reload(s, app, id, FORKED_LINE, true);
         }
         AgentEvent::HatSet { role } | AgentEvent::ModeChanged { role } => {
             s.mode = role.hat();
@@ -554,6 +680,9 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
             });
             s.session_title = title.clone();
             let _ = app.emit(SESSIONS_EVENT, &sessions(&s.home, &s.cwd));
+            s.turns.clear();
+            s.checkpoints.clear();
+            let _ = s.engine.work.send(Work::ListTurns);
         }
         AgentEvent::Reverted { .. } => {
             let _ = app.emit(CHANGES_EVENT, &changes(&s.cwd));
@@ -581,6 +710,7 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
             if let Some(name) = s.tool_names.remove(id) {
                 s.tests.saw(&name, output, *is_error);
                 note = ryter_core::tools::result_note(&name, output).filter(|_| !*is_error);
+                screen = screen_of(&name, output, *is_error);
             }
         }
         _ => {}
@@ -626,12 +756,32 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
     if let AgentEvent::Media { id, .. } = &ev {
         v["thumbs"] = json!(media_thumbs(s, id.as_deref()));
     }
+    // A side question's line under its answer, in the TUI's words.
+    if let AgentEvent::Btw {
+        mode, model, usd, ..
+    } = &ev
+    {
+        v["footer"] = json!(ryter_app::wording::btw_footer(mode.as_str(), model, *usd));
+    }
+    // A stopped turn is said in the TUI's words (ryter-core's).
+    if let AgentEvent::Cancelled = &ev {
+        v["line"] = json!(ryter_core::stop::line(ryter_core::stop::Stop::Cancelled));
+    }
     // A saved output is named in the TUI's words.
     if let AgentEvent::ToolOutputSaved { bytes, .. } = &ev {
         v["line"] = json!(ryter_app::wording::saved_output(*bytes));
     }
+    // An export says where the file went, and what it may hold.
+    if let AgentEvent::Exported { path, error, .. } = &ev {
+        let (line, warning) = exported_line(path.as_deref(), error.as_deref());
+        v["line"] = json!(line);
+        v["warning"] = json!(warning);
+    }
     if let Some(note) = note {
         v["note"] = json!(note);
+    }
+    if let Some(screen) = screen {
+        v["screen"] = json!(screen);
     }
     // The check loop's stop says where the window changes it.
     if let AgentEvent::Notice { message } = &ev {
@@ -645,7 +795,11 @@ fn on_event(s: &mut Session, app: &AppHandle, ev: AgentEvent) {
     match &ev {
         // A check's answer is for now: a reloaded page doesn't say again
         // that a model chosen an hour ago couldn't be used.
-        AgentEvent::ToolLive { .. } | AgentEvent::ModelChecked { .. } => {}
+        // A side question is the popover's, never the conversation's.
+        AgentEvent::ToolLive { .. } | AgentEvent::ModelChecked { .. } | AgentEvent::Btw { .. } => {}
+        // The lists are for now too: each replaces the last, and a
+        // reloaded page is sent the newest turns (`send_init`).
+        AgentEvent::Turns { .. } | AgentEvent::Checkpoints { .. } => {}
         // Streamed text is kept as one event per run of it: a reload draws
         // the same reply, without replaying every token.
         AgentEvent::Token { text } | AgentEvent::Reasoning { text } => {
@@ -697,6 +851,10 @@ fn card_of(req: UserRequest) -> (Value, Pending) {
                 "kind": "permission", "tool": tool, "summary": summary,
                 "preview": preview, "strict": strict, "scope": scope, "whole": whole,
                 "asks": asks, "reads_only": reads_only, "no_undo": no_undo,
+                // What a yes runs, where the TUI's card says it in its own
+                // words: the browser's (view_page), the terminal viewer's
+                // (view_terminal_app).
+                "risk": ryter_core::tools::card_note(&tool),
             }),
             Pending::Permission(reply),
         ),
@@ -736,12 +894,20 @@ fn new_session(s: &mut Session, app: &AppHandle) {
     s.history.clear();
     s.spend = ryter_app::saved::Spend::default();
     emit_history(s, app);
+    s.turn.reset();
+    drop_queue(s, app);
     let _ = s.engine.work.send(Work::New);
 }
 
 /// The conversation the page shows now, with the mode, auto and what the
 /// session had cost: on resume and on a new session.
 fn emit_history(s: &Session, app: &AppHandle) {
+    emit_history_line(s, app, None);
+}
+
+/// [`emit_history`], with the line drawn under it: `None` for the page's
+/// own ("— resumed —"), empty for none.
+fn emit_history_line(s: &Session, app: &AppHandle, line: Option<&str>) {
     let _ = app.emit(
         HISTORY_EVENT,
         &json!({
@@ -749,8 +915,154 @@ fn emit_history(s: &Session, app: &AppHandle) {
             "mode": s.mode,
             "auto": s.auto,
             "spend": spend_json(s.spend),
+            "line": line,
         }),
     );
+}
+
+/// The line under a fork's conversation, where a resumed one says
+/// "— resumed —".
+const FORKED_LINE: &str = "— forked —";
+
+/// What a saved session shows, read from its files: its conversation,
+/// what it has cost, and the mode and auto it runs in (as the worker puts
+/// them on when it goes on in it: a session with no mode opens in build).
+struct SavedView {
+    history: Vec<Value>,
+    spend: ryter_app::saved::Spend,
+    mode: Role,
+    auto: bool,
+}
+
+/// [`SavedView`] of session `id`; `None` when it is not one of this
+/// project's.
+fn saved_view(home: &Path, cwd: &Path, id: &str) -> Option<SavedView> {
+    let info = ryter_core::session::Session::list(home, cwd)
+        .ok()?
+        .into_iter()
+        .find(|i| i.meta.id.to_string() == id)?;
+    Some(SavedView {
+        history: history_of(&info.dir.join("transcript.jsonl")),
+        spend: ryter_app::saved::spend(&info.meta),
+        mode: info.meta.mode.map_or(Role::Build, Role::hat),
+        auto: info.meta.auto,
+    })
+}
+
+/// Draw session `id` again from its files (after a rewind cut its
+/// conversation, or once a fork is the session): the page's log starts
+/// over, as on resume. `line` goes under it. `take_mode` (a fork, which
+/// may be of another session than the one shown) takes the session's
+/// saved mode and auto too, as the worker does when it goes on in it and
+/// as resume does here; a rewind of the session shown keeps the window's.
+fn reload(s: &mut Session, app: &AppHandle, id: &str, line: &str, take_mode: bool) {
+    let Some(view) = saved_view(&s.home, &s.cwd, id) else {
+        return;
+    };
+    s.log.clear();
+    s.history = view.history;
+    s.spend = view.spend;
+    if take_mode {
+        s.mode = view.mode;
+        s.auto = view.auto;
+    }
+    emit_history_line(s, app, Some(line));
+}
+
+/// Rewind, fork and export in the TUI's words, for the page (ryter-app's
+/// wording): the prompt cache line, the three choices, the greyed word for
+/// a compacted turn, the fork's and the export's lines.
+fn rewind_wording() -> Value {
+    use ryter_app::wording as w;
+    json!({
+        "cache": w::REWIND_CACHE,
+        "choices": w::REWIND_CHOICES
+            .iter()
+            .map(|(value, label)| json!({ "value": value, "label": label }))
+            .collect::<Vec<_>>(),
+        "compacted": w::REWIND_COMPACTED,
+        "fork_no_checkpoints": w::FORK_NO_CHECKPOINTS,
+        "export_warning": w::EXPORT_WARNING,
+    })
+}
+
+/// The window's rewind as the worker's: `scope` read as the TUI reads it.
+fn rewind_work(turn: u64, scope: &str, force: bool) -> Result<Work, String> {
+    let scope = scope
+        .parse::<ryter_core::rewind::RewindScope>()
+        .map_err(|e| e.to_string())?;
+    Ok(Work::Rewind {
+        turn,
+        scope,
+        force,
+        resend: None,
+    })
+}
+
+/// Why turn `turn` can't be rewound to, when the last list says so: it was
+/// folded into a compaction. Unknown turns go to the worker, which says.
+fn not_rewindable(turns: &[ryter_core::rewind::TurnInfo], turn: u64) -> Option<String> {
+    turns
+        .iter()
+        .find(|t| t.number == turn && !t.rewindable)
+        .map(|_| {
+            format!(
+                "not rewound: turn {turn} was folded into a compaction ({}), so only its words are left.",
+                ryter_app::wording::REWIND_COMPACTED
+            )
+        })
+}
+
+/// The export's line for the chat, and the warning beside a written file.
+fn exported_line(path: Option<&str>, error: Option<&str>) -> (String, Option<&'static str>) {
+    match (path, error) {
+        (_, Some(why)) => (format!("not exported: {why}"), None),
+        (Some(path), None) => (
+            format!("exported to {path}"),
+            Some(ryter_app::wording::EXPORT_WARNING),
+        ),
+        (None, None) => ("not exported".into(), None),
+    }
+}
+
+/// What the Changes sheet compares with, for its scope: `turn` (the last
+/// build turn's checkpoint), `since:<N>` (the checkpoint a rewind of files
+/// to turn N goes back to), `checkpoint:<sha>` (one in the undo history)
+/// or `uncommitted`. Only a turn or a checkpoint the last lists hold is
+/// taken: nothing the page sends reaches git unchecked.
+fn changes_base(
+    scope: &str,
+    last: Option<&str>,
+    turns: &[ryter_core::rewind::TurnInfo],
+    checkpoints: &[ryter_core::rewind::CheckpointInfo],
+    cwd: &Path,
+) -> Result<String, String> {
+    if scope == "turn" {
+        return last
+            .map(str::to_string)
+            .ok_or_else(|| "No build turn has changed files in this session yet.".to_string());
+    }
+    if let Some(n) = scope.strip_prefix("since:") {
+        let n: u64 = n.parse().map_err(|_| format!("No turn called {n}."))?;
+        return match turns.iter().find(|t| t.number == n) {
+            Some(t) if !t.rewindable => Err(format!(
+                "Turn {n} was folded into a compaction: its checkpoint isn't looked for."
+            )),
+            Some(t) => t
+                .checkpoint
+                .clone()
+                .ok_or_else(|| format!("No build turn has changed files since turn {n} began.")),
+            None => Err(format!("Turn {n} isn't in this session.")),
+        };
+    }
+    if let Some(sha) = scope.strip_prefix("checkpoint:") {
+        return checkpoints
+            .iter()
+            .find(|c| c.sha == sha)
+            .map(|c| c.sha.clone())
+            .ok_or_else(|| "That checkpoint is no longer kept.".to_string());
+    }
+    Ok(ryter_core::review::head_base(cwd))
 }
 
 /// A session's spend as the page keeps it: a number, and whether some
@@ -818,82 +1130,190 @@ fn close_all(s: &mut Session, app: &AppHandle) {
     s.pending.clear();
 }
 
+/// A message from the box: Enter (`hold` false) or *Queue* / `Alt+Enter`
+/// (`hold` true). Where it goes, steered into the running turn, held on
+/// the queue or sent as a new turn, is ryter-app's rule, the one the TUI
+/// follows. A slash line is read as the TUI reads it (ryter-app's
+/// `slash`); the page ran its own commands before sending, and a command
+/// is never held, as in the TUI.
+fn message(s: &mut Session, app: &AppHandle, text: &str, hold: bool) {
+    let text = text.trim().to_string();
+    if text.is_empty() && s.tray.is_empty() {
+        return;
+    }
+    let route = s.queue.route(s.turn, hold && !text.starts_with('/'));
+    // A steer or a held message is words only: its words go, and the
+    // images wait in the tray for a new message.
+    if route != Route::Send && text.is_empty() {
+        return say(app, crate::attach::NOT_WHILE_BUSY, Some("warn"));
+    }
+    let resolved = if text.is_empty() {
+        Slash::Text
+    } else {
+        ryter_app::slash::resolve(&commands(s).load(), &text)
+    };
+    let (shown, text) = match resolved {
+        Slash::Text => (text.clone(), text),
+        Slash::Run(e) => {
+            for n in &e.notices {
+                say(app, n, None);
+            }
+            (e.shown, e.prompt)
+        }
+        Slash::Removed(hint) => return say(app, &hint, Some("warn")),
+        Slash::BuiltIn { name, .. } => {
+            return say(
+                app,
+                &format!("/{name} is the TUI's; Ctrl+K lists the window's commands"),
+                Some("warn"),
+            );
+        }
+        Slash::Unknown(name) => {
+            return say(app, &ryter_app::slash::unknown(&name), Some("warn"));
+        }
+    };
+    match route {
+        Route::Steer => {
+            let _ = app.emit(SENT_EVENT, &json!({ "text": shown, "steer": true }));
+            // Read at the turn's next round (#131), as in the TUI.
+            s.engine.steer.push(text);
+        }
+        Route::Queue => {
+            s.queue.push(text);
+            say(app, &ryter_app::queue::queued_line(s.queue.len()), None);
+            emit_queue(s, app);
+            // Only a held message leaves the tray behind: one sent now
+            // takes it (`start_turn`), so the page can't say this itself.
+            if let Some(line) = files_left(route, s.tray.is_empty()) {
+                say(app, line, Some("warn"));
+            }
+        }
+        Route::Send => {
+            let _ = app.emit(SENT_EVENT, &json!({ "text": shown, "steer": false }));
+            start_turn(s, app, text);
+        }
+    }
+}
+
+/// What to say of the tray's files when a message goes by `route`: a
+/// queued one leaves them for the next message; one sent now takes them.
+fn files_left(route: Route, tray_empty: bool) -> Option<&'static str> {
+    (route == Route::Queue && !tray_empty).then_some(crate::attach::NOT_QUEUED)
+}
+
+/// Hand `text` to the worker as a new turn. The tray goes with it; a copy
+/// is kept until the worker stores it (see `give_back`).
+fn start_turn(s: &mut Session, app: &AppHandle, text: String) {
+    let attachments = crate::attach::hand_over(&mut s.tray, &mut s.sent, &text);
+    if !attachments.is_empty() {
+        emit_tray(s, app, None);
+    }
+    s.turn.sent();
+    let _ = s.engine.work.send(Work::Turn {
+        text,
+        attachments,
+        reply: None,
+        inbound: None,
+    });
+}
+
+/// The oldest queued message, sent as a turn of its own once none is
+/// under way: ryter-app's rule, the TUI's `send_queued`. A queued message
+/// is words only: the tray waits for the next message typed.
+fn send_queued(s: &mut Session, app: &AppHandle) {
+    let Some(text) = take_queued(&mut s.queue, &mut s.turn) else {
+        return;
+    };
+    let _ = app.emit(SENT_EVENT, &json!({ "text": text, "steer": false }));
+    emit_queue(s, app);
+    let _ = s.engine.work.send(Work::Turn {
+        text,
+        attachments: Vec::new(),
+        reply: None,
+        inbound: None,
+    });
+}
+
+/// Stop the running turn, if one runs.
+fn stop(s: &mut Session, app: &AppHandle) {
+    if s.turn.busy {
+        s.engine.cancel.cancel();
+        close_all(s, app);
+    }
+}
+
+/// `Esc` with messages queued: the newest comes off, and the line to say;
+/// none when none waits, and `Esc` stops the turn instead (the TUI's
+/// `drop_last_queued`).
+fn drop_last(queue: &mut ryter_app::MessageQueue) -> Option<String> {
+    queue.pop_back()?;
+    Some(ryter_app::queue::dropped_last_line(queue.len()))
+}
+
+/// The next queued message to send now, if any, with the turn marked as
+/// handed over, so the one after it waits for its end.
+fn take_queued(
+    queue: &mut ryter_app::MessageQueue,
+    turn: &mut ryter_app::TurnState,
+) -> Option<String> {
+    let text = queue.next(*turn)?;
+    turn.sent();
+    Some(text)
+}
+
+/// The queue as the page draws it: each message, and its one short line.
+fn queue_json(q: &ryter_app::MessageQueue) -> Value {
+    Value::Array(
+        q.iter()
+            .map(|t| json!({ "text": t, "line": ryter_app::queue::one_line(t) }))
+            .collect(),
+    )
+}
+
+fn emit_queue(s: &Session, app: &AppHandle) {
+    let _ = app.emit(QUEUE_EVENT, &queue_json(&s.queue));
+}
+
+/// A new or resumed session drops what was queued in the one before, as
+/// the TUI's `/new` and resume do, and says so.
+fn drop_queue(s: &mut Session, app: &AppHandle) {
+    let n = s.queue.clear();
+    if let Some(line) = ryter_app::queue::dropped_line(n) {
+        say(app, &line, None);
+        emit_queue(s, app);
+    }
+}
+
 fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
     match c {
         Cmd::Hello => send_init(s, app),
         Cmd::SlashList => {
             let _ = app.emit(SLASH_EVENT, &ryter_app::slash::entries(&commands(s).load()));
         }
-        Cmd::Send(text) => {
-            let text = text.trim().to_string();
-            if text.is_empty() && s.tray.is_empty() {
-                return;
-            }
-            // A steer is words only: its words go now, and the images wait
-            // in the tray for a new message.
-            if s.busy && text.is_empty() {
-                return say(app, crate::attach::NOT_WHILE_BUSY, Some("warn"));
-            }
-            // A slash line is read as the TUI reads it (ryter-app's `slash`);
-            // the page ran its own commands before sending.
-            let resolved = if text.is_empty() {
-                Slash::Text
-            } else {
-                ryter_app::slash::resolve(&commands(s).load(), &text)
-            };
-            let text = match resolved {
-                Slash::Text => text,
-                Slash::Run(e) => {
-                    for n in &e.notices {
-                        say(app, n, None);
-                    }
-                    let _ = app.emit(SENT_EVENT, &json!({ "text": e.shown, "steer": s.busy }));
-                    e.prompt
-                }
-                Slash::Removed(hint) => return say(app, &hint, Some("warn")),
-                Slash::BuiltIn { name, .. } => {
-                    return say(
-                        app,
-                        &format!("/{name} is the TUI's; Ctrl+K lists the window's commands"),
-                        Some("warn"),
-                    );
-                }
-                Slash::Unknown(name) => {
-                    return say(app, &ryter_app::slash::unknown(&name), Some("warn"));
-                }
-            };
-            if s.busy {
-                // Read at the turn's next round (#131), as in the TUI.
-                s.engine.steer.push(text);
-            } else {
-                // The tray goes with the message; a copy is kept until the
-                // worker stores it (see `give_back`).
-                let attachments = crate::attach::hand_over(&mut s.tray, &mut s.sent, &text);
-                if !attachments.is_empty() {
-                    emit_tray(s, app, None);
-                }
-                let _ = s.engine.work.send(Work::Turn {
-                    text,
-                    attachments,
-                    reply: None,
-                    inbound: None,
-                });
+        Cmd::Send(text) => message(s, app, &text, false),
+        Cmd::Queue(text) => message(s, app, &text, true),
+        Cmd::Unqueue { index, text } => {
+            if s.queue.remove(index, &text).is_some() {
+                emit_queue(s, app);
             }
         }
-        Cmd::Stop => {
-            if s.busy {
-                s.engine.cancel.cancel();
-                close_all(s, app);
+        Cmd::Stop => stop(s, app),
+        Cmd::Escape => {
+            if let Some(line) = drop_last(&mut s.queue) {
+                say(app, &line, None);
+                emit_queue(s, app);
+            } else {
+                stop(s, app);
             }
         }
         Cmd::NewSession => {
-            if s.busy {
+            if s.turn.busy {
                 return notice(app, "A turn is running: stop it first.");
             }
             new_session(s, app);
         }
         Cmd::Resume(id) => {
-            if s.busy {
+            if s.turn.busy {
                 return notice(app, "A turn is running: stop it first.");
             }
             let Some(info) = ryter_core::session::Session::list(&s.home, &s.cwd)
@@ -910,6 +1330,8 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
             }
             s.auto = info.meta.auto;
             emit_history(s, app);
+            s.turn.reset();
+            drop_queue(s, app);
             let _ = s.engine.work.send(Work::Resume(id));
         }
         Cmd::SetMode { mode, auto } => {
@@ -923,13 +1345,13 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
         }
         Cmd::Answer { id, answer } => answer_card(s, app, id, &answer),
         Cmd::Undo { force } => {
-            if s.busy {
+            if s.turn.busy {
                 return notice(app, "A turn is running: stop it first.");
             }
             let _ = s.engine.work.send(Work::Undo { force });
         }
         Cmd::Model { connection, model } => {
-            if s.busy {
+            if s.turn.busy {
                 return notice(app, "A turn is running: stop it first.");
             }
             // The model for every mode, as the TUI's /model: modes that had
@@ -961,7 +1383,7 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
             let _ = app.emit(SESSIONS_EVENT, &rows);
         }
         Cmd::DeleteSession(id) => {
-            if s.busy && id == s.session_id {
+            if s.turn.busy && id == s.session_id {
                 return notice(app, "A turn is running in that session: stop it first.");
             }
             match ryter_core::session::Session::find(&s.home, Some(&s.cwd), &id) {
@@ -979,19 +1401,46 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
             }
         }
         Cmd::Redo { force } => {
-            if s.busy {
+            if s.turn.busy {
                 return notice(app, "A turn is running: stop it first.");
             }
             let _ = s.engine.work.send(Work::Redo { force });
         }
         Cmd::Compact => {
-            if s.busy {
+            if s.turn.busy {
                 return notice(app, "A turn is running: stop it first.");
             }
             let _ = s.engine.work.send(Work::Compact);
         }
         Cmd::Context => {
             let _ = s.engine.work.send(Work::Context);
+        }
+        Cmd::Btw(question) => {
+            // Between turns only, as in the TUI: a line now steers the turn.
+            if s.turn.busy {
+                return notice(app, ryter_app::wording::BTW_BUSY);
+            }
+            let question = question.trim().to_string();
+            if question.is_empty() {
+                return notice(app, ryter_app::wording::BTW_EMPTY);
+            }
+            let model = btw_model(s);
+            let _ = app.emit(
+                AGENT_EVENT,
+                &json!({
+                    "kind": "btw_waiting",
+                    "question": question,
+                    "line": ryter_app::wording::btw_waiting(s.mode.as_str(), &model),
+                }),
+            );
+            let stop = ryter_app::BtwStop::new();
+            s.btw_stop = Some(stop.clone());
+            let _ = s.engine.work.send(Work::Btw { question, stop });
+        }
+        Cmd::BtwStop => {
+            if let Some(stop) = s.btw_stop.take() {
+                stop.stop(&s.engine.cancel, s.turn.busy);
+            }
         }
         Cmd::SetTools(mode) => match ryter_core::ToolsMode::parse(&mode) {
             Some(m) => {
@@ -1004,13 +1453,13 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
             let _ = s.engine.work.send(Work::StopProduct { reply: None });
         }
         Cmd::ChangesView(scope) => {
-            let base = match scope.as_str() {
-                "turn" => match &s.checkpoint {
-                    Some(b) => Ok(b.clone()),
-                    None => Err("No build turn has changed files in this session yet.".to_string()),
-                },
-                _ => Ok(ryter_core::review::head_base(&s.cwd)),
-            };
+            let base = changes_base(
+                &scope,
+                s.checkpoint.as_deref(),
+                &s.turns,
+                &s.checkpoints,
+                &s.cwd,
+            );
             let view = match base {
                 Ok(b) => changes_view(&s.cwd, &b),
                 Err(e) => json!({ "error": e }),
@@ -1058,13 +1507,13 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
             });
         }
         Cmd::Revert { base, path } => {
-            if s.busy {
+            if s.turn.busy {
                 return notice(app, "A turn is running: stop it first.");
             }
             let _ = s.engine.work.send(Work::Revert { base, path });
         }
         Cmd::RevertHunk { base, path, hunk } => {
-            if s.busy {
+            if s.turn.busy {
                 return notice(app, "A turn is running: stop it first.");
             }
             let _ = s.engine.work.send(Work::RevertHunk { base, path, hunk });
@@ -1109,7 +1558,7 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
             message,
             receipt: with,
         } => {
-            if s.busy {
+            if s.turn.busy {
                 return notice(app, "Wait for the turn to finish before committing.");
             }
             if paths.is_empty() || message.trim().is_empty() {
@@ -1158,6 +1607,41 @@ fn on_cmd(s: &mut Session, app: &AppHandle, c: Cmd) {
         Cmd::RemoveAttachment(id) => {
             s.tray.remove(id);
             emit_tray(s, app, None);
+        }
+        Cmd::Rewind { turn, scope, force } => {
+            if s.turn.busy {
+                return notice(app, "A turn is running: stop it first.");
+            }
+            if let Some(why) = not_rewindable(&s.turns, turn) {
+                return say(app, &why, Some("warn"));
+            }
+            match rewind_work(turn, &scope, force) {
+                Ok(w) => {
+                    let _ = s.engine.work.send(w);
+                }
+                Err(e) => notice(app, &e),
+            }
+        }
+        Cmd::Fork { id, upto } => {
+            if s.turn.busy {
+                return notice(app, "A turn is running: stop it first.");
+            }
+            drop_queue(s, app);
+            let _ = s.engine.work.send(Work::Fork { id, upto });
+        }
+        Cmd::Export { id, format } => match format.parse::<ryter_core::rewind::ExportFormat>() {
+            Ok(format) => {
+                let _ = s.engine.work.send(Work::Export {
+                    id,
+                    format,
+                    path: None,
+                });
+            }
+            Err(e) => notice(app, &e.to_string()),
+        },
+        Cmd::RewindLists => {
+            let _ = s.engine.work.send(Work::ListTurns);
+            let _ = s.engine.work.send(Work::ListCheckpoints);
         }
         Cmd::Quit => {}
     }
@@ -1234,6 +1718,24 @@ fn changes_view(cwd: &Path, base: &str) -> Value {
     })
 }
 
+/// A card's answer as the window sends it: `"allow"`, `"always"`, or a
+/// no — `"deny"`, or `{"deny": "<reason>"}` from "No, and say why…".
+/// Anything else is a no too.
+fn permission_answer(answer: &Value) -> Permission {
+    match answer.as_str() {
+        Some("allow") => Permission::Allow,
+        Some("always") => Permission::Always,
+        _ => Permission::Deny(
+            answer
+                .get("deny")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|r| !r.is_empty())
+                .map(String::from),
+        ),
+    }
+}
+
 fn answer_card(s: &mut Session, app: &AppHandle, id: u64, answer: &Value) {
     let Some(pending) = s.pending.remove(&id) else {
         return;
@@ -1241,11 +1743,7 @@ fn answer_card(s: &mut Session, app: &AppHandle, id: u64, answer: &Value) {
     s.open.retain(|(i, _)| *i != id);
     match pending {
         Pending::Permission(tx) => {
-            let _ = tx.send(match answer.as_str() {
-                Some("allow") => Permission::Allow,
-                Some("always") => Permission::Always,
-                _ => Permission::Deny,
-            });
+            let _ = tx.send(permission_answer(answer));
         }
         Pending::Plan(tx) => {
             let a = match answer.as_str() {
@@ -1310,6 +1808,15 @@ fn commands(s: &Session) -> ryter_app::CatalogAt {
 
 /// The model each mode runs on, as the TUI's `View::model_of` has it: the
 /// mode's own where it has one, otherwise the session's (`all`).
+/// The model the mode on runs on: the one a side question goes to.
+fn btw_model(s: &Session) -> String {
+    let seats = mode_models(s);
+    seats[s.mode.as_str()]["model"]
+        .as_str()
+        .unwrap_or(&s.model)
+        .to_string()
+}
+
 fn mode_models(s: &Session) -> Value {
     seats(&s.cfg.hats, &s.connection, &s.model)
 }
@@ -1631,6 +2138,7 @@ pub fn history_of(path: &Path) -> Vec<Value> {
                             .map(|(path, line)| json!({ "path": path, "line": line })),
                         "outcome": c.outcome.as_str(),
                         "note": ryter_core::tools::result_note(&c.name, &c.output),
+                        "screen": screen_of(&c.name, &c.output, c.outcome.as_str() == "failed"),
                         "output": clip(&c.output, HISTORY_OUTPUT),
                         "media": tool_media
                             .get(c.id.as_str())
@@ -1697,6 +2205,186 @@ fn strip_note(content: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `--resume <id>`: this project's session opens, by its id or a
+    /// unique start of it; another project's, or none, opens a new
+    /// session with a notice. `--continue` is the latest; nothing, a new one.
+    #[test]
+    fn resume_opens_only_this_projects_session() {
+        let home = tempfile::TempDir::new().unwrap();
+        let here = tempfile::TempDir::new().unwrap();
+        let there = tempfile::TempDir::new().unwrap();
+        let mine =
+            ryter_core::session::Session::create(home.path(), here.path(), "c".into(), "m".into())
+                .unwrap();
+        let other =
+            ryter_core::session::Session::create(home.path(), there.path(), "c".into(), "m".into())
+                .unwrap();
+        let id = mine.meta.id.to_string();
+        let short: String = id.chars().take(13).collect();
+
+        assert_eq!(
+            session_to_open(&Open::New, home.path(), here.path()),
+            (None, None)
+        );
+        assert_eq!(
+            session_to_open(&Open::Latest, home.path(), here.path()),
+            (Some("latest".into()), None)
+        );
+        assert_eq!(
+            session_to_open(&Open::Id(id.clone()), home.path(), here.path()),
+            (Some(id.clone()), None)
+        );
+        assert_eq!(
+            session_to_open(&Open::Id(short), home.path(), here.path()),
+            (Some(id.clone()), None)
+        );
+        let (session, notice) = session_to_open(
+            &Open::Id(other.meta.id.to_string()),
+            home.path(),
+            here.path(),
+        );
+        assert_eq!(session, None, "a new session");
+        let notice = notice.unwrap();
+        assert!(notice.contains("isn't one of this project's"), "{notice}");
+        let (session, notice) = session_to_open(
+            &Open::Id("nothing-like-it".into()),
+            home.path(),
+            here.path(),
+        );
+        assert_eq!(session, None);
+        assert!(notice.is_some());
+        // The id it gives is one `prepare` opens: this project's session.
+        let opened =
+            ryter_core::session::Session::find(home.path(), Some(here.path()), &id).unwrap();
+        assert_eq!(opened.meta.id.to_string(), id);
+    }
+
+    /// "No, and say why…" sends `{deny: reason}`; the plain No sends
+    /// `"deny"`, and an empty reason is a plain no.
+    #[test]
+    fn a_no_from_the_window_carries_its_reason() {
+        assert_eq!(permission_answer(&json!("allow")), Permission::Allow);
+        assert_eq!(permission_answer(&json!("always")), Permission::Always);
+        assert_eq!(permission_answer(&json!("deny")), Permission::Deny(None));
+        assert_eq!(
+            permission_answer(&json!({ "deny": " use the staging db " })),
+            Permission::Deny(Some("use the staging db".into()))
+        );
+        assert_eq!(
+            permission_answer(&json!({ "deny": "  " })),
+            Permission::Deny(None)
+        );
+        let js = include_str!("../ui/app.js");
+        assert!(js.contains("{ deny: r }"), "the card sends its reason");
+        assert!(
+            ryter_app::wording::all()["deny_reason"]["button"]
+                .as_str()
+                .is_some_and(|b| b == ryter_app::wording::DENY_REASON_BUTTON)
+        );
+    }
+
+    /// 0.72.0's accept check in the window: three messages queued while a
+    /// turn runs (the page's Queue button and Alt+Enter call `queue`),
+    /// the middle one taken off by its chip's ×, and the other two sent in
+    /// order, one turn each, by the shared rules the session thread
+    /// follows: `message`'s route, `Unqueue`'s removal, `send_queued`.
+    #[test]
+    fn queue_three_remove_the_middle_and_they_send_in_order() {
+        use ryter_core::AgentEvent;
+        let mut q = ryter_app::MessageQueue::new();
+        let mut t = ryter_app::TurnState::default();
+        let started = AgentEvent::TurnStarted {
+            turn: 1,
+            role: Role::Build,
+            at: 0,
+        };
+        let finished = AgentEvent::TurnFinished {
+            turn: 1,
+            tools: 0,
+            duration_ms: 1,
+        };
+        // Enter with nothing under way sends; the turn then runs.
+        assert_eq!(q.route(t, false), Route::Send);
+        t.sent();
+        t.apply(&started);
+        assert_eq!(q.route(t, false), Route::Steer, "Enter steers");
+        for m in ["m1", "m2", "m3"] {
+            assert_eq!(q.route(t, true), Route::Queue);
+            q.push(m.into());
+        }
+        let shown = queue_json(&q);
+        assert_eq!(shown[1]["text"], "m2");
+        assert_eq!(
+            q.remove(1, shown[1]["text"].as_str().unwrap()).as_deref(),
+            Some("m2")
+        );
+        assert_eq!(take_queued(&mut q, &mut t), None, "the turn runs");
+        let mut sent = Vec::new();
+        for _ in 0..2 {
+            t.apply(&finished);
+            sent.push(take_queued(&mut q, &mut t).unwrap());
+            assert_eq!(take_queued(&mut q, &mut t), None, "one turn at a time");
+            t.apply(&started);
+        }
+        assert_eq!(sent, ["m1", "m3"]);
+        t.apply(&finished);
+        assert_eq!(take_queued(&mut q, &mut t), None);
+
+        // The page: Queue beside Steer while a turn runs, Alt+Enter, and
+        // removable chips above the box, drawn from the session's list.
+        let js = include_str!("../ui/app.js");
+        let html = include_str!("../ui/index.html");
+        assert!(html.contains("id=\"queue-btn\"") && html.contains("Alt+Enter"));
+        assert!(html.contains("id=\"queue-list\""));
+        assert!(js.contains("$(\"queue-btn\").hidden = !S.busy;"));
+        assert!(js.contains("e.key === \"Enter\" && e.altKey && !composing(e)) { e.preventDefault(); queueMsg(); return; }"));
+        let qm = &js[js.find("function queueMsg()").unwrap()..];
+        let qm = &qm[..qm.find("\n}\n").unwrap()];
+        assert!(qm.contains("call(\"queue\", { text })"), "{qm}");
+        let dq = &js[js.find("function drawQueue(").unwrap()..];
+        let dq = &dq[..dq.find("\n}\n").unwrap()];
+        assert!(
+            dq.contains("call(\"unqueue\", { index: i, text: q.text })"),
+            "{dq}"
+        );
+        assert!(js.contains("listen(\"queue\", (e) => drawQueue(e.payload))"));
+        assert!(js.contains("drawQueue(init.queue)"));
+        // Files in the tray: a queued message leaves them, and says so; one
+        // sent now (Queue with nothing under way) takes them, silently.
+        assert_eq!(
+            files_left(Route::Queue, false),
+            Some(crate::attach::NOT_QUEUED)
+        );
+        assert_eq!(files_left(Route::Queue, true), None);
+        assert_eq!(files_left(Route::Send, false), None);
+        assert!(
+            !qm.contains("toast("),
+            "the session says it, not the page: {qm}"
+        );
+        // Esc drops the newest queued message, one per press, and stops
+        // the turn only once none waits, as in the TUI.
+        q.push("m4".into());
+        q.push("m5".into());
+        assert_eq!(
+            drop_last(&mut q).as_deref(),
+            Some("queued message dropped · 1 still queued")
+        );
+        assert_eq!(q.iter().collect::<Vec<_>>(), ["m4"]);
+        assert_eq!(drop_last(&mut q).as_deref(), Some("queued message dropped"));
+        assert_eq!(drop_last(&mut q), None, "the next Esc stops the turn");
+        let esc = &js[js.find("if (e.key === \"Escape\") {").unwrap()..];
+        let esc = &esc[..esc.find("\n    }\n").unwrap()];
+        assert!(
+            esc.contains("if (S.busy || S.queued.length) call(\"escape\");"),
+            "{esc}"
+        );
+        // Ctrl+N stays a new session in the window (D26 is unruled).
+        assert!(js.contains("if ((e.ctrlKey || e.metaKey) && e.key === \"n\") { e.preventDefault(); $(\"new-session\").click(); }"));
+        let main = include_str!("main.rs");
+        assert!(main.contains("            queue,\n            unqueue,\n"));
+        assert!(main.contains("            escape,\n"));
+    }
 
     /// The palette's Enter with no matching row still hands the typed line
     /// to the session (through `runSlash`, then as a message), so `review`
@@ -1784,6 +2472,13 @@ mod tests {
             if n == "attach" && !ryter_app::slash::BUILT_IN.contains(&"attach") {
                 continue;
             }
+            // `/rewind`, `/fork` and `/export` (0.73.0) join the shared list
+            // with the TUI's own, in its half of #224, for the same reason.
+            if ["rewind", "fork", "export"].contains(&n.as_str())
+                && !ryter_app::slash::BUILT_IN.contains(&n.as_str())
+            {
+                continue;
+            }
             assert!(ryter_app::slash::BUILT_IN.contains(&n.as_str()), "/{n}");
         }
         let aliases = &js[js.find("const ALIASES = {").unwrap()..];
@@ -1867,6 +2562,16 @@ mod tests {
         );
         let root = format!("bash {}", ryter_core::tools::AS_ROOT);
         assert_eq!(ask(&root, None, "apt install x")["rule"], Value::Null);
+        // The browser's card says what a yes runs, in the TUI's words.
+        assert_eq!(
+            ask("view_page", None, "run the browser /usr/bin/chromium")["risk"],
+            json!(ryter_core::browser::CARD_NOTE)
+        );
+        assert_eq!(
+            ask("view_terminal_app", None, "type keys into `sh app.sh`")["risk"],
+            json!(ryter_core::termview::CARD_NOTE)
+        );
+        assert_eq!(ask("bash", None, "ls")["risk"], Value::Null);
     }
 
     /// Each mode runs on its own model where it has one, otherwise the
@@ -2021,6 +2726,41 @@ mod tests {
             "web_fetch https://e.com/d (from char 24000)"
         );
         assert_eq!(items[2]["note"], "chars 24000–48000 of 95000");
+    }
+
+    /// A viewed screen reads `viewed screen 80×24` on its row, as the TUI's
+    /// does, with how it ended beside it and the screen for its block.
+    #[test]
+    fn history_draws_a_viewed_screen() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("transcript.jsonl");
+        let snap = ryter_core::termview::Snapshot {
+            cols: 80,
+            rows: 24,
+            lines: vec!["Todo list".into(), "  [ ] milk".into()],
+            cursor: None,
+            ended: ryter_core::termview::Ended::Settled,
+            keys_sent: true,
+            missed: None,
+            took: std::time::Duration::from_millis(600),
+        };
+        let req = ryter_core::termview::Request::default();
+        let lines = [
+            json!({"role": "user", "content": "look at it"}),
+            json!({"role": "assistant", "content": "", "tool_calls": [
+                {"id": "v1", "name": "view_terminal_app", "arguments": "{}"},
+            ]}),
+            json!({"role": "tool", "content": snap.text("sh app.sh", &req), "tool_call_id": "v1"}),
+        ];
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        std::fs::write(&path, text).unwrap();
+        let items = history_of(&path);
+        assert_eq!(items[1]["summary"], "viewed screen 80×24");
+        assert_eq!(items[1]["note"], "settled");
+        assert_eq!(items[1]["screen"], "Todo list\n  [ ] milk");
+        let app = include_str!("../ui/app.js");
+        assert!(app.contains("view_terminal_app: \"viewed\""));
+        assert!(app.contains("el(\"pre\", { class: \"tool-screen\" }, ev.screen)"));
     }
 
     /// #205: a resumed call that failed reads as failed, and one whose
@@ -2567,5 +3307,249 @@ mod tests {
         // The policy still allows no inline style or script.
         let conf = include_str!("../tauri.conf.json");
         assert!(conf.contains("style-src 'self';") && conf.contains("script-src 'self';"));
+    }
+
+    /// A session of three turns, in `home` for project `cwd`.
+    fn three_turns(home: &Path, cwd: &Path) -> ryter_core::session::Session {
+        let mut s =
+            ryter_core::session::Session::create(home, cwd, "openrouter".into(), "m".into())
+                .unwrap();
+        for i in 1..=3 {
+            s.push_message(ryter_core::Message::plain("user", format!("ask {i}")))
+                .unwrap();
+            s.push_message(ryter_core::Message::plain("assistant", format!("said {i}")))
+                .unwrap();
+        }
+        s
+    }
+
+    fn user_texts(history: &[Value]) -> Vec<&str> {
+        history
+            .iter()
+            .filter(|i| i["kind"] == "user")
+            .map(|i| i["text"].as_str().unwrap())
+            .collect()
+    }
+
+    /// The window's rewind, fork, export and lists go to the worker as the
+    /// TUI's do: the three scopes by their words, anything else refused
+    /// here; a compacted turn refused before it is sent; the export's line
+    /// and warning; the page's commands registered.
+    #[test]
+    fn rewind_fork_and_export_reach_the_worker() {
+        use ryter_core::rewind::RewindScope;
+        for (word, want) in [
+            ("both", RewindScope::Both),
+            ("conversation", RewindScope::Conversation),
+            ("files", RewindScope::Files),
+        ] {
+            let Ok(Work::Rewind {
+                turn,
+                scope,
+                force,
+                resend,
+            }) = rewind_work(2, word, true)
+            else {
+                panic!("{word}");
+            };
+            assert_eq!((turn, scope, force, resend), (2, want, true, None));
+        }
+        assert!(rewind_work(2, "everything", false).is_err());
+        // The choices the page offers are the scopes' own words.
+        let words = rewind_wording();
+        let choices = words["choices"].as_array().unwrap();
+        assert_eq!(choices.len(), 3);
+        for c in choices {
+            assert!(rewind_work(1, c["value"].as_str().unwrap(), false).is_ok());
+        }
+        assert_eq!(words["cache"], ryter_app::wording::REWIND_CACHE);
+        assert_eq!(words["compacted"], ryter_app::wording::REWIND_COMPACTED);
+        assert_eq!(words["export_warning"], ryter_app::wording::EXPORT_WARNING);
+
+        let info = |number: u64, rewindable: bool| ryter_core::rewind::TurnInfo {
+            number,
+            message: rewindable.then_some(number as usize),
+            text: format!("ask {number}"),
+            rewindable,
+            checkpoint: None,
+        };
+        let turns = [info(1, false), info(2, true)];
+        assert!(
+            not_rewindable(&turns, 1)
+                .unwrap()
+                .contains(ryter_app::wording::REWIND_COMPACTED)
+        );
+        assert_eq!(not_rewindable(&turns, 2), None);
+        assert_eq!(not_rewindable(&turns, 9), None, "the worker says");
+
+        assert!("md".parse::<ryter_core::rewind::ExportFormat>().is_ok());
+        assert!("pdf".parse::<ryter_core::rewind::ExportFormat>().is_err());
+        assert_eq!(
+            exported_line(Some("/h/.ryter/exports/a.md"), None),
+            (
+                "exported to /h/.ryter/exports/a.md".to_string(),
+                Some(ryter_app::wording::EXPORT_WARNING)
+            )
+        );
+        assert_eq!(
+            exported_line(None, Some("no session to export")),
+            ("not exported: no session to export".to_string(), None)
+        );
+
+        let main = include_str!("main.rs");
+        assert!(main.contains(
+            "            rewind,\n            fork,\n            export,\n            rewind_lists,\n"
+        ));
+        let app = include_str!("../ui/app.js");
+        let panels = include_str!("../ui/panels.js");
+        for label in [
+            "\"Edit and resend\"",
+            "\"Rewind to here\"",
+            "\"Fork from here\"",
+        ] {
+            assert!(app.contains(label), "{label}");
+        }
+        // Edit and resend: a confirm naming the prompt cache, a rewind of
+        // both, and the turn's words back in the box once it went ahead.
+        let edit = &panels[panels.find("function editResend(t)").unwrap()..];
+        let edit = &edit[..edit.find("\n}\n").unwrap()];
+        assert!(
+            edit.contains("confirmDialog(") && edit.contains("w.cache"),
+            "{edit}"
+        );
+        assert!(edit.contains("call(\"rewind\", { turn: t.number, scope: \"both\" })"));
+        let rw = &app[app.find("function onRewound(ev)").unwrap()..];
+        let rw = &rw[..rw.find("\n}\n").unwrap()];
+        assert!(rw.contains("if (S.editTurn === ev.turn)") && rw.contains("input.value = ev.text"));
+        assert!(rw.contains("force: true"), "a clash offers Force");
+        // Fork from here opens the fork; the session menu forks and exports.
+        assert!(panels.contains("call(\"fork\", { upto: t.number })"));
+        let menu = &panels[panels.find("function sessionMenu(").unwrap()..];
+        let menu = &menu[..menu.find("\n}\n").unwrap()];
+        assert!(menu.contains("label: \"Fork\"") && menu.contains("label: \"Export…\""));
+        assert!(panels.contains("call(\"export\", { id, format })"));
+        // A compacted turn is greyed, with the shared word.
+        assert!(app.contains("rewindWords().compacted"));
+        let html = include_str!("../ui/index.html");
+        let turns_js = html.find("<script src=\"turns.js\"></script>").unwrap();
+        assert!(turns_js < html.find("<script src=\"app.js\"></script>").unwrap());
+    }
+
+    /// The Changes sheet's scopes: the last build turn, since turn N (the
+    /// checkpoint a rewind of files to it goes back to), a checkpoint from
+    /// the undo history, or the last commit. Only what the lists hold is
+    /// taken.
+    #[test]
+    fn changes_since_a_turn_or_a_checkpoint() {
+        use ryter_core::rewind::{CheckpointInfo, TurnInfo};
+        let dir = tempfile::tempdir().unwrap();
+        let turns = [
+            TurnInfo {
+                number: 1,
+                message: None,
+                text: "old".into(),
+                rewindable: false,
+                checkpoint: None,
+            },
+            TurnInfo {
+                number: 2,
+                message: Some(3),
+                text: "two".into(),
+                rewindable: true,
+                checkpoint: Some("aaa".into()),
+            },
+            TurnInfo {
+                number: 3,
+                message: Some(5),
+                text: "three".into(),
+                rewindable: true,
+                checkpoint: None,
+            },
+        ];
+        let cps = [CheckpointInfo {
+            sha: "aaa".into(),
+            turn: Some(2),
+            prompt: "two".into(),
+            at: Some("1".into()),
+            files: vec!["a.rs".into()],
+        }];
+        let base =
+            |scope: &str, last: Option<&str>| changes_base(scope, last, &turns, &cps, dir.path());
+        assert_eq!(base("turn", Some("bbb")), Ok("bbb".into()));
+        assert!(base("turn", None).is_err());
+        assert_eq!(base("since:2", None), Ok("aaa".into()));
+        assert!(base("since:3", None).unwrap_err().contains("since turn 3"));
+        assert!(base("since:1", None).unwrap_err().contains("compaction"));
+        assert!(base("since:9", None).is_err());
+        assert!(base("since:x", None).is_err());
+        assert_eq!(base("checkpoint:aaa", None), Ok("aaa".into()));
+        assert!(
+            base("checkpoint:--output=/tmp/x", None).is_err(),
+            "never a ref the lists don't hold"
+        );
+        assert_eq!(
+            base("uncommitted", None),
+            Ok(ryter_core::review::head_base(dir.path()))
+        );
+        // The page's picker and history send these scopes.
+        let panels = include_str!("../ui/panels.js");
+        assert!(panels.contains("value: \"since:\" + t.number"));
+        assert!(panels.contains("openChanges(\"checkpoint:\" + c.sha)"));
+        assert!(panels.contains("c.files.length} file"));
+    }
+
+    /// 0.73.0's accept checks in the window: a rewind of the conversation
+    /// to turn 2 is drawn from the file again with turn 1 alone, and the
+    /// cut tail is kept; a fork from turn 2 opens with turn 1 and leaves
+    /// the original byte for byte.
+    #[test]
+    fn a_rewound_session_redraws_and_a_fork_leaves_the_original() {
+        let home = tempfile::tempdir().unwrap();
+        let cwd = tempfile::tempdir().unwrap();
+        let mut s = three_turns(home.path(), cwd.path());
+        let id = s.meta.id.to_string();
+        let before = saved_view(home.path(), cwd.path(), &id).unwrap().history;
+        assert_eq!(user_texts(&before), ["ask 1", "ask 2", "ask 3"]);
+
+        let out = ryter_core::rewind::rewind_conversation(&mut s, 2).unwrap();
+        assert!(out.done);
+        assert_eq!(out.text, "ask 2", "what Edit and resend puts in the box");
+        let after = saved_view(home.path(), cwd.path(), &id).unwrap().history;
+        assert_eq!(user_texts(&after), ["ask 1"]);
+        assert!(s.dir.join("transcript.cut-1.jsonl").exists());
+
+        // Another session, saved in plan mode with auto on, forked from
+        // the ⋯ menu while the window shows this one: the window takes on
+        // the fork's mode and auto, the ones the worker puts on.
+        let mut other = three_turns(home.path(), cwd.path());
+        other.meta.mode = Some(Role::Plan);
+        other.meta.auto = true;
+        other.save_meta().unwrap();
+        let original = std::fs::read(other.dir.join("transcript.jsonl")).unwrap();
+        let fork = ryter_core::rewind::fork(home.path(), &other, Some(2)).unwrap();
+        let forked = saved_view(home.path(), cwd.path(), &fork.meta.id.to_string()).unwrap();
+        assert_eq!(user_texts(&forked.history), ["ask 1"]);
+        assert_eq!(forked.mode, Role::Plan);
+        assert!(forked.auto);
+        // A session with no mode saved opens in build, as the worker's.
+        assert_eq!(
+            saved_view(home.path(), cwd.path(), &id).unwrap().mode,
+            Role::Build
+        );
+        assert_eq!(
+            std::fs::read(other.dir.join("transcript.jsonl")).unwrap(),
+            original
+        );
+        assert!(saved_view(home.path(), cwd.path(), "nope").is_none());
+        // The page draws the fork under its own line, and keeps it when the
+        // fork's session event comes.
+        let app = include_str!("../ui/app.js");
+        assert!(app.contains("case \"forked\": S.resuming = true; break;"));
+        assert!(app.contains("showHistory(e.payload.items || [], e.payload.line)"));
+        // The fork's handler takes the fork's mode; a rewind keeps the
+        // window's.
+        let src = include_str!("bridge.rs");
+        assert!(src.contains("reload(s, app, id, FORKED_LINE, true)"));
+        assert!(src.contains("reload(s, app, &id, \"\", false)"));
     }
 }

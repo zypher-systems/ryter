@@ -146,6 +146,9 @@ pub struct MessageMeta {
     /// Images and PDFs the message carried, as both screens say them:
     /// `[image: shot.png · 212 KB]` (`MediaInfo::tag`).
     pub media: Vec<String>,
+    /// The screen a `view_terminal_app` step read, row by row: drawn under
+    /// its row, folded to its first rows until `^O` shows it whole.
+    pub screen: Option<String>,
 }
 
 /// One transcript entry.
@@ -394,6 +397,7 @@ pub fn render_message(msg: &Message, opts: &RenderOpts, theme: Theme) -> Vec<Lin
         }
     }
     if is_tool && msg.body.trim().is_empty() {
+        out.extend(screen_rows(msg, opts, theme, width));
         out.extend(media_rows(msg, "", theme.body(), theme, width));
         out.extend(saved_row(msg, opts, theme, width));
         return out;
@@ -458,9 +462,52 @@ pub fn render_message(msg: &Message, opts: &RenderOpts, theme: Theme) -> Vec<Lin
         spans.extend(row.spans);
         out.push(Line::from(spans));
     }
+    if is_tool {
+        out.extend(screen_rows(msg, opts, theme, width));
+    }
     out.extend(media_rows(msg, gutter, gutter_style, theme, width));
     if is_tool {
         out.extend(saved_row(msg, opts, theme, width));
+    }
+    out
+}
+
+/// Rows of a viewed screen shown before the rest folds, unless `^O`
+/// shows every step whole.
+pub const SCREEN_ROWS: usize = 8;
+
+/// The screen a `view_terminal_app` step read, as it stood: each row cut at
+/// the chat's width, never wrapped, behind a rule so it reads as a screen.
+/// Folded to its first rows; `^O` shows it whole, as it does an edit.
+fn screen_rows(msg: &Message, opts: &RenderOpts, theme: Theme, width: usize) -> Vec<Line<'static>> {
+    let Some(screen) = msg.meta.screen.as_deref() else {
+        return Vec::new();
+    };
+    let lead = if opts.ledger { "  │ " } else { "    │ " };
+    let inner = width.saturating_sub(wrap::width(lead)).max(8);
+    let rows: Vec<&str> = screen.split('\n').collect();
+    let whole = opts.diff_rows == usize::MAX || rows.len() <= SCREEN_ROWS + 1;
+    let shown = if whole { rows.len() } else { SCREEN_ROWS };
+    let mut out: Vec<Line<'static>> = rows[..shown]
+        .iter()
+        .map(|row| {
+            let row = wrap::truncate(&wrap::expand_tabs(row), inner);
+            Line::from(vec![
+                Span::styled(lead, theme.muted()),
+                Span::styled(row, theme.body()),
+            ])
+        })
+        .collect();
+    if !whole {
+        let more = rows.len() - shown;
+        out.push(Line::from(Span::styled(
+            format!(
+                "{}… {more} more row{} · ^O shows the whole screen",
+                &lead[..lead.len() - "│ ".len()],
+                if more == 1 { "" } else { "s" }
+            ),
+            theme.muted(),
+        )));
     }
     out
 }
@@ -730,6 +777,45 @@ mod tests {
             diff_rows: diff::DEFAULT_ROWS,
             ledger: false,
         }
+    }
+
+    /// A viewed screen is drawn as it stood, cut and never wrapped, folded
+    /// to its first rows until `^O` shows it whole.
+    #[test]
+    fn a_viewed_screen_folds_until_ctrl_o() {
+        let mut m = msg(
+            MessageKind::Tool {
+                name: "viewed".into(),
+                status: ToolStatus::Ok,
+            },
+            "",
+        );
+        m.meta.label = Some("screen 80×24".into());
+        let rows: Vec<String> = (1..=12).map(|i| format!("row {i}")).collect();
+        m.meta.screen = Some(rows.join("\n"));
+        let folded: Vec<String> = render_message(&m, &opts(60), Theme::truecolor_dark())
+            .iter()
+            .map(text)
+            .collect();
+        assert_eq!(folded[1], "    │ row 1");
+        assert_eq!(folded[SCREEN_ROWS], format!("    │ row {SCREEN_ROWS}"));
+        assert_eq!(
+            folded[SCREEN_ROWS + 1],
+            "    … 4 more rows · ^O shows the whole screen"
+        );
+        assert_eq!(folded.len(), SCREEN_ROWS + 2);
+        let mut whole = opts(60);
+        whole.diff_rows = usize::MAX;
+        let shown: Vec<String> = render_message(&m, &whole, Theme::truecolor_dark())
+            .iter()
+            .map(text)
+            .collect();
+        assert_eq!(shown.len(), 13);
+        assert_eq!(shown[12], "    │ row 12");
+        // A wide row is cut at the chat's width, not wrapped.
+        m.meta.screen = Some("x".repeat(200));
+        let cut = render_message(&m, &opts(40), Theme::truecolor_dark());
+        assert_eq!(cut.len(), 2);
     }
 
     #[test]

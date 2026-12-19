@@ -4,7 +4,7 @@ members = ["crates/ryter-core", "crates/ryter-app", "crates/ryter-bench", "crate
 default-members = ["crates/ryter-cli"]
 
 [workspace.package]
-version = "0.70.0"
+version = "0.74.0"
 edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0"
@@ -21,6 +21,8 @@ thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 clap = { version = "4", features = ["derive"] }
+clap_complete = "4"
+clap_mangen = "0.3"
 toml = "0.8"
 dirs = "6"
 keyring = { version = "3", default-features = false, features = ["linux-native", "apple-native"] }
@@ -64,7 +66,10 @@ base64 = "0.22"
 flate2 = "1"
 tar = "0.4"
 # Kills an update probe that hangs, and what it started (its process group).
-rustix = { version = "1", features = ["process", "fs"] }
+rustix = { version = "1", features = ["process", "fs", "event"] }
+# view_terminal_app: the product in a terminal Ryter owns, and its screen read back.
+pty-process = "0.5"
+vt100 = "0.18"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

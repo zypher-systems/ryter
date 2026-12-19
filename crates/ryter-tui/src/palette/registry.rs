@@ -259,6 +259,50 @@ pub const COMMANDS: &[CommandSpec] = &[
         },
     ),
     spec(
+        "rewind",
+        &[],
+        Category::Session,
+        "Go back to before a turn of yours: the conversation, the files or both (Esc Esc)",
+        Some("/rewind [turn [both|conversation|files] [force]]"),
+        true,
+        Some("Esc Esc"),
+        false,
+        run_rewind,
+    ),
+    spec(
+        "fork",
+        &[],
+        Category::Session,
+        "Go on in a copy of this session, whole or from before a turn; this one stays as it is",
+        Some("/fork [turn]"),
+        false,
+        None,
+        false,
+        run_fork,
+    ),
+    spec(
+        "export",
+        &[],
+        Category::Session,
+        "Write this session to ~/.ryter/exports as markdown or json",
+        Some("/export [md|json]"),
+        false,
+        None,
+        false,
+        run_export,
+    ),
+    spec(
+        "checkpoints",
+        &[],
+        Category::Session,
+        "The checkpoints build turns took, with what changed since each",
+        None,
+        true,
+        None,
+        false,
+        |_, _| Action::OpenPanel(PanelId::Checkpoints),
+    ),
+    spec(
         "stop",
         &[],
         Category::Session,
@@ -357,6 +401,17 @@ pub const COMMANDS: &[CommandSpec] = &[
         None,
         false,
         |_, _| Action::Compact,
+    ),
+    spec(
+        "btw",
+        &[],
+        Category::Context,
+        ryter_app::wording::BTW_SUMMARY,
+        Some("/btw <question>"),
+        false,
+        None,
+        false,
+        run_btw,
     ),
     spec(
         "spend",
@@ -685,11 +740,87 @@ pub fn reply_back(view: &View, back: usize) -> Result<String, String> {
         .ok_or_else(|| ryter_app::wording::no_reply_to_copy(back, replies.len()))
 }
 
+fn run_btw(view: &mut View, rest: &str) -> Action {
+    let question = rest.trim();
+    if view.busy {
+        view.warn(ryter_app::wording::BTW_BUSY);
+        Action::None
+    } else if question.is_empty() {
+        view.warn(ryter_app::wording::BTW_EMPTY);
+        Action::None
+    } else {
+        Action::Btw(question.to_string())
+    }
+}
+
 fn run_sessions(_view: &mut View, rest: &str) -> Action {
     if rest.is_empty() {
         Action::OpenPanel(PanelId::Sessions(SessionsMode::Browse))
     } else {
         Action::Resume(rest.to_string())
+    }
+}
+
+/// `/rewind` opens the picker; `/rewind 3 files force` rewinds at once,
+/// which is how a rewind refused over your edits is forced by hand.
+fn run_rewind(view: &mut View, rest: &str) -> Action {
+    if view.busy {
+        view.warn("wait for the turn to finish before rewinding, or stop it with esc");
+        return Action::None;
+    }
+    let mut words = rest.split_whitespace();
+    let Some(first) = words.next() else {
+        return Action::OpenPanel(PanelId::Rewind);
+    };
+    let Ok(turn) = first.trim_start_matches('#').parse::<u64>() else {
+        view.warn(format!("/rewind takes a turn's number, not {first}"));
+        return Action::None;
+    };
+    let mut scope = ryter_core::rewind::RewindScope::Both;
+    let mut force = false;
+    for w in words {
+        if w == "force" {
+            force = true;
+            continue;
+        }
+        match w.parse() {
+            Ok(s) => scope = s,
+            Err(e) => {
+                view.warn(e.to_string());
+                return Action::None;
+            }
+        }
+    }
+    Action::Rewind { turn, scope, force }
+}
+
+fn run_fork(view: &mut View, rest: &str) -> Action {
+    let rest = rest.trim();
+    if rest.is_empty() {
+        return Action::Fork {
+            id: None,
+            upto: None,
+        };
+    }
+    match rest.trim_start_matches('#').parse::<u64>() {
+        Ok(n) => Action::Fork {
+            id: None,
+            upto: Some(n),
+        },
+        Err(_) => {
+            view.warn(format!("/fork takes a turn's number, not {rest}"));
+            Action::None
+        }
+    }
+}
+
+fn run_export(view: &mut View, rest: &str) -> Action {
+    match rest.parse() {
+        Ok(format) => Action::Export { id: None, format },
+        Err(e) => {
+            view.warn(e.to_string());
+            Action::None
+        }
     }
 }
 

@@ -62,10 +62,20 @@ pub fn with_flags(name: &str, args: &Value, target: &str) -> String {
 pub fn result_note(name: &str, output: &str) -> Option<String> {
     match name {
         "web_fetch" => web::page_range(output),
+        "view_terminal_app" => crate::termview::result_note(output),
         _ => None,
     }
 }
 pub(crate) use web::TAVILY_KEY_VAR;
+
+/// What a mode other than plan is told of `view_page` (D6: plan-only, as
+/// the web tools are, until it is ruled on).
+pub fn view_page_refused(role: Role) -> String {
+    format!(
+        "denied: view_page is the plan mode's tool; the {role} mode does not use it. Tell the \
+         user, who can press Tab for plan."
+    )
+}
 
 /// What `a` ("allow for this session") on this call's prompt would cover:
 /// a key, and the words for it. `None` when the prompt must not offer it.
@@ -282,6 +292,9 @@ pub struct ToolOutput {
     /// Images and PDFs the result carries besides its text: `read_file` of
     /// a PNG, an MCP tool's `image` block ([`crate::media`]).
     pub parts: Vec<crate::media::Part>,
+    /// The call needed a person's yes and nobody was there to give it
+    /// (headless): `ryter -p` exits 8 for it. Never sent to the model.
+    pub unanswered: bool,
     /// The whole of an output too long to keep in memory while it was read
     /// (a command's), in pieces, the middle of it spilled to an unnamed
     /// file in the session's `out/` folder: what [`save_full_output`]
@@ -578,8 +591,17 @@ impl ToolOutput {
             wrote: None,
             full,
             parts: Vec::new(),
+            unanswered: false,
             whole: None,
         }
+    }
+
+    /// A refusal because nobody can answer here (headless): an error to
+    /// the model, and marked for `ryter -p`'s exit code.
+    pub(crate) fn unanswered(text: impl Into<String>) -> Self {
+        let mut out = Self::err(text);
+        out.unanswered = true;
+        out
     }
 
     fn with_diff(mut self, diff: crate::diff::FileDiff) -> Self {
@@ -943,6 +965,57 @@ fn spec(name: &str) -> Option<ToolSpec> {
                 "max_chars":{"type":"integer","description":"most characters to return (24000 by default, and at most)"}
             },"required":["url"]}),
         ),
+        "view_terminal_app" => (
+            concat!(
+                "See the product's screen as a person would: Ryter runs the start command \
+                 of the approved `.ryter/run.toml` (and nothing else) in a terminal of its \
+                 own, cols×rows (80×24 by default), waits for the screen to settle, types \
+                 `keys`, waits again, and returns the screen as plain text with the cursor's \
+                 place, then stops the program. For a terminal (TUI or CLI) product: to \
+                 check a layout, a label, or what a key does. For the plan mode. The user approves it \
+                 once for the project before its first run. The program does what the keys \
+                 say and no gate judges them: send only keys that look, never ones that save \
+                 or delete. It runs in the read-only sandbox (where this machine has none, \
+                 or the project is in /tmp, only on the user's yes that says so): the program can't write into the \
+                 project itself, so a product that must write into the project as it runs \
+                 won't run here. The sandbox doesn't stop it asking a service of the user's \
+                 that is already running (systemd --user, tmux, an ssh or gpg agent, Docker) \
+                 to write: never send keys that reach one. Keys in the obvious shapes of a shell escape are refused (`:!`, a `!` \
+                 at a line's start, `:sh`, `:terminal`, `system(`, Ctrl+Z), and where there is no \
+                 sandbox a broader check refuses any other `!` but `:q!`'s, `:exe`, \
+                 `:call`, `:py`, `:so`, Ex mode, backticks, any `|` (a pager's pipe to a \
+                 command), `@` and Ctrl+R too; neither is \
+                 every way to a shell, so never look for one. The result \
+                 says what held the program. Not while the product Ryter started is \
+                 running. ",
+                "Text is typed as it is. Keys go in braces: {Enter}, {Tab}, \
+                 {Shift+Tab}, {Esc}, {Backspace}, {Delete}, {Up}, {Down}, {Left}, {Right}, {Home}, {End}, \
+                 {PageUp}, {PageDown}, {F1}…{F12}, {Ctrl+C} (Ctrl and any letter), and {wait 500} to \
+                 pause that many milliseconds (at most 10000). {{ types a brace."
+            ),
+            json!({"type":"object","properties":{
+                "keys":{"type":"string","description":"what to type once the screen has settled, e.g. \"j{Down}{Enter}\"; none to see the first screen"},
+                "cols":{"type":"integer","description":"terminal width, 20 to 300 (80 by default)"},
+                "rows":{"type":"integer","description":"terminal height, 5 to 100 (24 by default); at most 8000 cells in all, so a wide screen gets fewer rows (300 columns: 26)"},
+                "wait_for":{"type":"string","description":"text the screen must show before the keys go, for a program that takes a while to start (a build first)"},
+                "settle_ms":{"type":"integer","description":"how long nothing may be drawn for the screen to count as settled, 100 to 10000 (500 by default)"},
+                "timeout_secs":{"type":"integer","description":"the most the whole view may take, 1 to 120 (30 by default)"}
+            }}),
+        ),
+        "view_page" => (
+            "Take a screenshot of a page of the running product with a headless Chromium on \
+             this machine, and see it as an image: how it lays out, what it says. For the plan \
+             mode. Only the product's own address: the run file's `ready` address (its scheme, \
+             host and port). url is a path there (\"/settings\") or a whole address at it; left \
+             out, the ready address itself. The product must be running (the build mode starts \
+             it with run_project). The user approves the browser the first time, once for the \
+             project. width and height set the window, 1280×800 by default.",
+            json!({"type":"object","properties":{
+                "url":{"type":"string","description":"a path at the product's address (/settings), or an address at it"},
+                "width":{"type":"integer","description":"window width in pixels, 200 to 2560"},
+                "height":{"type":"integer","description":"window height in pixels, 200 to 2560"}
+            }}),
+        ),
         "web_search" => (
             "Search the web through the user's configured provider ([search] in config: tavily or \
              searxng) and return titles, addresses and snippets. For the plan mode. For \
@@ -956,6 +1029,17 @@ fn spec(name: &str) -> Option<ToolSpec> {
         description: description.to_string(),
         parameters,
     })
+}
+
+/// What a yes on a tool's approval card runs, where both screens say it
+/// in the same words: the browser's (`view_page`) and the terminal
+/// viewer's (`view_terminal_app`). `None`: the card says nothing extra.
+pub fn card_note(tool: &str) -> Option<&'static str> {
+    match tool {
+        "view_page" => Some(crate::browser::CARD_NOTE),
+        "view_terminal_app" => Some(crate::termview::CARD_NOTE),
+        _ => None,
+    }
 }
 
 /// Tools this role may be offered at all.
@@ -993,6 +1077,8 @@ pub fn tools_for(role: Role) -> &'static [&'static str] {
             "check_package",
             "web_fetch",
             "web_search",
+            "view_terminal_app",
+            "view_page",
             "scout",
         ],
         // A mode or a role that is gone: nothing runs as it.
@@ -1029,7 +1115,7 @@ fn execute_inner(name: &str, args: &Value, ctx: &ToolContext) -> Result<ToolOutp
         // The agent loop answers this itself: it changes who the agent is.
         "request_hat" | "present_plan" | "record_decision" | "load_skill" | "show_page"
         | "update_rules" | "propose_run" | "run_project" | "test" | "build" | "check" | "lint"
-        | "format" | "scout" => Ok(ToolOutput::err(format!(
+        | "format" | "scout" | "view_terminal_app" | "view_page" => Ok(ToolOutput::err(format!(
             "{name} is handled by the agent loop"
         ))),
         "check_package" => packages::check_package(args, ctx),
@@ -1097,7 +1183,7 @@ fn ask_user(args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
         })
         .unwrap_or_default();
     let Some(io) = &ctx.user_io else {
-        return Ok(ToolOutput::err("ask_user needs the TUI"));
+        return Ok(ToolOutput::unanswered("ask_user needs the TUI"));
     };
     let answer = io.ask(q, options, &ctx.cancel);
     if ctx.cancel.is_cancelled() {
@@ -1311,6 +1397,7 @@ fn read_many(reads: &[Value], ctx: &ToolContext) -> Result<ToolOutput> {
         wrote: None,
         full: None,
         parts,
+        unanswered: false,
         whole: None,
     })
 }
@@ -1340,19 +1427,24 @@ fn gated_execute_inner(name: &str, args: &Value, ctx: &ToolContext) -> Result<To
                     crate::user_io::Permission::Allow | crate::user_io::Permission::Always => {
                         run_with_hooks(name, args, ctx)
                     }
-                    crate::user_io::Permission::Deny if ctx.cancel.is_cancelled() => {
+                    crate::user_io::Permission::Deny(_) if ctx.cancel.is_cancelled() => {
                         Err(crate::error::Error::Cancelled)
                     }
                     crate::user_io::Permission::TimedOut => Ok(ToolOutput::err(
                         crate::user_io::timed_out_waiting(&format!("{name} {OUTSIDE}"), &summary),
                     )),
-                    crate::user_io::Permission::Deny => Ok(ToolOutput::err(format!(
-                        "denied by user: {name} {summary} (outside the project). Work inside \
-                         the project instead, or ask the user where it should go"
-                    ))),
+                    crate::user_io::Permission::Deny(why) => {
+                        Ok(ToolOutput::err(crate::user_io::said_no(
+                            &format!(
+                                "denied by user: {name} {summary} (outside the project). Work \
+                                 inside the project instead, or ask the user where it should go"
+                            ),
+                            why.as_deref(),
+                        )))
+                    }
                 }
             }
-            None => Ok(ToolOutput::err(format!(
+            None => Ok(ToolOutput::unanswered(format!(
                 "denied: {name} writes outside the project, which needs a person's yes each \
                  time, and nobody can be asked here (headless). --always-approve covers the \
                  project only. Work inside the project instead"
@@ -1372,19 +1464,24 @@ fn gated_execute_inner(name: &str, args: &Value, ctx: &ToolContext) -> Result<To
                     crate::user_io::Permission::Allow | crate::user_io::Permission::Always => {
                         run_with_hooks(name, args, ctx)
                     }
-                    crate::user_io::Permission::Deny if ctx.cancel.is_cancelled() => {
+                    crate::user_io::Permission::Deny(_) if ctx.cancel.is_cancelled() => {
                         Err(crate::error::Error::Cancelled)
                     }
                     crate::user_io::Permission::TimedOut => Ok(ToolOutput::err(
                         crate::user_io::timed_out_waiting(&format!("{name} {SECRET}"), &summary),
                     )),
-                    crate::user_io::Permission::Deny => Ok(ToolOutput::err(format!(
-                        "denied by user: {name} {summary} (a secret file). Don't retry it: \
-                         tell the user what the file needs and let them write it"
-                    ))),
+                    crate::user_io::Permission::Deny(why) => {
+                        Ok(ToolOutput::err(crate::user_io::said_no(
+                            &format!(
+                                "denied by user: {name} {summary} (a secret file). Don't retry \
+                                 it: tell the user what the file needs and let them write it"
+                            ),
+                            why.as_deref(),
+                        )))
+                    }
                 }
             }
-            None => Ok(ToolOutput::err(format!(
+            None => Ok(ToolOutput::unanswered(format!(
                 "denied: {name} {} is a secret file, which needs a person's yes each time, \
                  and nobody can be asked here (headless). --always-approve doesn't cover it. \
                  Tell the user what the file needs",
@@ -1425,6 +1522,7 @@ fn gated_execute_inner(name: &str, args: &Value, ctx: &ToolContext) -> Result<To
                 )
             }))
         }
+        Decision::Deny if name == "view_page" => Ok(ToolOutput::err(view_page_refused(ctx.role))),
         // The looking hats ask after dependencies; the hats that build and
         // document do not, and are told who does.
         Decision::Deny if name == "check_package" => Ok(ToolOutput::err(format!(
@@ -1525,20 +1623,26 @@ fn gated_execute_inner(name: &str, args: &Value, ctx: &ToolContext) -> Result<To
                         }
                         run_with_hooks(name, args, ctx)
                     }
-                    crate::user_io::Permission::Deny if ctx.cancel.is_cancelled() => {
+                    crate::user_io::Permission::Deny(_) if ctx.cancel.is_cancelled() => {
                         Err(crate::error::Error::Cancelled)
                     }
                     crate::user_io::Permission::TimedOut => Ok(ToolOutput::err(
                         crate::user_io::timed_out_waiting(name, &summary),
                     )),
                     // Said so the model doesn't ask again in other words.
-                    crate::user_io::Permission::Deny => Ok(ToolOutput::err(format!(
-                        "denied by user: {name} {summary}. Don't retry it or a variant of it: \
-                         carry on without it, or ask the user what they'd like instead"
-                    ))),
+                    crate::user_io::Permission::Deny(why) => {
+                        Ok(ToolOutput::err(crate::user_io::said_no(
+                            &format!(
+                                "denied by user: {name} {summary}. Don't retry it or a variant \
+                                 of it: carry on without it, or ask the user what they'd like \
+                                 instead"
+                            ),
+                            why.as_deref(),
+                        )))
+                    }
                 }
             }
-            None => Ok(ToolOutput::err(format!(
+            None => Ok(ToolOutput::unanswered(format!(
                 "ask: {name} needs approval and nobody can be asked (headless). Tell the user: \
                  run with --always-approve to let it run, or use the TUI"
             ))),
@@ -1553,7 +1657,7 @@ fn gated_execute_inner(name: &str, args: &Value, ctx: &ToolContext) -> Result<To
 fn run_as_root(name: &str, args: &Value, ctx: &ToolContext) -> Result<ToolOutput> {
     let summary = crate::user_io::summary_args(name, args);
     let Some(io) = &ctx.user_io else {
-        return Ok(ToolOutput::err(format!(
+        return Ok(ToolOutput::unanswered(format!(
             "denied: {name} {summary} runs as root, which needs a person's yes and their \
              password, and nobody can be asked here (headless). No flag covers it. Tell the \
              user the command to run themselves"
@@ -1577,7 +1681,7 @@ fn run_as_root(name: &str, args: &Value, ctx: &ToolContext) -> Result<ToolOutput
     );
     match answer {
         crate::user_io::Permission::Allow | crate::user_io::Permission::Always => {}
-        crate::user_io::Permission::Deny if ctx.cancel.is_cancelled() => {
+        crate::user_io::Permission::Deny(_) if ctx.cancel.is_cancelled() => {
             return Err(crate::error::Error::Cancelled);
         }
         crate::user_io::Permission::TimedOut => {
@@ -1586,10 +1690,13 @@ fn run_as_root(name: &str, args: &Value, ctx: &ToolContext) -> Result<ToolOutput
                 &summary,
             )));
         }
-        crate::user_io::Permission::Deny => {
-            return Ok(ToolOutput::err(format!(
-                "denied by user: {name} {summary} (as root). Don't retry it: say what it was \
-                 for, and carry on with what doesn't need it"
+        crate::user_io::Permission::Deny(why) => {
+            return Ok(ToolOutput::err(crate::user_io::said_no(
+                &format!(
+                    "denied by user: {name} {summary} (as root). Don't retry it: say what it \
+                     was for, and carry on with what doesn't need it"
+                ),
+                why.as_deref(),
             )));
         }
     }
@@ -2082,6 +2189,23 @@ mod tests {
         assert!(out.text.contains("hello"));
     }
 
+    /// The viewer's description teaches the key syntax the parser reads,
+    /// word for word, and its row says what was looked at.
+    #[test]
+    fn view_terminal_app_spec_states_the_key_syntax() {
+        let spec = spec("view_terminal_app").unwrap();
+        assert!(
+            spec.description.contains(crate::termview::KEY_SYNTAX),
+            "{}",
+            spec.description
+        );
+        assert!(spec.parameters["properties"].get("command").is_none());
+        assert_eq!(
+            crate::tool_summary("view_terminal_app", &json!({"cols": 100, "rows": 30})),
+            "viewed screen 100×30"
+        );
+    }
+
     #[test]
     fn web_tools_are_opt_in() {
         let names: Vec<_> = specs_for_opts(Role::Plan, false)
@@ -2460,7 +2584,7 @@ mod tests {
         c.user_io = Some(io);
         let asked = std::thread::spawn(move || match rx.recv().unwrap() {
             crate::user_io::UserRequest::Permission { tool, reply, .. } => {
-                let _ = reply.send(crate::user_io::Permission::Deny);
+                let _ = reply.send(crate::user_io::Permission::Deny(None));
                 tool
             }
             _ => String::new(),
@@ -2645,7 +2769,7 @@ mod tests {
                     let _ = reply.send(if yes {
                         crate::user_io::Permission::Allow
                     } else {
-                        crate::user_io::Permission::Deny
+                        crate::user_io::Permission::Deny(None)
                     });
                     (tool, strict, scope)
                 }
@@ -3045,7 +3169,7 @@ mod edit_tests {
         let args = json!({"path": "f.txt", "old_string": "old\n", "new_string": long});
         let t = std::thread::spawn(move || match rx.recv().unwrap() {
             crate::user_io::UserRequest::Permission { preview, reply, .. } => {
-                let _ = reply.send(crate::user_io::Permission::Deny);
+                let _ = reply.send(crate::user_io::Permission::Deny(None));
                 preview
             }
             _ => None,
@@ -3125,7 +3249,7 @@ mod allow_tests {
                     let _ = reply.send(if scope.is_some() {
                         crate::user_io::Permission::Always
                     } else {
-                        crate::user_io::Permission::Deny
+                        crate::user_io::Permission::Deny(None)
                     });
                 }
             }
