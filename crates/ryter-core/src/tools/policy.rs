@@ -16427,6 +16427,24 @@ mod tests {
                 "{read:?}"
             );
         });
+        // The same call id again (a provider that sends none repeats
+        // `call_1`): the pruned name is never taken again, so the round-1
+        // elision line still leads to "pruned", not to this output.
+        let mut out = crate::tools::ToolOutput::ok(big('f'));
+        let again = crate::tools::save_full_output(
+            &mut out,
+            &out_dir,
+            "c1",
+            &mut crate::redact::Redactor::new(false),
+            budget,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(again.path.file_name().unwrap(), "c1-2.txt");
+        assert!(!saved[0].exists(), "the pruned name stays free");
+        assert!(crate::tools::pruned_note(&saved[0]).is_some());
+        // c2 went to make room for it.
+        assert!(!saved[1].exists() && saved[2].exists());
         // Bigger than the whole budget: not saved, and nothing pruned for it.
         let mut out = crate::tools::ToolOutput::ok(big('d'));
         let none = crate::tools::save_full_output(
@@ -16439,7 +16457,7 @@ mod tests {
         .unwrap();
         assert!(none.is_none());
         assert!(out.text.contains("narrow the command"), "{}", out.text);
-        assert!(saved[1].exists() && saved[2].exists());
+        assert!(again.path.exists() && saved[2].exists());
         assert!(!out_dir.join("c4.txt").exists());
         // A budget of 0 saves none.
         let mut out = crate::tools::ToolOutput::ok(big('e'));

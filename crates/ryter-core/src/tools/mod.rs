@@ -570,7 +570,13 @@ pub fn save_full_output(
     // none gets `call_1` from Ryter every round), so a name already taken
     // is never written over: the model's earlier elision line still names
     // that file. The next free `<id>-N.txt` is made instead, created new
-    // (`O_EXCL`, so a link left at a name is never followed either).
+    // (`O_EXCL`, so a link left at a name is never followed either). A
+    // name pruned to keep the budget ([`PRUNED_LIST`]) is taken too: an
+    // earlier elision line names it, and a read of it is told it was
+    // pruned, never handed another command's output.
+    let pruned: std::collections::HashSet<String> = std::fs::read_to_string(dir.join(PRUNED_LIST))
+        .map(|list| list.lines().map(str::to_string).collect())
+        .unwrap_or_default();
     let first = saved_output_name(call_id);
     let stem = first.strip_suffix(".txt").unwrap_or(&first).to_string();
     let mut n: u32 = 1;
@@ -580,6 +586,10 @@ pub fn save_full_output(
         } else {
             format!("{stem}-{n}.txt")
         };
+        if pruned.contains(&name) && n < 100_000 {
+            n += 1;
+            continue;
+        }
         let path = dir.join(name);
         match create_private(&path, false) {
             Ok(file) => break (path, file),
@@ -642,7 +652,8 @@ pub fn save_full_output(
 pub const PRUNED_LIST: &str = ".pruned";
 
 /// What a read of a pruned saved output is told.
-pub const PRUNED_WHY: &str = "pruned to keep the session under its budget of saved output                               ([limits] saved_output_mb); run the command again, narrowed";
+pub const PRUNED_WHY: &str = "pruned to keep the session under its budget of saved output \
+                               ([limits] saved_output_mb); run the command again, narrowed";
 
 /// Remove the oldest saved outputs in `dir` (by last write, then name)
 /// until what is left, `keep` included, is at most `budget` bytes, and
@@ -3350,6 +3361,57 @@ mod tests {
         assert!(listed.contains(&"app.log".to_string()), "{listed:?}");
         assert!(
             !listed.contains(&"sub/deep/x.tmp".to_string()),
+            "{listed:?}"
+        );
+    }
+
+    /// Ryter run in a subfolder of a git repository: the repository's own
+    /// `.gitignore` and `.git/info/exclude` at its top are the project's,
+    /// and still leave out what they name for grep, glob and the @ list.
+    /// A `.gitignore` above the repository still hides nothing.
+    #[test]
+    fn a_repositorys_gitignore_above_the_workspace_still_counts() {
+        let dir = TempDir::new().unwrap();
+        let above = dir.path().join("above");
+        let repo = above.join("repo");
+        let web = repo.join("web");
+        std::fs::create_dir_all(repo.join(".git/info")).unwrap();
+        std::fs::create_dir_all(web.join("node_modules/pkg")).unwrap();
+        std::fs::create_dir_all(web.join("src")).unwrap();
+        std::fs::write(above.join(".gitignore"), "*.rs\n").unwrap();
+        std::fs::write(repo.join(".gitignore"), "node_modules/\n").unwrap();
+        std::fs::write(repo.join(".git/info/exclude"), "*.secretlog\n").unwrap();
+        std::fs::write(web.join("node_modules/pkg/index.js"), "needle\n").unwrap();
+        std::fs::write(web.join("src/app.js"), "needle\n").unwrap();
+        std::fs::write(web.join("src/lib.rs"), "needle\n").unwrap();
+        std::fs::write(web.join("src/x.secretlog"), "needle\n").unwrap();
+        let c = ctx(Role::Build, &web);
+        for args in [
+            json!({"pattern": "needle", "output": "files"}),
+            json!({"pattern": "needle", "path": "src", "output": "files"}),
+        ] {
+            let found = execute("grep", &args, &c).unwrap();
+            assert!(found.text.contains("app.js"), "{}", found.text);
+            assert!(found.text.contains("lib.rs"), "{}", found.text);
+            assert!(!found.text.contains("index.js"), "{}", found.text);
+            assert!(!found.text.contains("secretlog"), "{}", found.text);
+        }
+        let globbed = execute("glob", &json!({"pattern": "**/*.js"}), &c).unwrap();
+        assert!(globbed.text.contains("src/app.js"), "{}", globbed.text);
+        assert!(
+            !globbed.text.contains("node_modules/pkg/index.js\n"),
+            "{}",
+            globbed.text
+        );
+        let listed = crate::mention::index(&web);
+        assert!(listed.contains(&"src/app.js".to_string()), "{listed:?}");
+        assert!(listed.contains(&"src/lib.rs".to_string()), "{listed:?}");
+        assert!(
+            !listed.iter().any(|f| f.starts_with("node_modules")),
+            "{listed:?}"
+        );
+        assert!(
+            !listed.contains(&"src/x.secretlog".to_string()),
             "{listed:?}"
         );
     }

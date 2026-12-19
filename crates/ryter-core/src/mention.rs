@@ -216,16 +216,24 @@ pub fn index(root: &Path) -> Vec<String> {
 fn walk(root: &Path, under: Option<&str>, cap: usize) -> (Vec<String>, bool) {
     let mut walk = ignore::WalkBuilder::new(root);
     // The project's own `.gitignore` files only: never one in a folder
-    // above the project, which `require_git(false)` would read too.
+    // above the project, which `require_git(false)` would read too; but
+    // those of the git repository the project is in, up to its top.
     walk.hidden(false)
         .git_ignore(true)
         .require_git(false)
         .parents(false)
         .sort_by_file_name(|a, b| a.cmp(b));
+    let above = crate::ryterignore::Above::new(root, root, true, crate::ryterignore::Ignores::NONE);
     let keep_root = root.to_path_buf();
     let under = under.map(|u| std::path::PathBuf::from(u.trim_matches('/')));
     walk.filter_entry(move |d| {
         if d.file_name() == ".git" {
+            return false;
+        }
+        if above
+            .as_ref()
+            .is_some_and(|a| a.ignored(d.path(), d.file_type().is_some_and(|t| t.is_dir())))
+        {
             return false;
         }
         let (Some(under), Ok(rel)) = (&under, d.path().strip_prefix(&keep_root)) else {

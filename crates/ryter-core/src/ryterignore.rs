@@ -106,15 +106,20 @@ impl Ignores {
 /// only the project's own ignore files: never a `.gitignore` (or
 /// `.ryterignore`) in a folder above the project, which the walker's
 /// default (`parents`) reads even outside a git repository once
-/// `require_git(false)` is set. A walk that starts below the project's
-/// top still honours the files of the folders between the top and its
-/// start, as before: those are read here, from the top down, the nearest
-/// speaking first. `git` says whether `.gitignore` and `.ignore` count
-/// (and `.git/info/exclude` at the top); `ignores` adds `.ryterignore`
-/// and the others. The walker's own reading, from `start` down, is
-/// unchanged; a pattern there that brings back what a file above it
-/// left out (`!keep`) is the one case read differently, and leaves the
-/// path out.
+/// `require_git(false)` is set. The project is the git repository `top`
+/// is in, when it is in one (Ryter run in a subfolder of a repository
+/// still honours the repository's own `.gitignore` and
+/// `.git/info/exclude` at its top), and `top` itself otherwise. The files
+/// of the folders between the project's top and the walk's start are read
+/// here ([`Above`]), from the top down, the nearest speaking first. `git`
+/// says whether `.gitignore` and `.ignore` count (and `.git/info/exclude`
+/// at the repository's top); `ignores` adds `.ryterignore` and the
+/// others. The walker's own reading, from `start` down, is unchanged; a
+/// pattern there that brings back what a file above it left out
+/// (`!keep`) is the one case read differently, and leaves the path out.
+///
+/// This sets the walker's `filter_entry`: a caller with a filter of its
+/// own uses [`Above`] in it instead.
 pub fn project_only(
     walker: &mut ignore::WalkBuilder,
     top: &Path,
@@ -123,65 +128,91 @@ pub fn project_only(
     ignores: Ignores,
 ) {
     walker.parents(false);
-    // The folders from the top down to the start's parent, as the walk
-    // names its paths.
-    let canon = top.canonicalize().unwrap_or_else(|_| top.to_path_buf());
-    let Some((base, rel)) = [top.to_path_buf(), canon]
-        .into_iter()
-        .find_map(|b| Some((b.clone(), start.strip_prefix(&b).ok()?.to_path_buf())))
-    else {
-        return;
-    };
-    if rel.as_os_str().is_empty() {
-        return;
+    if let Some(above) = Above::new(top, start, git, ignores) {
+        walker.filter_entry(move |e| {
+            let is_dir = e.file_type().is_some_and(|t| t.is_dir());
+            !above.ignored(e.path(), is_dir)
+        });
     }
-    let mut names: Vec<&str> = Vec::new();
-    if git {
-        names.extend([".gitignore", ".ignore"]);
-    }
-    names.extend(ignores.names());
-    let mut dirs = vec![base.clone()];
-    let mut at = base.clone();
-    let parts: Vec<_> = rel.components().collect();
-    for part in &parts[..parts.len() - 1] {
-        at.push(part);
-        dirs.push(at.clone());
-    }
-    let mut read: Vec<Gitignore> = Vec::new();
-    for (i, dir) in dirs.iter().enumerate() {
-        let mut b = GitignoreBuilder::new(dir);
-        let mut any = false;
-        let mut files: Vec<PathBuf> = Vec::new();
-        if git && i == 0 {
-            files.push(dir.join(".git/info/exclude"));
+}
+
+/// The project's own ignore files in the folders above a walk's start,
+/// which a walker with `parents(false)` doesn't read ([`project_only`]).
+#[derive(Debug)]
+pub struct Above {
+    /// Nearest first.
+    read: Vec<Gitignore>,
+}
+
+impl Above {
+    /// The files of the folders from the project's top (the git
+    /// repository `top` is in, or `top`) down to `start`'s parent; `None`
+    /// when there are none to read.
+    pub fn new(top: &Path, start: &Path, git: bool, ignores: Ignores) -> Option<Self> {
+        // As the walk names its paths.
+        let canon = top.canonicalize().unwrap_or_else(|_| top.to_path_buf());
+        let (base, _) = [top.to_path_buf(), canon]
+            .into_iter()
+            .find_map(|b| Some((b.clone(), start.strip_prefix(&b).ok()?.to_path_buf())))?;
+        // The repository's top, when `top` is in one: its own files are
+        // the project's, wherever in it Ryter was started.
+        let base = base
+            .ancestors()
+            .find(|d| d.join(".git").exists())
+            .map_or(base.clone(), Path::to_path_buf);
+        let rel = start.strip_prefix(&base).ok()?;
+        if rel.as_os_str().is_empty() {
+            return None;
         }
-        files.extend(names.iter().map(|n| dir.join(n)));
-        for file in files {
-            if file.is_file() {
-                any = true;
-                let _ = b.add(file);
+        let mut names: Vec<&str> = Vec::new();
+        if git {
+            names.extend([".gitignore", ".ignore"]);
+        }
+        names.extend(ignores.names());
+        let mut dirs = vec![base.clone()];
+        let mut at = base.clone();
+        let parts: Vec<_> = rel.components().collect();
+        for part in &parts[..parts.len() - 1] {
+            at.push(part);
+            dirs.push(at.clone());
+        }
+        let mut read: Vec<Gitignore> = Vec::new();
+        for (i, dir) in dirs.iter().enumerate() {
+            let mut b = GitignoreBuilder::new(dir);
+            let mut any = false;
+            let mut files: Vec<PathBuf> = Vec::new();
+            if git && i == 0 {
+                files.push(dir.join(".git/info/exclude"));
+            }
+            files.extend(names.iter().map(|n| dir.join(n)));
+            for file in files {
+                if file.is_file() {
+                    any = true;
+                    let _ = b.add(file);
+                }
+            }
+            if let Some(gi) = any.then(|| b.build().ok()).flatten() {
+                read.push(gi);
             }
         }
-        if let Some(gi) = any.then(|| b.build().ok()).flatten() {
-            read.push(gi);
+        if read.is_empty() {
+            return None;
         }
+        read.reverse();
+        Some(Self { read })
     }
-    if read.is_empty() {
-        return;
-    }
-    // Nearest first.
-    read.reverse();
-    walker.filter_entry(move |e| {
-        let is_dir = e.file_type().is_some_and(|t| t.is_dir());
-        for gi in &read {
-            match gi.matched(e.path(), is_dir) {
-                Match::Ignore(_) => return false,
-                Match::Whitelist(_) => return true,
+
+    /// Whether these files leave `path` out.
+    pub fn ignored(&self, path: &Path, is_dir: bool) -> bool {
+        for gi in &self.read {
+            match gi.matched(path, is_dir) {
+                Match::Ignore(_) => return true,
+                Match::Whitelist(_) => return false,
                 Match::None => {}
             }
         }
-        true
-    });
+        false
+    }
 }
 
 /// The ignore files of the folders from the project's top down to a path,
