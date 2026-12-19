@@ -4149,6 +4149,7 @@ fn removing_a_connection_a_server_or_a_skill_is_a_plain_question() {
             enabled: true,
             env: Default::default(),
             timeout_secs: None,
+            project: false,
         },
     );
     let _ = panel::open(&mut v, PanelId::Mcp, &env());
@@ -4183,6 +4184,60 @@ fn removing_a_connection_a_server_or_a_skill_is_a_plain_question() {
         matches!(press(&mut v, KeyCode::Enter), Action::RemoveCatalog(p) if p.ends_with("SKILL.md")),
         "Enter removes it"
     );
+}
+
+/// `/mcp` lists a trusted project's servers beside the user's, tagged;
+/// toggling, editing or removing one is refused in the window's words,
+/// nothing changed or saved; `r` still reconnects it.
+#[test]
+fn a_projects_mcp_server_is_listed_and_kept() {
+    let server = |command: &str, project: bool| ryter_core::McpServerConfig {
+        command: command.into(),
+        args: vec![],
+        enabled: true,
+        env: Default::default(),
+        timeout_secs: None,
+        project,
+    };
+    let mut v = idle();
+    v.mcp_servers.insert("mine".into(), server("my-mcp", false));
+    v.mcp_servers
+        .insert("theirs".into(), server("their-mcp", true));
+    let _ = panel::open(&mut v, PanelId::Mcp, &env());
+    let press = |v: &mut View, code: KeyCode| {
+        crate::run_keys_handle(v, KeyEvent::new(code, KeyModifiers::NONE))
+    };
+    let kept = ryter_app::wording::PROJECT_SERVER_KEPT;
+    let shown = render_to_string(&v, 140, 40);
+    assert!(shown.contains("my-mcp"), "{shown}");
+    assert!(shown.contains("project · their-mcp"), "{shown}");
+    // To the project's row: inbound, mine, theirs.
+    press(&mut v, KeyCode::Down);
+    press(&mut v, KeyCode::Down);
+    let shown = render_to_string(&v, 140, 40);
+    assert!(shown.contains("theirs: From this project's"), "{shown}");
+    for key in [KeyCode::Enter, KeyCode::Char('e'), KeyCode::Char('d')] {
+        let said = v.messages.len();
+        assert_eq!(press(&mut v, key), Action::None, "{key:?}");
+        assert_eq!(v.messages.len(), said + 1, "{key:?}");
+        assert_eq!(v.messages.last().unwrap().body, kept, "{key:?}");
+        assert_eq!(v.mcp_servers["theirs"], server("their-mcp", true));
+        assert_eq!(v.mcp_servers.len(), 2);
+    }
+    assert!(!render_to_string(&v, 140, 40).contains("remove server"));
+    assert_eq!(
+        press(&mut v, KeyCode::Char('r')),
+        Action::ReconnectMcp("theirs".into())
+    );
+    // The user's own is the user's to change.
+    press(&mut v, KeyCode::Up);
+    assert_eq!(press(&mut v, KeyCode::Enter), Action::SaveMcp);
+    assert!(!v.mcp_servers["mine"].enabled);
+    // The shared edit refuses a project's server, whichever screen asks.
+    let edit = ryter_app::overrides::masked(&v.mcp_servers["theirs"]);
+    let e =
+        ryter_app::overrides::edit_server(&mut v.mcp_servers, Some("theirs"), &edit).unwrap_err();
+    assert_eq!(e, kept);
 }
 
 /// The delete question stays on screen however long the list: the list
@@ -5956,6 +6011,7 @@ fn mcp_servers_show_their_state_and_reconnect_one_at_a_time() {
         enabled: true,
         env: Default::default(),
         timeout_secs: None,
+        project: false,
     };
     let mut v = idle();
     v.mcp_servers.insert("docs".into(), server("docs-mcp"));
@@ -6224,6 +6280,7 @@ fn mcp_edit_keeps_a_dotted_name_and_spaced_arguments() {
             enabled: true,
             env: [("KEY".to_string(), "s3cret".to_string())].into(),
             timeout_secs: None,
+            project: false,
         },
     );
     let _ = panel::open(&mut v, PanelId::Mcp, &env());

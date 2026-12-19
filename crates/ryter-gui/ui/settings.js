@@ -506,6 +506,8 @@ const DRAW = {
     const m = s.mcp;
     const servers = JSON.parse(JSON.stringify(m.servers || {}));
     const save = (inbound) => act({ do: "mcp", servers, inbound });
+    // A trusted project's servers, in the TUI's words (ryter-app).
+    const pj = (S.wording && S.wording.project_server) || { tag: "project", about: "", kept: "That server is the project's: change or remove it in the project's .ryter/config.toml." };
     // The add and edit form. Env values never come back from the session:
     // a saved one shows as dots and is kept (sent as null) unless retyped.
     const ed = ST.mcpEdit || { was: null, name: "", command: "", args: "", env: [], timeout: "" };
@@ -534,13 +536,19 @@ const DRAW = {
       h("MCP servers", "Tools from other programs, offered to the model." + (summary ? " " + summary + "." : "")),
       el("div", { class: "table" }, Object.entries(servers).map(([name, c]) => {
         const st = c.enabled === false ? { state: "disabled", text: "disabled" } : states[name];
+        // A trusted project's server is its .ryter/config.toml's: tagged,
+        // and its toggle, Edit and Remove refuse it in the TUI's words, as
+        // /mcp does. Reconnect still works.
+        const kept = () => { toast(pj.kept); redraw(); };
         return el("div", { class: "tr" },
-          toggle(c.enabled !== false, (b) => { c.enabled = b; save(); }),
-          el("span", { class: "conn-name" }, name), el("span", { class: "mono grow" }, [c.command, ...(c.args || [])].join(" ")),
+          toggle(c.enabled !== false, (b) => { if (c.project) { kept(); return; } c.enabled = b; save(); }),
+          el("span", { class: "conn-name" }, name),
+          c.project ? el("span", { class: "tag", title: pj.about }, pj.tag) : null,
+          el("span", { class: "mono grow" }, [c.command, ...(c.args || [])].join(" ")),
           mcpChip(st),
           el("button", { type: "button", class: "btn btn-sm", disabled: c.enabled === false || null, title: "Stop it and start it again, listing its tools afresh", onclick: () => act({ do: "mcp_reconnect", name }) }, "Reconnect"),
-          el("button", { type: "button", class: "btn btn-sm", title: "Change its command, arguments, env or timeout; saving reconnects it", onclick: () => startEdit(name, c) }, "Edit"),
-          el("button", { type: "button", class: "btn btn-sm btn-no", onclick: () => { delete servers[name]; save(); } }, "Remove"));
+          el("button", { type: "button", class: "btn btn-sm", title: "Change its command, arguments, env or timeout; saving reconnects it", onclick: () => { if (c.project) { kept(); return; } startEdit(name, c); } }, "Edit"),
+          el("button", { type: "button", class: "btn btn-sm btn-no", onclick: () => { if (c.project) { kept(); return; } delete servers[name]; save(); } }, "Remove"));
       }),
         Object.keys(servers).length ? null : el("div", { class: "muted" }, "No servers.")),
       ...Object.entries(servers).filter(([name, c]) => c.enabled !== false && states[name] && states[name].state === "down")

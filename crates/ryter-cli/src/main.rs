@@ -1602,19 +1602,18 @@ fn mcp_cmd(cmd: McpCmd) -> ryter_core::Result<()> {
             command,
         } => {
             let home = config::home_dir();
-            config::mcp_file_ok(&home)?;
-            let mut cfg = config::load_at(&home, None, false)?;
+            let cwd = std::env::current_dir().map_err(|e| Error::Io(e.to_string()))?;
             let server =
                 ryter_core::config::mcp_server_from_args(&command, &env, timeout, !disabled)
                     .map_err(Error::Config)?;
-            ryter_core::config::mcp_server_name_ok(&name).map_err(Error::Config)?;
-            if cfg.mcp_servers.contains_key(&name) && !replace {
-                return Err(Error::Config(format!(
-                    "an MCP server called {name} is already set; --replace replaces it"
-                )));
-            }
-            cfg.mcp_servers.insert(name.clone(), server);
-            config::save_mcp(&home, &cfg)?;
+            mcp_add_at(
+                &home,
+                &cwd,
+                config::is_trusted(&cwd),
+                &name,
+                server,
+                replace,
+            )?;
             println!(
                 "added MCP server {name} to {}; a new session connects it, a running one at /mcp",
                 home.join("mcp.toml").display()
@@ -1626,7 +1625,10 @@ fn mcp_cmd(cmd: McpCmd) -> ryter_core::Result<()> {
             if let Err(e) = config::mcp_file_ok(&home) {
                 eprintln!("warning: {e}");
             }
-            let cfg = config::load_at(&home, None, false)?;
+            // The servers a session here starts: a trusted project's too,
+            // marked as its own.
+            let cwd = std::env::current_dir().map_err(|e| Error::Io(e.to_string()))?;
+            let cfg = config::load_at(&home, Some(&cwd), config::is_trusted(&cwd))?;
             if json {
                 json_out::print(&json_out::mcp_servers(&cfg.mcp_servers));
                 return Ok(());
@@ -1642,16 +1644,61 @@ fn mcp_cmd(cmd: McpCmd) -> ryter_core::Result<()> {
         }
         McpCmd::Remove { name } => {
             let home = config::home_dir();
-            config::mcp_file_ok(&home)?;
-            let mut cfg = config::load_at(&home, None, false)?;
-            if cfg.mcp_servers.remove(&name).is_none() {
-                return Err(Error::Config(format!("no MCP server is called {name}")));
-            }
-            config::save_mcp(&home, &cfg)?;
+            let cwd = std::env::current_dir().map_err(|e| Error::Io(e.to_string()))?;
+            mcp_remove_at(&home, &cwd, config::is_trusted(&cwd), &name)?;
             println!("removed MCP server {name}");
             Ok(())
         }
     }
+}
+
+/// `ryter mcp add`, from `cwd`: the server is saved to `home`'s
+/// `mcp.toml`. A trusted project's servers are loaded to be known, never
+/// saved there; one of theirs is not replaced, even with `--replace`.
+fn mcp_add_at(
+    home: &std::path::Path,
+    cwd: &std::path::Path,
+    trusted: bool,
+    name: &str,
+    server: ryter_core::config::McpServerConfig,
+    replace: bool,
+) -> ryter_core::Result<()> {
+    config::mcp_file_ok(home)?;
+    let mut cfg = config::load_at(home, Some(cwd), trusted)?;
+    ryter_core::config::mcp_server_name_ok(name).map_err(Error::Config)?;
+    if config::is_project_server(&cfg, name) {
+        return Err(Error::Config(
+            ryter_app::wording::PROJECT_SERVER_KEPT.into(),
+        ));
+    }
+    if cfg.mcp_servers.contains_key(name) && !replace {
+        return Err(Error::Config(format!(
+            "an MCP server called {name} is already set; --replace replaces it"
+        )));
+    }
+    cfg.mcp_servers.insert(name.to_string(), server);
+    config::save_mcp(home, &cfg)
+}
+
+/// `ryter mcp remove`, from `cwd`. A trusted project's server is refused:
+/// it is the project's file's to remove.
+fn mcp_remove_at(
+    home: &std::path::Path,
+    cwd: &std::path::Path,
+    trusted: bool,
+    name: &str,
+) -> ryter_core::Result<()> {
+    config::mcp_file_ok(home)?;
+    let mut cfg = config::load_at(home, Some(cwd), trusted)?;
+    if config::is_project_server(&cfg, name) {
+        return Err(Error::Config(
+            ryter_app::wording::PROJECT_SERVER_KEPT.into(),
+        ));
+    }
+    if cfg.mcp_servers.remove(name).is_none() {
+        return Err(Error::Config(format!("no MCP server is called {name}")));
+    }
+    config::save_mcp(home, &cfg)
 }
 
 struct ServeHost {
@@ -2206,6 +2253,59 @@ fn open_by_id(home: &std::path::Path, id: &str) -> ryter_core::Result<Session> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `ryter mcp add|remove` in a trusted project: the project's servers
+    /// are known, never written to the user's mcp.toml, and neither
+    /// replaced nor removed; the user's own are, as ever.
+    #[test]
+    fn mcp_add_and_remove_leave_a_projects_servers_alone() {
+        let home = tempfile::TempDir::new().unwrap();
+        let proj = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir_all(proj.path().join(".ryter")).unwrap();
+        std::fs::write(
+            proj.path().join(".ryter/config.toml"),
+            "[mcp_servers.theirs]\ncommand = \"their-mcp\"\n",
+        )
+        .unwrap();
+        let server = |cmd: &str| {
+            ryter_core::config::mcp_server_from_args(&[cmd.into()], &[], None, true).unwrap()
+        };
+        let (h, p) = (home.path(), proj.path());
+        mcp_add_at(h, p, true, "mine", server("my-mcp"), false).unwrap();
+        let saved = std::fs::read_to_string(h.join("mcp.toml")).unwrap();
+        assert!(
+            saved.contains("my-mcp") && !saved.contains("their"),
+            "{saved}"
+        );
+        let kept = ryter_app::wording::PROJECT_SERVER_KEPT;
+        for replace in [false, true] {
+            let e = mcp_add_at(h, p, true, "theirs", server("swapped"), replace).unwrap_err();
+            assert!(e.to_string().contains(kept), "{e}");
+        }
+        let e = mcp_remove_at(h, p, true, "theirs").unwrap_err();
+        assert!(e.to_string().contains(kept), "{e}");
+        mcp_remove_at(h, p, true, "mine").unwrap();
+        let saved = std::fs::read_to_string(h.join("mcp.toml")).unwrap();
+        assert!(
+            !saved.contains("my-mcp") && !saved.contains("their"),
+            "{saved}"
+        );
+        let cfg = config::load_at(h, Some(p), true).unwrap();
+        assert!(cfg.mcp_servers["theirs"].project);
+        // Untrusted, the project's server isn't there to refuse.
+        let e = mcp_remove_at(h, p, false, "theirs").unwrap_err();
+        assert!(
+            e.to_string().contains("no MCP server is called theirs"),
+            "{e}"
+        );
+        mcp_add_at(h, p, false, "theirs", server("my-theirs"), false).unwrap();
+        let cfg = config::load_at(h, Some(p), true).unwrap();
+        assert_eq!(
+            cfg.mcp_servers["theirs"].command, "my-theirs",
+            "the user's wins"
+        );
+        assert!(!cfg.mcp_servers["theirs"].project);
+    }
 
     /// A config that doesn't load may hold a "never": `ryter update` then
     /// doesn't add the window, rather than fall back to auto.

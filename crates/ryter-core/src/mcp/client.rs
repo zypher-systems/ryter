@@ -1573,6 +1573,7 @@ mod tests {
             enabled: true,
             env: BTreeMap::new(),
             timeout_secs,
+            project: false,
         }
     }
 
@@ -1865,6 +1866,7 @@ mod tests {
             enabled: true,
             env: BTreeMap::new(),
             timeout_secs: None,
+            project: false,
         };
         let off = McpServerConfig {
             enabled: false,

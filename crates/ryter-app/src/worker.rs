@@ -2203,6 +2203,7 @@ mod tests {
             enabled: true,
             env: BTreeMap::new(),
             timeout_secs: None,
+            project: false,
         }
     }
 

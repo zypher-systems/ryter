@@ -184,6 +184,7 @@ pub fn mcp_servers(servers: &BTreeMap<String, ryter_core::config::McpServerConfi
                 "enabled": s.enabled,
                 "env": s.env.keys().collect::<Vec<_>>(),
                 "timeout_secs": s.timeout_secs,
+                "project": s.project,
             })
         })
         .collect();

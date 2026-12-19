@@ -1858,6 +1858,9 @@ fn persist_mcp(view: &mut View, cx: &mut Ctx) {
     if let Some(p) = &view.mcp_listen {
         cx.cfg.mcp.socket = Some(p.clone());
     }
+    // The user's servers as the panel left them, the trusted project's as
+    // they were loaded: never saved, never dropped from the list.
+    view.mcp_servers = config::with_project_servers(&cx.cfg.mcp_servers, view.mcp_servers.clone());
     cx.cfg.mcp_servers = view.mcp_servers.clone();
     if let Err(e) = config::save_mcp(&cx.home, &cx.cfg) {
         view.error(e.to_string());

@@ -122,6 +122,7 @@ impl Draft {
                 .map(|(k, v)| (k.clone(), v.as_ref().map(|h| h.0.clone())))
                 .collect(),
             timeout_secs: self.timeout,
+            project: false,
         }
     }
 
@@ -202,6 +203,11 @@ pub fn unix_uri(view: &View) -> Option<String> {
 impl Mcp {
     fn server_names(view: &View) -> Vec<String> {
         view.mcp_servers.keys().cloned().collect()
+    }
+
+    /// A trusted project's server: listed, reconnected, never changed here.
+    fn is_project(view: &View, name: &str) -> bool {
+        view.mcp_servers.get(name).is_some_and(|s| s.project)
     }
 
     /// Home rows: inbound + servers + add.
@@ -514,6 +520,13 @@ impl Panel for Mcp {
                     let cmd = format!("{} {}", cfg.command, cfg.args.join(" "))
                         .trim()
                         .to_string();
+                    // A trusted project's server, tagged as /hooks tags
+                    // a project's hook.
+                    let cmd = if cfg.project {
+                        format!("{} · {cmd}", ryter_app::wording::PROJECT_SERVER_TAG)
+                    } else {
+                        cmd
+                    };
                     lines.push(widgets::list_row(
                         if cfg.enabled { "●" } else { "○" },
                         name,
@@ -539,6 +552,24 @@ impl Panel for Mcp {
                             w.saturating_sub(2),
                         ),
                         theme.error,
+                        theme,
+                    ));
+                }
+                // What a selected project's server is, and why it can't
+                // be changed here.
+                if let Some(name) = self
+                    .selected
+                    .checked_sub(1)
+                    .and_then(|i| rows.get(i))
+                    .map(|(n, _)| n)
+                    .filter(|n| Self::is_project(view, n))
+                {
+                    lines.push(widgets::colored(
+                        &wrap::truncate(
+                            &format!("  {name}: {}", ryter_app::wording::PROJECT_SERVER_ABOUT),
+                            w.saturating_sub(2),
+                        ),
+                        theme.dim,
                         theme,
                     ));
                 }
@@ -724,6 +755,12 @@ impl Panel for Mcp {
                         }
                         let names = Self::server_names(view);
                         if let Some(name) = names.get(self.selected - 1) {
+                            // A trusted project's server is its file's:
+                            // turned off here it would be back next start.
+                            if Self::is_project(view, name) {
+                                view.error(ryter_app::wording::PROJECT_SERVER_KEPT);
+                                return Outcome::Stay;
+                            }
                             if let Some(s) = view.mcp_servers.get_mut(name) {
                                 s.enabled = !s.enabled;
                             }
@@ -749,7 +786,9 @@ impl Panel for Mcp {
                             .checked_sub(1)
                             .and_then(|i| Self::server_names(view).get(i).cloned())
                         {
-                            if let Some(server) = view.mcp_servers.get(&name) {
+                            if Self::is_project(view, &name) {
+                                view.error(ryter_app::wording::PROJECT_SERVER_KEPT);
+                            } else if let Some(server) = view.mcp_servers.get(&name) {
                                 self.draft = Draft::of(&name, server);
                                 self.enter_step(view, Step::Name);
                             }
@@ -760,8 +799,12 @@ impl Panel for Mcp {
                         let names = Self::server_names(view);
                         if self.selected >= 1 {
                             if let Some(name) = names.get(self.selected - 1) {
-                                self.pane = Pane::ConfirmRemove(name.clone());
-                                view.composer.clear();
+                                if Self::is_project(view, name) {
+                                    view.error(ryter_app::wording::PROJECT_SERVER_KEPT);
+                                } else {
+                                    self.pane = Pane::ConfirmRemove(name.clone());
+                                    view.composer.clear();
+                                }
                             }
                         }
                         Outcome::Stay

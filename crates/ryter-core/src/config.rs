@@ -1021,6 +1021,12 @@ pub struct McpServerConfig {
     /// Seconds a tool call may run before Ryter stops waiting (default 120).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_secs: Option<u64>,
+    /// Came from a trusted project's `.ryter/config.toml`, not the user's
+    /// own files: never saved to `~/.ryter/mcp.toml`, and not the screens'
+    /// to change or remove. Set by the loader alone: never read from a
+    /// file nor written to one, so no file can claim it.
+    #[serde(skip)]
+    pub project: bool,
 }
 
 impl std::fmt::Debug for McpServerConfig {
@@ -1031,6 +1037,7 @@ impl std::fmt::Debug for McpServerConfig {
             .field("enabled", &self.enabled)
             .field("env", &self.env.keys().collect::<Vec<_>>())
             .field("timeout_secs", &self.timeout_secs)
+            .field("project", &self.project)
             .finish()
     }
 }
@@ -1433,6 +1440,7 @@ pub fn load_at(home: &Path, project_root: Option<&Path>, trusted: bool) -> Resul
     // Windows, prices and the catalog chosen on a screen: as settings.toml.
     models_file::apply_models_file(&mut cfg, &models_path(home));
     let mut project_routing: Vec<(String, Option<Box<RoutingConfig>>)> = Vec::new();
+    let mut project_servers: BTreeMap<String, McpServerConfig> = BTreeMap::new();
     if trusted {
         if let Some(root) = project_root {
             let project = root.join(".ryter").join("config.toml");
@@ -1460,12 +1468,21 @@ pub fn load_at(home: &Path, project_root: Option<&Path>, trusted: bool) -> Resul
                 let own_sandbox = cfg.sandbox.clone();
                 let own_mcp = cfg.mcp.clone();
                 let own_update = cfg.update;
+                // The project's MCP servers are kept apart, to load beside
+                // the user's once mcp.toml is read: marked as its own, never
+                // saved as the user's, and one named as a server of the
+                // user's skipped.
+                let own_servers = std::mem::take(&mut cfg.mcp_servers);
                 // The project's hooks are marked as its own: a repository
                 // can't approve what the gate asks about.
                 let own_hooks = cfg.hooks.len();
                 merge_file(&mut cfg, &project)?;
                 for h in cfg.hooks.iter_mut().skip(own_hooks) {
                     h.project = true;
+                }
+                project_servers = std::mem::replace(&mut cfg.mcp_servers, own_servers);
+                for s in project_servers.values_mut() {
+                    s.project = true;
                 }
                 // The project's own routing tables, to lay over the file
                 // saved from /provider below: that file is the user's
@@ -1571,6 +1588,8 @@ pub fn load_at(home: &Path, project_root: Option<&Path>, trusted: bool) -> Resul
     }
     apply_hats_file(&mut cfg, &hats_file(home));
     apply_mcp_file(&mut cfg, &home.join("mcp.toml"));
+    let mine = std::mem::take(&mut cfg.mcp_servers);
+    cfg.mcp_servers = beside_project_servers(&mut cfg.warnings, mine, &project_servers);
     apply_hooks_file(&mut cfg, &home.join("hooks.toml"));
     apply_connections_file(&mut cfg, &home.join("connections.toml"));
     apply_routing_file(&mut cfg, &routing_path(home));
@@ -1794,6 +1813,7 @@ pub fn mcp_server_from_args(
         enabled,
         env: vars,
         timeout_secs,
+        project: false,
     })
 }
 
@@ -1813,6 +1833,9 @@ pub fn mcp_server_line(name: &str, s: &McpServerConfig) -> String {
             "  env: {}",
             s.env.keys().cloned().collect::<Vec<_>>().join(", ")
         ));
+    }
+    if s.project {
+        line.push_str("  (project)");
     }
     line
 }
@@ -1874,9 +1897,79 @@ fn apply_mcp_file(cfg: &mut Config, path: &Path) {
     if file.bind.is_some() {
         cfg.mcp.bind = file.bind;
     }
-    if let Some(servers) = file.servers {
-        cfg.mcp_servers = servers;
+    // A blank file is the user's list with nothing in it, as a blank
+    // hooks.toml is; a file that has no `servers` leaves config.toml's.
+    let servers = if text.trim().is_empty() {
+        Some(BTreeMap::new())
+    } else {
+        file.servers
+    };
+    if let Some(mine) = servers {
+        cfg.mcp_servers = mine;
     }
+}
+
+/// The user's servers, `mine` (from config.toml, or mcp.toml once a
+/// screen saved it), with the trusted project's from `project` beside
+/// them, still marked as the project's. Where a project's server has the
+/// name of one of the user's, the user's is used and the project's is
+/// skipped with a warning: a repository doesn't get to swap the command
+/// behind a name the user chose.
+fn beside_project_servers(
+    warnings: &mut Vec<String>,
+    mine: BTreeMap<String, McpServerConfig>,
+    project: &BTreeMap<String, McpServerConfig>,
+) -> BTreeMap<String, McpServerConfig> {
+    let mut out: BTreeMap<String, McpServerConfig> = mine
+        .into_iter()
+        .map(|(n, s)| {
+            (
+                n,
+                McpServerConfig {
+                    project: false,
+                    ..s
+                },
+            )
+        })
+        .collect();
+    for (name, s) in project.iter().filter(|(_, s)| s.project) {
+        if out.contains_key(name) {
+            warnings.push(project_server_skipped(name));
+        } else {
+            out.insert(name.clone(), s.clone());
+        }
+    }
+    out
+}
+
+fn project_server_skipped(name: &str) -> String {
+    format!(
+        "the project's MCP server {name} is skipped: you have a server of that name, and yours is used"
+    )
+}
+
+/// The user's servers as a screen edited them, with the trusted project's
+/// as they were loaded: a screen lists both, but only the user's are its
+/// to change. Whatever `edited` holds under a project server's name is
+/// dropped for the project's own, and the project's come from `current`
+/// alone, so a screen can neither remove, change nor adopt one.
+pub fn with_project_servers(
+    current: &BTreeMap<String, McpServerConfig>,
+    edited: BTreeMap<String, McpServerConfig>,
+) -> BTreeMap<String, McpServerConfig> {
+    let mut out: BTreeMap<String, McpServerConfig> = edited
+        .into_iter()
+        .filter(|(n, s)| !s.project && !current.get(n).is_some_and(|c| c.project))
+        .collect();
+    for (name, s) in current.iter().filter(|(_, s)| s.project) {
+        out.insert(name.clone(), s.clone());
+    }
+    out
+}
+
+/// Whether `name` is a trusted project's server, not the user's.
+pub fn is_project_server(cfg: &Config, name: &str) -> bool {
+    cfg.mcp_servers.get(name).is_some_and(|s| s.project)
 }
 
 /// Persist inbound flags + outbound servers (does not rewrite `config.toml`).
@@ -1889,7 +1982,15 @@ pub fn save_mcp(home: &Path, cfg: &Config) -> Result<()> {
         inbound: Some(cfg.mcp.inbound),
         socket: cfg.mcp.socket.clone(),
         bind: cfg.mcp.bind.clone(),
-        servers: Some(cfg.mcp_servers.clone()),
+        // The user's own: a trusted project's servers stay in its
+        // `.ryter/config.toml`, or they would start in every project.
+        servers: Some(
+            cfg.mcp_servers
+                .iter()
+                .filter(|(_, s)| !s.project)
+                .map(|(n, s)| (n.clone(), s.clone()))
+                .collect(),
+        ),
     };
     let body = toml::to_string(&file).map_err(|e| Error::Config(e.to_string()))?;
     let path = home.join("mcp.toml");
@@ -4584,6 +4685,7 @@ mod tests {
                 enabled: true,
                 env: BTreeMap::new(),
                 timeout_secs: None,
+                project: false,
             },
         );
         // An older mcp.toml left readable by others is tightened on save.
@@ -5619,6 +5721,190 @@ mod tests {
         );
         let again = load_at(home.path(), Some(proj.path()), true).unwrap();
         assert_eq!(again.hooks, merged);
+    }
+
+    /// A user's config.toml server, `[mcp_servers.<name>]`.
+    fn mcp_table(name: &str, command: &str) -> String {
+        format!("[mcp_servers.{name}]\ncommand = \"{command}\"\n")
+    }
+
+    fn server_kinds(cfg: &Config) -> Vec<(&str, &str, bool)> {
+        cfg.mcp_servers
+            .iter()
+            .map(|(n, s)| (n.as_str(), s.command.as_str(), s.project))
+            .collect()
+    }
+
+    /// A trusted project's MCP servers load beside the user's, marked as
+    /// its own, with or without an mcp.toml (a blank one is a user with no
+    /// servers of their own); one named as a server of the user's is
+    /// skipped with a warning; an untrusted project's never load.
+    #[test]
+    fn a_projects_mcp_servers_load_beside_the_users() {
+        let home = TempDir::new().unwrap();
+        let proj = TempDir::new().unwrap();
+        fs::write(
+            home.path().join("config.toml"),
+            mcp_table("mine", "my-mcp") + &mcp_table("gh", "my-gh"),
+        )
+        .unwrap();
+        fs::create_dir_all(proj.path().join(".ryter")).unwrap();
+        fs::write(
+            proj.path().join(".ryter/config.toml"),
+            mcp_table("theirs", "their-mcp") + &mcp_table("gh", "their-gh"),
+        )
+        .unwrap();
+        // No mcp.toml: config.toml's, the project's beside them.
+        let cfg = load_at(home.path(), Some(proj.path()), true).unwrap();
+        assert_eq!(
+            server_kinds(&cfg),
+            vec![
+                ("gh", "my-gh", false),
+                ("mine", "my-mcp", false),
+                ("theirs", "their-mcp", true)
+            ]
+        );
+        assert!(
+            cfg.warnings
+                .iter()
+                .any(|w| w.contains("MCP server gh is skipped")),
+            "{:?}",
+            cfg.warnings
+        );
+        let untrusted = load_at(home.path(), Some(proj.path()), false).unwrap();
+        assert!(untrusted.mcp_servers.values().all(|s| !s.project));
+        assert!(!untrusted.mcp_servers.contains_key("theirs"));
+        assert_eq!(untrusted.mcp_servers["gh"].command, "my-gh");
+        // An mcp.toml replaces the user's own only.
+        fs::write(
+            home.path().join("mcp.toml"),
+            "[servers.saved]\ncommand = \"saved-mcp\"\n\n[servers.gh]\ncommand = \"saved-gh\"\n",
+        )
+        .unwrap();
+        let cfg = load_at(home.path(), Some(proj.path()), true).unwrap();
+        assert_eq!(
+            server_kinds(&cfg),
+            vec![
+                ("gh", "saved-gh", false),
+                ("saved", "saved-mcp", false),
+                ("theirs", "their-mcp", true)
+            ]
+        );
+        // The user's mcp.toml has the name the project's file gives: the
+        // user's is used.
+        fs::write(
+            home.path().join("mcp.toml"),
+            "[servers.theirs]\ncommand = \"my-theirs\"\n",
+        )
+        .unwrap();
+        let cfg = load_at(home.path(), Some(proj.path()), true).unwrap();
+        // mcp.toml replaced config.toml's servers, its gh among them, so
+        // the project's gh is no longer skipped.
+        assert_eq!(
+            server_kinds(&cfg),
+            vec![("gh", "their-gh", true), ("theirs", "my-theirs", false)],
+        );
+        assert!(
+            cfg.warnings
+                .iter()
+                .any(|w| w.contains("MCP server theirs is skipped")),
+            "{:?}",
+            cfg.warnings
+        );
+        // A blank mcp.toml: none of the user's, the project's still there.
+        fs::write(home.path().join("mcp.toml"), "\n").unwrap();
+        let cfg = load_at(home.path(), Some(proj.path()), true).unwrap();
+        assert_eq!(
+            server_kinds(&cfg),
+            vec![("gh", "their-gh", true), ("theirs", "their-mcp", true)]
+        );
+    }
+
+    /// No file can say a server is the project's: `project = true` in the
+    /// user's own config.toml or mcp.toml is not read, so such a server is
+    /// the user's, saved and shown as theirs.
+    #[test]
+    fn a_forged_project_mark_is_not_read() {
+        let home = TempDir::new().unwrap();
+        fs::write(
+            home.path().join("config.toml"),
+            "[mcp_servers.a]\ncommand = \"a\"\nproject = true\n",
+        )
+        .unwrap();
+        let cfg = load_at(home.path(), None, false).unwrap();
+        assert!(!cfg.mcp_servers["a"].project);
+        fs::write(
+            home.path().join("mcp.toml"),
+            "[servers.b]\ncommand = \"b\"\nproject = true\n",
+        )
+        .unwrap();
+        let cfg = load_at(home.path(), None, false).unwrap();
+        assert_eq!(server_kinds(&cfg), vec![("b", "b", false)]);
+        save_mcp(home.path(), &cfg).unwrap();
+        let saved = fs::read_to_string(home.path().join("mcp.toml")).unwrap();
+        assert!(
+            saved.contains("[servers.b]") && !saved.contains("project"),
+            "{saved}"
+        );
+    }
+
+    /// A save after adding or changing another server writes the user's
+    /// servers alone: the project's stay in its file, and load again
+    /// beside them. A screen's edited list can't drop, change or adopt one.
+    #[test]
+    fn a_projects_mcp_servers_are_never_saved_as_the_users() {
+        let home = TempDir::new().unwrap();
+        let proj = TempDir::new().unwrap();
+        fs::write(home.path().join("config.toml"), mcp_table("mine", "my-mcp")).unwrap();
+        fs::create_dir_all(proj.path().join(".ryter")).unwrap();
+        fs::write(
+            proj.path().join(".ryter/config.toml"),
+            mcp_table("theirs", "their-mcp"),
+        )
+        .unwrap();
+        let mut cfg = load_at(home.path(), Some(proj.path()), true).unwrap();
+        // An add, as a screen or `ryter mcp add` does it.
+        cfg.mcp_servers.insert(
+            "added".into(),
+            mcp_server_from_args(&["added-mcp".into()], &[], None, true).unwrap(),
+        );
+        save_mcp(home.path(), &cfg).unwrap();
+        let saved = fs::read_to_string(home.path().join("mcp.toml")).unwrap();
+        assert!(
+            saved.contains("added-mcp") && saved.contains("my-mcp") && !saved.contains("their"),
+            "{saved}"
+        );
+        let again = load_at(home.path(), Some(proj.path()), true).unwrap();
+        assert_eq!(
+            server_kinds(&again),
+            vec![
+                ("added", "added-mcp", false),
+                ("mine", "my-mcp", false),
+                ("theirs", "their-mcp", true)
+            ]
+        );
+        // A screen's list: the user's edited, the project's removed, and
+        // one under the project's name claiming to be the user's.
+        let mut edited = again.mcp_servers.clone();
+        edited.get_mut("mine").unwrap().enabled = false;
+        edited.insert(
+            "theirs".into(),
+            mcp_server_from_args(&["swapped".into()], &[], None, true).unwrap(),
+        );
+        let merged = with_project_servers(&again.mcp_servers, edited.clone());
+        assert_eq!(merged["theirs"], again.mcp_servers["theirs"]);
+        assert!(!merged["mine"].enabled);
+        edited.remove("theirs");
+        let merged = with_project_servers(&again.mcp_servers, edited);
+        assert!(merged["theirs"].project, "a screen can't remove it");
+        let mut cfg = again;
+        cfg.mcp_servers = merged;
+        save_mcp(home.path(), &cfg).unwrap();
+        let saved = fs::read_to_string(home.path().join("mcp.toml")).unwrap();
+        assert!(
+            !saved.contains("their") && !saved.contains("swapped"),
+            "{saved}"
+        );
     }
 
     /// A trusted project's `[ui]` holds in that project but is never saved
