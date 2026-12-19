@@ -14,7 +14,7 @@ One model works in your project, with you. It starts in **auto**, planning and b
 
 ![The window after the same turn: the project's sessions on the left; in the conversation, the plan model's read and plan, the plan taken in auto, the build model's todo list, edits and reply; on the right, the modes, the context gauge, the todo list and the three changed files; the message box with Plan, Build and Auto and the model chip.](https://codevault.sh/zypher-systems/Ryter/raw/HEAD/docs/screenshots/window.png)
 
-Linux first. The current release is 0.79.1. Apache-2.0.
+Linux first. The current release is 0.80.0. Apache-2.0.
 
 ## Install
 
